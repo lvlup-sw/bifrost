@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Approval decisions are bound to the pending request at their checkpoint.** A generated
+  `Resume{Point}ApprovalCommand` used to act on whatever saga its `WorkflowId` routed to, so an
+  approver whose request had timed out and escalated, or a decision sent before the checkpoint
+  was reached or redelivered after it, still advanced the workflow. The saga now issues the
+  request id itself when it enters an approval checkpoint (including a timeout's nested
+  escalation), records it as `PendingApprovalRequestId`, and carries it on
+  `Request{Point}ApprovalEvent.ApprovalRequestId`. Every generated resume handler, in both the
+  legacy and the typed-compensation runtime, ignores a decision unless the saga is at that
+  checkpoint and the command's `ApprovalRequestId` equals the pending id; `Deferred` keeps the
+  request pending so its timeout still fires. The timeout and set-pending handlers are bound to
+  the checkpoint the same way, and step start handlers do not start forward work while an
+  approval decision is outstanding.
+
+### Breaking changes
+
+- **`Resume{Point}ApprovalCommand` gains a required trailing `ApprovalRequestId`, and
+  `Request{Point}ApprovalEvent` gains a trailing `ApprovalRequestId`.** Hosts pass back the
+  `ApprovalRequest.RequestId` (equal to the event's `ApprovalRequestId`) of the request being
+  answered. The generated approval integration handler uses the saga-issued id and no longer
+  returns `Set{Point}PendingApprovalCommand`; a custom broker may still send it to rebind a
+  request that is outstanding at the checkpoint.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes

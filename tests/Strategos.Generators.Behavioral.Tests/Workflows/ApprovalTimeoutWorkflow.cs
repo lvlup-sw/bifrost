@@ -15,10 +15,10 @@ using Strategos.Steps;
 namespace Strategos.Generators.Behavioral.Tests.Workflows;
 
 // =============================================================================
-// OnTimeout on a real host, without sleeping the wall-clock. The broker parks
-// the checkpoint (SetPending) and the test injects the timeout command with
-// the same request id. The first escalation step must run; the main-flow
-// successor must not.
+// OnTimeout on a real host, without sleeping the wall-clock. The saga parks
+// the checkpoint under the request id it issues, the broker never decides, and
+// the test injects the timeout command with that request id. The first
+// escalation step must run; the main-flow successor must not.
 // =============================================================================
 
 /// <summary>
@@ -134,9 +134,9 @@ public sealed class ComplianceOfficerApprover
 }
 
 /// <summary>
-/// Parks the checkpoint: records that approval was requested and returns
-/// <c>SetPending</c> with a deterministic request id so the test can inject
-/// the matching timeout command. It never resumes.
+/// Records that approval was requested and never resumes, leaving the
+/// checkpoint pending under the saga-issued request id so the test can
+/// inject the matching timeout command.
 /// </summary>
 /// <param name="log">The shared invocation log injected by the host.</param>
 public sealed class ComplianceOfficerApprovalDecisionHandler(WorkflowInvocationLog log)
@@ -149,27 +149,14 @@ public sealed class ComplianceOfficerApprovalDecisionHandler(WorkflowInvocationL
     private readonly WorkflowInvocationLog log = log;
 
     /// <summary>
-    /// Builds the request id the timeout command must carry for this workflow.
-    /// </summary>
-    /// <param name="workflowId">The workflow identity.</param>
-    /// <returns>The pending-approval request id.</returns>
-    public static string TimeoutRequestIdFor(Guid workflowId) =>
-        $"injected-timeout-{workflowId:N}";
-
-    /// <summary>
-    /// Records the checkpoint and sets the pending request id without deciding.
+    /// Records the checkpoint without deciding.
     /// </summary>
     /// <param name="requested">The generated request-approval event yielded by the saga.</param>
-    /// <returns>The generated set-pending command.</returns>
-    public SetComplianceOfficerPendingApprovalCommand Handle(RequestComplianceOfficerApprovalEvent requested)
+    public void Handle(RequestComplianceOfficerApprovalEvent requested)
     {
         ArgumentNullException.ThrowIfNull(requested);
 
         this.log.Record(ApprovalRequested);
-
-        return new SetComplianceOfficerPendingApprovalCommand(
-            requested.WorkflowId,
-            TimeoutRequestIdFor(requested.WorkflowId));
     }
 }
 

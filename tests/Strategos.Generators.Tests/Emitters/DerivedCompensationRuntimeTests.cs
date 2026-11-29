@@ -841,7 +841,8 @@ public class DerivedCompensationRuntimeTests
             workflowId,
             Enum.Parse(decisionType, "Rejected"),
             null,
-            null);
+            null,
+            GetProperty<string>(approvalRequest, "ApprovalRequestId"));
 
         var trigger = InvokeHandle(saga, resume)!;
         var pendingClaim = Materialize(GetProperty<object>(
@@ -2019,19 +2020,21 @@ public class DerivedCompensationRuntimeTests
             "RuntimeCompensationExecution.ResumeReviewerApprovalCommand");
         var decisionType = resumeType.GetConstructors(BindingFlags.Public | BindingFlags.Instance)
             .Single().GetParameters()[1].ParameterType;
+        const string liveRequestId = "live-request";
         var rejected = CreateMessage(
             resumeType,
             fixture.WorkflowId,
             Enum.Parse(decisionType, "Rejected"),
             null,
-            null);
+            null,
+            liveRequestId);
         var approvedRedelivery = CreateMessage(
             resumeType,
             fixture.WorkflowId,
             Enum.Parse(decisionType, "Approved"),
             null,
-            null);
-        const string liveRequestId = "live-request";
+            null,
+            liveRequestId);
         SetProperty(fixture.Saga, "PendingApprovalRequestId", liveRequestId);
         var trigger = InvokeHandle(fixture.Saga, rejected)!;
         var pendingPhase = GetProperty<object>(fixture.Saga, "Phase").ToString();

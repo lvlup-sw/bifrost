@@ -617,6 +617,7 @@ internal sealed class StepCompletedHandlerEmitter
         }
 
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{approval.PhaseName};");
+        sb.AppendLine($"        PendingApprovalRequestId = {SagaApprovalHandlersEmitter.NewApprovalRequestIdExpression};");
         sb.AppendLine();
         sb.AppendLine("        logger.LogInformation(");
         sb.AppendLine($"            \"Requesting approval '{{ApprovalPoint}}' for workflow {{WorkflowId}}\",");
@@ -628,7 +629,8 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"            \"{approval.ApprovalPointName}\",");
         sb.AppendLine("            \"Approval requested\",");
         sb.AppendLine("            TimeSpan.FromHours(4),");
-        sb.AppendLine("            null);");
+        sb.AppendLine("            null,");
+        sb.AppendLine("            PendingApprovalRequestId);");
         sb.AppendLine("    }");
     }
 
