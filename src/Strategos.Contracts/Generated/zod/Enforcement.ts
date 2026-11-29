@@ -9,6 +9,6 @@ import { z } from "zod";
 import { AuditEnforcementSchema } from "./AuditEnforcement.js";
 import { CheckEnforcementSchema } from "./CheckEnforcement.js";
 
-export const EnforcementSchema = z.union([CheckEnforcementSchema, AuditEnforcementSchema]);
+export const EnforcementSchema = z.discriminatedUnion("mode", [CheckEnforcementSchema, AuditEnforcementSchema]);
 
 export type Enforcement = z.infer<typeof EnforcementSchema>;

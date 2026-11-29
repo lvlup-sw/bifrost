@@ -209,6 +209,27 @@ the parsed value differ from the input). Descriptions are not emitted either —
 the prose lives in the schema and in the TypeSpec, and copying it would triple
 the artifact.
 
+**Unions dispatch on their discriminator.** A union whose arms all require one
+property pinned to distinct constants (`kind` on steps, predicates, literals and
+resources) is emitted as `z.discriminatedUnion`, so a document is parsed by the
+one arm its discriminator names. A plain `z.union` runs every arm, and an object
+arm parses all of its members even after the discriminator fails, so arms that
+share a recursive member (`configuration` on every step kind, `predicates` on
+`all` and `any`) re-parse it once per arm at every level, which is exponential in
+nesting depth. A discriminated union inside a reference cycle also carries a
+constant-time discriminator check that runs before Zod's encode-direction
+fallback, which otherwise tries every arm. A union in a cycle with no such
+property is emitted only if no two arms recurse through the same member
+(`CheckNode`), and stops the emit otherwise.
+
+**Bound untrusted input before validating it.** Validation is linear in the
+document, but Zod 4 still does super-linear work to report errors on deeply
+nested invalid input: each issue's path is rebuilt at every enclosing level, and
+the error message serializes the whole issue list. Recursion past a few hundred
+levels exhausts the call stack. A service that validates documents from users,
+agents or other services should cap request size and JSON nesting depth first.
+The .NET import front-end refuses JSON nested deeper than 128.
+
 **Referential rules.** `@references(collection, idField)` on a TypeSpec property
 declares that its value must name an entry of a collection on the root document.
 The decorator rejects bad authoring at `tsp compile` time — a collection that is

@@ -15,6 +15,27 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.15.1] — 2026-11-29
+
+### Fixed
+
+- **Zod projection: unions dispatch on their discriminator.** The emitter lowered every
+  `anyOf`/`oneOf` to a plain `z.union`, which runs every arm and parses every member of
+  each object arm even after the discriminator fails. `StepDefinition` (five step kinds
+  sharing the recursive `configuration.onLowConfidence.handlerSteps`) and
+  `ActionPredicateV1` (`all` and `any` sharing `predicates`) therefore re-parsed nested
+  values once per arm at every level, so validating a document nested about 15 levels
+  deep with an unknown `kind` (about 1 KB) did not finish. A union whose arms all require
+  one property pinned to distinct constants is now emitted as `z.discriminatedUnion`
+  (`StepDefinition`, `ActionPredicateV1`, `ActionLiteralV1`, `ActionResourceV1`,
+  `AbstentionResponse`, `Enforcement`, `NextAction`, `WorkflowRef`), and one inside a
+  reference cycle also rejects an unknown discriminator before Zod's encode-direction
+  fallback tries every arm. A union inside a cycle that has no discriminator and whose
+  arms share a recursive member now stops the emit. The JSON Schema and C# records are
+  unchanged, and the schemas accept and reject the same documents as before.
+- Cyclic object and discriminated-union schemas are annotated with an object input type
+  and `propValues`, so they remain usable as `z.discriminatedUnion` arms.
+
 ## [0.15.0] — 2026-09-12
 
 ### Changed

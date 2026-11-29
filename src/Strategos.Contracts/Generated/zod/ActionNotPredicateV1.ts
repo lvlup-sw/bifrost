@@ -14,7 +14,7 @@ export interface ActionNotPredicateV1 {
   "predicate": ActionPredicateV1;
 }
 
-export const ActionNotPredicateV1Schema: z.ZodType<ActionNotPredicateV1> = z.looseObject({
+export const ActionNotPredicateV1Schema: z.ZodType<ActionNotPredicateV1, Record<string, unknown>, z.core.$ZodTypeInternals<ActionNotPredicateV1, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("not"),
     "predicate": z.lazy(() => ActionPredicateV1Schema),
   });

@@ -9,6 +9,6 @@ import { z } from "zod";
 import { AuthoredWorkflowRefSchema } from "./AuthoredWorkflowRef.js";
 import { CatalogWorkflowRefSchema } from "./CatalogWorkflowRef.js";
 
-export const WorkflowRefSchema = z.union([CatalogWorkflowRefSchema, AuthoredWorkflowRefSchema]);
+export const WorkflowRefSchema = z.discriminatedUnion("kind", [CatalogWorkflowRefSchema, AuthoredWorkflowRefSchema]);
 
 export type WorkflowRef = z.infer<typeof WorkflowRefSchema>;

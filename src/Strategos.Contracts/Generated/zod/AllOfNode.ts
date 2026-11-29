@@ -13,6 +13,6 @@ export interface AllOfNode {
   "all-of": Array<CheckNode>;
 }
 
-export const AllOfNodeSchema: z.ZodType<AllOfNode> = z.strictObject({
+export const AllOfNodeSchema: z.ZodType<AllOfNode, Record<string, unknown>, z.core.$ZodTypeInternals<AllOfNode, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.strictObject({
     "all-of": z.array(z.lazy(() => CheckNodeSchema)),
   });

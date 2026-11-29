@@ -35,7 +35,7 @@ export interface ApprovalStep {
   "approverType": string;
 }
 
-export const ApprovalStepSchema: z.ZodType<ApprovalStep> = z.looseObject({
+export const ApprovalStepSchema: z.ZodType<ApprovalStep, Record<string, unknown>, z.core.$ZodTypeInternals<ApprovalStep, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("approval"),
     "stepId": z.string(),
     "stepName": z.string(),

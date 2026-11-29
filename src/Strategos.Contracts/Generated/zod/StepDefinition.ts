@@ -19,4 +19,4 @@ import { SkillStepSchema } from "./SkillStep.js";
 
 export type StepDefinition = SkillStep | HandlerStep | GateStep | DelegateStep | ApprovalStep;
 
-export const StepDefinitionSchema: z.ZodType<StepDefinition> = z.union([z.lazy(() => SkillStepSchema), z.lazy(() => HandlerStepSchema), z.lazy(() => GateStepSchema), z.lazy(() => DelegateStepSchema), z.lazy(() => ApprovalStepSchema)]);
+export const StepDefinitionSchema: z.ZodType<StepDefinition, Record<string, unknown>, z.core.$ZodTypeInternals<StepDefinition, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.discriminatedUnion("kind", [z.lazy(() => SkillStepSchema), z.lazy(() => HandlerStepSchema), z.lazy(() => GateStepSchema), z.lazy(() => DelegateStepSchema), z.lazy(() => ApprovalStepSchema)]).pipe(z.custom<SkillStep | HandlerStep | GateStep | DelegateStep | ApprovalStep>((value) => typeof value === "object" && value !== null && (["skill", "handler", "gate", "delegate", "approval"] as unknown[]).includes((value as Record<string, unknown>)["kind"]), { message: "kind must be one of \"skill\", \"handler\", \"gate\", \"delegate\", \"approval\"" }));

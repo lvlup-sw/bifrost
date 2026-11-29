@@ -345,6 +345,100 @@ function assertDisjoint(arms, context) {
   }
 }
 
+/**
+ * The property every arm requires and pins to a distinct primitive `const`, or
+ * null when the arms share none.
+ *
+ * A plain `z.union` runs every arm to completion, and an object arm parses all
+ * of its members even after its discriminator literal fails. When the arms
+ * declare the same recursive member — every step kind carries `configuration`,
+ * the `all` and `any` predicates both carry `predicates` — each failing level
+ * re-parses the nested value once per arm, so validation cost and the issue
+ * tree grow geometrically with nesting depth. `z.discriminatedUnion` reads the
+ * discriminator first and runs exactly one arm. Because each arm admits only
+ * its own constant, that arm is the only one that could have accepted, so the
+ * verdict is the one the plain union would reach.
+ */
+function discriminatorOf(arms, context) {
+  const resolved = arms.map((arm) => arm.$ref ? context.documents.get(refName(arm.$ref)) : arm);
+  if (resolved.some((arm) => arm?.type !== "object" || "unevaluatedProperties" in arm)) {
+    return null;
+  }
+
+  const primitive = (value) => value === null || ["string", "number", "boolean"].includes(typeof value);
+  for (const key of Object.keys(resolved[0].properties ?? {})) {
+    const values = resolved.map((arm) => {
+      const schema = arm.properties?.[key];
+      return (arm.required ?? []).includes(key) && schema !== null && typeof schema === "object" &&
+        "const" in schema && primitive(schema.const)
+        ? JSON.stringify(schema.const)
+        : undefined;
+    });
+    if (values.every((value) => value !== undefined) && new Set(values).size === values.length) {
+      return { key, values };
+    }
+  }
+  return null;
+}
+
+/**
+ * The encode-direction guard for a discriminated union inside a reference cycle.
+ *
+ * On a discriminator miss, Zod's discriminated union falls back to trying every
+ * arm when it runs backward (`encode`), which brings back the per-level fan-out.
+ * A pipe runs its output side first in that direction and stops on its first
+ * issue, so this constant-time check rejects an unknown discriminator before the
+ * union runs. Forward, the union has already rejected the miss and the guard
+ * only re-reads one member of an accepted value.
+ */
+function discriminatorGuard(node, keyword, discriminator, context) {
+  const type = typeExpression(node, { ...context, where: `${context.where}.${keyword}` });
+  const member = JSON.stringify(discriminator.key);
+  return `.pipe(z.custom<${type}>((value) => typeof value === "object" && value !== null && ` +
+    `([${discriminator.values.join(", ")}] as unknown[]).includes((value as Record<string, unknown>)[${member}]), ` +
+    `{ message: ${JSON.stringify(`${discriminator.key} must be one of ${discriminator.values.join(", ")}`)} }))`;
+}
+
+/**
+ * Stops the emit when a union that cannot be discriminated re-enters its own
+ * reference cycle through a member two arms both declare. Such a union parses
+ * that member once per arm at every level, which is exponential in nesting
+ * depth for any input that fails every arm. A union whose arms each recurse
+ * through a member of their own (`CheckNode`: `all-of`, `any-of`, `not`,
+ * `node`) parses every input value at most once and is admitted.
+ */
+function assertLinearUnion(arms, context) {
+  const group = context.cycles.get(context.self);
+  if (group === undefined) {
+    return;
+  }
+
+  const owners = new Map();
+  for (const [i, arm] of arms.entries()) {
+    const resolved = arm.$ref ? context.documents.get(refName(arm.$ref)) : arm;
+    const recursive = arm.$ref
+      ? context.cycles.get(refName(arm.$ref)) === group
+      : [...directRefs(arm)].some((target) => context.cycles.get(target) === group);
+    if (!recursive) {
+      continue;
+    }
+    if (resolved?.type !== "object") {
+      fail(`${context.where}: recursive union arm ${i} is not an object and the union has no discriminator`);
+    }
+    for (const [name, schema] of Object.entries(resolved.properties ?? {})) {
+      if (![...directRefs(schema)].some((target) => context.cycles.get(target) === group)) {
+        continue;
+      }
+      if (owners.has(name)) {
+        fail(
+          `${context.where}: union arms ${owners.get(name)} and ${i} both recurse through '${name}' ` +
+            `and share no const discriminator, so validation would be exponential in nesting depth`);
+      }
+      owners.set(name, i);
+    }
+  }
+}
+
 function compile(node, context) {
   if (node === null || typeof node !== "object" || Array.isArray(node)) {
     fail(`${context.where}: expected a schema object, got ${JSON.stringify(node)}`);
@@ -389,6 +483,14 @@ function compile(node, context) {
     }
 
     requireConsumed(node, context, [keyword]);
+    const discriminator = discriminatorOf(node[keyword], context);
+    if (discriminator !== null) {
+      const union = `z.discriminatedUnion(${JSON.stringify(discriminator.key)}, [${arms.join(", ")}])`;
+      return context.cycles.get(context.self) === undefined
+        ? union
+        : `${union}${discriminatorGuard(node, keyword, discriminator, context)}`;
+    }
+    assertLinearUnion(node[keyword], context);
     return `z.union([${arms.join(", ")}])`;
   }
   if ("const" in node) {
@@ -763,10 +865,21 @@ function moduleSource(name, document, context, rules) {
   // A schema inside a reference cycle reads a sibling that reads it back, so its
   // own type cannot be inferred from its initializer. The authored declaration
   // breaks that loop, and the annotation binds the schema to it.
+  //
+  // An object or discriminated union keeps an object input and `propValues` in
+  // its annotation, so a cyclic schema can still be an arm of a
+  // `z.discriminatedUnion`; `z.ZodType` alone declares neither.
   if (cyclic) {
+    const discriminable = expression.startsWith("z.discriminatedUnion(") ||
+      (document.type === "object" && !("unevaluatedProperties" in document) && !("$ref" in document));
+    const input = "Record<string, unknown>";
+    const annotation = discriminable
+      ? `z.ZodType<${name}, ${input}, z.core.$ZodTypeInternals<${name}, ${input}> & ` +
+        `{ propValues: z.core.util.PropValues }>`
+      : `z.ZodType<${name}>`;
     lines.push(declaration);
     lines.push("");
-    lines.push(`export const ${name}Schema: z.ZodType<${name}> = ${body};`);
+    lines.push(`export const ${name}Schema: ${annotation} = ${body};`);
   } else {
     lines.push(`export const ${name}Schema = ${body};`);
     lines.push("");
