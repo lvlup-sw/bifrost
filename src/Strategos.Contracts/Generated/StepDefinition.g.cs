@@ -13,7 +13,7 @@ namespace Strategos.Contracts.Generated;
 /// <summary>
 /// Wire-IR step definition (issue #50): a discriminated union over the five step
 /// kinds. Each arm pins its `kind` discriminator const and spreads the shared
-/// `StepCommon` fields. This is the wire shape both consumers (Exarchos Zod,
+/// `StepCommon` fields. This is the wire shape both consumers (Remit Zod,
 /// Basileus) derive from.
 /// </summary>
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]

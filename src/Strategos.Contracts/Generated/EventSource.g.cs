@@ -19,8 +19,8 @@ namespace Strategos.Contracts.Generated;
 [JsonConverter(typeof(EventSourceJsonConverter))]
 public enum EventSource
 {
-    [JsonStringEnumMemberName("exarchos")]
-    Exarchos,
+    [JsonStringEnumMemberName("remit")]
+    Remit,
 
     [JsonStringEnumMemberName("basileus")]
     Basileus,
@@ -37,7 +37,7 @@ public sealed class EventSourceJsonConverter : JsonConverter<EventSource>
 
         return reader.GetString() switch
         {
-            "exarchos" => EventSource.Exarchos,
+            "remit" => EventSource.Remit,
             "basileus" => EventSource.Basileus,
             _ => throw new JsonException("Unknown EventSource wire token."),
         };
@@ -47,7 +47,7 @@ public sealed class EventSourceJsonConverter : JsonConverter<EventSource>
     {
         var token = value switch
         {
-            EventSource.Exarchos => "exarchos",
+            EventSource.Remit => "remit",
             EventSource.Basileus => "basileus",
             _ => throw new JsonException("Unknown EventSource value."),
         };

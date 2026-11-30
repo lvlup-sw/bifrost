@@ -9,7 +9,7 @@ import { z } from "zod";
 export const CrossTierDependencyResolvedDataSchema = z.looseObject({
     "dependentTaskId": z.string(),
     "resolvedByTaskId": z.string(),
-    "resolvedByTier": z.union([z.literal("exarchos"), z.literal("basileus")]),
+    "resolvedByTier": z.union([z.literal("remit"), z.literal("basileus")]),
     "branch": z.string(),
     "commitSha": z.string(),
   });

@@ -12,13 +12,13 @@ namespace LevelUp.Strategos.Contracts;
 
 /**
  * Reserved runtime placement for a step (v3.3.0 federation forward-compat slot).
- * Optional on every step kind; absence means the default `exarchos`. No behavior
+ * Optional on every step kind; absence means the default `remit`. No behavior
  * is attached in 0.2.0 — the slot exists so a future federation release is an
  * additive minor, not a breaking V2.
  */
 @jsonSchema
 enum StepRuntime {
-  exarchos,
+  remit,
   strategos,
   remote,
 }
@@ -41,7 +41,7 @@ alias StepCommon = {
   /** Whether this step terminates the workflow. */
   isTerminal: boolean;
 
-  /** Reserved federation placement (default `exarchos`); no behavior in 0.2.0. */
+  /** Reserved federation placement (default `remit`); no behavior in 0.2.0. */
   runtime?: StepRuntime;
 
   /** Optional step configuration (confidence / retry / compensation / …). */
@@ -160,7 +160,7 @@ model ApprovalStep {
 /**
  * Wire-IR step definition (issue #50): a discriminated union over the five step
  * kinds. Each arm pins its `kind` discriminator const and spreads the shared
- * `StepCommon` fields. This is the wire shape both consumers (Exarchos Zod,
+ * `StepCommon` fields. This is the wire shape both consumers (Remit Zod,
  * Basileus) derive from.
  */
 @jsonSchema

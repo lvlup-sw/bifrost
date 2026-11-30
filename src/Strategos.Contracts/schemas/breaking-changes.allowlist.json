@@ -525,6 +525,41 @@
             "kind": "'pattern' constraint changed",
             "version": "0.16.0",
             "reason": "Bundled twin of the per-model non-blank pattern rewrite from '.*\\\\S.*' to '\\\\S'."
+        },
+        {
+            "file": "json-schema/CrossTierDependencyResolvedData.json",
+            "path": "$.properties[\"resolvedByTier\"]",
+            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"exarchos\"} was removed or narrowed",
+            "version": "0.18.0",
+            "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
+        },
+        {
+            "file": "json-schema/EventSource.json",
+            "path": "$",
+            "kind": "enum member \"exarchos\" was removed",
+            "version": "0.18.0",
+            "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
+        },
+        {
+            "file": "json-schema/StepRuntime.json",
+            "path": "$",
+            "kind": "enum member \"exarchos\" was removed",
+            "version": "0.18.0",
+            "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
+        },
+        {
+            "file": "json-schema/TaskEscalationData.json",
+            "path": "$.properties[\"escalationTarget\"]",
+            "kind": "'anyOf' union arm {\"type\":\"string\",\"const\":\"exarchos\"} was removed or narrowed",
+            "version": "0.18.0",
+            "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
+        },
+        {
+            "file": "workflow-definition-v1.schema.json",
+            "path": "$.definitions[\"StepRuntime\"]",
+            "kind": "enum member \"exarchos\" was removed",
+            "version": "0.18.0",
+            "reason": "Remit replaces the former runtime identity in newly authored documents. Consumers that import earlier custody retain the original documents and validate them using the source contract."
         }
     ]
 }

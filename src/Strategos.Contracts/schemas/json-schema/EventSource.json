@@ -3,7 +3,7 @@
     "$id": "EventSource.json",
     "type": "string",
     "enum": [
-        "exarchos",
+        "remit",
         "basileus"
     ],
     "description": "Source system that emitted an SDLC event. Constrains the envelope's\n`source` field to the two products on the contract boundary."

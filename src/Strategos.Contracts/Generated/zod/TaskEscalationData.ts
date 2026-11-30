@@ -8,7 +8,7 @@ import { z } from "zod";
 
 export const TaskEscalationDataSchema = z.looseObject({
     "taskId": z.string(),
-    "escalationTarget": z.union([z.literal("exarchos"), z.literal("human")]),
+    "escalationTarget": z.union([z.literal("remit"), z.literal("human")]),
     "suggestedAction": z.union([z.literal("local-teammate"), z.literal("human-guidance"), z.literal("re-dispatch")]),
     "reason": z.string().max(500).optional(),
   });

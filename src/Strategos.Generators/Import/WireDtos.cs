@@ -122,7 +122,7 @@ internal abstract class StepDefinition : IWireContractDto
     /// <summary>Gets or sets a value indicating whether this step terminates the workflow.</summary>
     public bool IsTerminal { get; set; }
 
-    /// <summary>Gets or sets the reserved federation placement moniker (default <c>exarchos</c>).</summary>
+    /// <summary>Gets or sets the reserved federation placement moniker (default <c>remit</c>).</summary>
     public string? Runtime { get; set; }
 
     /// <summary>Gets or sets the optional step configuration (confidence / retry / compensation / …).</summary>

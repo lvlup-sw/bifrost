@@ -6,6 +6,6 @@
 
 import { z } from "zod";
 
-export const EventSourceSchema = z.enum(["exarchos", "basileus"]);
+export const EventSourceSchema = z.enum(["remit", "basileus"]);
 
 export type EventSource = z.infer<typeof EventSourceSchema>;

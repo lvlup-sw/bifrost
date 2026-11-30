@@ -70,29 +70,21 @@ public class PackagingTests
     }
 
     /// <summary>
-    /// T32 — the 0.17.0 release package. Packs the project and asserts:
-    /// the version is 0.17.0; all four schema families (events / workflow /
-    /// diagnostics / ontology) are embedded under <c>contentFiles/any/any/schemas/</c>; the
-    /// #53 builder fixtures are embedded under
-    /// <c>contentFiles/any/any/fixtures/</c> (so Exarchos can extract them); and
-    /// the compiled contracts assembly ships under <c>lib/</c>.
-    /// (0.17.0 adds the fork-frame diagnostic; 0.16.0 rewrites the non-blank pattern to a linear-time <c>\S</c>; 0.15.0 reconciles the invariant catalog contracts; 0.14.0 added the TypeScript type graph; 0.13.0 added
-    /// the #193 workflow-definition kernel over 0.12.0's typed
-    /// inverse-action identity;
-    /// see <see cref="Packaging_SmqSchemas_EmbeddedAsContent"/> for content.)
+    /// Verifies that the 0.18.0 package includes the contracts assembly,
+    /// schemas, and fixtures used by downstream consumers.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
-    public async Task Package_Version_Is_0_17_0_WithKernelSlotsAndExistingContent()
+    public async Task Package_Version_Is_0_18_0_WithKernelSlotsAndExistingContent()
     {
-        const string expectedVersion = "0.17.0";
+        const string expectedVersion = "0.18.0";
 
         // The fixtures are content (T32): ensure they exist on disk first — the
         // #53 export writes them under artifacts/builder-fixtures/.
         await EnsureFixturesExportedAsync();
 
         var projectDir = RepoLayout.ContractsProjectDir;
-        var outputDir = Directory.CreateTempSubdirectory("contracts-pack-0170-").FullName;
+        var outputDir = Directory.CreateTempSubdirectory("contracts-pack-").FullName;
 
         try
         {

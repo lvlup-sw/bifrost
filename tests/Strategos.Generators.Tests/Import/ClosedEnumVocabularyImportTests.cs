@@ -171,7 +171,7 @@ public sealed class ClosedEnumVocabularyImportTests
           "name": "vocab-all-slots-ok",
           "steps": [
             { "kind": "skill", "stepId": "s1", "stepName": "VocabStepA", "isTerminal": false, "stepType": "VocabStepA", "runtime": "strategos" },
-            { "kind": "gate", "stepId": "s2", "stepName": "VocabStepB", "isTerminal": true, "stepType": "VocabStepB", "gateId": "g1", "runtime": "exarchos" }
+            { "kind": "gate", "stepId": "s2", "stepName": "VocabStepB", "isTerminal": true, "stepType": "VocabStepB", "gateId": "g1", "runtime": "remit" }
           ],
           "transitions": [], "branchPoints": [], "loops": [], "forkPoints": [],
           "failureHandlers": [
