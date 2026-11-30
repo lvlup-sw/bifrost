@@ -116,7 +116,7 @@ public sealed class WireStepFingerprintCoverageTests
         root.StepName = "AnalyzeStep";
         root.InstanceName = "Analysis";
         root.IsTerminal = false;
-        root.Runtime = "exarchos";
+        root.Runtime = "remit";
         root.Action = new ActionReferenceV1
         {
             DomainName = "orders",

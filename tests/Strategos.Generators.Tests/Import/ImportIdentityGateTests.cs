@@ -405,7 +405,7 @@ public sealed class ImportIdentityGateTests
             topLevelIsTerminal: true,
             topLevelRuntime: "remote",
             pathIsTerminal: false,
-            pathRuntime: "exarchos");
+            pathRuntime: "remit");
 
         var result = RunGenerator(
             StepTypes,
@@ -485,8 +485,8 @@ public sealed class ImportIdentityGateTests
             pathConfiguration: configuration,
             topLevelInstanceName: "Shared",
             pathInstanceName: "Shared",
-            topLevelRuntime: "exarchos",
-            pathRuntime: "exarchos");
+            topLevelRuntime: "remit",
+            pathRuntime: "remit");
 
         var result = RunGenerator(StepTypes, ("identity-exact-configured-echo.workflow.json", json));
 
