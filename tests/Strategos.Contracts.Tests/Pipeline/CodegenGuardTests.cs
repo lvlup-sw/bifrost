@@ -364,7 +364,7 @@ public sealed class CodegenGuardTests
         await Assert.That(npmPublish > npmPack).IsTrue();
         await Assert.That(transition > npmPublish).IsTrue();
         await Assert.That(push > transition).IsTrue();
-        await Assert.That(yaml).Contains("github.ref_name == 'contracts-v0.16.0'");
+        await Assert.That(yaml).Contains("github.ref_name == 'contracts-v0.17.0'");
         await Assert.That(yaml).Contains("--provenance");
         await Assert.That(yaml).Contains("nupkg_sha256=$candidate_sha256");
         await Assert.That(yaml.Contains("--skip-duplicate", StringComparison.Ordinal)).IsFalse()

@@ -354,7 +354,7 @@ silently overwrites a bare `<Version>` otherwise), driven by the single
 
 The publish workflow verifies that the tag, NuGet project, and TypeScript
 manifest agree on one version. It publishes the public npm package with
-provenance before pushing the NuGet package. The `contracts-v0.16.0` transition
+provenance before pushing the NuGet package. The `contracts-v0.17.0` transition
 tag publishes the same npm tarball to GitHub Packages for existing consumers.
 Subsequent tags publish it only to npm.
 

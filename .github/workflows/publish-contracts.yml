@@ -272,7 +272,7 @@ jobs:
           npm publish "$NPM_TARBALL" --ignore-scripts --access public --registry "$registry" --provenance
 
       - name: Publish the transition release to GitHub Packages
-        if: github.ref_name == 'contracts-v0.16.0'
+        if: github.ref_name == 'contracts-v0.17.0'
         working-directory: src/Strategos.Contracts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
