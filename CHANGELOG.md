@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Ontology reads are bounded.** A structural `ontology_query` returns at most
+  `OntologyQueryTool.MaxPageSize` (100) items per call, with `truncated` and an opaque
+  `nextCursor` the caller passes back as `cursor` for the next page. A batch
+  `ontology_action` (no `objectId`) whose object set exceeds `OntologyActionTool.MaxBatchSize`
+  (100) is refused before any dispatch. The new `PageExpression` carries the bound to the
+  provider: the pgvector provider pushes it into SQL as `ORDER BY id LIMIT … OFFSET …`, and an
+  unpaged pgvector `ExecuteAsync` / `StreamAsync` select now stops at
+  `PgVectorOptions.DefaultReadLimit` (100) — read larger sets with a `PageExpression` or raise
+  the option.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes
