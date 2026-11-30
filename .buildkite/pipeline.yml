@@ -38,6 +38,24 @@ steps:
       - "scripts/ci/coverage*"
       - "scripts/ci/lib.sh"
 
+  - label: "Build and test samples"
+    key: samples
+    command: scripts/ci/samples.sh
+    agents: { queue: pr-small }
+    timeout_in_minutes: 15
+    if_changed:
+      - "samples/**"
+      - "src/**"
+      - "Directory.Build.*"
+      - "Directory.Packages.props"
+      - "global.json"
+      - "NuGet.Config"
+      - "nuget.config"
+      - ".editorconfig"
+      - ".buildkite/pipeline.yml"
+      - "scripts/ci/samples.sh"
+      - "scripts/ci/lib.sh"
+
   - label: "Package consumers"
     key: package-consumers
     command: scripts/ci/package-consumers.sh
