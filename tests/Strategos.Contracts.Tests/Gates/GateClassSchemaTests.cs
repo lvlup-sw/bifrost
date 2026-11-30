@@ -21,6 +21,7 @@ namespace Strategos.Contracts.Tests.Gates;
 /// path (#98 precedent) — by VALUE, never by ordinal (INV-8 polyglot identity).
 /// </summary>
 [Property("Category", "Gates")]
+[NotInParallel("tsp-compile")]
 public sealed class GateClassSchemaTests
 {
     // The frozen identity map: C# member name -> snake_case wire value, in the

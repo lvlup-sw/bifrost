@@ -7,7 +7,8 @@ namespace Strategos.Contracts.Tests.Diagnostics;
 
 /// <summary>Real consumer catalogs and adversarial fixtures must agree across all three projections.</summary>
 [Property("Category", "Diagnostics")]
-[NotInParallel("invariant-conformance")]
+// The Node conformance runner reads the JSON shared with the TypeSpec tests.
+[NotInParallel("tsp-compile")]
 public class CatalogRoundTripTests
 {
     [Test]

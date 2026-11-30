@@ -26,6 +26,7 @@ namespace Strategos.Contracts.Tests.Gates;
 /// is a purely additive, NON-BREAKING extension of the wire contract.
 /// </summary>
 [Property("Category", "Gates")]
+[NotInParallel("tsp-compile")]
 public sealed class GateDeclarationSchemaTests
 {
     private const string GateDeclarationSchema = "GateDeclaration";

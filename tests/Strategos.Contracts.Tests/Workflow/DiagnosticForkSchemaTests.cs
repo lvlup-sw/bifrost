@@ -33,6 +33,7 @@ namespace Strategos.Contracts.Tests.Workflow;
 /// are deliberately out of scope here — this family is the wire contract shape.
 /// </summary>
 [Property("Category", "WorkflowIr")]
+[NotInParallel("tsp-compile")]
 public sealed class DiagnosticForkSchemaTests
 {
     private const string ForkDefSchema = "DiagnosticForkDefinition";

@@ -29,6 +29,7 @@ public sealed class ZodProjectionTests
     /// declares; an extra one is an orphan the emitter failed to stale-clean.
     /// </summary>
     [Test]
+    [NotInParallel("tsp-compile")]
     public async Task Projection_EmitsOneModulePerSchema_PlusTheReferenceRuntime()
     {
         var schemas = Directory.EnumerateFiles(SchemaDir, "*.json")
@@ -81,6 +82,7 @@ public sealed class ZodProjectionTests
     /// prevent) becomes visible.
     /// </remarks>
     [Test]
+    [NotInParallel("tsp-compile")]
     public async Task Projection_LowersEveryDeclaredReferenceRule_OntoItsRootDocument()
     {
         var root = await File.ReadAllTextAsync(Path.Combine(ZodDir, "WorkflowDefinitionV1.ts"));
