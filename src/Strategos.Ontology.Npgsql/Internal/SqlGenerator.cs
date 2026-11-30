@@ -181,10 +181,18 @@ internal static class SqlGenerator
     /// <summary>
     /// Builds a SELECT query for filter/stream operations.
     /// </summary>
+    /// <param name="schema">The Postgres schema.</param>
+    /// <param name="tableName">The object table name.</param>
+    /// <param name="whereClause">An optional translated filter.</param>
+    /// <param name="limit">
+    /// An optional row cap, emitted as <c>LIMIT</c> so the bound is applied by the
+    /// database rather than after materialization.
+    /// </param>
     internal static string BuildSelectQuery(
         string schema,
         string tableName,
-        string? whereClause = null)
+        string? whereClause = null,
+        int? limit = null)
     {
         var sb = new StringBuilder();
         sb.Append($"SELECT id, data FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)}");
@@ -194,7 +202,31 @@ internal static class SqlGenerator
             sb.Append($" WHERE {whereClause}");
         }
 
+        if (limit is { } rowCap)
+        {
+            sb.Append(" LIMIT ").Append(FormatRowLimit(rowCap));
+        }
+
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Bounds an already-lowered <c>SELECT id, data ...</c> statement (for example a
+    /// depth-tiered traversal, which may be a <c>UNION ALL</c> or a recursive CTE) to
+    /// at most <paramref name="limit"/> rows by wrapping it in a derived table.
+    /// </summary>
+    internal static string ApplyRowLimit(string selectSql, int limit)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(selectSql);
+        return $"SELECT bounded.id, bounded.data FROM ({selectSql}) AS bounded LIMIT {FormatRowLimit(limit)}";
+    }
+
+    // The cap is a provider-validated positive int, never caller text, so it is
+    // interpolated as an invariant-culture integer literal.
+    private static string FormatRowLimit(int limit)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        return limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     /// <summary>

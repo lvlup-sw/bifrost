@@ -58,8 +58,40 @@ internal static class ExpressionTranslator
             TraverseLinkExpression => true,
             FilterExpression filter => IsTraversal(filter.Source),
             IncludeExpression include => IsTraversal(include.Source),
+            LimitExpression limit => IsTraversal(limit.Source),
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Peels the outermost <see cref="LimitExpression"/> bound(s) off
+    /// <paramref name="expression"/>, returning the inner read and the tightest row
+    /// cap, or <c>null</c> when the expression is unbounded. <see cref="IncludeExpression"/>
+    /// does not affect the SQL, so it is peeled too. A limit nested beneath a filter
+    /// or traversal is not peeled: <see cref="Translate(ObjectSetExpression)"/> and the
+    /// traversal lowering reject it, so a bound is never silently dropped.
+    /// </summary>
+    internal static (ObjectSetExpression Source, int? Limit) SplitLimit(ObjectSetExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+
+        int? limit = null;
+        var cursor = expression;
+        while (true)
+        {
+            switch (cursor)
+            {
+                case LimitExpression bounded:
+                    limit = limit is { } current ? Math.Min(current, bounded.Count) : bounded.Count;
+                    cursor = bounded.Source;
+                    continue;
+                case IncludeExpression include:
+                    cursor = include.Source;
+                    continue;
+            }
+
+            return (cursor, limit);
+        }
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]

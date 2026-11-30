@@ -152,6 +152,7 @@ public sealed class InMemoryExpressionEvaluator
             RootExpression root => EvaluateRoot<T>(root, itemResolver),
             FilterExpression filter => EvaluateFilter<T>(filter, itemResolver),
             IncludeExpression include => Evaluate<T>(include.Source, itemResolver),
+            LimitExpression limit => EvaluateLimit<T>(limit, itemResolver),
             TraverseLinkExpression traverse => EvaluateTraverseLink<T>(traverse, itemResolver),
             InterfaceNarrowExpression narrow => EvaluateInterfaceNarrow<T>(narrow, itemResolver),
             RawFilterExpression => throw new NotSupportedException(
@@ -171,6 +172,18 @@ public sealed class InMemoryExpressionEvaluator
     {
         var items = itemResolver(root.ObjectTypeName);
         return items.Cast<T>().ToList();
+    }
+
+    private List<T> EvaluateLimit<T>(
+        LimitExpression limit,
+        Func<string, IReadOnlyList<object>> itemResolver) where T : class
+    {
+        if (limit.Source is RootExpression root)
+        {
+            return itemResolver(root.ObjectTypeName).Take(limit.Count).Cast<T>().ToList();
+        }
+
+        return Evaluate<T>(limit.Source, itemResolver).Take(limit.Count).ToList();
     }
 
     private List<T> EvaluateFilter<T>(
@@ -208,6 +221,9 @@ public sealed class InMemoryExpressionEvaluator
 
             case IncludeExpression include:
                 return EvaluateUntyped(include.Source, itemResolver);
+
+            case LimitExpression limit:
+                return EvaluateUntyped(limit.Source, itemResolver).Take(limit.Count).ToList();
 
             case FilterExpression filter:
                 var sourceItems = EvaluateUntyped(filter.Source, itemResolver);
@@ -601,6 +617,7 @@ public sealed class InMemoryExpressionEvaluator
             TraverseLinkExpression traverse => FindAssociationTraversal(traverse.Source),
             FilterExpression filter => FindAssociationTraversal(filter.Source),
             IncludeExpression include => FindAssociationTraversal(include.Source),
+            LimitExpression limit => FindAssociationTraversal(limit.Source),
             InterfaceNarrowExpression narrow => FindAssociationTraversal(narrow.Source),
             _ => null,
         };
@@ -735,6 +752,7 @@ public sealed class InMemoryExpressionEvaluator
             TraverseLinkExpression traverse => traverse.RootObjectTypeName,
             FilterExpression filter => ResolveImmediateSourceDescriptorName(filter.Source),
             IncludeExpression include => ResolveImmediateSourceDescriptorName(include.Source),
+            LimitExpression limit => ResolveImmediateSourceDescriptorName(limit.Source),
             InterfaceNarrowExpression narrow => ResolveImmediateSourceDescriptorName(narrow.Source),
             RawFilterExpression raw => ResolveImmediateSourceDescriptorName(raw.Source),
             _ => throw new NotSupportedException(

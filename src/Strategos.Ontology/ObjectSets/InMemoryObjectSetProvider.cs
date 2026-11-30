@@ -853,6 +853,11 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return ApplyExpressionLegacy(items, include.Source);
         }
 
+        if (expression is LimitExpression limit)
+        {
+            return ApplyExpressionLegacy(items, limit.Source).Take(limit.Count).ToList();
+        }
+
         // RootExpression or other — return all items (base case)
         return items;
     }
