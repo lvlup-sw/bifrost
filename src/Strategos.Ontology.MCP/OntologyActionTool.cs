@@ -13,6 +13,14 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyActionTool
 {
+    /// <summary>
+    /// The most objects a single batch call (one that omits the object id) reads and
+    /// dispatches to. The bound is carried into the object-set read as a
+    /// <see cref="LimitExpression"/>, so the provider never materializes more than this
+    /// many objects, and dispatch stops once it is reached.
+    /// </summary>
+    public const int MaxBatchSize = 100;
+
     private readonly OntologyGraph _graph;
     private readonly IActionDispatcher _actionDispatcher;
     private readonly IObjectSetProvider _objectSetProvider;
@@ -45,7 +53,9 @@ public sealed class OntologyActionTool
     }
 
     /// <summary>
-    /// Executes an action on a single object or a filtered set of objects.
+    /// Executes an action on a single object or a filtered set of objects. A call that
+    /// omits <paramref name="objectId"/> reads and dispatches to at most
+    /// <see cref="MaxBatchSize"/> objects.
     /// </summary>
     public async Task<ActionToolResult> ExecuteAsync(
         ActionPrincipal? principal,
@@ -162,10 +172,13 @@ public sealed class OntologyActionTool
             expression = new RawFilterExpression(expression, filter);
         }
 
+        expression = new LimitExpression(expression, MaxBatchSize);
+
         var queryResult = await _objectSetProvider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
 
-        var results = new List<ActionResult>(queryResult.Items.Count);
-        foreach (var item in queryResult.Items)
+        var batch = queryResult.Items.Take(MaxBatchSize).ToList();
+        var results = new List<ActionResult>(batch.Count);
+        foreach (var item in batch)
         {
             var itemId = item?.ToString() ?? string.Empty;
             var context = new ActionContext(principal, domain, objectType, itemId, action.Name)

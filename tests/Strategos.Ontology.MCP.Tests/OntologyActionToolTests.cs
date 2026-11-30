@@ -130,11 +130,16 @@ public class OntologyActionToolTests
             domain: "trading",
             filter: filterText);
 
-        // Assert — the expression passed to ObjectSetProvider must be a RawFilterExpression
+        // Assert — the expression passed to ObjectSetProvider must be the batch cap
+        // over a RawFilterExpression
         await Assert.That(capturedExpression).IsNotNull();
-        await Assert.That(capturedExpression).IsTypeOf<RawFilterExpression>();
+        await Assert.That(capturedExpression).IsTypeOf<LimitExpression>();
 
-        var rawFilter = (RawFilterExpression)capturedExpression!;
+        var limit = (LimitExpression)capturedExpression!;
+        await Assert.That(limit.Count).IsEqualTo(OntologyActionTool.MaxBatchSize);
+        await Assert.That(limit.Source).IsTypeOf<RawFilterExpression>();
+
+        var rawFilter = (RawFilterExpression)limit.Source;
         await Assert.That(rawFilter.FilterText).IsEqualTo(filterText);
         await Assert.That(rawFilter.Source).IsTypeOf<RootExpression>();
     }
@@ -212,7 +217,7 @@ public class OntologyActionToolTests
         await Assert.That(capturedExpression).IsNotNull();
         await Assert.That(capturedExpression!.RootObjectTypeName).IsEqualTo("trading_documents");
 
-        var root = capturedExpression as RootExpression;
+        var root = (capturedExpression as LimitExpression)?.Source as RootExpression;
         await Assert.That(root).IsNotNull();
         await Assert.That(root!.ObjectTypeName).IsEqualTo("trading_documents");
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));

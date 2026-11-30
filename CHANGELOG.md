@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`ontology_action` batches are bounded.** A call that omits `objectId` no longer reads
+  every stored object of the type and dispatches to each one. The batch read is wrapped in
+  the new `LimitExpression` and capped at `OntologyActionTool.MaxBatchSize` (100). The
+  Npgsql provider lowers the cap to a SQL `LIMIT`, the in-memory provider applies it before
+  materializing, and dispatch stops at the cap even when a third-party provider returns
+  more rows than asked for. Third-party `IObjectSetProvider` implementations should honour
+  `LimitExpression` in their read.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes

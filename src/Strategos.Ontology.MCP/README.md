@@ -36,7 +36,7 @@ Each action tool descriptor includes `ActionConstraintSummary` records with hard
 
 - **Schema Exploration**: 7 scopes (domains, objectTypes, actions, links, events, interfaces, workflowChains) with BFS link traversal
 - **Object Queries**: Composable filter, link traversal, interface narrowing, and include expressions
-- **Action Dispatch**: Single-object or batch execution routed through `IActionDispatcher`
+- **Action Dispatch**: Single-object or batch execution routed through `IActionDispatcher`; a batch (a call that omits `objectId`) reads and dispatches to at most `OntologyActionTool.MaxBatchSize` (100) objects, bounded in the provider read itself
 - **Constraint Summaries**: Hard/soft constraint counts embedded in tool descriptions for zero-shot agent reasoning
 - **Typed Action Contracts**: Lossless recursive requirements and guarantees in MCP `_meta`
 - **Python Stubs**: `OntologyStubGenerator` produces `.pyi`-style type stubs for agent tooling

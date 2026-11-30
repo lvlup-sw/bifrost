@@ -1,1 +1,2 @@
 #nullable enable
+const Strategos.Ontology.MCP.OntologyActionTool.MaxBatchSize = 100 -> int
