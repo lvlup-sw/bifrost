@@ -13,6 +13,6 @@ export interface AnyOfNode {
   "any-of": Array<CheckNode>;
 }
 
-export const AnyOfNodeSchema: z.ZodType<AnyOfNode> = z.strictObject({
+export const AnyOfNodeSchema: z.ZodType<AnyOfNode, Record<string, unknown>, z.core.$ZodTypeInternals<AnyOfNode, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.strictObject({
     "any-of": z.array(z.lazy(() => CheckNodeSchema)),
   });

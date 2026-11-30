@@ -101,6 +101,12 @@ internal sealed class LoopCompletedHandlerEmitter
             stepName,
             context.ForkPathKey,
             needsReducedFailureRouting ? "yield break;" : "return default!;");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            StepDispatchBinding.StartCommandFor(model, stepName, baseStepName, context.ForkPathKey),
+            context.ForkPathKey is not null || context.IsForkPathStep ? null : stepName,
+            needsReducedFailureRouting ? "yield break;" : "return null!;");
 
         // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -229,12 +235,12 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine();
         if (usesIterator)
         {
-            sb.AppendLine($"            yield return new {lowConfidenceCommand}(WorkflowId);");
+            sb.AppendLine($"            yield return {StepDispatchBinding.Dispatch(lowConfidenceCommand)};");
             sb.AppendLine("            yield break;");
         }
         else
         {
-            sb.AppendLine($"            return new {lowConfidenceCommand}(WorkflowId);");
+            sb.AppendLine($"            return {StepDispatchBinding.Dispatch(lowConfidenceCommand)};");
         }
 
         sb.AppendLine("        }");
@@ -302,12 +308,12 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine($"        {iterationCountProp}++;");
         if (usesIterator)
         {
-            sb.AppendLine($"        yield return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
             sb.AppendLine("        yield break;");
         }
         else
         {
-            sb.AppendLine($"        return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"        return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
         }
     }
 
@@ -333,12 +339,12 @@ internal sealed class LoopCompletedHandlerEmitter
         {
             if (usesIterator)
             {
-                sb.AppendLine($"{indent}yield return new Start{loop.ContinuationStepName}Command(WorkflowId);");
+                sb.AppendLine($"{indent}yield return {StepDispatchBinding.Dispatch($"Start{loop.ContinuationStepName}Command")};");
                 sb.AppendLine($"{indent}yield break;");
             }
             else
             {
-                sb.AppendLine($"{indent}return new Start{loop.ContinuationStepName}Command(WorkflowId);");
+                sb.AppendLine($"{indent}return {StepDispatchBinding.Dispatch($"Start{loop.ContinuationStepName}Command")};");
             }
         }
         else
@@ -381,11 +387,11 @@ internal sealed class LoopCompletedHandlerEmitter
             if (branchCase.CaseValueLiteral == "_" || branchCase.CaseValueLiteral == "default")
             {
                 // Otherwise case (default)
-                sb.AppendLine($"{indent}    _ => new {firstStepCommand}(WorkflowId),");
+                sb.AppendLine($"{indent}    _ => {StepDispatchBinding.Dispatch(firstStepCommand)},");
             }
             else
             {
-                sb.AppendLine($"{indent}    {branchCase.CaseValueLiteral} => new {firstStepCommand}(WorkflowId),");
+                sb.AppendLine($"{indent}    {branchCase.CaseValueLiteral} => {StepDispatchBinding.Dispatch(firstStepCommand)},");
             }
         }
 
@@ -457,12 +463,12 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine($"            {iterationCountProp}++;");
         if (usesIterator)
         {
-            sb.AppendLine($"            yield return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"            yield return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
             sb.AppendLine("            yield break;");
         }
         else
         {
-            sb.AppendLine($"            return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"            return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
         }
     }
 
@@ -491,12 +497,12 @@ internal sealed class LoopCompletedHandlerEmitter
         sb.AppendLine($"                {iterationCountProp}++;");
         if (usesIterator)
         {
-            sb.AppendLine($"                yield return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"                yield return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
             sb.AppendLine("                yield break;");
         }
         else
         {
-            sb.AppendLine($"                return new {firstLoopStepCommand}(WorkflowId);");
+            sb.AppendLine($"                return {StepDispatchBinding.Dispatch(firstLoopStepCommand)};");
         }
     }
 

@@ -69,6 +69,11 @@ internal sealed class StepCompletedHandlerEmitter
             _ = topology.TryResolve(stepName, context.ForkPathKey, out compensationOccurrence!);
         }
 
+        var onForkPath = context.ForkPathKey is not null || context.IsForkPathStep;
+        var binding = new StepBinding(
+            StepDispatchBinding.StartCommandFor(model, stepName, baseStepName, context.ForkPathKey),
+            onForkPath ? null : stepName);
+
         // XML documentation
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {eventName} event - applies state change and chains to next step.");
@@ -95,7 +100,8 @@ internal sealed class StepCompletedHandlerEmitter
                 stepName,
                 eventName,
                 context.ApprovalAtStep,
-                compensationOccurrence);
+                compensationOccurrence,
+                binding);
         }
         else if (confidence?.OnLowConfidenceHandlerStep is not null)
         {
@@ -106,11 +112,12 @@ internal sealed class StepCompletedHandlerEmitter
                 eventName,
                 confidence,
                 context,
-                compensationOccurrence);
+                compensationOccurrence,
+                binding);
         }
         else if (context.IsTerminalStep || context.IsLastStep)
         {
-            EmitFinalStepHandler(sb, model, stepName, eventName, compensationOccurrence);
+            EmitFinalStepHandler(sb, model, stepName, eventName, compensationOccurrence, binding);
         }
         else
         {
@@ -120,9 +127,22 @@ internal sealed class StepCompletedHandlerEmitter
                 stepName,
                 eventName,
                 context.NextStepName!,
-                compensationOccurrence);
+                compensationOccurrence,
+                binding);
         }
     }
+
+    private static void EmitBindingGuard(
+        StringBuilder sb,
+        WorkflowModel model,
+        StepBinding binding,
+        string exitStatement) =>
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            binding.StartCommand,
+            binding.RequiredPhase,
+            exitStatement);
 
     /// <summary>
     /// Emits a confidence-gated completed handler (DR-5). After applying the
@@ -140,7 +160,8 @@ internal sealed class StepCompletedHandlerEmitter
         string eventName,
         ConfidenceModel confidence,
         HandlerContext context,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
         var handlerStepName = confidence.OnLowConfidenceHandlerStep!.StepName;
@@ -172,6 +193,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb,
             compensationOccurrence,
             "yield break;");
+        EmitBindingGuard(sb, model, binding, "yield break;");
 
         StateApplicationHelper.EmitStateApplication(sb, model);
 
@@ -244,7 +266,7 @@ internal sealed class StepCompletedHandlerEmitter
         }
 
         sb.AppendLine();
-        sb.AppendLine($"            yield return new {lowConfidenceCommand}(WorkflowId);");
+        sb.AppendLine($"            yield return {StepDispatchBinding.Dispatch(lowConfidenceCommand)};");
         sb.AppendLine("            yield break;");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -268,7 +290,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb.AppendLine($"            nameof({nextStartCommand}),");
             sb.AppendLine("            WorkflowId);");
             sb.AppendLine();
-            sb.AppendLine($"        yield return new {nextStartCommand}(WorkflowId);");
+            sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch(nextStartCommand)};");
         }
 
         sb.AppendLine("    }");
@@ -279,7 +301,8 @@ internal sealed class StepCompletedHandlerEmitter
         WorkflowModel model,
         string stepName,
         string eventName,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
         var needsReducedFailureRouting = NeedsReducedFailureRouting(model);
@@ -305,6 +328,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb,
             compensationOccurrence,
             needsReducedFailureRouting ? "yield break;" : "return;");
+        EmitBindingGuard(sb, model, binding, needsReducedFailureRouting ? "yield break;" : "return;");
 
         StateApplicationHelper.EmitStateApplication(sb, model);
 
@@ -345,7 +369,8 @@ internal sealed class StepCompletedHandlerEmitter
         string stepName,
         string eventName,
         string nextStepName,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         // Non-final step - apply reducer, returns StartNextStepCommand
         var nextStartCommand = $"Start{nextStepName}Command";
@@ -362,7 +387,8 @@ internal sealed class StepCompletedHandlerEmitter
                 stepName,
                 nextStepName,
                 nextStartCommand,
-                compensationOccurrence);
+                compensationOccurrence,
+                binding);
         }
         else
         {
@@ -371,7 +397,8 @@ internal sealed class StepCompletedHandlerEmitter
                 model,
                 eventName,
                 nextStartCommand,
-                compensationOccurrence);
+                compensationOccurrence,
+                binding);
         }
     }
 
@@ -380,7 +407,8 @@ internal sealed class StepCompletedHandlerEmitter
         WorkflowModel model,
         string eventName,
         string nextStartCommand,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
@@ -401,6 +429,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb,
             compensationOccurrence,
             "yield break;");
+        EmitBindingGuard(sb, model, binding, "yield break;");
 
         StateApplicationHelper.EmitStateApplication(sb, model);
 
@@ -424,7 +453,7 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"            nameof({nextStartCommand}),");
         sb.AppendLine("            WorkflowId);");
         sb.AppendLine();
-        sb.AppendLine($"        yield return new {nextStartCommand}(WorkflowId);");
+        sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch(nextStartCommand)};");
         sb.AppendLine("    }");
     }
 
@@ -435,7 +464,8 @@ internal sealed class StepCompletedHandlerEmitter
         string stepName,
         string nextStepName,
         string nextStartCommand,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
 
@@ -456,6 +486,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb,
             compensationOccurrence,
             "yield break;");
+        EmitBindingGuard(sb, model, binding, "yield break;");
 
         // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -487,7 +518,7 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"            nameof({nextStartCommand}),");
         sb.AppendLine("            WorkflowId);");
         sb.AppendLine();
-        sb.AppendLine($"        yield return new {nextStartCommand}(WorkflowId);");
+        sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch(nextStartCommand)};");
         sb.AppendLine("    }");
     }
 
@@ -570,7 +601,8 @@ internal sealed class StepCompletedHandlerEmitter
         string stepName,
         string eventName,
         ApprovalModel approval,
-        CompensationOccurrence? compensationOccurrence)
+        CompensationOccurrence? compensationOccurrence,
+        StepBinding binding)
     {
         var sagaClassName = NamingHelper.GetSagaClassName(model.PascalName, model.Version);
         var requestEventName = $"Request{approval.ApprovalPointName}ApprovalEvent";
@@ -592,6 +624,7 @@ internal sealed class StepCompletedHandlerEmitter
             sb,
             compensationOccurrence,
             "yield break;");
+        EmitBindingGuard(sb, model, binding, "yield break;");
 
         // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -617,6 +650,7 @@ internal sealed class StepCompletedHandlerEmitter
         }
 
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{approval.PhaseName};");
+        sb.AppendLine($"        PendingApprovalRequestId = {SagaApprovalHandlersEmitter.NewApprovalRequestIdExpression};");
         sb.AppendLine();
         sb.AppendLine("        logger.LogInformation(");
         sb.AppendLine($"            \"Requesting approval '{{ApprovalPoint}}' for workflow {{WorkflowId}}\",");
@@ -628,7 +662,8 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"            \"{approval.ApprovalPointName}\",");
         sb.AppendLine("            \"Approval requested\",");
         sb.AppendLine("            TimeSpan.FromHours(4),");
-        sb.AppendLine("            null);");
+        sb.AppendLine("            null,");
+        sb.AppendLine("            PendingApprovalRequestId);");
         sb.AppendLine("    }");
     }
 
@@ -648,5 +683,18 @@ internal sealed class StepCompletedHandlerEmitter
         return lastUnderscoreIndex >= 0
             ? phaseName.Substring(lastUnderscoreIndex + 1)
             : phaseName;
+    }
+
+    private readonly struct StepBinding
+    {
+        public StepBinding(string startCommand, string? requiredPhase)
+        {
+            StartCommand = startCommand;
+            RequiredPhase = requiredPhase;
+        }
+
+        public string StartCommand { get; }
+
+        public string? RequiredPhase { get; }
     }
 }

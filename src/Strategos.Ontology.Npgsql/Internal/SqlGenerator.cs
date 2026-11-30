@@ -179,13 +179,29 @@ internal static class SqlGenerator
     };
 
     /// <summary>
-    /// Builds a SELECT query for filter/stream operations.
+    /// The row limit a structural select carries when the caller does not supply one.
     /// </summary>
+    internal const int DefaultSelectLimit = 100;
+
+    /// <summary>
+    /// Builds a SELECT query for filter/stream operations. The statement always carries
+    /// a <c>LIMIT</c>, so one read never pulls the whole table, and orders by the
+    /// primary key so consecutive <paramref name="offset"/> pages are stable.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="limit"/> and <paramref name="offset"/> are validated ints, so they
+    /// are safe to interpolate.
+    /// </remarks>
     internal static string BuildSelectQuery(
         string schema,
         string tableName,
-        string? whereClause = null)
+        string? whereClause = null,
+        int limit = DefaultSelectLimit,
+        int offset = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
         var sb = new StringBuilder();
         sb.Append($"SELECT id, data FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)}");
 
@@ -194,7 +210,33 @@ internal static class SqlGenerator
             sb.Append($" WHERE {whereClause}");
         }
 
+        AppendPage(sb, limit, offset);
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// Bounds an <c>id, data</c> read statement (e.g. a traversal lowering) to one page,
+    /// ordered by <c>id</c> so consecutive pages are stable.
+    /// </summary>
+    internal static string BuildPagedQuery(string innerSql, int limit, int offset)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(innerSql);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+
+        var sb = new StringBuilder();
+        sb.Append($"SELECT paged.id, paged.data FROM ({innerSql}) AS paged");
+        AppendPage(sb, limit, offset, orderColumn: "paged.id");
+        return sb.ToString();
+    }
+
+    private static void AppendPage(StringBuilder sb, int limit, int offset, string orderColumn = "id")
+    {
+        sb.Append($" ORDER BY {orderColumn} LIMIT {limit}");
+        if (offset > 0)
+        {
+            sb.Append($" OFFSET {offset}");
+        }
     }
 
     /// <summary>

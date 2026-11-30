@@ -26,6 +26,7 @@ namespace Strategos.Contracts.Tests.Workflow;
 /// import-front-end concern (DR-13/DR-15); this family is schema slots only.
 /// </summary>
 [Property("Category", "WorkflowIr")]
+[NotInParallel("tsp-compile")]
 public sealed class GateSlotSchemaTests
 {
     private const string WorkflowRootSchema = "WorkflowDefinitionV1";

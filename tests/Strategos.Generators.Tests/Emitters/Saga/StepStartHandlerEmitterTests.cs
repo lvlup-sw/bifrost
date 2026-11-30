@@ -107,7 +107,7 @@ public class StepStartHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert - Handler now includes ILogger method injection
-        await Assert.That(result).Contains("public ExecuteValidateStepWorkerCommand Handle(");
+        await Assert.That(result).Contains("public ExecuteValidateStepWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartValidateStepCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
@@ -169,7 +169,7 @@ public class StepStartHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("return new ExecuteValidateStepWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+        await Assert.That(result).Contains("return new ExecuteValidateStepWorkerCommand(WorkflowId, executionId, State)");
     }
 
     // =============================================================================
@@ -301,7 +301,7 @@ public class StepStartHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("yield return new ExecuteValidateStepWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+        await Assert.That(result).Contains("yield return new ExecuteValidateStepWorkerCommand(WorkflowId, executionId, State)");
     }
 
     // =============================================================================

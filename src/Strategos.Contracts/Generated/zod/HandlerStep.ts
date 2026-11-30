@@ -35,7 +35,7 @@ export interface HandlerStep {
   "stepType": string;
 }
 
-export const HandlerStepSchema: z.ZodType<HandlerStep> = z.looseObject({
+export const HandlerStepSchema: z.ZodType<HandlerStep, Record<string, unknown>, z.core.$ZodTypeInternals<HandlerStep, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("handler"),
     "stepId": z.string(),
     "stepName": z.string(),

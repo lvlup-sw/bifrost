@@ -133,7 +133,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -148,27 +148,30 @@ public class OntologyQueryToolTests
     }
 
     [Test]
-    public async Task QueryAsync_UnknownObjectType_FallsBackToObjectType()
+    public async Task QueryAsync_UnknownObjectType_IsRefusedWithoutQueryingProvider()
     {
-        // Arrange
-        ObjectSetExpression? capturedExpression = null;
-        var testItems = new List<object>();
-        _objectSetProvider
-            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
-            .Returns(callInfo =>
-            {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
-                return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
-            });
+        // An unregistered name must never reach the provider, which may map it onto
+        // storage outside the ontology (e.g. a table in the pgvector schema).
+        var ex = await Assert.That(async () =>
+                await _tool.QueryAsync(objectType: "NonExistentType", domain: "trading"))
+            .Throws<InvalidOperationException>();
 
-        // Act
-        await _tool.QueryAsync(objectType: "NonExistentType", domain: "trading");
+        await Assert.That(ex!.Message).Contains("NonExistentType");
+        await Assert.That(ex.Message).Contains("not registered");
+        await _objectSetProvider.DidNotReceiveWithAnyArgs()
+            .ExecuteAsync<object>(default!, default);
+    }
 
-        // Assert — should fall back to typeof(object) when type is not found
-        await Assert.That(capturedExpression).IsNotNull();
-        var root = capturedExpression as RootExpression;
-        await Assert.That(root).IsNotNull();
-        await Assert.That(root!.ObjectType).IsEqualTo(typeof(object));
+    [Test]
+    public async Task QueryAsync_UnknownObjectTypeWithoutDomain_IsRefusedWithoutQueryingProvider()
+    {
+        var ex = await Assert.That(async () =>
+                await _tool.QueryAsync(objectType: "NonExistentType", semanticQuery: "anything"))
+            .Throws<InvalidOperationException>();
+
+        await Assert.That(ex!.Message).Contains("not registered");
+        await _objectSetProvider.DidNotReceiveWithAnyArgs()
+            .ExecuteSimilarityAsync<object>(default!, default);
     }
 
     [Test]
@@ -181,7 +184,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -205,7 +208,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -356,7 +359,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 
@@ -373,6 +376,50 @@ public class OntologyQueryToolTests
         await Assert.That(root!.ObjectTypeName).IsEqualTo("trading_documents");
         // Ensure the CLR type was still correctly resolved from the graph.
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));
+    }
+
+    [Test]
+    public async Task QueryAsync_Structural_RequestsOneRowPastPageSize()
+    {
+        ObjectSetExpression? submitted = null;
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                submitted = callInfo.Arg<ObjectSetExpression>();
+                return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
+            });
+
+        await _tool.QueryAsync(objectType: "TestPosition", domain: "trading", include: "Properties");
+
+        await Assert.That(submitted).IsTypeOf<PageExpression>();
+        var page = (PageExpression)submitted!;
+        await Assert.That(page.Limit).IsEqualTo(OntologyQueryTool.MaxPageSize + 1);
+        await Assert.That(page.Source).IsTypeOf<IncludeExpression>();
+    }
+
+    [Test]
+    public async Task QueryAsync_ProviderReturningExtraRows_ReturnsOnePageAndCursor()
+    {
+        var oversized = Enumerable.Range(0, OntologyQueryTool.MaxPageSize + 5)
+            .Select(i => (object)new TestPosition { Id = "p" + i })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(oversized, oversized.Count, ObjectSetInclusion.Properties));
+
+        var result = (QueryResult)await _tool.QueryAsync(objectType: "TestPosition", domain: "trading");
+
+        await Assert.That(result.Items).HasCount().EqualTo(OntologyQueryTool.MaxPageSize);
+        await Assert.That(result.Truncated).IsTrue();
+        await Assert.That(result.NextCursor).IsNotNull();
+
+        await _tool.QueryAsync(
+            "TestPosition", "trading", null, null, null, null, null, result.NextCursor);
+
+        await _objectSetProvider.Received(1).ExecuteAsync<object>(
+            Arg.Is<PageExpression>(page => page.Offset == OntologyQueryTool.MaxPageSize),
+            Arg.Any<CancellationToken>());
     }
 
     private static OntologyGraph BuildExplicitNameGraph()

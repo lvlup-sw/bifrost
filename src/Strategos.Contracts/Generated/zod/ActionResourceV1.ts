@@ -11,6 +11,6 @@ import { ActionExternalResourceV1Schema } from "./ActionExternalResourceV1.js";
 import { ActionLinkResourceV1Schema } from "./ActionLinkResourceV1.js";
 import { ActionPropertyResourceV1Schema } from "./ActionPropertyResourceV1.js";
 
-export const ActionResourceV1Schema = z.union([ActionPropertyResourceV1Schema, ActionLinkResourceV1Schema, ActionEventResourceV1Schema, ActionExternalResourceV1Schema]);
+export const ActionResourceV1Schema = z.discriminatedUnion("kind", [ActionPropertyResourceV1Schema, ActionLinkResourceV1Schema, ActionEventResourceV1Schema, ActionExternalResourceV1Schema]);
 
 export type ActionResourceV1 = z.infer<typeof ActionResourceV1Schema>;

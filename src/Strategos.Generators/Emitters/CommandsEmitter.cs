@@ -277,13 +277,14 @@ internal static class CommandsEmitter
         sb.AppendLine("/// </summary>");
         sb.AppendLine("/// <remarks>");
         sb.AppendLine("/// Routed to the saga by <c>WorkflowId</c>; the saga's single fork decision site");
-        sb.AppendLine("/// enforces the anchor, permitted-trigger, per-trigger evidence-completeness, and");
-        sb.AppendLine("/// maxForks guards. The evidence mirrors the contract fork-occurrence shape: a");
-        sb.AppendLine("/// field-name -> value map keyed by the trigger's declared evidence fields, so any");
-        sb.AppendLine("/// permitted trigger's declared evidence is representable (a ratification_failure");
-        sb.AppendLine("/// fork carries its provisional-stamp event id + taints, a gate_contradiction fork");
-        sb.AppendLine("/// carries its gate ids, etc.). The guard requires the fired trigger's declared");
-        sb.AppendLine("/// fields to be present and non-empty before the fork is admitted.");
+        sb.AppendLine("/// enforces the anchor, permitted-trigger, per-trigger durable-evidence, and");
+        sb.AppendLine("/// maxForks guards. <c>Anchor</c> must name the phase the saga is currently at,");
+        sb.AppendLine("/// and that phase must be a declared anchor of the fork edge. The evidence mirrors");
+        sb.AppendLine("/// the contract fork-occurrence shape: a field-name -> value map keyed by the");
+        sb.AppendLine("/// trigger's declared evidence fields. Every declared field's value must be the id");
+        sb.AppendLine("/// of an event already recorded in this workflow's event stream; the audit event");
+        sb.AppendLine("/// carries those verified ids, not the submitted map. A saga-document workflow has");
+        sb.AppendLine("/// no event stream, so it refuses every fork.");
         sb.AppendLine("/// </remarks>");
         sb.AppendLine($"public sealed partial record Fork{model.PascalName}Command(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");
@@ -417,11 +418,16 @@ internal static class CommandsEmitter
         sb.AppendLine("/// <summary>");
         sb.AppendLine($"/// Resume the workflow from the {approval.PhaseName} approval checkpoint.");
         sb.AppendLine("/// </summary>");
+        sb.AppendLine("/// <remarks>");
+        sb.AppendLine("/// <c>ApprovalRequestId</c> must be the <c>RequestId</c> of the approval request being answered.");
+        sb.AppendLine("/// The saga ignores a decision unless it is parked at this checkpoint with that request pending.");
+        sb.AppendLine("/// </remarks>");
         sb.AppendLine($"public sealed partial record Resume{approval.ApprovalPointName}ApprovalCommand(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");
         sb.AppendLine("    Strategos.Models.ApprovalDecision Decision,");
         sb.AppendLine("    string? SelectedOptionId,");
-        sb.AppendLine("    string? Instructions);");
+        sb.AppendLine("    string? Instructions,");
+        sb.AppendLine("    string ApprovalRequestId);");
     }
 
     private static void EmitRequestApprovalEvent(StringBuilder sb, WorkflowModel model, ApprovalModel approval)
@@ -434,13 +440,14 @@ internal static class CommandsEmitter
         sb.AppendLine("    string ApprovalPointName,");
         sb.AppendLine("    string Context,");
         sb.AppendLine("    TimeSpan Timeout,");
-        sb.AppendLine("    IReadOnlyList<Strategos.Models.ApprovalOption>? Options);");
+        sb.AppendLine("    IReadOnlyList<Strategos.Models.ApprovalOption>? Options,");
+        sb.AppendLine("    string ApprovalRequestId);");
     }
 
     private static void EmitSetPendingApprovalCommand(StringBuilder sb, WorkflowModel model, ApprovalModel approval)
     {
         sb.AppendLine("/// <summary>");
-        sb.AppendLine($"/// Set the pending approval request ID for the {approval.PhaseName} checkpoint.");
+        sb.AppendLine($"/// Legacy pending approval message for the {approval.PhaseName} checkpoint. The saga owns the request ID.");
         sb.AppendLine("/// </summary>");
         sb.AppendLine($"public sealed partial record Set{approval.ApprovalPointName}PendingApprovalCommand(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");

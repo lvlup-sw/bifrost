@@ -18,7 +18,7 @@ export interface ApprovalEscalationDefinition {
   "isTerminal": boolean;
 }
 
-export const ApprovalEscalationDefinitionSchema: z.ZodType<ApprovalEscalationDefinition> = z.looseObject({
+export const ApprovalEscalationDefinitionSchema: z.ZodType<ApprovalEscalationDefinition, Record<string, unknown>, z.core.$ZodTypeInternals<ApprovalEscalationDefinition, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "escalationId": z.string(),
     "steps": z.array(StepDefinitionSchema),
     "nestedApprovals": z.array(z.lazy(() => ApprovalDefinitionSchema)),

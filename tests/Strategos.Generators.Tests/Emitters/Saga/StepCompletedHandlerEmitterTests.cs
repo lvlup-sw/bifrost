@@ -189,7 +189,7 @@ public class StepCompletedHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert - Now uses yield return pattern
-        await Assert.That(result).Contains("yield return new StartProcessStepCommand(WorkflowId)");
+        await Assert.That(result).Contains("yield return RecordStepStart(new StartProcessStepCommand(WorkflowId))");
     }
 
     // =============================================================================
@@ -611,7 +611,7 @@ public class StepCompletedHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert - Now uses yield return pattern
-        await Assert.That(result).Contains("yield return new StartProcessStepCommand(WorkflowId)");
+        await Assert.That(result).Contains("yield return RecordStepStart(new StartProcessStepCommand(WorkflowId))");
     }
 
     /// <summary>
@@ -778,7 +778,7 @@ public class StepCompletedHandlerEmitterTests
         };
         var forbiddenSuccessors = new[]
         {
-            "yield return new StartProcessStepCommand(WorkflowId)",
+            "yield return RecordStepStart(new StartProcessStepCommand(WorkflowId))",
             "Phase = TestWorkflowPhase.Completed;",
             "yield return new RequestPostValidationApprovalEvent(",
         };

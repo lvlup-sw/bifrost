@@ -153,6 +153,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
         sb.AppendLine();
 
+        EmitPendingApprovalStartGuard(sb, model, "yield break;");
+        StepDispatchBinding.EmitStartGuard(sb, commandName, "yield break;");
         EmitForwardStartGuard(sb, model, compensationOccurrence, "yield break;", forkPath);
         EmitPendingForkStartQuiescenceGuard(sb, model, compensationOccurrence);
 
@@ -208,6 +210,7 @@ internal sealed class StepStartHandlerEmitter
         EmitWorkerCommandConstruction(
             sb,
             model,
+            commandName,
             workerCommandName,
             compensationOccurrence,
             "yield return ",
@@ -328,14 +331,16 @@ internal sealed class StepStartHandlerEmitter
 
         // Return the worker command directly - this is the standard saga cascading pattern
         // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
-        sb.AppendLine($"    /// <returns>The worker command to execute the step.</returns>");
-        sb.AppendLine($"    public {workerCommandName} Handle(");
+        sb.AppendLine($"    /// <returns>The worker command to execute the step, or null when this saga did not dispatch the start.</returns>");
+        sb.AppendLine($"    public {workerCommandName}? Handle(");
         sb.AppendLine($"        {commandName} command,");
         sb.AppendLine($"        ILogger<{sagaClassName}> logger)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(command, nameof(command));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
         sb.AppendLine();
+        EmitPendingApprovalStartGuard(sb, model, "return null;");
+        StepDispatchBinding.EmitStartGuard(sb, commandName, "return null;");
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{stepName};");
         sb.AppendLine();
         sb.AppendLine($"        logger.LogDebug(");
@@ -346,6 +351,7 @@ internal sealed class StepStartHandlerEmitter
         EmitWorkerCommandConstruction(
             sb,
             model,
+            commandName,
             workerCommandName,
             compensationOccurrence,
             "return ",
@@ -371,6 +377,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(command, nameof(command));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
         sb.AppendLine();
+        EmitPendingApprovalStartGuard(sb, model, "yield break;");
+        StepDispatchBinding.EmitStartGuard(sb, commandName, "yield break;");
         EmitForwardStartGuard(sb, model, compensationOccurrence, "yield break;", forkPath);
         EmitPendingForkStartQuiescenceGuard(sb, model, compensationOccurrence);
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{stepName};");
@@ -383,6 +391,7 @@ internal sealed class StepStartHandlerEmitter
         EmitWorkerCommandConstruction(
             sb,
             model,
+            commandName,
             workerCommandName,
             compensationOccurrence,
             "yield return ",
@@ -413,6 +422,8 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(command, nameof(command));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
         sb.AppendLine();
+        EmitPendingApprovalStartGuard(sb, model, "yield break;");
+        StepDispatchBinding.EmitStartGuard(sb, commandName, "yield break;");
         EmitForwardStartGuard(sb, model, compensationOccurrence, "yield break;", forkPath);
         EmitPendingForkStartQuiescenceGuard(sb, model, compensationOccurrence);
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{stepName};");
@@ -425,6 +436,7 @@ internal sealed class StepStartHandlerEmitter
         EmitWorkerCommandConstruction(
             sb,
             model,
+            commandName,
             workerCommandName,
             compensationOccurrence,
             "yield return ",
@@ -434,6 +446,29 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine("        // Start the timeout deadline race for this step.");
         EmitTimeoutConstruction(sb, model, stepName, compensationOccurrence, forkPath);
         sb.AppendLine("    }");
+    }
+
+    /// <summary>
+    /// Emits the guard that keeps forward work from starting while the saga is parked at
+    /// an approval checkpoint. Approvals sit on the main flow or a branch, never inside a
+    /// parallel fork path, so no legitimate start arrives while a request is pending: the
+    /// approve, reject, and timeout handlers clear it before dispatching their next step.
+    /// </summary>
+    private static void EmitPendingApprovalStartGuard(
+        StringBuilder sb,
+        WorkflowModel model,
+        string exitStatement)
+    {
+        if (!model.HasApprovalPoints)
+        {
+            return;
+        }
+
+        sb.AppendLine("        if (PendingApprovalRequestId is not null)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            {exitStatement}");
+        sb.AppendLine("        }");
+        sb.AppendLine();
     }
 
     private static void EmitForwardStartGuard(
@@ -588,6 +623,7 @@ internal sealed class StepStartHandlerEmitter
     private static void EmitWorkerCommandConstruction(
         StringBuilder sb,
         WorkflowModel model,
+        string startCommandName,
         string workerCommandName,
         CompensationOccurrence? occurrence,
         string statementPrefix,
@@ -596,15 +632,14 @@ internal sealed class StepStartHandlerEmitter
     {
         if (!CompensationTopology.UsesDerivedRuntime(model))
         {
-            var executionId = "Guid.NewGuid()";
+            sb.AppendLine($"{indent}var executionId = Guid.NewGuid();");
             if (forkPath is not null)
             {
-                sb.AppendLine($"{indent}var executionId = Guid.NewGuid();");
                 sb.AppendLine($"{indent}{forkPath}ExecutionId = executionId;");
-                executionId = "executionId";
             }
 
-            sb.AppendLine($"{indent}{statementPrefix}new {workerCommandName}(WorkflowId, {executionId}, State);");
+            StepDispatchBinding.EmitRecordExecution(sb, startCommandName, "executionId", indent);
+            sb.AppendLine($"{indent}{statementPrefix}new {workerCommandName}(WorkflowId, executionId, State);");
             return;
         }
 
@@ -640,6 +675,7 @@ internal sealed class StepStartHandlerEmitter
         sb.AppendLine($"{indent}    yield break;");
         sb.AppendLine($"{indent}}}");
         sb.AppendLine();
+        StepDispatchBinding.EmitRecordExecution(sb, startCommandName, "forwardExecutionId", indent);
         sb.Append($"{indent}{statementPrefix}new {workerCommandName}(WorkflowId, forwardExecutionId, State)");
         sb.AppendLine();
         sb.AppendLine($"{indent}{{");

@@ -9,6 +9,6 @@ import { z } from "zod";
 import { EscalateHumanActionSchema } from "./EscalateHumanAction.js";
 import { RunBuildkitePipelineActionSchema } from "./RunBuildkitePipelineAction.js";
 
-export const NextActionSchema = z.union([RunBuildkitePipelineActionSchema, EscalateHumanActionSchema]);
+export const NextActionSchema = z.discriminatedUnion("verb", [RunBuildkitePipelineActionSchema, EscalateHumanActionSchema]);
 
 export type NextAction = z.infer<typeof NextActionSchema>;

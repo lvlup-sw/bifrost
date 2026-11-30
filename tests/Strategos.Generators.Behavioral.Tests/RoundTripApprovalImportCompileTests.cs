@@ -57,7 +57,7 @@ public sealed class RoundTripApprovalImportCompileTests
 
         // Constructing the resume command exercises BOTH the derived command name AND that the generated
         // saga's ApprovalDecision discriminant (Strategos.Models.ApprovalDecision) resolves and compiles.
-        var resume = new ResumeRtApprovalReviewerApprovalCommand(Guid.NewGuid(), ApprovalDecision.Approved, null, null);
+        var resume = new ResumeRtApprovalReviewerApprovalCommand(Guid.NewGuid(), ApprovalDecision.Approved, null, null, "approval-request");
 
         await Assert.That(sagaType).IsNotNull();
         await Assert.That(startCommandType).IsNotNull();

@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 
+using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Events;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Retrieval;
@@ -12,6 +13,16 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyQueryTool
 {
+    /// <summary>
+    /// Maximum number of items one structural query returns. A larger result set is
+    /// returned page by page: the result carries <see cref="QueryResult.NextCursor"/>,
+    /// which the caller passes back to read the next page.
+    /// </summary>
+    public const int MaxPageSize = 100;
+
+    private const string CursorPrefix = "query:";
+    private const int MaxEncodedCursorLength = 24; // Base64 of the prefix and up to 10 digits.
+
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _objectSetProvider;
     private readonly IEventStreamProvider _eventStreamProvider;
@@ -50,7 +61,7 @@ public sealed class OntologyQueryTool
     /// callers serializing through that static type would silently drop the
     /// discriminator and the schema↔runtime contract would diverge.
     /// </remarks>
-    public async Task<QueryResultUnion> QueryAsync(
+    public Task<QueryResultUnion> QueryAsync(
         string objectType,
         string? domain = null,
         string? filter = null,
@@ -62,32 +73,117 @@ public sealed class OntologyQueryTool
         double minRelevance = 0.7,
         string? distanceMetric = null,
         HybridQueryOptions? hybridOptions = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default) =>
+        QueryCoreAsync(
+            objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery,
+            topK, minRelevance, distanceMetric, hybridOptions, cursor: null, ct);
+
+    /// <summary>
+    /// Queries ontology objects by type, resuming a structural query from the
+    /// <paramref name="cursor"/> a previous page returned in
+    /// <see cref="QueryResult.NextCursor"/>.
+    /// </summary>
+    /// <param name="cursor">
+    /// The continuation cursor from the previous page, or <c>null</c> for the first page.
+    /// Ignored for a semantic query, which is bounded by its <c>topK</c>.
+    /// </param>
+    public Task<QueryResultUnion> QueryAsync(
+        string objectType,
+        string? domain,
+        string? filter,
+        string? traverseLink,
+        string? interfaceName,
+        string? include,
+        string? semanticQuery,
+        string? cursor,
+        CancellationToken ct = default) =>
+        QueryCoreAsync(
+            objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery,
+            topK: 5, minRelevance: 0.7, distanceMetric: null, hybridOptions: null, cursor, ct);
+
+    private async Task<QueryResultUnion> QueryCoreAsync(
+        string objectType,
+        string? domain,
+        string? filter,
+        string? traverseLink,
+        string? interfaceName,
+        string? include,
+        string? semanticQuery,
+        int topK,
+        double minRelevance,
+        string? distanceMetric,
+        HybridQueryOptions? hybridOptions,
+        string? cursor,
+        CancellationToken ct)
     {
         // Validate at call entry so the caller observes argument faults synchronously
         // before any retrieval work is initiated (design §6.6).
         hybridOptions?.Validate();
 
+        var descriptor = RequireDescriptor(domain, objectType);
         var inclusion = ParseInclusion(include);
-        var expression = BuildExpression(domain, objectType, filter, traverseLink, interfaceName, inclusion);
+        var expression = BuildExpression(domain, descriptor, filter, traverseLink, interfaceName, inclusion);
 
         if (semanticQuery is not null)
         {
             var request = new SemanticQueryRequest(
-                objectType, semanticQuery, topK, minRelevance, distanceMetric,
+                descriptor.Name, semanticQuery, topK, minRelevance, distanceMetric,
                 filter, traverseLink, interfaceName, include);
             return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct).ConfigureAwait(false);
         }
 
-        var result = await _objectSetProvider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
+        // One row past the page tells whether another page follows. The provider pushes
+        // the page into its store; the result is still trimmed here so a provider that
+        // returns more than it was asked for cannot widen the response.
+        var offset = DecodeCursorOffset(cursor);
+        var paged = new PageExpression(expression, offset, MaxPageSize + 1);
+        var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct).ConfigureAwait(false);
 
-        return new QueryResult(objectType, result.Items, CurrentMeta())
+        var hasMore = result.Items.Count > MaxPageSize;
+        var items = hasMore ? result.Items.Take(MaxPageSize).ToList() : result.Items;
+        var nextOffset = (long)offset + MaxPageSize;
+        var nextCursor = hasMore && nextOffset <= int.MaxValue ? EncodeCursor((int)nextOffset) : null;
+
+        return new QueryResult(descriptor.Name, items, CurrentMeta())
         {
             Filter = filter,
             TraverseLink = traverseLink,
             InterfaceName = interfaceName,
             Include = include,
+            Truncated = hasMore,
+            NextCursor = nextCursor,
         };
+    }
+
+    private static string EncodeCursor(int offset) =>
+        Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            CursorPrefix + offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+    // A null, blank or malformed cursor reads the first page; the cursor only ever
+    // carries an offset, so a tampered value can move the page window but not widen it.
+    private static int DecodeCursorOffset(string? cursor)
+    {
+        if (cursor is null || cursor.Length > MaxEncodedCursorLength || string.IsNullOrWhiteSpace(cursor))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var raw = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String(cursor));
+            return raw.StartsWith(CursorPrefix, StringComparison.Ordinal)
+                && int.TryParse(
+                    raw.AsSpan(CursorPrefix.Length),
+                    System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    out var offset)
+                ? offset
+                : 0;
+        }
+        catch (FormatException)
+        {
+            return 0;
+        }
     }
 
     private ResponseMeta CurrentMeta() => ResponseMeta.ForGraph(_graph);
@@ -144,23 +240,48 @@ public sealed class OntologyQueryTool
             .ConfigureAwait(false);
     }
 
-    private ObjectSetExpression BuildExpression(
+    /// <summary>
+    /// Resolves the caller-supplied object type to a registered descriptor — scoped to
+    /// <paramref name="domain"/> when one is given — and refuses anything else. The
+    /// query is then built from the returned descriptor, never from the raw string, so
+    /// providers that derive storage from the descriptor name (e.g. a pgvector table)
+    /// cannot be pointed at storage outside the published ontology.
+    /// </summary>
+    private ObjectTypeDescriptor RequireDescriptor(string? domain, string objectType)
+    {
+        ArgumentNullException.ThrowIfNull(objectType);
+
+        var descriptor = domain is not null
+            ? _graph.GetObjectType(domain, objectType)
+            : _graph.ObjectTypes.FirstOrDefault(
+                candidate => string.Equals(candidate.Name, objectType, StringComparison.Ordinal));
+
+        if (descriptor is null)
+        {
+            throw new InvalidOperationException(domain is not null
+                ? $"Object type '{objectType}' is not registered in domain '{domain}' of the ontology graph."
+                : $"Object type '{objectType}' is not registered in the ontology graph.");
+        }
+
+        return descriptor;
+    }
+
+    private static ObjectSetExpression BuildExpression(
         string? domain,
-        string objectType,
+        ObjectTypeDescriptor descriptor,
         string? filter,
         string? traverseLink,
         string? interfaceName,
         ObjectSetInclusion? inclusion)
     {
         var clrType = domain is not null
-            ? _graph.GetObjectType(domain, objectType)?.ClrType ?? typeof(object)
+            ? descriptor.ClrType ?? typeof(object)
             : typeof(object);
 
-        // The MCP protocol passes the ontology descriptor name as the objectType parameter,
-        // which is exactly what RootExpression needs to dispatch against the correct descriptor
-        // partition when the same CLR type is registered under multiple names. See D2 tests in
-        // OntologyQueryToolTests.QueryAsync_WithExplicitDescriptorName_*.
-        ObjectSetExpression expression = new RootExpression(clrType, objectType);
+        // The descriptor name is exactly what RootExpression needs to dispatch against the
+        // correct descriptor partition when the same CLR type is registered under multiple
+        // names. See D2 tests in OntologyQueryToolTests.QueryAsync_WithExplicitDescriptorName_*.
+        ObjectSetExpression expression = new RootExpression(clrType, descriptor.Name);
 
         if (filter is not null)
         {

@@ -122,8 +122,8 @@ public class SagaStepHandlersEmitterTests
         await Assert.That(CountHandlerParameterLines(output, "AnalyzeStepCompleted evt,")).IsEqualTo(0);
         await Assert.That(output).Contains("StartPath0_AnalyzeStepCommand");
         await Assert.That(output).Contains("ExecutePath0_AnalyzeStepWorkerCommand");
-        await Assert.That(output).Contains("yield return new StartPath0_AnalyzeStepCommand(WorkflowId);");
-        await Assert.That(output).Contains("yield return new StartPath1_AnalyzeStepCommand(WorkflowId);");
+        await Assert.That(output).Contains("yield return RecordStepStart(new StartPath0_AnalyzeStepCommand(WorkflowId));");
+        await Assert.That(output).Contains("yield return RecordStepStart(new StartPath1_AnalyzeStepCommand(WorkflowId));");
     }
 
     /// <summary>
@@ -360,7 +360,7 @@ public class SagaStepHandlersEmitterTests
 
         var payClaim = CompletedHandlerBodyFor(output, "PayClaim");
         await Assert.That(payClaim)
-            .Contains("return new StartCloseClaimCommand(WorkflowId);")
+            .Contains("return RecordStepStart(new StartCloseClaimCommand(WorkflowId));")
             .Because("a rejoining loop-exit case must dispatch the declared terminal");
         await Assert.That(payClaim)
             .DoesNotContain("MarkCompleted();")

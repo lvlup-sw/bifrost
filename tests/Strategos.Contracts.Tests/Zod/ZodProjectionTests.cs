@@ -29,6 +29,7 @@ public sealed class ZodProjectionTests
     /// declares; an extra one is an orphan the emitter failed to stale-clean.
     /// </summary>
     [Test]
+    [NotInParallel("tsp-compile")]
     public async Task Projection_EmitsOneModulePerSchema_PlusTheReferenceRuntime()
     {
         var schemas = Directory.EnumerateFiles(SchemaDir, "*.json")
@@ -81,6 +82,7 @@ public sealed class ZodProjectionTests
     /// prevent) becomes visible.
     /// </remarks>
     [Test]
+    [NotInParallel("tsp-compile")]
     public async Task Projection_LowersEveryDeclaredReferenceRule_OntoItsRootDocument()
     {
         var root = await File.ReadAllTextAsync(Path.Combine(ZodDir, "WorkflowDefinitionV1.ts"));
@@ -102,6 +104,21 @@ public sealed class ZodProjectionTests
         await Assert.That(declared).IsEquivalentTo(
             ["GateStep.gateId", "TransitionDefinition.fromStepId", "TransitionDefinition.toStepId"])
             .Because("a @references declaration added to the TypeSpec must be lowered, not silently ignored.");
+    }
+
+    /// <summary>
+    /// Recursive discriminators are parsed structurally in both Zod directions.
+    /// </summary>
+    [Test]
+    public async Task Projection_RecursiveDiscriminatorsUseStructuralGuards()
+    {
+        foreach (var name in new[] { "ActionPredicateV1", "StepDefinition" })
+        {
+            var source = await File.ReadAllTextAsync(Path.Combine(ZodDir, name + ".ts"));
+
+            await Assert.That(source).Contains(".pipe(z.looseObject({ [\"kind\"]: z.literal([");
+            await Assert.That(source).DoesNotContain(".pipe(z.custom");
+        }
     }
 
     /// <summary>

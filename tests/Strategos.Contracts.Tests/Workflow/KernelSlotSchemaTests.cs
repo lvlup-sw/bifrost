@@ -26,6 +26,7 @@ namespace Strategos.Contracts.Tests.Workflow;
 /// </para>
 /// </summary>
 [Property("Category", "WorkflowIr")]
+[NotInParallel("tsp-compile")]
 public sealed class KernelSlotSchemaTests
 {
     private const string WorkflowRootSchema = "WorkflowDefinitionV1";

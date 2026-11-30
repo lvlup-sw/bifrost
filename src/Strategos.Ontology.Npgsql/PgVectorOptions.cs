@@ -36,6 +36,15 @@ public sealed class PgVectorOptions
     /// 0.8.0.
     /// </summary>
     public IterativeScanOptions? IterativeScan { get; set; }
+
+    /// <summary>
+    /// The row limit applied to a structural read (<c>ExecuteAsync</c> /
+    /// <c>StreamAsync</c>) that is not wrapped in a
+    /// <see cref="Strategos.Ontology.ObjectSets.PageExpression"/>. Defaults to 100;
+    /// must be at least 1. Read larger sets page by page with a
+    /// <see cref="Strategos.Ontology.ObjectSets.PageExpression"/>.
+    /// </summary>
+    public int DefaultReadLimit { get; set; } = Internal.SqlGenerator.DefaultSelectLimit;
 }
 
 /// <summary>

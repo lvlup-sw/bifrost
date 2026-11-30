@@ -76,6 +76,61 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
     }
 
     /// <summary>
+    /// Gets or sets the start commands this saga dispatched that no start handler has
+    /// consumed yet. Null only for a saga that was not created by <c>Start</c>.
+    /// </summary>
+    public List<string>? PendingStepStarts { get; set; }
+
+    /// <summary>
+    /// Gets or sets the execution id this saga minted for each running step, keyed by
+    /// the step's start command.
+    /// </summary>
+    public Dictionary<string, Guid> ActiveStepExecutions { get; set; } = new(StringComparer.Ordinal);
+
+    private TCommand RecordStepStart<TCommand>(TCommand command)
+        where TCommand : notnull
+    {
+        (PendingStepStarts ??= new List<string>()).Add(typeof(TCommand).Name);
+        return command;
+    }
+
+    private bool TryAcceptStepStart(string startCommand)
+    {
+        if (PendingStepStarts is null)
+        {
+            // A saga persisted before dispatches were recorded has StartedAt set and
+            // accepts no unrecorded start. One built directly in code has no record to
+            // check, and still may not start a step while a decision is outstanding.
+            return StartedAt == default && !IsAwaitingApprovalDecision();
+        }
+
+        return PendingStepStarts.Remove(startCommand);
+    }
+
+    private bool TryClaimStepExecution(
+        string bindingKey,
+        ProcessOrderPhase? requiredPhase,
+        Guid stepExecutionId)
+    {
+        if ((requiredPhase is { } phase && Phase != phase)
+            || stepExecutionId == Guid.Empty
+            || ActiveStepExecutions is null
+            || !ActiveStepExecutions.TryGetValue(bindingKey, out var active)
+            || active != stepExecutionId)
+        {
+            return false;
+        }
+
+        ActiveStepExecutions.Remove(bindingKey);
+        return true;
+    }
+
+    private bool IsAwaitingApprovalDecision()
+    {
+        return false;
+    }
+
+    /// <summary>
     /// Starts a new process-order workflow.
     /// </summary>
     /// <param name="command">The start workflow command.</param>
@@ -93,7 +148,7 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             StartedAt = DateTimeOffset.UtcNow
         };
 
-        var stepCommand = new StartValidateOrderCommand(command.WorkflowId);
+        var stepCommand = saga.RecordStepStart(new StartValidateOrderCommand(command.WorkflowId));
 
         return (saga, stepCommand);
     }
@@ -102,13 +157,19 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
     /// Handles the StartValidateOrderCommand - transitions phase and dispatches to worker.
     /// </summary>
     /// <param name="command">The start ValidateOrder command.</param>
-    /// <returns>The worker command to execute the step.</returns>
-    public ExecuteValidateOrderWorkerCommand Handle(
+    /// <returns>The worker command to execute the step, or null when this saga did not dispatch the start.</returns>
+    public ExecuteValidateOrderWorkerCommand? Handle(
         StartValidateOrderCommand command,
         ILogger<ProcessOrderSaga> logger)
     {
         ArgumentNullException.ThrowIfNull(command, nameof(command));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
+
+        // Only a start this saga dispatched may begin the step.
+        if (!TryAcceptStepStart(nameof(StartValidateOrderCommand)))
+        {
+            return null;
+        }
 
         Phase = ProcessOrderPhase.ValidateOrder;
 
@@ -117,7 +178,9 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             nameof(ExecuteValidateOrderWorkerCommand),
             WorkflowId);
 
-        return new ExecuteValidateOrderWorkerCommand(WorkflowId, Guid.NewGuid(), State);
+        var executionId = Guid.NewGuid();
+        ActiveStepExecutions[nameof(StartValidateOrderCommand)] = executionId;
+        return new ExecuteValidateOrderWorkerCommand(WorkflowId, executionId, State);
     }
 
     /// <summary>
@@ -132,6 +195,12 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
         ArgumentNullException.ThrowIfNull(evt, nameof(evt));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
 
+        // Only the execution this saga started for the step it is in may change it.
+        if (!TryClaimStepExecution(nameof(StartValidateOrderCommand), ProcessOrderPhase.ValidateOrder, evt.StepExecutionId))
+        {
+            yield break;
+        }
+
         State = OrderStateReducer.Reduce(State, evt.UpdatedState);
 
         logger.LogDebug(
@@ -139,20 +208,26 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             nameof(StartProcessPaymentCommand),
             WorkflowId);
 
-        yield return new StartProcessPaymentCommand(WorkflowId);
+        yield return RecordStepStart(new StartProcessPaymentCommand(WorkflowId));
     }
 
     /// <summary>
     /// Handles the StartProcessPaymentCommand - transitions phase and dispatches to worker.
     /// </summary>
     /// <param name="command">The start ProcessPayment command.</param>
-    /// <returns>The worker command to execute the step.</returns>
-    public ExecuteProcessPaymentWorkerCommand Handle(
+    /// <returns>The worker command to execute the step, or null when this saga did not dispatch the start.</returns>
+    public ExecuteProcessPaymentWorkerCommand? Handle(
         StartProcessPaymentCommand command,
         ILogger<ProcessOrderSaga> logger)
     {
         ArgumentNullException.ThrowIfNull(command, nameof(command));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
+
+        // Only a start this saga dispatched may begin the step.
+        if (!TryAcceptStepStart(nameof(StartProcessPaymentCommand)))
+        {
+            return null;
+        }
 
         Phase = ProcessOrderPhase.ProcessPayment;
 
@@ -161,7 +236,9 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             nameof(ExecuteProcessPaymentWorkerCommand),
             WorkflowId);
 
-        return new ExecuteProcessPaymentWorkerCommand(WorkflowId, Guid.NewGuid(), State);
+        var executionId = Guid.NewGuid();
+        ActiveStepExecutions[nameof(StartProcessPaymentCommand)] = executionId;
+        return new ExecuteProcessPaymentWorkerCommand(WorkflowId, executionId, State);
     }
 
     /// <summary>
@@ -176,6 +253,12 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
         ArgumentNullException.ThrowIfNull(evt, nameof(evt));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
 
+        // Only the execution this saga started for the step it is in may change it.
+        if (!TryClaimStepExecution(nameof(StartProcessPaymentCommand), ProcessOrderPhase.ProcessPayment, evt.StepExecutionId))
+        {
+            yield break;
+        }
+
         State = OrderStateReducer.Reduce(State, evt.UpdatedState);
 
         logger.LogDebug(
@@ -183,20 +266,26 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             nameof(StartSendConfirmationCommand),
             WorkflowId);
 
-        yield return new StartSendConfirmationCommand(WorkflowId);
+        yield return RecordStepStart(new StartSendConfirmationCommand(WorkflowId));
     }
 
     /// <summary>
     /// Handles the StartSendConfirmationCommand - transitions phase and dispatches to worker.
     /// </summary>
     /// <param name="command">The start SendConfirmation command.</param>
-    /// <returns>The worker command to execute the step.</returns>
-    public ExecuteSendConfirmationWorkerCommand Handle(
+    /// <returns>The worker command to execute the step, or null when this saga did not dispatch the start.</returns>
+    public ExecuteSendConfirmationWorkerCommand? Handle(
         StartSendConfirmationCommand command,
         ILogger<ProcessOrderSaga> logger)
     {
         ArgumentNullException.ThrowIfNull(command, nameof(command));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
+
+        // Only a start this saga dispatched may begin the step.
+        if (!TryAcceptStepStart(nameof(StartSendConfirmationCommand)))
+        {
+            return null;
+        }
 
         Phase = ProcessOrderPhase.SendConfirmation;
 
@@ -205,7 +294,9 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
             nameof(ExecuteSendConfirmationWorkerCommand),
             WorkflowId);
 
-        return new ExecuteSendConfirmationWorkerCommand(WorkflowId, Guid.NewGuid(), State);
+        var executionId = Guid.NewGuid();
+        ActiveStepExecutions[nameof(StartSendConfirmationCommand)] = executionId;
+        return new ExecuteSendConfirmationWorkerCommand(WorkflowId, executionId, State);
     }
 
     /// <summary>
@@ -218,6 +309,12 @@ public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisio
     {
         ArgumentNullException.ThrowIfNull(evt, nameof(evt));
         ArgumentNullException.ThrowIfNull(logger, nameof(logger));
+
+        // Only the execution this saga started for the step it is in may change it.
+        if (!TryClaimStepExecution(nameof(StartSendConfirmationCommand), ProcessOrderPhase.SendConfirmation, evt.StepExecutionId))
+        {
+            return;
+        }
 
         State = OrderStateReducer.Reduce(State, evt.UpdatedState);
         Phase = ProcessOrderPhase.Completed;

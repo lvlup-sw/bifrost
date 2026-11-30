@@ -381,7 +381,7 @@ public class DerivedCompensationRuntimeTests
         await Assert.That(CompensationTopology.GetProgramKind(model)).IsEqualTo(CompensationProgramKind.Mixed);
         await Assert.That(saga).Contains("CompensationJournalEntry");
         await Assert.That(saga).Contains("mixed, dynamic, or unresolved");
-        await Assert.That(saga).DoesNotContain("new ExecuteRefundWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+        await Assert.That(saga).DoesNotContain("new ExecuteRefundWorkerCommand(WorkflowId, inverseExecutionId, State)");
     }
 
     /// <summary>
@@ -433,7 +433,7 @@ public class DerivedCompensationRuntimeTests
         await Assert.That(saga).Contains("CompensationJournalEntry");
         await Assert.That(saga).Contains("mixed, dynamic, or unresolved");
         await Assert.That(saga).DoesNotContain(
-            "new ExecuteRefundWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+            "new ExecuteRefundWorkerCommand(WorkflowId, inverseExecutionId, State)");
     }
 
     /// <summary>A statically proved empty-frame leaf journals an identity inverse.</summary>
@@ -841,7 +841,8 @@ public class DerivedCompensationRuntimeTests
             workflowId,
             Enum.Parse(decisionType, "Rejected"),
             null,
-            null);
+            null,
+            GetProperty<string>(approvalRequest, "ApprovalRequestId"));
 
         var trigger = InvokeHandle(saga, resume)!;
         var pendingClaim = Materialize(GetProperty<object>(
@@ -2019,19 +2020,21 @@ public class DerivedCompensationRuntimeTests
             "RuntimeCompensationExecution.ResumeReviewerApprovalCommand");
         var decisionType = resumeType.GetConstructors(BindingFlags.Public | BindingFlags.Instance)
             .Single().GetParameters()[1].ParameterType;
+        const string liveRequestId = "live-request";
         var rejected = CreateMessage(
             resumeType,
             fixture.WorkflowId,
             Enum.Parse(decisionType, "Rejected"),
             null,
-            null);
+            null,
+            liveRequestId);
         var approvedRedelivery = CreateMessage(
             resumeType,
             fixture.WorkflowId,
             Enum.Parse(decisionType, "Approved"),
             null,
-            null);
-        const string liveRequestId = "live-request";
+            null,
+            liveRequestId);
         SetProperty(fixture.Saga, "PendingApprovalRequestId", liveRequestId);
         var trigger = InvokeHandle(fixture.Saga, rejected)!;
         var pendingPhase = GetProperty<object>(fixture.Saga, "Phase").ToString();
@@ -2394,7 +2397,7 @@ public class DerivedCompensationRuntimeTests
         var saga = SagaEmitter.Emit(model);
 
         await Assert.That(CompensationTopology.GetProgramKind(model)).IsEqualTo(CompensationProgramKind.Legacy);
-        await Assert.That(saga).Contains("new ExecuteRefundWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+        await Assert.That(saga).Contains("new ExecuteRefundWorkerCommand(WorkflowId, inverseExecutionId, State)");
         await Assert.That(saga).DoesNotContain("CompensationJournalEntry");
         await Assert.That(saga).DoesNotContain("RecordCompensationCompletion(");
     }

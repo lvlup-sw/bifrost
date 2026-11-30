@@ -43,6 +43,7 @@ namespace Strategos.Contracts.Tests.Workflow;
 /// contract level.
 /// </remarks>
 [Property("Category", "WorkflowIr")]
+[NotInParallel("tsp-compile")]
 public sealed class ForkTriggerSchemaTests
 {
     private const string TriggerSchema = "ForkTrigger";

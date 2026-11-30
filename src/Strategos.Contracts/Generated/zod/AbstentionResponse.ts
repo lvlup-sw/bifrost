@@ -9,6 +9,6 @@ import { z } from "zod";
 import { AnswerSchema } from "./Answer.js";
 import { NoAnswerRecordedSchema } from "./NoAnswerRecorded.js";
 
-export const AbstentionResponseSchema = z.union([AnswerSchema, NoAnswerRecordedSchema]);
+export const AbstentionResponseSchema = z.discriminatedUnion("answerKind", [AnswerSchema, NoAnswerRecordedSchema]);
 
 export type AbstentionResponse = z.infer<typeof AbstentionResponseSchema>;

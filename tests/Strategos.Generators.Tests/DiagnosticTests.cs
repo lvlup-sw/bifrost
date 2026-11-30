@@ -1783,7 +1783,7 @@ public class DiagnosticTests
 
         // ... and it gates on confidence before issuing the branch's successor command.
         await Assert.That(saga).Contains("evt.Confidence is double confidenceScore && confidenceScore < 0.8");
-        await Assert.That(saga).Contains("yield return new StartEscalateStepCommand(WorkflowId);");
+        await Assert.That(saga).Contains("yield return RecordStepStart(new StartEscalateStepCommand(WorkflowId));");
     }
 
     private static bool HasSaga(GeneratorDriverRunResult result)

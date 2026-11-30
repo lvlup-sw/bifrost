@@ -13,6 +13,13 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyActionTool
 {
+    /// <summary>
+    /// Maximum number of objects one batch action (no <c>objectId</c>) dispatches to.
+    /// A batch whose object set is larger is refused before any dispatch; narrow it
+    /// with a filter or target objects one <c>objectId</c> at a time.
+    /// </summary>
+    public const int MaxBatchSize = 100;
+
     private readonly OntologyGraph _graph;
     private readonly IActionDispatcher _actionDispatcher;
     private readonly IObjectSetProvider _objectSetProvider;
@@ -162,7 +169,18 @@ public sealed class OntologyActionTool
             expression = new RawFilterExpression(expression, filter);
         }
 
-        var queryResult = await _objectSetProvider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
+        // Read one object past the limit so an oversized batch is refused whole rather
+        // than dispatched to an arbitrary subset.
+        var paged = new PageExpression(expression, offset: 0, limit: MaxBatchSize + 1);
+        var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, ct).ConfigureAwait(false);
+        if (queryResult.Items.Count > MaxBatchSize)
+        {
+            return new ActionToolResult(
+                [
+                    new ActionResult(false, Error: $"Batch action '{action.Name}' on '{objectType}' matches more than {MaxBatchSize} objects; narrow the filter or dispatch by objectId."),
+                ],
+                CurrentMeta());
+        }
 
         var results = new List<ActionResult>(queryResult.Items.Count);
         foreach (var item in queryResult.Items)

@@ -24,7 +24,7 @@ export interface StepConfigurationDefinition {
   "validation"?: ValidationDefinition;
 }
 
-export const StepConfigurationDefinitionSchema: z.ZodType<StepConfigurationDefinition> = z.looseObject({
+export const StepConfigurationDefinitionSchema: z.ZodType<StepConfigurationDefinition, Record<string, unknown>, z.core.$ZodTypeInternals<StepConfigurationDefinition, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "confidenceThreshold": z.number().optional(),
     "onLowConfidence": z.lazy(() => LowConfidenceHandlerDefinitionSchema).optional(),
     "compensation": CompensationConfigurationSchema.optional(),

@@ -262,7 +262,7 @@ public class SagaApprovalHandlersEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("return new StartProcessOrderCommand(WorkflowId);");
+        await Assert.That(result).Contains("return RecordStepStart(new StartProcessOrderCommand(WorkflowId));");
     }
 
     // =============================================================================
@@ -584,10 +584,10 @@ public class SagaApprovalHandlersEmitterTests
     }
 
     /// <summary>
-    /// Verifies that EmitSetPendingHandler sets PendingApprovalRequestId.
+    /// Verifies that the legacy handler preserves the saga-issued request ID.
     /// </summary>
     [Test]
-    public async Task EmitSetPendingHandler_SetsPendingApprovalRequestId()
+    public async Task EmitSetPendingHandler_PreservesSagaIssuedRequestId()
     {
         // Arrange
         var emitter = new SagaApprovalHandlersEmitter();
@@ -600,7 +600,7 @@ public class SagaApprovalHandlersEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("PendingApprovalRequestId = cmd.ApprovalRequestId;");
+        await Assert.That(result).DoesNotContain("PendingApprovalRequestId =");
     }
 
     /// <summary>

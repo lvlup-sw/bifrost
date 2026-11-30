@@ -706,7 +706,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
         await Assert.That(saga).Contains("CompensationJournalEntry");
         await Assert.That(saga).Contains("mixed, dynamic, or unresolved");
         await Assert.That(saga).DoesNotContain(
-            "new ExecuteCompleteStepWorkerCommand(WorkflowId, Guid.NewGuid(), State)");
+            "new ExecuteCompleteStepWorkerCommand(WorkflowId, inverseExecutionId, State)");
     }
 
     /// <summary>

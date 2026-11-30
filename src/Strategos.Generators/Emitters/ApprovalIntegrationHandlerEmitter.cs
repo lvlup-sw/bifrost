@@ -19,9 +19,8 @@ namespace Strategos.Generators.Emitters;
 /// This emitter generates a handler that:
 /// <list type="bullet">
 ///   <item><description>Receives RequestApprovalEvent from the saga</description></item>
-///   <item><description>Creates an ApprovalRequest and submits to IHumanApprovalHandler</description></item>
-///   <item><description>Schedules a timeout command via Wolverine</description></item>
-///   <item><description>Returns SetPendingApprovalCommand to update saga state</description></item>
+///   <item><description>Creates an ApprovalRequest carrying the saga-issued request id and submits to IHumanApprovalHandler</description></item>
+///   <item><description>Schedules a timeout command for that request id via Wolverine</description></item>
 /// </list>
 /// </para>
 /// </remarks>
@@ -110,7 +109,6 @@ internal sealed class ApprovalIntegrationHandlerEmitter
     {
         var eventName = $"Request{approval.ApprovalPointName}ApprovalEvent";
         var timeoutCommandName = $"{approval.ApprovalPointName}ApprovalTimeoutCommand";
-        var setPendingCommandName = $"Set{approval.ApprovalPointName}PendingApprovalCommand";
         var resumeCommandName = $"Resume{approval.ApprovalPointName}ApprovalCommand";
 
         sb.AppendLine("    /// <summary>");
@@ -128,7 +126,9 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(context, nameof(context));");
         sb.AppendLine();
-        sb.AppendLine("        var requestId = $\"approval-{evt.WorkflowId:N}-{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}\";");
+        sb.AppendLine("        // The saga minted this id and recorded it as pending when it entered the checkpoint;");
+        sb.AppendLine("        // the approver's resume command must carry it back.");
+        sb.AppendLine("        var requestId = evt.ApprovalRequestId;");
         sb.AppendLine();
         sb.AppendLine("        var request = new ApprovalRequest");
         sb.AppendLine("        {");
@@ -152,7 +152,8 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         sb.AppendLine("                evt.WorkflowId,");
         sb.AppendLine("                ApprovalDecision.Rejected,");
         sb.AppendLine("                null,");
-        sb.AppendLine("                $\"Failed: {result.Error.Message}\")];");
+        sb.AppendLine("                $\"Failed: {result.Error.Message}\",");
+        sb.AppendLine("                requestId)];");
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        // Schedule timeout");
@@ -160,7 +161,7 @@ internal sealed class ApprovalIntegrationHandlerEmitter
         sb.AppendLine($"            new {timeoutCommandName}(evt.WorkflowId, requestId),");
         sb.AppendLine("            evt.Timeout);");
         sb.AppendLine();
-        sb.AppendLine($"        return [new {setPendingCommandName}(evt.WorkflowId, requestId)];");
+        sb.AppendLine("        return [];");
         sb.AppendLine("    }");
     }
 

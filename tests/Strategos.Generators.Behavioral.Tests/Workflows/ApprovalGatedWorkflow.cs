@@ -229,7 +229,8 @@ public sealed class CreditOfficerApprovalDecisionHandler(WorkflowInvocationLog l
             requested.WorkflowId,
             ApprovalDecision.Approved,
             "approve",
-            null);
+            null,
+            requested.ApprovalRequestId);
     }
 }
 

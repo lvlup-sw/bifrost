@@ -35,7 +35,7 @@ export interface DelegateStep {
   "lambda": true;
 }
 
-export const DelegateStepSchema: z.ZodType<DelegateStep> = z.looseObject({
+export const DelegateStepSchema: z.ZodType<DelegateStep, Record<string, unknown>, z.core.$ZodTypeInternals<DelegateStep, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("delegate"),
     "stepId": z.string(),
     "stepName": z.string(),

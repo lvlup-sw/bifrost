@@ -29,6 +29,7 @@
 // =============================================================================
 
 import { spawnSync } from "node:child_process";
+import { isDeepStrictEqual } from "node:util";
 import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -184,6 +185,10 @@ async function main() {
     const result = WorkflowDefinitionV1Schema.safeParse(fixture.document);
     if (result.success) {
       accepted += 1;
+      const encoded = WorkflowDefinitionV1Schema.safeEncode(result.data);
+      if (!encoded.success || !isDeepStrictEqual(encoded.data, result.data)) {
+        report(`${fixture.id} did not preserve its parsed value during encode`);
+      }
     } else {
       report(`${fixture.id} was rejected: ${JSON.stringify(result.error.issues.slice(0, 3))}`);
     }

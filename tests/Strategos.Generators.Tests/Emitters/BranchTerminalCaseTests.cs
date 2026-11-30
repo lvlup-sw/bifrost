@@ -132,7 +132,7 @@ public sealed class BranchTerminalCaseTests
     {
         var handler = HandlerFor("ProcessApprovedOrderCompleted");
 
-        await Assert.That(handler).Contains("return new StartShipApprovedOrderCommand(WorkflowId);")
+        await Assert.That(handler).Contains("return RecordStepStart(new StartShipApprovedOrderCommand(WorkflowId));")
             .Because("a case with no declared ending falls back to the branch's convergence point.");
         await Assert.That(handler).DoesNotContain("MarkCompleted();")
             .Because("the rejoining case must not end the workflow at its own last step — completing every path would satisfy the terminal case while breaking this one.");

@@ -110,7 +110,7 @@ public class OntologyActionToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -195,7 +195,7 @@ public class OntologyActionToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 
@@ -216,6 +216,53 @@ public class OntologyActionToolTests
         await Assert.That(root).IsNotNull();
         await Assert.That(root!.ObjectTypeName).IsEqualTo("trading_documents");
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));
+    }
+
+    [Test]
+    public async Task ExecuteAsync_BatchOverBudget_IsRefusedWithoutDispatch()
+    {
+        var oversized = Enumerable.Range(0, OntologyActionTool.MaxBatchSize + 1)
+            .Select(i => (object)new TestPosition { Id = "p" + i, Symbol = "AAPL" })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(oversized, oversized.Count, ObjectSetInclusion.Properties));
+
+        var result = await _tool.ExecuteAsync(
+            principal: Principal,
+            objectType: "TestPosition",
+            action: "execute_trade",
+            request: new { },
+            domain: "trading");
+
+        await Assert.That(result.Results).HasCount().EqualTo(1);
+        await Assert.That(result.Results[0].IsSuccess).IsFalse();
+        await Assert.That(result.Results[0].Error).Contains($"more than {OntologyActionTool.MaxBatchSize}");
+        await _actionDispatcher.DidNotReceiveWithAnyArgs()
+            .DispatchAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_BatchAtBudget_DispatchesEveryObject()
+    {
+        var atBudget = Enumerable.Range(0, OntologyActionTool.MaxBatchSize)
+            .Select(i => (object)new TestPosition { Id = "p" + i, Symbol = "AAPL" })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(atBudget, atBudget.Count, ObjectSetInclusion.Properties));
+        _actionDispatcher
+            .DispatchAsync(Arg.Any<ActionContext>(), Arg.Any<object>(), Arg.Any<CancellationToken>())
+            .Returns(new ActionResult(true));
+
+        var result = await _tool.ExecuteAsync(
+            principal: Principal,
+            objectType: "TestPosition",
+            action: "execute_trade",
+            request: new { },
+            domain: "trading");
+
+        await Assert.That(result.Results).HasCount().EqualTo(OntologyActionTool.MaxBatchSize);
     }
 
     [Test]
