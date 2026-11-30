@@ -853,6 +853,20 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return ApplyExpressionLegacy(items, include.Source);
         }
 
+        if (expression is LimitExpression limit)
+        {
+            return ApplyExpressionLegacy(items, limit.Source).Take(limit.MaxRows).ToList();
+        }
+
+        // A raw filter string cannot be evaluated here; dropping it would answer
+        // the filtered request with the whole partition.
+        if (expression is RawFilterExpression)
+        {
+            throw new NotSupportedException(
+                "RawFilterExpression evaluation is not supported by InMemoryObjectSetProvider. " +
+                "Use ObjectSet<T>.Where() with typed predicates instead of raw filter strings.");
+        }
+
         // RootExpression or other — return all items (base case)
         return items;
     }

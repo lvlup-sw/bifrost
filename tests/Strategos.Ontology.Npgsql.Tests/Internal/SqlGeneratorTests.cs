@@ -92,6 +92,26 @@ public class SqlGeneratorTests
     }
 
     [Test]
+    public async Task BuildSelectQuery_WithMaxRows_AppendsLimit()
+    {
+        var sql = SqlGenerator.BuildSelectQuery("public", "document", "data->>'Name' = @p0", maxRows: 100);
+
+        await Assert.That(sql).IsEqualTo("SELECT id, data FROM \"public\".\"document\" WHERE data->>'Name' = @p0 LIMIT 100");
+    }
+
+    [Test]
+    public async Task AppendRowLimit_NonPositive_Throws()
+    {
+        await Assert.That(() => SqlGenerator.AppendRowLimit("SELECT 1", 0)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
+    public async Task AppendRowLimit_Null_LeavesStatementUnchanged()
+    {
+        await Assert.That(SqlGenerator.AppendRowLimit("SELECT 1", null)).IsEqualTo("SELECT 1");
+    }
+
+    [Test]
     public async Task BuildInsertSql_WithoutEmbedding_NoEmbeddingColumn()
     {
         var sql = SqlGenerator.BuildInsertSql("public", "document", hasEmbedding: false);

@@ -184,7 +184,8 @@ internal static class SqlGenerator
     internal static string BuildSelectQuery(
         string schema,
         string tableName,
-        string? whereClause = null)
+        string? whereClause = null,
+        int? maxRows = null)
     {
         var sb = new StringBuilder();
         sb.Append($"SELECT id, data FROM {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)}");
@@ -194,7 +195,25 @@ internal static class SqlGenerator
             sb.Append($" WHERE {whereClause}");
         }
 
-        return sb.ToString();
+        return AppendRowLimit(sb.ToString(), maxRows);
+    }
+
+    /// <summary>
+    /// Appends a <c>LIMIT</c> clause bounding the whole of <paramref name="sql"/>
+    /// (for a <c>UNION ALL</c> or a recursive CTE, the final result set). The cap is
+    /// a provider-validated positive int, emitted as an invariant-culture literal.
+    /// </summary>
+    internal static string AppendRowLimit(string sql, int? maxRows)
+    {
+        ArgumentNullException.ThrowIfNull(sql);
+
+        if (maxRows is not { } limit)
+        {
+            return sql;
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1, nameof(maxRows));
+        return $"{sql} LIMIT {limit.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
     }
 
     /// <summary>

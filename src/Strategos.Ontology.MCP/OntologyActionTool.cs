@@ -13,6 +13,8 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyActionTool
 {
+    private const int BatchBudget = OntologyQueryTool.RowBudget;
+
     private readonly OntologyGraph _graph;
     private readonly IActionDispatcher _actionDispatcher;
     private readonly IObjectSetProvider _objectSetProvider;
@@ -162,7 +164,23 @@ public sealed class OntologyActionTool
             expression = new RawFilterExpression(expression, filter);
         }
 
+        // Read one row past the budget so an oversized batch is detected from a
+        // bounded read, then refused whole rather than applied to an arbitrary subset.
+        expression = new LimitExpression(expression, BatchBudget + 1);
+
         var queryResult = await _objectSetProvider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
+
+        if (queryResult.Items.Count > BatchBudget)
+        {
+            return new ActionToolResult(
+                [
+                    new ActionResult(
+                        false,
+                        Error: $"Batch action '{action.Name}' on '{objectType}' matches more than {BatchBudget} objects; "
+                            + "no objects were dispatched. Target a single object with objectId."),
+                ],
+                CurrentMeta());
+        }
 
         var results = new List<ActionResult>(queryResult.Items.Count);
         foreach (var item in queryResult.Items)

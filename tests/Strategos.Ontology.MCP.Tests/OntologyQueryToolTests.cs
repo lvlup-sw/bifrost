@@ -133,7 +133,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = WithoutRowLimit(callInfo.Arg<ObjectSetExpression>());
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -157,7 +157,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = WithoutRowLimit(callInfo.Arg<ObjectSetExpression>());
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -181,7 +181,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = WithoutRowLimit(callInfo.Arg<ObjectSetExpression>());
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -205,7 +205,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = WithoutRowLimit(callInfo.Arg<ObjectSetExpression>());
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -356,7 +356,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = WithoutRowLimit(callInfo.Arg<ObjectSetExpression>());
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 
@@ -374,6 +374,47 @@ public class OntologyQueryToolTests
         // Ensure the CLR type was still correctly resolved from the graph.
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));
     }
+
+    [Test]
+    public async Task QueryAsync_Structural_SubmitsRowBudgetLimit()
+    {
+        ObjectSetExpression? submitted = null;
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                submitted = callInfo.Arg<ObjectSetExpression>();
+                return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
+            });
+
+        await _tool.QueryAsync(objectType: "TestPosition", domain: "trading", include: "Properties");
+
+        await Assert.That(submitted).IsTypeOf<LimitExpression>();
+        var limit = (LimitExpression)submitted!;
+        await Assert.That(limit.MaxRows).IsEqualTo(OntologyQueryTool.RowBudget);
+        await Assert.That(limit.Source).IsTypeOf<IncludeExpression>();
+    }
+
+    [Test]
+    public async Task QueryAsync_ProviderIgnoringLimit_ReturnsAtMostRowBudget()
+    {
+        var oversized = Enumerable.Range(0, OntologyQueryTool.RowBudget + 5)
+            .Select(i => (object)new TestPosition { Id = "p" + i })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(oversized, oversized.Count, ObjectSetInclusion.Properties));
+
+        var result = (QueryResult)await _tool.QueryAsync(objectType: "TestPosition", domain: "trading");
+
+        await Assert.That(result.Items).HasCount().EqualTo(OntologyQueryTool.RowBudget);
+    }
+
+    private static ObjectSetExpression WithoutRowLimit(ObjectSetExpression submitted) =>
+        submitted is LimitExpression { MaxRows: OntologyQueryTool.RowBudget } limit
+            ? limit.Source
+            : throw new InvalidOperationException(
+                $"Structural query must be capped at {OntologyQueryTool.RowBudget} rows; got {submitted.GetType().Name}.");
 
     private static OntologyGraph BuildExplicitNameGraph()
     {

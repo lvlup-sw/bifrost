@@ -131,10 +131,15 @@ public class OntologyActionToolTests
             filter: filterText);
 
         // Assert — the expression passed to ObjectSetProvider must be a RawFilterExpression
+        // under the batch read's row limit
         await Assert.That(capturedExpression).IsNotNull();
-        await Assert.That(capturedExpression).IsTypeOf<RawFilterExpression>();
+        await Assert.That(capturedExpression).IsTypeOf<LimitExpression>();
 
-        var rawFilter = (RawFilterExpression)capturedExpression!;
+        var limit = (LimitExpression)capturedExpression!;
+        await Assert.That(limit.MaxRows).IsEqualTo(OntologyQueryTool.RowBudget + 1);
+        await Assert.That(limit.Source).IsTypeOf<RawFilterExpression>();
+
+        var rawFilter = (RawFilterExpression)limit.Source;
         await Assert.That(rawFilter.FilterText).IsEqualTo(filterText);
         await Assert.That(rawFilter.Source).IsTypeOf<RootExpression>();
     }
@@ -212,7 +217,7 @@ public class OntologyActionToolTests
         await Assert.That(capturedExpression).IsNotNull();
         await Assert.That(capturedExpression!.RootObjectTypeName).IsEqualTo("trading_documents");
 
-        var root = capturedExpression as RootExpression;
+        var root = (capturedExpression as LimitExpression)?.Source as RootExpression;
         await Assert.That(root).IsNotNull();
         await Assert.That(root!.ObjectTypeName).IsEqualTo("trading_documents");
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));
@@ -234,6 +239,53 @@ public class OntologyActionToolTests
         await Assert.That(result.Results[0].Error).Contains("principal");
         await _actionDispatcher.DidNotReceiveWithAnyArgs()
             .DispatchAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_BatchOverBudget_IsRefusedWithoutDispatch()
+    {
+        var oversized = Enumerable.Range(0, OntologyQueryTool.RowBudget + 1)
+            .Select(i => (object)new TestPosition { Id = "p" + i, Symbol = "AAPL" })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(oversized, oversized.Count, ObjectSetInclusion.Properties));
+
+        var result = await _tool.ExecuteAsync(
+            principal: Principal,
+            objectType: "TestPosition",
+            action: "execute_trade",
+            request: new { },
+            domain: "trading");
+
+        await Assert.That(result.Results).HasCount().EqualTo(1);
+        await Assert.That(result.Results[0].IsSuccess).IsFalse();
+        await Assert.That(result.Results[0].Error).Contains($"more than {OntologyQueryTool.RowBudget}");
+        await _actionDispatcher.DidNotReceiveWithAnyArgs()
+            .DispatchAsync(default!, default!, default);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_BatchAtBudget_DispatchesEveryObject()
+    {
+        var atBudget = Enumerable.Range(0, OntologyQueryTool.RowBudget)
+            .Select(i => (object)new TestPosition { Id = "p" + i, Symbol = "AAPL" })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(atBudget, atBudget.Count, ObjectSetInclusion.Properties));
+        _actionDispatcher
+            .DispatchAsync(Arg.Any<ActionContext>(), Arg.Any<object>(), Arg.Any<CancellationToken>())
+            .Returns(new ActionResult(true));
+
+        var result = await _tool.ExecuteAsync(
+            principal: Principal,
+            objectType: "TestPosition",
+            action: "execute_trade",
+            request: new { },
+            domain: "trading");
+
+        await Assert.That(result.Results).HasCount().EqualTo(OntologyQueryTool.RowBudget);
     }
 }
 

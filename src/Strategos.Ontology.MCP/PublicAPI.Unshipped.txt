@@ -1,1 +1,2 @@
 #nullable enable
+const Strategos.Ontology.MCP.OntologyQueryTool.RowBudget = 100 -> int

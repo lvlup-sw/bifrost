@@ -33,6 +33,7 @@ public abstract class ObjectSetExpression
         InterfaceNarrowExpression i => WalkToRoot(i.Source),
         RawFilterExpression r => WalkToRoot(r.Source),
         IncludeExpression inc => WalkToRoot(inc.Source),
+        LimitExpression l => WalkToRoot(l.Source),
         SimilarityExpression s => WalkToRoot(s.Source),
         TraverseLinkExpression t => WalkToRoot(t.Source),
         _ => throw new InvalidOperationException($"Unknown expression type: {expr.GetType().Name}")
@@ -199,6 +200,32 @@ public sealed class IncludeExpression : ObjectSetExpression
 
     public ObjectSetExpression Source { get; }
     public ObjectSetInclusion Inclusion { get; }
+}
+
+/// <summary>
+/// Limit expression — caps how many objects a source expression may yield.
+/// Providers push the cap into the read itself (e.g. a SQL <c>LIMIT</c>) rather
+/// than materializing the full source set and truncating it afterwards. A
+/// provider that cannot honor the cap at the position it appears must refuse the
+/// expression instead of ignoring it.
+/// </summary>
+public sealed class LimitExpression : ObjectSetExpression
+{
+    public LimitExpression(ObjectSetExpression source, int maxRows)
+        : base((source ?? throw new ArgumentNullException(nameof(source))).ObjectType)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxRows, 1);
+
+        Source = source;
+        MaxRows = maxRows;
+    }
+
+    public ObjectSetExpression Source { get; }
+
+    /// <summary>
+    /// The maximum number of objects the expression may yield. Always at least 1.
+    /// </summary>
+    public int MaxRows { get; }
 }
 
 /// <summary>

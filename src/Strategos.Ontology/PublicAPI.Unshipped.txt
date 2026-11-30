@@ -1,1 +1,5 @@
 #nullable enable
+Strategos.Ontology.ObjectSets.LimitExpression
+Strategos.Ontology.ObjectSets.LimitExpression.LimitExpression(Strategos.Ontology.ObjectSets.ObjectSetExpression! source, int maxRows) -> void
+Strategos.Ontology.ObjectSets.LimitExpression.MaxRows.get -> int
+Strategos.Ontology.ObjectSets.LimitExpression.Source.get -> Strategos.Ontology.ObjectSets.ObjectSetExpression!

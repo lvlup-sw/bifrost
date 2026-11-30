@@ -143,6 +143,56 @@ public class InMemoryExpressionEvaluatorTests
     }
 
     [Test]
+    public async Task Evaluate_LimitOverRoot_ReturnsAtMostMaxRows()
+    {
+        var evaluator = new InMemoryExpressionEvaluator(_graph);
+        var sources = new List<EvalSource>
+        {
+            new() { Name = "A", Value = 10 },
+            new() { Name = "B", Value = 3 },
+            new() { Name = "C", Value = 8 },
+        };
+        var resolver = BuildTestResolver(sources: sources);
+        var limit = new LimitExpression(new RootExpression(typeof(EvalSource), "EvalSource"), 2);
+
+        var result = evaluator.Evaluate<EvalSource>(limit, resolver);
+
+        await Assert.That(result).HasCount().EqualTo(2);
+        await Assert.That(result[0].Name).IsEqualTo("A");
+        await Assert.That(result[1].Name).IsEqualTo("B");
+    }
+
+    [Test]
+    public async Task Evaluate_LimitOverFilter_LimitsTheFilteredSet()
+    {
+        var evaluator = new InMemoryExpressionEvaluator(_graph);
+        var sources = new List<EvalSource>
+        {
+            new() { Name = "A", Value = 10 },
+            new() { Name = "B", Value = 3 },
+            new() { Name = "C", Value = 8 },
+        };
+        var resolver = BuildTestResolver(sources: sources);
+        Expression<Func<EvalSource, bool>> predicate = s => s.Value > 5;
+        var root = new RootExpression(typeof(EvalSource), "EvalSource");
+        var limit = new LimitExpression(new FilterExpression(root, predicate), 1);
+
+        var result = evaluator.Evaluate<EvalSource>(limit, resolver);
+
+        await Assert.That(result).HasCount().EqualTo(1);
+        await Assert.That(result[0].Name).IsEqualTo("A");
+        await Assert.That(limit.RootObjectTypeName).IsEqualTo("EvalSource");
+    }
+
+    [Test]
+    public async Task LimitExpression_NonPositiveMaxRows_Throws()
+    {
+        var root = new RootExpression(typeof(EvalSource), "EvalSource");
+
+        await Assert.That(() => new LimitExpression(root, 0)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
     public async Task Evaluate_FilterExpression_AppliesPredicate()
     {
         var evaluator = new InMemoryExpressionEvaluator(_graph);

@@ -12,6 +12,13 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyQueryTool
 {
+    /// <summary>
+    /// Maximum number of objects a structural (non-semantic) query returns. The cap
+    /// is pushed into the provider read as a <see cref="LimitExpression"/>, so a
+    /// query never materializes more than this many rows of the requested type.
+    /// </summary>
+    public const int RowBudget = 100;
+
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _objectSetProvider;
     private readonly IEventStreamProvider _eventStreamProvider;
@@ -79,9 +86,13 @@ public sealed class OntologyQueryTool
             return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct).ConfigureAwait(false);
         }
 
-        var result = await _objectSetProvider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
+        var bounded = new LimitExpression(expression, RowBudget);
+        var result = await _objectSetProvider.ExecuteAsync<object>(bounded, ct).ConfigureAwait(false);
 
-        return new QueryResult(objectType, result.Items, CurrentMeta())
+        // A provider that ignores the limit must still not hand back an unbounded page.
+        var items = result.Items.Count > RowBudget ? result.Items.Take(RowBudget).ToList() : result.Items;
+
+        return new QueryResult(objectType, items, CurrentMeta())
         {
             Filter = filter,
             TraverseLink = traverseLink,

@@ -26,6 +26,35 @@ public class InMemoryObjectSetProviderTests
     }
 
     [Test]
+    public async Task ExecuteAsync_GraphlessLimit_ReturnsAtMostMaxRows()
+    {
+        var provider = new InMemoryObjectSetProvider();
+        provider.Seed(new TestEntity("Alice"), "alice document");
+        provider.Seed(new TestEntity("Bob"), "bob document");
+        provider.Seed(new TestEntity("Carol"), "carol document");
+
+        var expression = new LimitExpression(new RootExpression(typeof(TestEntity), nameof(TestEntity)), 2);
+
+        var result = await provider.ExecuteAsync<TestEntity>(expression);
+
+        await Assert.That(result.Items).HasCount().EqualTo(2);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_GraphlessRawFilter_IsRefusedRatherThanReturningThePartition()
+    {
+        var provider = new InMemoryObjectSetProvider();
+        provider.Seed(new TestEntity("Alice"), "alice document");
+
+        var expression = new RawFilterExpression(
+            new RootExpression(typeof(TestEntity), nameof(TestEntity)),
+            "Name == 'nobody'");
+
+        await Assert.That(async () => await provider.ExecuteAsync<TestEntity>(expression))
+            .Throws<NotSupportedException>();
+    }
+
+    [Test]
     public async Task ExecuteSimilarityAsync_RanksResultsByKeywordScore()
     {
         // Arrange

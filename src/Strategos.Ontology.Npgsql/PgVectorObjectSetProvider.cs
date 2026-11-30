@@ -328,8 +328,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ObjectSetExpression expression)
     {
         var tableName = ResolveTableName(expression);
-        var translation = ExpressionTranslator.Translate(expression);
-        var sql = SqlGenerator.BuildSelectQuery(_options.Schema, tableName, translation.WhereClause);
+        var (source, maxRows) = ExpressionTranslator.SplitRowLimit(expression);
+        var translation = ExpressionTranslator.Translate(source);
+        var sql = SqlGenerator.BuildSelectQuery(_options.Schema, tableName, translation.WhereClause, maxRows);
         return (sql, translation.Parameters);
     }
 
@@ -342,8 +343,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerTraversal(
         ObjectSetExpression expression)
     {
-        var lowering = LowerTraversalExpression(_graph, expression, _options.Schema);
-        return (lowering.Sql, lowering.Parameters);
+        var (source, maxRows) = ExpressionTranslator.SplitRowLimit(expression);
+        var lowering = LowerTraversalExpression(_graph, source, _options.Schema);
+        return (SqlGenerator.AppendRowLimit(lowering.Sql, maxRows), lowering.Parameters);
     }
 
     /// <inheritdoc />

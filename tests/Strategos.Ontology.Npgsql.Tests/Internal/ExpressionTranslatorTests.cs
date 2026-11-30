@@ -18,6 +18,50 @@ public class ExpressionTranslatorTests
     }
 
     [Test]
+    public async Task SplitRowLimit_OuterLimits_CollapseToSmallestAndExposeSource()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+        Expression<Func<TestEntity, bool>> predicate = x => x.Name == "foo";
+        var filter = new FilterExpression(root, predicate);
+        var limited = new LimitExpression(new LimitExpression(filter, 7), 50);
+
+        var (source, maxRows) = ExpressionTranslator.SplitRowLimit(limited);
+
+        await Assert.That(source).IsSameReferenceAs(filter);
+        await Assert.That(maxRows).IsEqualTo(7);
+    }
+
+    [Test]
+    public async Task SplitRowLimit_NoLimit_ReturnsNullMaxRows()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+
+        var (source, maxRows) = ExpressionTranslator.SplitRowLimit(root);
+
+        await Assert.That(source).IsSameReferenceAs(root);
+        await Assert.That(maxRows).IsNull();
+    }
+
+    [Test]
+    public async Task Translate_NestedLimit_IsRefusedRatherThanDropped()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+        Expression<Func<TestEntity, bool>> predicate = x => x.Name == "foo";
+        var filter = new FilterExpression(new LimitExpression(root, 10), predicate);
+
+        await Assert.That(() => ExpressionTranslator.Translate(filter)).Throws<NotSupportedException>();
+    }
+
+    [Test]
+    public async Task IsTraversal_LimitOverTraversal_IsTraversal()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+        var traverse = new TraverseLinkExpression(root, "Link", typeof(TestEntity));
+
+        await Assert.That(ExpressionTranslator.IsTraversal(new LimitExpression(traverse, 10))).IsTrue();
+    }
+
+    [Test]
     public async Task Translate_EqualityFilter_GeneratesCorrectSql()
     {
         var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));

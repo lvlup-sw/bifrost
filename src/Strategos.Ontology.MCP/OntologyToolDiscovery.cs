@@ -198,7 +198,8 @@ public sealed class OntologyToolDiscovery
         sb.Append("Query ontology objects. ");
         sb.Append($"Domains: {domainNames}. ");
         sb.Append($"{objectTypeCount} object type(s) available. ");
-        sb.Append("Supports filter, traverseLink, interface narrowing, include, and semantic search (semanticQuery, topK, minRelevance, distanceMetric).");
+        sb.Append("Supports filter, traverseLink, interface narrowing, include, and semantic search (semanticQuery, topK, minRelevance, distanceMetric). ");
+        sb.Append($"A structural query (no semanticQuery) returns at most {OntologyQueryTool.RowBudget} objects.");
         return sb.ToString();
     }
 

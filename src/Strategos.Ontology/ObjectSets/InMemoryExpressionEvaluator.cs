@@ -152,6 +152,7 @@ public sealed class InMemoryExpressionEvaluator
             RootExpression root => EvaluateRoot<T>(root, itemResolver),
             FilterExpression filter => EvaluateFilter<T>(filter, itemResolver),
             IncludeExpression include => Evaluate<T>(include.Source, itemResolver),
+            LimitExpression limit => EvaluateLimit<T>(limit, itemResolver),
             TraverseLinkExpression traverse => EvaluateTraverseLink<T>(traverse, itemResolver),
             InterfaceNarrowExpression narrow => EvaluateInterfaceNarrow<T>(narrow, itemResolver),
             RawFilterExpression => throw new NotSupportedException(
@@ -171,6 +172,18 @@ public sealed class InMemoryExpressionEvaluator
     {
         var items = itemResolver(root.ObjectTypeName);
         return items.Cast<T>().ToList();
+    }
+
+    private List<T> EvaluateLimit<T>(
+        LimitExpression limit,
+        Func<string, IReadOnlyList<object>> itemResolver) where T : class
+    {
+        if (limit.Source is RootExpression root)
+        {
+            return itemResolver(root.ObjectTypeName).Take(limit.MaxRows).Cast<T>().ToList();
+        }
+
+        return Evaluate<T>(limit.Source, itemResolver).Take(limit.MaxRows).ToList();
     }
 
     private List<T> EvaluateFilter<T>(

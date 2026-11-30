@@ -58,8 +58,32 @@ internal static class ExpressionTranslator
             TraverseLinkExpression => true,
             FilterExpression filter => IsTraversal(filter.Source),
             IncludeExpression include => IsTraversal(include.Source),
+            LimitExpression limit => IsTraversal(limit.Source),
             _ => false,
         };
+    }
+
+    /// <summary>
+    /// Splits the outermost <see cref="LimitExpression"/> layer(s) off
+    /// <paramref name="expression"/> so the cap can be lowered to a SQL
+    /// <c>LIMIT</c> on the whole statement. Stacked limits collapse to the
+    /// smallest. A <see cref="LimitExpression"/> nested below another node is
+    /// left in place, where <see cref="Translate"/> refuses it rather than
+    /// lowering a statement that would ignore it.
+    /// </summary>
+    internal static (ObjectSetExpression Source, int? MaxRows) SplitRowLimit(ObjectSetExpression expression)
+    {
+        ArgumentNullException.ThrowIfNull(expression);
+
+        int? maxRows = null;
+        var current = expression;
+        while (current is LimitExpression limit)
+        {
+            maxRows = maxRows is { } existing ? Math.Min(existing, limit.MaxRows) : limit.MaxRows;
+            current = limit.Source;
+        }
+
+        return (current, maxRows);
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
