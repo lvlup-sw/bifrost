@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Structural ontology reads are bounded.** A structural `ontology_query` (no
+  `semanticQuery`) returns at most `OntologyQueryTool.RowBudget` (100) objects, and the
+  cap is pushed into the provider read: the Postgres provider emits `LIMIT 100` instead of
+  materializing the whole object table. An `ontology_action` batch (no `objectId`) reads at
+  most 101 rows and is refused, with nothing dispatched, when it matches more than 100
+  objects. The new `LimitExpression` carries the cap; the in-memory provider honors it, and
+  the Postgres provider lowers an outer one to `LIMIT` and refuses a nested one. The
+  graph-less in-memory path now refuses a raw filter string instead of ignoring it.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes
