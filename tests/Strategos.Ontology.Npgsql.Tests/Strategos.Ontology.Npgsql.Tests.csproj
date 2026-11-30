@@ -22,6 +22,8 @@
       rather than relocating the fixture to a shared spot.
     -->
     <ProjectReference Include="../Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj" />
+    <!-- Structural query tests drive OntologyQueryTool against the real pgvector provider. -->
+    <ProjectReference Include="../../src/Strategos.Ontology.MCP/Strategos.Ontology.MCP.csproj" />
   </ItemGroup>
 
 </Project>
