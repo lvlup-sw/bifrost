@@ -188,7 +188,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         // 2. Get query vector: use expression.QueryVector if provided, else embed QueryText
         var queryVector = expression.QueryVector
-            ?? await _embeddingProvider.EmbedAsync(expression.QueryText, ct).ConfigureAwait(false);
+            ?? await _embeddingProvider.EmbedAsync(expression.QueryText, ct);
 
         ValidateEmbedding<T>(queryVector);
 
@@ -210,13 +210,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
             // SET LOCAL is transaction-scoped: the knobs apply only inside this
             // transaction and never leak onto the pooled connection.
-            await using var connection = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
-            await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+            await using var connection = await _dataSource.OpenConnectionAsync(ct);
+            await using var transaction = await connection.BeginTransactionAsync(ct);
             await using var scopedCmd = new NpgsqlCommand(composedSql, connection, transaction);
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, filterParams);
 
-            await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, ct).ConfigureAwait(false);
-            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            await ReadSimilarityRowsAsync(scopedCmd, expression, items, scores, ct);
+            await transaction.CommitAsync(ct);
 
             return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
         }
@@ -226,7 +226,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         BindSimilarityParameters(cmd, queryVector, expression.TopK, filterParams);
 
-        await ReadSimilarityRowsAsync(cmd, expression, items, scores, ct).ConfigureAwait(false);
+        await ReadSimilarityRowsAsync(cmd, expression, items, scores, ct);
 
         return new ScoredObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties, scores);
     }
@@ -266,9 +266,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         CancellationToken ct)
         where T : class
     {
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        while (await reader.ReadAsync(ct))
         {
             var dataJson = reader.GetString(1);
             var distance = reader.GetDouble(2);
@@ -310,9 +310,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         AddTranslatedParameters(cmd, parameters);
 
-        await using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        while (await reader.ReadAsync(ct))
         {
             rowIndex++;
             var dataJson = reader.GetString(1);
@@ -427,9 +427,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         AddTranslatedParameters(cmd, parameters);
 
-        await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, ct).ConfigureAwait(false);
+        await using var reader = await cmd.ExecuteReaderAsync(System.Data.CommandBehavior.SequentialAccess, ct);
         var rowIndex = 0;
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        while (await reader.ReadAsync(ct))
         {
             rowIndex++;
             var dataJson = reader.GetString(1);
@@ -547,7 +547,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // matching the in-memory WriteRelationRow order), then refuse the self-loop.
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
-            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct).ConfigureAwait(false);
+            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
@@ -572,7 +572,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             srcId,
             tgtDescriptor,
             tgtId,
-            ct).ConfigureAwait(false);
+            ct);
     }
 
     /// <summary>
@@ -603,9 +603,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         bool srcExists;
         bool tgtExists;
-        await using (var reader = await batch.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        await using (var reader = await batch.ExecuteReaderAsync(ct))
         {
-            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            if (!await reader.ReadAsync(ct))
             {
                 // The statement always returns exactly one flags row; a missing row
                 // means the contract was violated rather than an endpoint absent.
@@ -688,7 +688,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue("srcId", srcId);
         cmd.Parameters.AddWithValue("tgtId", tgtId);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>
@@ -820,7 +820,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue(parameterName.TrimStart('@'), id);
-        var exists = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) as bool?;
+        var exists = await cmd.ExecuteScalarAsync(ct) as bool?;
 
         if (exists != true)
         {
@@ -912,7 +912,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         await using var cmd = _dataSource.CreateCommand(sql);
         cmd.Parameters.AddWithValue("associationId", associationId);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <inheritdoc />
@@ -955,7 +955,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // refuse the self-loop, never the auto-inserting validating statement.
         if (IsDisallowedSelfLoop(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId))
         {
-            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct).ConfigureAwait(false);
+            await ValidateEndpointExistsAsync(srcDescriptor, source, srcId, "@srcId", ct);
             throw new SelfLoopNotAllowedException(srcDescriptor, srcId, linkName);
         }
 
@@ -987,7 +987,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             srcId,
             tgtDescriptor,
             tgtId,
-            ct).ConfigureAwait(false);
+            ct);
     }
 
     /// <summary>
@@ -1196,7 +1196,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             cmd.Parameters.AddWithValue("embedding", new Vector(searchable.Embedding));
         }
 
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 
     /// <summary>
@@ -1213,7 +1213,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var hasEmbedding = items[0] is ISearchable;
 
-        await using var connection = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
 
         var qualifiedTable = $"{SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(tableName)}";
         var copyColumns = hasEmbedding
@@ -1221,24 +1221,24 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             : $"{qualifiedTable} (id, data)";
 
         await using var writer = await connection.BeginBinaryImportAsync(
-            $"COPY {copyColumns} FROM STDIN (FORMAT BINARY)", ct).ConfigureAwait(false);
+            $"COPY {copyColumns} FROM STDIN (FORMAT BINARY)", ct);
 
         foreach (var item in items)
         {
             ct.ThrowIfCancellationRequested();
 
-            await writer.StartRowAsync(ct).ConfigureAwait(false);
-            await writer.WriteAsync(Guid.NewGuid(), ct).ConfigureAwait(false);
-            await writer.WriteAsync(JsonSerializer.Serialize(item), NpgsqlTypes.NpgsqlDbType.Jsonb, ct).ConfigureAwait(false);
+            await writer.StartRowAsync(ct);
+            await writer.WriteAsync(Guid.NewGuid(), ct);
+            await writer.WriteAsync(JsonSerializer.Serialize(item), NpgsqlTypes.NpgsqlDbType.Jsonb, ct);
 
             if (item is ISearchable searchable)
             {
                 ValidateEmbedding<T>(searchable.Embedding);
-                await writer.WriteAsync(new Vector(searchable.Embedding), ct).ConfigureAwait(false);
+                await writer.WriteAsync(new Vector(searchable.Embedding), ct);
             }
         }
 
-        await writer.CompleteAsync(ct).ConfigureAwait(false);
+        await writer.CompleteAsync(ct);
     }
 
     /// <summary>
@@ -1261,7 +1261,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         var tableName = ResolveEnsureSchemaTableName<T>(descriptorName, _graph);
         var keyPropertyName = ResolveEnsureSchemaKeyProperty<T>(descriptorName, _graph);
-        await EnsureSchemaForTableAsync(tableName, keyPropertyName, ct).ConfigureAwait(false);
+        await EnsureSchemaForTableAsync(tableName, keyPropertyName, ct);
     }
 
     /// <inheritdoc />
@@ -1290,7 +1290,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             // resolution, which falls back to typeof(T).Name when the graph is absent
             // and throws the canonical typed error when the graph is present but the
             // type is unregistered (symmetric with the write path).
-            await EnsureSchemaAsync<T>(descriptorName: null, ct).ConfigureAwait(false);
+            await EnsureSchemaAsync<T>(descriptorName: null, ct);
             return;
         }
 
@@ -1298,7 +1298,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // the resolved descriptor name (INV-8), never typeof.
         foreach (var descriptorName in descriptorNames)
         {
-            await EnsureSchemaAsync<T>(descriptorName, ct).ConfigureAwait(false);
+            await EnsureSchemaAsync<T>(descriptorName, ct);
         }
     }
 
@@ -1317,13 +1317,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
 
         var ddl = BuildGraphSchemaDdl(_graph, _options, _embeddingProvider.Dimensions, ct);
-        await ApplySchemaDdlAsync(ddl, ct).ConfigureAwait(false);
+        await ApplySchemaDdlAsync(ddl, ct);
     }
 
     private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken ct)
     {
-        await using var connection = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+        await using var connection = await _dataSource.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
 
         // Serialize schema bootstrap calls within the database. Extension installation is
         // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
@@ -1331,15 +1331,15 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             "SELECT pg_advisory_xact_lock(hashtextextended('Strategos.Ontology.Npgsql.SchemaBootstrap', 0));",
             connection,
             transaction);
-        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        await command.ExecuteNonQueryAsync(ct);
 
         foreach (var statement in ddl)
         {
             command.CommandText = statement;
-            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await command.ExecuteNonQueryAsync(ct);
         }
 
-        await transaction.CommitAsync(ct).ConfigureAwait(false);
+        await transaction.CommitAsync(ct);
     }
 
     internal static IReadOnlyList<string> BuildGraphSchemaDdl(

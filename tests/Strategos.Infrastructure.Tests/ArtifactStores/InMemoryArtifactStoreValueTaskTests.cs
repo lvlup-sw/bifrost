@@ -49,7 +49,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
         // Verify we can still get the result
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result).IsNotNull();
         await Assert.That(result.Scheme).IsEqualTo("memory");
     }
@@ -72,7 +72,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
             // Consume the result to avoid warnings
-            _ = await valueTask.ConfigureAwait(false);
+            _ = await valueTask;
         }
     }
 
@@ -89,7 +89,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Act
         var valueTask = store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
@@ -98,7 +98,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
         // Verify we can still get the result
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.Data).IsEqualTo("test-data");
     }
 
@@ -111,7 +111,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Act & Assert
         for (int i = 0; i < 10; i++)
@@ -121,7 +121,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
             // Consume the result to avoid warnings
-            _ = await valueTask.ConfigureAwait(false);
+            _ = await valueTask;
         }
     }
 
@@ -138,7 +138,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         // Arrange
         var store = new InMemoryArtifactStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Act
         var valueTask = store.DeleteAsync(uri, CancellationToken.None);
@@ -147,7 +147,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
         // Await to ensure completion
-        await valueTask.ConfigureAwait(false);
+        await valueTask;
     }
 
     /// <summary>
@@ -167,7 +167,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
         // Await to ensure completion
-        await valueTask.ConfigureAwait(false);
+        await valueTask;
     }
 
     /// <summary>
@@ -182,7 +182,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         for (int i = 0; i < 10; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
-            var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+            var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
             uris.Add(uri);
         }
 
@@ -194,7 +194,7 @@ public sealed class InMemoryArtifactStoreValueTaskTests
             await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
             // Await to ensure completion
-            await valueTask.ConfigureAwait(false);
+            await valueTask;
         }
     }
 
@@ -215,18 +215,18 @@ public sealed class InMemoryArtifactStoreValueTaskTests
         // Act & Assert - Store
         var storeTask = store.StoreAsync(artifact, "category", CancellationToken.None);
         await Assert.That(storeTask.IsCompletedSuccessfully).IsTrue();
-        var uri = await storeTask.ConfigureAwait(false);
+        var uri = await storeTask;
 
         // Act & Assert - Retrieve
         var retrieveTask = store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
         await Assert.That(retrieveTask.IsCompletedSuccessfully).IsTrue();
-        var retrieved = await retrieveTask.ConfigureAwait(false);
+        var retrieved = await retrieveTask;
         await Assert.That(retrieved.Data).IsEqualTo("full-cycle-test");
 
         // Act & Assert - Delete
         var deleteTask = store.DeleteAsync(uri, CancellationToken.None);
         await Assert.That(deleteTask.IsCompletedSuccessfully).IsTrue();
-        await deleteTask.ConfigureAwait(false);
+        await deleteTask;
     }
 
     // =========================================================================

@@ -43,7 +43,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -69,7 +69,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.Value.TaskCategory).IsEqualTo(TaskCategory.CodeGeneration);
@@ -94,7 +94,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsFailure).IsTrue();
@@ -121,7 +121,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -148,7 +148,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsFailure).IsTrue();
@@ -171,13 +171,13 @@ public sealed class ThompsonSamplingSelectorTests
         // Give agent-1 many successes (should have higher expected value)
         for (int i = 0; i < 20; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
         }
 
         // Give agent-2 many failures (should have lower expected value)
         for (int i = 0; i < 20; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false);
         }
 
         var context = new AgentSelectionContext
@@ -193,7 +193,7 @@ public sealed class ThompsonSamplingSelectorTests
         for (int trial = 0; trial < 100; trial++)
         {
             var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: trial);
-            var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+            var result = await selector.SelectAgentAsync(context);
             selections[result.Value.SelectedAgentId]++;
         }
 
@@ -234,7 +234,7 @@ public sealed class ThompsonSamplingSelectorTests
         for (int trial = 0; trial < 300; trial++)
         {
             var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: trial);
-            var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+            var result = await selector.SelectAgentAsync(context);
             selections[result.Value.SelectedAgentId]++;
         }
 
@@ -263,12 +263,12 @@ public sealed class ThompsonSamplingSelectorTests
         var result = await selector.RecordOutcomeAsync(
             "agent-1",
             TaskCategory.CodeGeneration.ToString(),
-            AgentOutcome.Succeeded()).ConfigureAwait(false);
+            AgentOutcome.Succeeded());
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var belief = await beliefStore.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await beliefStore.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.Value.Alpha).IsEqualTo(3.0); // Prior + 1
         await Assert.That(belief.Value.Beta).IsEqualTo(2.0); // Unchanged
     }
@@ -287,12 +287,12 @@ public sealed class ThompsonSamplingSelectorTests
         var result = await selector.RecordOutcomeAsync(
             "agent-1",
             TaskCategory.DataAnalysis.ToString(),
-            AgentOutcome.Failed()).ConfigureAwait(false);
+            AgentOutcome.Failed());
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var belief = await beliefStore.GetBeliefAsync("agent-1", "DataAnalysis").ConfigureAwait(false);
+        var belief = await beliefStore.GetBeliefAsync("agent-1", "DataAnalysis");
         await Assert.That(belief.Value.Alpha).IsEqualTo(2.0); // Unchanged
         await Assert.That(belief.Value.Beta).IsEqualTo(3.0); // Prior + 1
     }
@@ -320,7 +320,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - With no observations, confidence should be 0
         await Assert.That(result.Value.SelectionConfidence).IsEqualTo(0.0);
@@ -338,7 +338,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Add 20 observations
         for (int i = 0; i < 20; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true);
         }
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
@@ -352,7 +352,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - With 20 observations, confidence should be 1.0 (capped)
         await Assert.That(result.Value.SelectionConfidence).IsEqualTo(1.0);
@@ -381,7 +381,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.Value.SampledTheta).IsGreaterThanOrEqualTo(0.0);
@@ -411,10 +411,10 @@ public sealed class ThompsonSamplingSelectorTests
 
         // Act
         var selector1 = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
-        var result1 = await selector1.SelectAgentAsync(context).ConfigureAwait(false);
+        var result1 = await selector1.SelectAgentAsync(context);
 
         var selector2 = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
-        var result2 = await selector2.SelectAgentAsync(context).ConfigureAwait(false);
+        var result2 = await selector2.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result1.Value.SelectedAgentId).IsEqualTo(result2.Value.SelectedAgentId);
@@ -448,7 +448,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Verify parallel execution via concurrency counter
         // If fetches ran sequentially, MaxConcurrentFetches would be 1
@@ -477,7 +477,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Verify the result is valid (the early exit optimization doesn't affect correctness)
         await Assert.That(result.IsSuccess).IsTrue();
@@ -504,7 +504,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Verify the result is valid
         await Assert.That(result.IsSuccess).IsTrue();
@@ -609,7 +609,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Should still succeed using default prior beliefs
         await Assert.That(result.IsSuccess).IsTrue();
@@ -637,7 +637,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Should still succeed, mixing real beliefs with default priors
         await Assert.That(result.IsSuccess).IsTrue();
@@ -660,7 +660,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Add many successes to create high alpha
         for (int i = 0; i < 100; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true);
         }
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
@@ -674,7 +674,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Theta should be high (near 1) with many successes
         await Assert.That(result.Value.SampledTheta).IsGreaterThan(0.8);
@@ -692,7 +692,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Add many failures to create high beta
         for (int i = 0; i < 100; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: false).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: false);
         }
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
@@ -706,7 +706,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Theta should be low (near 0) with many failures
         await Assert.That(result.Value.SampledTheta).IsLessThan(0.2);
@@ -724,7 +724,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Create extreme beliefs
         for (int i = 0; i < 200; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true);
         }
 
         var context = new AgentSelectionContext
@@ -739,7 +739,7 @@ public sealed class ThompsonSamplingSelectorTests
         for (int seed = 0; seed < 50; seed++)
         {
             var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: seed);
-            var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+            var result = await selector.SelectAgentAsync(context);
 
             // Assert - Theta must always be in valid range
             await Assert.That(result.Value.SampledTheta).IsGreaterThanOrEqualTo(0.0);
@@ -770,7 +770,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -787,8 +787,8 @@ public sealed class ThompsonSamplingSelectorTests
         var beliefStore = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Add some history
-        await beliefStore.UpdateBeliefAsync("only-agent", "General", success: true).ConfigureAwait(false);
-        await beliefStore.UpdateBeliefAsync("only-agent", "General", success: false).ConfigureAwait(false);
+        await beliefStore.UpdateBeliefAsync("only-agent", "General", success: true);
+        await beliefStore.UpdateBeliefAsync("only-agent", "General", success: false);
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
 
@@ -801,7 +801,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -832,7 +832,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.Value.TaskCategory).IsEqualTo(TaskCategory.DataAnalysis);
@@ -857,7 +857,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.Value.TaskCategory).IsEqualTo(TaskCategory.TextGeneration);
@@ -879,7 +879,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Add 10 observations
         for (int i = 0; i < 10; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true);
         }
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
@@ -893,7 +893,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - With 10 observations, confidence should be 0.5 (10/20)
         await Assert.That(result.Value.SelectionConfidence).IsEqualTo(0.5);
@@ -911,7 +911,7 @@ public sealed class ThompsonSamplingSelectorTests
         // Add 50 observations (more than 20)
         for (int i = 0; i < 50; i++)
         {
-            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true).ConfigureAwait(false);
+            await beliefStore.UpdateBeliefAsync("agent-1", "General", success: true);
         }
 
         var selector = new ThompsonSamplingAgentSelector(beliefStore, new TaskCategoryClassifier(), NullLogger<ThompsonSamplingAgentSelector>.Instance, randomSeed: 42);
@@ -925,7 +925,7 @@ public sealed class ThompsonSamplingSelectorTests
         };
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Confidence should be capped at 1.0
         await Assert.That(result.Value.SelectionConfidence).IsEqualTo(1.0);
@@ -1059,8 +1059,8 @@ file sealed class DelayingBeliefStore : IBeliefStore
 
         try
         {
-            await Task.Delay(_delay, cancellationToken).ConfigureAwait(false);
-            return await _inner.GetBeliefAsync(agentId, taskCategory, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(_delay, cancellationToken);
+            return await _inner.GetBeliefAsync(agentId, taskCategory, cancellationToken);
         }
         finally
         {

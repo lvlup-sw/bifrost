@@ -92,8 +92,8 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var merged = await MergeToolsAsync(options, cancellationToken).ConfigureAwait(false);
-        return await base.GetResponseAsync(messages, merged, cancellationToken).ConfigureAwait(false);
+        var merged = await MergeToolsAsync(options, cancellationToken);
+        return await base.GetResponseAsync(messages, merged, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -102,8 +102,8 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         ChatOptions? options = null,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        var merged = await MergeToolsAsync(options, cancellationToken).ConfigureAwait(false);
-        await foreach (var update in base.GetStreamingResponseAsync(messages, merged, cancellationToken).ConfigureAwait(false))
+        var merged = await MergeToolsAsync(options, cancellationToken);
+        await foreach (var update in base.GetStreamingResponseAsync(messages, merged, cancellationToken))
         {
             yield return update;
         }
@@ -124,7 +124,7 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
         // Clone so we never mutate caller state — MEAI 10.5 exposes Clone() on ChatOptions.
         var clone = options?.Clone() ?? new ChatOptions();
 
-        var sourceTools = await ResolveToolsAsync(cancellationToken).ConfigureAwait(false);
+        var sourceTools = await ResolveToolsAsync(cancellationToken);
 
         if (Tools.Count == 0 && sourceTools.Count == 0)
         {
@@ -224,7 +224,7 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
             return _resolvedSourceTools;
         }
 
-        await _resolveLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _resolveLock.WaitAsync(cancellationToken);
         try
         {
             if (_resolvedSourceTools is not null)
@@ -238,7 +238,7 @@ internal sealed class StrategosFunctionsChatClient : DelegatingChatClient
                 IReadOnlyList<AIFunction>? resolved;
                 try
                 {
-                    resolved = await source.GetToolsAsync(cancellationToken).ConfigureAwait(false);
+                    resolved = await source.GetToolsAsync(cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {

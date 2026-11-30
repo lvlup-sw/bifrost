@@ -299,7 +299,7 @@ public sealed class ObjectSet<T> where T : class
     {
         ArgumentNullException.ThrowIfNull(principal);
 
-        var result = await _provider.ExecuteAsync<T>(Expression, ct).ConfigureAwait(false);
+        var result = await _provider.ExecuteAsync<T>(Expression, ct);
         var results = new List<ActionResult>(result.Items.Count);
 
         foreach (var item in result.Items)
@@ -312,7 +312,7 @@ public sealed class ObjectSet<T> where T : class
                 objectId,
                 actionName,
                 options);
-            var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct).ConfigureAwait(false);
+            var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct);
             results.Add(actionResult);
         }
 

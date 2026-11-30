@@ -40,7 +40,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
     /// <inheritdoc />
     public async Task<float[]> EmbedAsync(string text, CancellationToken cancellationToken = default)
     {
-        var results = await EmbedBatchAsync([text], cancellationToken).ConfigureAwait(false);
+        var results = await EmbedBatchAsync([text], cancellationToken);
         return results[0];
     }
 
@@ -62,7 +62,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
                 batch[i] = texts[offset + i];
             }
 
-            var embeddings = await SendBatchRequestAsync(batch, cancellationToken).ConfigureAwait(false);
+            var embeddings = await SendBatchRequestAsync(batch, cancellationToken);
 
             // Order by index and place into the correct positions, validating bounds
             foreach (var item in embeddings)
@@ -102,11 +102,11 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _options.ApiKey);
         request.Content = JsonContent.Create(requestBody, EmbeddingsJsonContext.Default.EmbeddingRequest);
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
             _logger.LogWarning("Embedding API request failed with status {StatusCode}: {ErrorBody}", (int)response.StatusCode, errorBody);
             throw new HttpRequestException(
                 $"Embedding API request failed with status {(int)response.StatusCode}: {errorBody}",
@@ -115,8 +115,7 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         }
 
         var result = await response.Content
-            .ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken)
-            .ConfigureAwait(false);
+            .ReadFromJsonAsync(EmbeddingsJsonContext.Default.EmbeddingResponse, cancellationToken);
 
         return result?.Data ?? [];
     }

@@ -96,7 +96,7 @@ internal static class WireEnumVocabularyEmitter
         sb.AppendLine("    }");
         sb.AppendLine("}");
 
-        await File.WriteAllTextAsync(Path.Combine(outputDir, FileName), sb.ToString()).ConfigureAwait(false);
+        await File.WriteAllTextAsync(Path.Combine(outputDir, FileName), sb.ToString());
     }
 
     /// <summary>One closed string enum: its generated C# type name and its wire values.</summary>

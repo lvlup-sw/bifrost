@@ -360,14 +360,14 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         var harness = new EdgeFailureModeNpgsqlHarness(dataSource, graph);
         try
         {
-            await harness.CreateSchemaAsync().ConfigureAwait(false);
+            await harness.CreateSchemaAsync();
         }
         catch
         {
             // CreateSchemaAsync failed before the harness was handed to the caller,
             // so its DisposeAsync will never run — dispose the data source here so
             // the connection pool is not leaked.
-            await dataSource.DisposeAsync().ConfigureAwait(false);
+            await dataSource.DisposeAsync();
             throw;
         }
 
@@ -382,7 +382,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         var json = JsonSerializer.Serialize(new { Id = id });
         await ExecuteAsync(
             $"INSERT INTO \"{_schema}\".\"{table}\" (data) VALUES (@data::jsonb);",
-            ("data", json)).ConfigureAwait(false);
+            ("data", json));
     }
 
     public async Task<long> JunctionRowCountAsync()
@@ -390,7 +390,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         var junction = SqlGenerator.JunctionTableName(TableName(), LinkName);
         await using var cmd = _dataSource.CreateCommand(
             $"SELECT count(*) FROM \"{_schema}\".\"{junction}\";");
-        var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
 
@@ -405,7 +405,7 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
 
         await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
         cmd.Parameters.AddWithValue("srcId", sourceId);
-        var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
 
@@ -416,29 +416,28 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
         // orphaned per-run schemas.
         try
         {
-            await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;").ConfigureAwait(false);
+            await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;");
         }
         catch (NpgsqlException)
         {
             // Best-effort cleanup; a failed drop must not mask a test result.
         }
 
-        await _dataSource.DisposeAsync().ConfigureAwait(false);
+        await _dataSource.DisposeAsync();
     }
 
     private async Task CreateSchemaAsync()
     {
-        await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";").ConfigureAwait(false);
+        await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";");
 
         var table = TableName();
         await ExecuteAsync(
             $"CREATE TABLE \"{_schema}\".\"{table}\" "
-            + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);")
-            .ConfigureAwait(false);
+            + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
 
         // Self-link junction (source table == target table).
         var ddl = SqlGenerator.BuildJunctionTableDdl(_schema, table, LinkName, table);
-        await ExecuteAsync(ddl).ConfigureAwait(false);
+        await ExecuteAsync(ddl);
     }
 
     private static string TableName() => TypeMapper.ToSnakeCase(NodeDescriptor);
@@ -451,6 +450,6 @@ internal sealed class EdgeFailureModeNpgsqlHarness : IAsyncDisposable
             cmd.Parameters.AddWithValue(name, value);
         }
 
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 }

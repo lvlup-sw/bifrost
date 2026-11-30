@@ -88,8 +88,7 @@ public sealed class ScarcityMultipliersTests
         // Act & Assert
         await Assert.That(() => ScarcityMultipliers.For(invalidLevel))
             .ThrowsException()
-            .WithExceptionType(typeof(ArgumentOutOfRangeException))
-            .ConfigureAwait(false);
+            .WithExceptionType(typeof(ArgumentOutOfRangeException));
     }
 
     // =============================================================================

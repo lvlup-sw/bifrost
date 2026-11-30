@@ -23,7 +23,7 @@ using Strategos.Contracts.Codegen;
 if (args.Length is < 2 or > 3)
 {
     await Console.Error.WriteLineAsync(
-        "usage: ContractsCodegen <schemas-dir> <output-dir> [ontology-output-dir]").ConfigureAwait(false);
+        "usage: ContractsCodegen <schemas-dir> <output-dir> [ontology-output-dir]");
     return 2;
 }
 
@@ -31,10 +31,10 @@ if (args.Length == 2)
 {
     return await RecordEmitter.RunAsync(
         schemasDir: args[0],
-        outputDir: args[1]).ConfigureAwait(false);
+        outputDir: args[1]);
 }
 
 return await RecordEmitter.RunAsync(
     schemasDir: args[0],
     outputDir: args[1],
-    extensions: [new OntologyContractEmitter(args[2])]).ConfigureAwait(false);
+    extensions: [new OntologyContractEmitter(args[2])]);

@@ -49,7 +49,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
         // Verify the result is valid
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
     }
 
@@ -61,7 +61,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
         // Act
         var valueTask = store.GetBeliefAsync("agent-1", "CodeGeneration");
@@ -69,7 +69,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value.Alpha).IsEqualTo(3.0); // Verify correct belief returned
     }
@@ -93,7 +93,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
     }
 
@@ -105,7 +105,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
         // Act
         var valueTask = store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false);
@@ -113,7 +113,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
     }
 
@@ -136,7 +136,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value).IsEmpty();
     }
@@ -149,8 +149,8 @@ public sealed class InMemoryBeliefStoreValueTaskTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false);
 
         // Act
         var valueTask = store.GetBeliefsForAgentAsync("agent-1");
@@ -158,7 +158,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value.Count).IsEqualTo(2);
     }
@@ -182,7 +182,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value).IsEmpty();
     }
@@ -195,8 +195,8 @@ public sealed class InMemoryBeliefStoreValueTaskTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false);
 
         // Act
         var valueTask = store.GetBeliefsForCategoryAsync("CodeGeneration");
@@ -204,7 +204,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
         await Assert.That(result.Value.Count).IsEqualTo(2);
     }
@@ -229,7 +229,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
     }
 
@@ -242,7 +242,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         var initialBelief = AgentBelief.CreatePrior("agent-1", "CodeGeneration");
-        await store.SaveBeliefAsync(initialBelief).ConfigureAwait(false);
+        await store.SaveBeliefAsync(initialBelief);
 
         var updatedBelief = initialBelief.WithSuccess().WithSuccess();
 
@@ -252,7 +252,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
 
-        var result = await valueTask.ConfigureAwait(false);
+        var result = await valueTask;
         await Assert.That(result.IsSuccess).IsTrue();
     }
 
@@ -280,22 +280,22 @@ public sealed class InMemoryBeliefStoreValueTaskTests
             // GetBeliefAsync
             var getTask = store.GetBeliefAsync(agentId, category);
             await Assert.That(getTask.IsCompletedSuccessfully).IsTrue();
-            _ = await getTask.ConfigureAwait(false);
+            _ = await getTask;
 
             // UpdateBeliefAsync
             var updateTask = store.UpdateBeliefAsync(agentId, category, success: i % 2 == 0);
             await Assert.That(updateTask.IsCompletedSuccessfully).IsTrue();
-            _ = await updateTask.ConfigureAwait(false);
+            _ = await updateTask;
 
             // GetBeliefsForAgentAsync
             var byAgentTask = store.GetBeliefsForAgentAsync(agentId);
             await Assert.That(byAgentTask.IsCompletedSuccessfully).IsTrue();
-            _ = await byAgentTask.ConfigureAwait(false);
+            _ = await byAgentTask;
 
             // GetBeliefsForCategoryAsync
             var byCategoryTask = store.GetBeliefsForCategoryAsync(category);
             await Assert.That(byCategoryTask.IsCompletedSuccessfully).IsTrue();
-            _ = await byCategoryTask.ConfigureAwait(false);
+            _ = await byCategoryTask;
         }
     }
 
@@ -317,7 +317,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
             var saveTask = store.SaveBeliefAsync(belief);
 
             await Assert.That(saveTask.IsCompletedSuccessfully).IsTrue();
-            _ = await saveTask.ConfigureAwait(false);
+            _ = await saveTask;
         }
 
         // Verify all beliefs were saved
@@ -326,7 +326,7 @@ public sealed class InMemoryBeliefStoreValueTaskTests
             var getTask = store.GetBeliefAsync($"agent-{i}", $"category-{i % 5}");
             await Assert.That(getTask.IsCompletedSuccessfully).IsTrue();
 
-            var result = await getTask.ConfigureAwait(false);
+            var result = await getTask;
             await Assert.That(result.IsSuccess).IsTrue();
         }
     }

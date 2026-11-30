@@ -152,7 +152,7 @@ public class AgentBeliefTests
         var originalTimestamp = belief.UpdatedAt;
 
         // Small delay to ensure timestamp difference
-        await Task.Delay(10).ConfigureAwait(false);
+        await Task.Delay(10);
 
         // Act
         var updated = belief.WithSuccess();

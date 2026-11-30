@@ -81,7 +81,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     {
         var dataSource = NpgsqlDataSource.Create(connectionString);
         var harness = new NpgsqlRationaleHarness(dataSource, graph);
-        await harness.CreateSchemaAsync().ConfigureAwait(false);
+        await harness.CreateSchemaAsync();
         return harness;
     }
 
@@ -114,7 +114,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
                 var json = ToJson(descriptorName, node);
                 await ExecuteAsync(
                     $"INSERT INTO \"{Schema}\".\"{table}\" (data) VALUES (@data::jsonb);",
-                    ("data", json)).ConfigureAwait(false);
+                    ("data", json));
             }
         }
     }
@@ -132,17 +132,17 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         {
             if (row.AssociationObjectId is { } associationId)
             {
-                await ReplayAttributedRelateAsync(row, associationId).ConfigureAwait(false);
+                await ReplayAttributedRelateAsync(row, associationId);
             }
             else
             {
-                await ReplayPlainRelateAsync(row).ConfigureAwait(false);
+                await ReplayPlainRelateAsync(row);
             }
         }
     }
 
     public async ValueTask DisposeAsync() =>
-        await _dataSource.DisposeAsync().ConfigureAwait(false);
+        await _dataSource.DisposeAsync();
 
     private async Task CreateSchemaAsync()
     {
@@ -153,7 +153,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         foreach (var descriptor in _graph.ObjectTypes)
         {
             var table = TypeMapper.ToSnakeCase(descriptor.Name);
-            await ExecuteAsync($"DROP TABLE IF EXISTS \"{Schema}\".\"{table}\" CASCADE;").ConfigureAwait(false);
+            await ExecuteAsync($"DROP TABLE IF EXISTS \"{Schema}\".\"{table}\" CASCADE;");
         }
 
         // NODE object tables get a minimal (id + data jsonb) table. ASSOCIATION
@@ -166,8 +166,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             var table = TypeMapper.ToSnakeCase(descriptor.Name);
             await ExecuteAsync(
                 $"CREATE TABLE \"{Schema}\".\"{table}\" "
-                + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);")
-                .ConfigureAwait(false);
+                + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
         }
 
         // Association-object tables for the reified associations (id + data +
@@ -176,7 +175,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         foreach (var association in _graph.ObjectTypes.Where(d => d.Kind == ObjectKind.Association))
         {
             var ddl = SqlGenerator.BuildAssociationObjectTableDdl(Schema, association);
-            await ExecuteAsync(ddl).ConfigureAwait(false);
+            await ExecuteAsync(ddl);
         }
 
         // Junction tables for the plain (DR-2) links — those whose corpus relate
@@ -188,7 +187,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
                 TypeMapper.ToSnakeCase(sourceDescriptor),
                 link,
                 TypeMapper.ToSnakeCase(targetDescriptor));
-            await ExecuteAsync(ddl).ConfigureAwait(false);
+            await ExecuteAsync(ddl);
         }
     }
 
@@ -217,7 +216,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             hop.TargetTable,
             ResolveKey(row.TargetDescriptor));
 
-        await ExecuteAsync(sql, ("srcId", row.SourceId), ("tgtId", row.TargetId)).ConfigureAwait(false);
+        await ExecuteAsync(sql, ("srcId", row.SourceId), ("tgtId", row.TargetId));
     }
 
     private async Task ReplayAttributedRelateAsync(
@@ -253,7 +252,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             ("id", Guid.NewGuid()),
             ("data", data),
             ("srcId", row.SourceId),
-            ("tgtId", farId)).ConfigureAwait(false);
+            ("tgtId", farId));
     }
 
     private string ResolveFarEndpointId(
@@ -333,6 +332,6 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             cmd.Parameters.AddWithValue(name, value);
         }
 
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 }

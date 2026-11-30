@@ -32,7 +32,7 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var result = await store.GetBeliefAsync("agent-1", "CodeGeneration");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -51,10 +51,10 @@ public class InMemoryBeliefStoreTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
         // Act
-        var result = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var result = await store.GetBeliefAsync("agent-1", "CodeGeneration");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -71,14 +71,14 @@ public class InMemoryBeliefStoreTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false);
+        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true);
 
         // Act
-        var belief1Code = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
-        var belief1Data = await store.GetBeliefAsync("agent-1", "DataAnalysis").ConfigureAwait(false);
-        var belief2Code = await store.GetBeliefAsync("agent-2", "CodeGeneration").ConfigureAwait(false);
+        var belief1Code = await store.GetBeliefAsync("agent-1", "CodeGeneration");
+        var belief1Data = await store.GetBeliefAsync("agent-1", "DataAnalysis");
+        var belief2Code = await store.GetBeliefAsync("agent-2", "CodeGeneration");
 
         // Assert
         await Assert.That(belief1Code.Value.Alpha).IsEqualTo(3.0);
@@ -105,12 +105,12 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+        var result = await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.Value.Alpha).IsEqualTo(3.0); // 2 + 1
         await Assert.That(belief.Value.Beta).IsEqualTo(2.0); // unchanged
     }
@@ -125,12 +125,12 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false).ConfigureAwait(false);
+        var result = await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.Value.Alpha).IsEqualTo(2.0); // unchanged
         await Assert.That(belief.Value.Beta).IsEqualTo(3.0); // 2 + 1
     }
@@ -145,14 +145,14 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act - 3 successes, 2 failures
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false);
 
         // Assert
-        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.Value.Alpha).IsEqualTo(5.0); // 2 + 3
         await Assert.That(belief.Value.Beta).IsEqualTo(4.0); // 2 + 2
         await Assert.That(belief.Value.ObservationCount).IsEqualTo(5);
@@ -172,7 +172,7 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.GetBeliefsForAgentAsync("unknown-agent").ConfigureAwait(false);
+        var result = await store.GetBeliefsForAgentAsync("unknown-agent");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -187,13 +187,13 @@ public class InMemoryBeliefStoreTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "WebSearch", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: false);
+        await store.UpdateBeliefAsync("agent-1", "WebSearch", success: true);
+        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true);
 
         // Act
-        var result = await store.GetBeliefsForAgentAsync("agent-1").ConfigureAwait(false);
+        var result = await store.GetBeliefsForAgentAsync("agent-1");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -209,12 +209,12 @@ public class InMemoryBeliefStoreTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "DataAnalysis", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-2", "DataAnalysis", success: true);
 
         // Act
-        var result = await store.GetBeliefsForAgentAsync("agent-2").ConfigureAwait(false);
+        var result = await store.GetBeliefsForAgentAsync("agent-2");
 
         // Assert
         await Assert.That(result.Value.Count).IsEqualTo(2);
@@ -235,7 +235,7 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.GetBeliefsForCategoryAsync("UnknownCategory").ConfigureAwait(false);
+        var result = await store.GetBeliefsForCategoryAsync("UnknownCategory");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -250,13 +250,13 @@ public class InMemoryBeliefStoreTests
     {
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-3", "CodeGeneration", success: true).ConfigureAwait(false);
-        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-2", "CodeGeneration", success: false);
+        await store.UpdateBeliefAsync("agent-3", "CodeGeneration", success: true);
+        await store.UpdateBeliefAsync("agent-1", "DataAnalysis", success: true);
 
         // Act
-        var result = await store.GetBeliefsForCategoryAsync("CodeGeneration").ConfigureAwait(false);
+        var result = await store.GetBeliefsForCategoryAsync("CodeGeneration");
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -286,10 +286,10 @@ public class InMemoryBeliefStoreTests
             tasks.Add(store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: false).AsTask());
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - All updates should be recorded
-        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.Value.ObservationCount).IsEqualTo(iterationCount * 2);
         await Assert.That(belief.Value.Alpha).IsEqualTo(2.0 + iterationCount); // Prior + successes
         await Assert.That(belief.Value.Beta).IsEqualTo(2.0 + iterationCount); // Prior + failures
@@ -314,10 +314,10 @@ public class InMemoryBeliefStoreTests
             tasks.Add(store.GetBeliefsForAgentAsync("agent-1").AsTask());
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Should complete without exceptions
-        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var belief = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(belief.IsSuccess).IsTrue();
         await Assert.That(belief.Value.ObservationCount).IsEqualTo(iterationCount);
     }
@@ -344,12 +344,12 @@ public class InMemoryBeliefStoreTests
         {
             for (int c = 0; c < categoriesPerAgent; c++)
             {
-                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true).ConfigureAwait(false);
+                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true);
             }
         }
 
         // Act - Lookup beliefs for a specific agent
-        var result = await store.GetBeliefsForAgentAsync("agent-50").ConfigureAwait(false);
+        var result = await store.GetBeliefsForAgentAsync("agent-50");
 
         // Assert - Verify correct results are returned (index correctness)
         await Assert.That(result.IsSuccess).IsTrue();
@@ -375,12 +375,12 @@ public class InMemoryBeliefStoreTests
         {
             for (int c = 0; c < categoriesPerAgent; c++)
             {
-                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true).ConfigureAwait(false);
+                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true);
             }
         }
 
         // Act - Lookup beliefs for a specific category
-        var result = await store.GetBeliefsForCategoryAsync("category-50").ConfigureAwait(false);
+        var result = await store.GetBeliefsForCategoryAsync("category-50");
 
         // Assert - Verify correct results are returned (index correctness)
         await Assert.That(result.IsSuccess).IsTrue();
@@ -399,11 +399,11 @@ public class InMemoryBeliefStoreTests
         var belief = AgentBelief.CreatePrior("agent-1", "CodeGeneration").WithSuccess();
 
         // Act
-        await store.SaveBeliefAsync(belief).ConfigureAwait(false);
+        await store.SaveBeliefAsync(belief);
 
         // Assert - Verify the belief is accessible via both indices
-        var byAgent = await store.GetBeliefsForAgentAsync("agent-1").ConfigureAwait(false);
-        var byCategory = await store.GetBeliefsForCategoryAsync("CodeGeneration").ConfigureAwait(false);
+        var byAgent = await store.GetBeliefsForAgentAsync("agent-1");
+        var byCategory = await store.GetBeliefsForCategoryAsync("CodeGeneration");
 
         await Assert.That(byAgent.Value.Count).IsEqualTo(1);
         await Assert.That(byCategory.Value.Count).IsEqualTo(1);
@@ -453,7 +453,7 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act
-        var result = await store.GetBeliefAsync("agent-1", string.Empty).ConfigureAwait(false);
+        var result = await store.GetBeliefAsync("agent-1", string.Empty);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -548,12 +548,12 @@ public class InMemoryBeliefStoreTests
             .WithFailure();
 
         // Act
-        var result = await store.SaveBeliefAsync(belief).ConfigureAwait(false);
+        var result = await store.SaveBeliefAsync(belief);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(retrieved.Value.Alpha).IsEqualTo(belief.Alpha);
         await Assert.That(retrieved.Value.Beta).IsEqualTo(belief.Beta);
         await Assert.That(retrieved.Value.ObservationCount).IsEqualTo(3);
@@ -568,7 +568,7 @@ public class InMemoryBeliefStoreTests
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         var originalBelief = AgentBelief.CreatePrior("agent-1", "CodeGeneration").WithSuccess();
-        await store.SaveBeliefAsync(originalBelief).ConfigureAwait(false);
+        await store.SaveBeliefAsync(originalBelief);
 
         var newBelief = AgentBelief.CreatePrior("agent-1", "CodeGeneration")
             .WithFailure()
@@ -576,12 +576,12 @@ public class InMemoryBeliefStoreTests
             .WithFailure();
 
         // Act
-        var result = await store.SaveBeliefAsync(newBelief).ConfigureAwait(false);
+        var result = await store.SaveBeliefAsync(newBelief);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(retrieved.Value.Alpha).IsEqualTo(newBelief.Alpha);
         await Assert.That(retrieved.Value.Beta).IsEqualTo(newBelief.Beta);
         await Assert.That(retrieved.Value.ObservationCount).IsEqualTo(3);
@@ -597,18 +597,18 @@ public class InMemoryBeliefStoreTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         var belief1 = AgentBelief.CreatePrior("agent-1", "CodeGeneration").WithSuccess();
         var belief2 = AgentBelief.CreatePrior("agent-1", "DataAnalysis").WithSuccess();
-        await store.SaveBeliefAsync(belief1).ConfigureAwait(false);
-        await store.SaveBeliefAsync(belief2).ConfigureAwait(false);
+        await store.SaveBeliefAsync(belief1);
+        await store.SaveBeliefAsync(belief2);
 
         // Overwrite first belief
         var updatedBelief1 = AgentBelief.CreatePrior("agent-1", "CodeGeneration")
             .WithFailure()
             .WithFailure();
-        await store.SaveBeliefAsync(updatedBelief1).ConfigureAwait(false);
+        await store.SaveBeliefAsync(updatedBelief1);
 
         // Act
-        var agentBeliefs = await store.GetBeliefsForAgentAsync("agent-1").ConfigureAwait(false);
-        var categoryBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration").ConfigureAwait(false);
+        var agentBeliefs = await store.GetBeliefsForAgentAsync("agent-1");
+        var categoryBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration");
 
         // Assert - Should still have exactly 2 beliefs for agent and 1 for category
         await Assert.That(agentBeliefs.Value.Count).IsEqualTo(2);
@@ -638,10 +638,10 @@ public class InMemoryBeliefStoreTests
             tasks.Add(store.SaveBeliefAsync(belief).AsTask());
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - All beliefs should be saved
-        var categoryBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration").ConfigureAwait(false);
+        var categoryBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration");
         await Assert.That(categoryBeliefs.Value.Count).IsEqualTo(iterationCount);
     }
 
@@ -667,10 +667,10 @@ public class InMemoryBeliefStoreTests
 
         // Act - Concurrent saves of the same key
         var tasks = beliefs.Select(b => store.SaveBeliefAsync(b).AsTask()).ToList();
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Should have exactly one belief stored
-        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration").ConfigureAwait(false);
+        var retrieved = await store.GetBeliefAsync("agent-1", "CodeGeneration");
         await Assert.That(retrieved.IsSuccess).IsTrue();
 
         // The stored belief should be one of the beliefs we saved (last write wins is non-deterministic)
@@ -690,7 +690,7 @@ public class InMemoryBeliefStoreTests
         // Pre-populate some beliefs
         for (int i = 0; i < 10; i++)
         {
-            await store.UpdateBeliefAsync($"agent-{i}", "CodeGeneration", success: true).ConfigureAwait(false);
+            await store.UpdateBeliefAsync($"agent-{i}", "CodeGeneration", success: true);
         }
 
         // Act - Mix of all operations concurrently
@@ -710,10 +710,10 @@ public class InMemoryBeliefStoreTests
             tasks.Add(store.SaveBeliefAsync(belief).AsTask());
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - All operations should complete without exception
-        var finalBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration").ConfigureAwait(false);
+        var finalBeliefs = await store.GetBeliefsForCategoryAsync("CodeGeneration");
         await Assert.That(finalBeliefs.IsSuccess).IsTrue();
         await Assert.That(finalBeliefs.Value.Count).IsEqualTo(10);
     }
@@ -739,18 +739,18 @@ public class InMemoryBeliefStoreTests
             }
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Verify all beliefs were created
         for (int a = 0; a < agentCount; a++)
         {
-            var agentBeliefs = await store.GetBeliefsForAgentAsync($"agent-{a}").ConfigureAwait(false);
+            var agentBeliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
             await Assert.That(agentBeliefs.Value.Count).IsEqualTo(categoryCount);
         }
 
         for (int c = 0; c < categoryCount; c++)
         {
-            var categoryBeliefs = await store.GetBeliefsForCategoryAsync($"category-{c}").ConfigureAwait(false);
+            var categoryBeliefs = await store.GetBeliefsForCategoryAsync($"category-{c}");
             await Assert.That(categoryBeliefs.Value.Count).IsEqualTo(agentCount);
         }
     }

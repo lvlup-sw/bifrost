@@ -296,12 +296,11 @@ public class EnsureSchemaBootstrapTests
             var harness = new BootstrapHarness(dataSource, graph);
             try
             {
-                await harness.ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{harness._schema}\";")
-                    .ConfigureAwait(false);
+                await harness.ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{harness._schema}\";");
             }
             catch
             {
-                await dataSource.DisposeAsync().ConfigureAwait(false);
+                await dataSource.DisposeAsync();
                 throw;
             }
 
@@ -317,7 +316,7 @@ public class EnsureSchemaBootstrapTests
         {
             await using var cmd = _dataSource.CreateCommand("SELECT to_regclass(@qualified) IS NOT NULL;");
             cmd.Parameters.AddWithValue("qualified", $"\"{_schema}\".\"{table}\"");
-            var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+            var scalar = await cmd.ExecuteScalarAsync();
             return scalar is true;
         }
 
@@ -325,20 +324,20 @@ public class EnsureSchemaBootstrapTests
         {
             try
             {
-                await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;").ConfigureAwait(false);
+                await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;");
             }
             catch (NpgsqlException)
             {
                 // Best-effort cleanup; a failed drop must not mask a test result.
             }
 
-            await _dataSource.DisposeAsync().ConfigureAwait(false);
+            await _dataSource.DisposeAsync();
         }
 
         private async Task ExecuteAsync(string sql)
         {
             await using var cmd = _dataSource.CreateCommand(sql);
-            await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            await cmd.ExecuteNonQueryAsync();
         }
     }
 }

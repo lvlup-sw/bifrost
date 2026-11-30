@@ -1890,7 +1890,7 @@ public sealed class OntologyGraphBuilder
             {
                 Task.Run(
                     async () =>
-                        await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken).ConfigureAwait(false),
+                        await DrainSourceCoreAsync(source, buildersByDomain, cancellationToken),
                     cancellationToken)
                     .GetAwaiter().GetResult();
             }

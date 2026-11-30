@@ -114,8 +114,7 @@ public sealed class OntologyActionTool
                     objectId,
                     actionDescriptor,
                     request,
-                    ct)
-                .ConfigureAwait(false);
+                    ct);
         }
 
         return await DispatchBatchAsync(
@@ -125,8 +124,7 @@ public sealed class OntologyActionTool
                 actionDescriptor,
                 request,
                 filter,
-                ct)
-            .ConfigureAwait(false);
+                ct);
     }
 
     private async Task<ActionToolResult> DispatchSingleAsync(
@@ -142,7 +140,7 @@ public sealed class OntologyActionTool
         {
             ActionDescriptor = action,
         };
-        var result = await _actionDispatcher.DispatchAsync(context, request, ct).ConfigureAwait(false);
+        var result = await _actionDispatcher.DispatchAsync(context, request, ct);
         return new ActionToolResult([result], CurrentMeta());
     }
 
@@ -172,7 +170,7 @@ public sealed class OntologyActionTool
         // Read one object past the limit so an oversized batch is refused whole rather
         // than dispatched to an arbitrary subset.
         var paged = new PageExpression(expression, offset: 0, limit: MaxBatchSize + 1);
-        var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, ct).ConfigureAwait(false);
+        var queryResult = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
         if (queryResult.Items.Count > MaxBatchSize)
         {
             return new ActionToolResult(
@@ -192,7 +190,7 @@ public sealed class OntologyActionTool
             };
             try
             {
-                var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct).ConfigureAwait(false);
+                var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct);
                 results.Add(actionResult);
             }
             catch (Exception ex)

@@ -205,7 +205,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
             objectType,
             objectId,
             facts,
-            ct).ConfigureAwait(false);
+            ct);
 
         return candidates
             .Where(candidate => candidate.Availability != ActionAvailability.Unavailable)
@@ -246,7 +246,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 knownFacts,
                 context,
                 request: null,
-                ct).ConfigureAwait(false);
+                ct);
             var candidate = new ActionCandidateEvaluation(
                 action,
                 GetAvailability(constraints),
@@ -818,7 +818,7 @@ internal sealed class OntologyQueryService : IOntologyQuery
         {
             var truthValue = await evaluation.EvaluateAsync(
                 precondition.Predicate,
-                ct).ConfigureAwait(false);
+                ct);
             evaluations.Add(new ConstraintEvaluation(
                 precondition,
                 truthValue,

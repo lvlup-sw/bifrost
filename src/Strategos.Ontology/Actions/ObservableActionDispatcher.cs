@@ -41,8 +41,8 @@ public sealed class ObservableActionDispatcher : IActionDispatcher
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        var result = await _inner.DispatchAsync(context, request, ct).ConfigureAwait(false);
-        await NotifyObserversIsolatedAsync(context, result, ct).ConfigureAwait(false);
+        var result = await _inner.DispatchAsync(context, request, ct);
+        await NotifyObserversIsolatedAsync(context, result, ct);
         return result;
     }
 
@@ -58,7 +58,7 @@ public sealed class ObservableActionDispatcher : IActionDispatcher
         {
             try
             {
-                await observer.OnDispatchedAsync(context, result, ct).ConfigureAwait(false);
+                await observer.OnDispatchedAsync(context, result, ct);
             }
             catch (Exception ex)
             {

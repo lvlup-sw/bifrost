@@ -176,10 +176,9 @@ public class LoopDetectorTests
         var detector = CreateLoopDetector();
 
         // Act & Assert
-        await Assert.That(async () => await detector.DetectAsync(null!).ConfigureAwait(false))
+        await Assert.That(async () => await detector.DetectAsync(null!))
             .ThrowsException()
-            .WithExceptionType(typeof(ArgumentNullException))
-            .ConfigureAwait(false);
+            .WithExceptionType(typeof(ArgumentNullException));
     }
 
     // =============================================================================
@@ -197,7 +196,7 @@ public class LoopDetectorTests
         var ledger = CreateEmptyLedger();
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsFalse();
@@ -219,7 +218,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(entryCount);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsFalse();
@@ -241,7 +240,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -260,7 +259,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         // With all duplicates: repetition_score = 1.0
@@ -287,7 +286,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - some repetition detected but not maximal
         await Assert.That(result.Confidence).IsGreaterThan(0.0);
@@ -309,7 +308,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithNoProgress(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -328,7 +327,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithNoProgress(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should trigger loop detection
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
@@ -353,7 +352,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - some no-progress but not full, confidence should be moderate
         await Assert.That(result.Confidence).IsGreaterThan(0.0);
@@ -408,7 +407,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithOscillation();
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -427,7 +426,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithOscillation();
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - oscillation should trigger recovery
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.7);
@@ -446,7 +445,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithThreeWayOscillation();
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -504,7 +503,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5); // Different actions but similar outputs
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -524,7 +523,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - semantic component: 0.3 * 0.95 = 0.285
         // With other components, should exceed threshold
@@ -543,7 +542,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should not be SemanticRepetition
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.SemanticRepetition);
@@ -581,8 +580,8 @@ public class LoopDetectorTests
         var ledgerWithoutFrustration = CreateLedgerWithDistinctEntries(5);
 
         // Act
-        var resultWithFrustration = await detector.DetectAsync(ledgerWithFrustration).ConfigureAwait(false);
-        var resultWithoutFrustration = await detector.DetectAsync(ledgerWithoutFrustration).ConfigureAwait(false);
+        var resultWithFrustration = await detector.DetectAsync(ledgerWithFrustration);
+        var resultWithoutFrustration = await detector.DetectAsync(ledgerWithoutFrustration);
 
         // Assert - frustration should increase confidence
         await Assert.That(resultWithFrustration.Confidence)
@@ -608,7 +607,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - 2/5 = 40% frustration, contributes 0.1 * 0.4 = 0.04 to confidence
         // Combined with 0.2 repetition * 0.4 = 0.08, total should be around 0.12
@@ -631,7 +630,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5); // Exactly window size
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should process and return valid result
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.0);
@@ -650,7 +649,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(10);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should only consider last 5 entries
         await Assert.That(result.DiagnosticMessage).IsNotNull();
@@ -669,7 +668,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(3);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should process with custom window size
         await Assert.That(result.LoopDetected).IsFalse();
@@ -696,7 +695,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - lower threshold may trigger detection
         // With 2/5 repetition = 0.4, confidence = 0.4 * 0.4 = 0.16 + other factors
@@ -719,7 +718,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithRepeatedAction("stuck_action", 5);
 
         // Act - should not throw because semantic similarity is skipped
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -738,7 +737,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithNoProgress(5);
 
         // Act - should not throw because semantic similarity is skipped
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -780,7 +779,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should detect oscillation pattern even with non-interned strings
         await Assert.That(result.LoopDetected).IsTrue();
@@ -818,7 +817,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - repetition score should be 7/10 = 0.7, contributing 0.4 * 0.7 = 0.28
         // Use 0.27 to account for floating-point precision
@@ -859,10 +858,9 @@ public class LoopDetectorTests
 
         // Act & Assert - the semantic similarity calculator should throw
         await Assert.That(async () =>
-                await detector.DetectAsync(ledger, cts.Token).ConfigureAwait(false))
+                await detector.DetectAsync(ledger, cts.Token))
             .ThrowsException()
-            .WithExceptionType(typeof(OperationCanceledException))
-            .ConfigureAwait(false);
+            .WithExceptionType(typeof(OperationCanceledException));
     }
 
     /// <summary>
@@ -877,7 +875,7 @@ public class LoopDetectorTests
         using var cts = new CancellationTokenSource();
 
         // Act
-        var result = await detector.DetectAsync(ledger, cts.Token).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger, cts.Token);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -899,7 +897,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - unique actions should not trigger ExactRepetition
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.ExactRepetition);
@@ -925,7 +923,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - 50% repetition = 0.5, contributing 0.4 * 0.5 = 0.2
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.19);
@@ -950,7 +948,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - repetition = 0.8, contribution = 0.4 * 0.8 = 0.32
         await Assert.That(result.Confidence).IsGreaterThanOrEqualTo(0.31);
@@ -969,7 +967,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithRepeatedAction("repeated", 3);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should process and detect repetition
         await Assert.That(result.LoopDetected).IsTrue();
@@ -1002,7 +1000,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - random pattern should not detect oscillation
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.Oscillation);
@@ -1030,7 +1028,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - perfect oscillation should have significant confidence
         // Oscillation threshold is 0.8 for detection, and confidence includes oscillation boost
@@ -1062,7 +1060,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
@@ -1093,7 +1091,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should detect oscillation pattern using SpanOwner path
         await Assert.That(result.LoopDetected).IsTrue();
@@ -1120,7 +1118,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should process correctly
         await Assert.That(result.LoopDetected).IsTrue();
@@ -1146,7 +1144,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - should complete without error and detect pattern
         await Assert.That(result).IsNotNull();
@@ -1168,7 +1166,7 @@ public class LoopDetectorTests
 
         // Act - run multiple detections concurrently
         var tasks = ledgers.Select(l => detector.DetectAsync(l)).ToArray();
-        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var results = await Task.WhenAll(tasks);
 
         // Assert - all should complete and detect loops
         foreach (var result in results)
@@ -1201,7 +1199,7 @@ public class LoopDetectorTests
         // Act - run detection multiple times
         for (var i = 0; i < 10; i++)
         {
-            var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+            var result = await detector.DetectAsync(ledger);
             await Assert.That(result).IsNotNull();
         }
 
@@ -1227,7 +1225,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithDistinctEntries(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -1245,7 +1243,7 @@ public class LoopDetectorTests
         var ledger = CreateLedgerWithNoProgress(5);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();

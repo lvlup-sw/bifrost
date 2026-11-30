@@ -59,7 +59,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         _featureExtractor.Received(1).ExtractFeatures(context);
@@ -90,7 +90,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -122,7 +122,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        await selector.SelectAgentAsync(context);
 
         // Assert - Prior factory called for each candidate (2 agents)
         _priorFactory.Received(2).CreatePrior(Arg.Any<string>(), features);
@@ -157,7 +157,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        await selector.SelectAgentAsync(context);
 
         // Assert - Prior factory only called for agent-2 (not agent-1)
         _priorFactory.DidNotReceive().CreatePrior("agent-1", Arg.Any<TaskFeatures>());
@@ -190,7 +190,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsFalse();
@@ -216,7 +216,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -249,7 +249,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory, randomSeed: 42);
 
         // Act
-        var result = await selector.SelectAgentAsync(context).ConfigureAwait(false);
+        var result = await selector.SelectAgentAsync(context);
 
         // Assert - Only agent-2 should be selectable
         await Assert.That(result.IsSuccess).IsTrue();
@@ -284,7 +284,7 @@ public class ContextualAgentSelectorTests
         var outcome = AgentOutcome.Succeeded(confidence: 0.8);
 
         // Act
-        var result = await selector.RecordOutcomeAsync("agent-1", "CodeGeneration", outcome).ConfigureAwait(false);
+        var result = await selector.RecordOutcomeAsync("agent-1", "CodeGeneration", outcome);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -313,7 +313,7 @@ public class ContextualAgentSelectorTests
         var outcome = AgentOutcome.Succeeded();
 
         // Act
-        var result = await selector.RecordOutcomeAsync("agent-1", "General", outcome).ConfigureAwait(false);
+        var result = await selector.RecordOutcomeAsync("agent-1", "General", outcome);
 
         // Assert
         await Assert.That(result.IsSuccess).IsTrue();
@@ -373,7 +373,7 @@ public class ContextualAgentSelectorTests
         var selector = new ContextualAgentSelector(_beliefStore, _featureExtractor, _priorFactory);
 
         // Act & Assert
-        await Assert.That(async () => await selector.SelectAgentAsync(null!).ConfigureAwait(false))
+        await Assert.That(async () => await selector.SelectAgentAsync(null!))
             .Throws<ArgumentNullException>();
     }
 

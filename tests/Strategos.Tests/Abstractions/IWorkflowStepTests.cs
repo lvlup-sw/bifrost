@@ -26,7 +26,7 @@ public class IWorkflowStepTests
         var context = StepContext.Create(state.WorkflowId, "TestStep", "Testing");
 
         // Act
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None).ConfigureAwait(false);
+        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -47,7 +47,7 @@ public class IWorkflowStepTests
         var context = StepContext.Create(state.WorkflowId, "CapturingStep", "Executing");
 
         // Act
-        await step.ExecuteAsync(state, context, CancellationToken.None).ConfigureAwait(false);
+        await step.ExecuteAsync(state, context, CancellationToken.None);
 
         // Assert
         capturedContext.Received(1).Capture(Arg.Is<StepContext>(c =>
@@ -66,10 +66,10 @@ public class IWorkflowStepTests
         var state = new TestWorkflowState { WorkflowId = Guid.NewGuid() };
         var context = StepContext.Create(state.WorkflowId, "CancellableStep", "Testing");
         using var cts = new CancellationTokenSource();
-        await cts.CancelAsync().ConfigureAwait(false);
+        await cts.CancelAsync();
 
         // Act & Assert
-        await Assert.That(async () => await step.ExecuteAsync(state, context, cts.Token).ConfigureAwait(false))
+        await Assert.That(async () => await step.ExecuteAsync(state, context, cts.Token))
             .Throws<OperationCanceledException>();
     }
 
@@ -85,7 +85,7 @@ public class IWorkflowStepTests
         var context = StepContext.Create(state.WorkflowId, "ConfidenceStep", "Analyzing");
 
         // Act
-        var result = await step.ExecuteAsync(state, context, CancellationToken.None).ConfigureAwait(false);
+        var result = await step.ExecuteAsync(state, context, CancellationToken.None);
 
         // Assert
         await Assert.That(result.Confidence).IsEqualTo(0.85);

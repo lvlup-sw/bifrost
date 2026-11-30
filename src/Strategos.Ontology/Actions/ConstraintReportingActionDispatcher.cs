@@ -83,7 +83,7 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(request);
 
-        var result = await _inner.DispatchAsync(context, request, ct).ConfigureAwait(false);
+        var result = await _inner.DispatchAsync(context, request, ct);
         if (result.Violations is not null || _authoritativeReportingHandled)
         {
             return result;

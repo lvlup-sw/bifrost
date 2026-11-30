@@ -80,7 +80,7 @@ public class OscillationPatternBenchmarks
     [Benchmark(Baseline = true)]
     public async Task<LoopDetectionResult> CalculateOscillationScore_Period2()
     {
-        return await _detector.DetectAsync(_period2Ledger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_period2Ledger);
     }
 
     /// <summary>
@@ -90,7 +90,7 @@ public class OscillationPatternBenchmarks
     [Benchmark]
     public async Task<LoopDetectionResult> CalculateOscillationScore_Period3()
     {
-        return await _detector.DetectAsync(_period3Ledger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_period3Ledger);
     }
 
     /// <summary>
@@ -100,7 +100,7 @@ public class OscillationPatternBenchmarks
     [Benchmark]
     public async Task<LoopDetectionResult> CalculateOscillationScore_NoPeriod()
     {
-        return await _detector.DetectAsync(_noPeriodLedger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_noPeriodLedger);
     }
 
     /// <summary>

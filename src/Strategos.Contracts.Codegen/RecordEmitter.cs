@@ -48,7 +48,7 @@ public static class RecordEmitter
     {
         if (!Directory.Exists(schemasDir))
         {
-            await Console.Error.WriteLineAsync($"schemas dir not found: {schemasDir}").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"schemas dir not found: {schemasDir}");
             return 1;
         }
 
@@ -76,7 +76,7 @@ public static class RecordEmitter
         foreach (var schemaFile in schemaFiles)
         {
             var fileName = Path.GetFileName(schemaFile);
-            using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(schemaFile).ConfigureAwait(false));
+            using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(schemaFile));
             docs[fileName] = SchemaDoc.Classify(fileName, parsed.RootElement);
         }
 
@@ -100,7 +100,7 @@ public static class RecordEmitter
             if (source is not null)
             {
                 await File.WriteAllTextAsync(
-                    Path.Combine(outputDir, doc.TypeName + ".g.cs"), source).ConfigureAwait(false);
+                    Path.Combine(outputDir, doc.TypeName + ".g.cs"), source);
             }
         }
 
@@ -115,12 +115,12 @@ public static class RecordEmitter
                 .Where(d => d.Kind == SchemaKind.Enum)
                 .Select(d => new WireEnumVocabularyEmitter.EnumVocabulary(d.TypeName, d.EnumValues))
                 .ToList(),
-            outputDir).ConfigureAwait(false);
+            outputDir);
 
         // AGWF single-source catalog (#52): emit the AgwfCode enum (symbolic
         // member names), the canonical agwf-catalog.json data artifact, and the
         // docs/diagnostics/agwf.md reference from the AgwfEntry* schema consts.
-        var exitCode = await AgwfCatalogEmitter.RunAsync(schemasDir, outputDir).ConfigureAwait(false);
+        var exitCode = await AgwfCatalogEmitter.RunAsync(schemasDir, outputDir);
         if (exitCode != 0)
         {
             return exitCode;
@@ -128,7 +128,7 @@ public static class RecordEmitter
 
         foreach (var extension in extensions)
         {
-            exitCode = await extension.EmitAsync(schemasDir).ConfigureAwait(false);
+            exitCode = await extension.EmitAsync(schemasDir);
             if (exitCode != 0)
             {
                 return exitCode;

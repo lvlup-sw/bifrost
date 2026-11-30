@@ -98,7 +98,7 @@ internal sealed class ActionPredicateEvaluator
                     relation,
                     context,
                     atomValues,
-                    ct).ConfigureAwait(false);
+                    ct);
 
             case CustomPredicate custom:
                 return await EvaluateCustomAtomAsync(
@@ -107,7 +107,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct).ConfigureAwait(false);
+                    ct);
 
             case NotPredicate not:
                 return Negate(await EvaluateCoreAsync(
@@ -116,7 +116,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct).ConfigureAwait(false));
+                    ct));
 
             case AllPredicate all:
                 return await EvaluateAllAsync(
@@ -125,7 +125,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct).ConfigureAwait(false);
+                    ct);
 
             case AnyPredicate any:
                 return await EvaluateAnyAsync(
@@ -134,7 +134,7 @@ internal sealed class ActionPredicateEvaluator
                     context,
                     request,
                     atomValues,
-                    ct).ConfigureAwait(false);
+                    ct);
 
             default:
                 return PredicateTruthValue.Indeterminate;
@@ -158,7 +158,7 @@ internal sealed class ActionPredicateEvaluator
                 context,
                 request,
                 atomValues,
-                ct).ConfigureAwait(false);
+                ct);
             if (current == PredicateTruthValue.Unsatisfied)
             {
                 return PredicateTruthValue.Unsatisfied;
@@ -190,7 +190,7 @@ internal sealed class ActionPredicateEvaluator
                 context,
                 request,
                 atomValues,
-                ct).ConfigureAwait(false);
+                ct);
             if (current == PredicateTruthValue.Satisfied)
             {
                 return PredicateTruthValue.Satisfied;
@@ -268,7 +268,7 @@ internal sealed class ActionPredicateEvaluator
         try
         {
             var precondition = CreateRelationPrecondition(predicate);
-            return await relationResolver.HoldsAsync(context, precondition, ct).ConfigureAwait(false)
+            return await relationResolver.HoldsAsync(context, precondition, ct)
                 ? PredicateTruthValue.Satisfied
                 : PredicateTruthValue.Unsatisfied;
         }
@@ -300,7 +300,7 @@ internal sealed class ActionPredicateEvaluator
             return cached;
         }
 
-        var result = await EvaluateRelationAsync(predicate, context, ct).ConfigureAwait(false);
+        var result = await EvaluateRelationAsync(predicate, context, ct);
         atomValues[predicate.CanonicalToken] = result;
         return result;
     }
@@ -318,7 +318,7 @@ internal sealed class ActionPredicateEvaluator
             return cached;
         }
 
-        var result = await EvaluateCustomAsync(predicate, facts, context, request, ct).ConfigureAwait(false);
+        var result = await EvaluateCustomAsync(predicate, facts, context, request, ct);
         atomValues[predicate.CanonicalToken] = result;
         return result;
     }
@@ -357,7 +357,7 @@ internal sealed class ActionPredicateEvaluator
         {
             var result = await evaluator.EvaluateAsync(
                 new CustomActionPredicateContext(context, predicate, projectedFacts, request),
-                ct).ConfigureAwait(false);
+                ct);
             if (Enum.IsDefined(result))
             {
                 return result;

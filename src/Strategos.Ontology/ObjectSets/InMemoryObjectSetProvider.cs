@@ -203,7 +203,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         foreach (var item in items)
         {
             ct.ThrowIfCancellationRequested();
-            await StoreAsync(descriptorName, item, ct).ConfigureAwait(false);
+            await StoreAsync(descriptorName, item, ct);
         }
     }
 
@@ -258,7 +258,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
                     request.LinkName,
                     request.TargetDescriptor,
                     request.TargetId,
-                    ct).ConfigureAwait(false);
+                    ct);
             }
             catch (Exception ex)
             {
@@ -321,7 +321,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var rowAdded = WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId);
         if (rowAdded)
         {
-            await StoreAsync(associationDescriptor, association, ct).ConfigureAwait(false);
+            await StoreAsync(associationDescriptor, association, ct);
         }
     }
 
@@ -672,7 +672,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             yield return item;
         }
 
-        await Task.CompletedTask.ConfigureAwait(false);
+        await Task.CompletedTask;
     }
 
     /// <inheritdoc />
@@ -705,7 +705,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             && _embeddings.TryGetValue(partitionKey, out var storedEmbeddings)
             && storedEmbeddings.Any(static e => e.Length > 0))
         {
-            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, ct).ConfigureAwait(false);
+            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, ct);
         }
 
         // Fall back to keyword scoring
@@ -721,7 +721,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         // Honor QueryVector if provided, otherwise embed QueryText
         var queryEmbedding = expression.QueryVector
-            ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, ct).ConfigureAwait(false);
+            ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, ct);
 
         // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
         var allItems = GetSeededItems<T>(partitionKey);

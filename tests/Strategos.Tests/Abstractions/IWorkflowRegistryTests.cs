@@ -283,7 +283,7 @@ public class IWorkflowRegistryTests
             tasks.Add(Task.Run(() => registry.RegisterCondition(id, condition)));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - all conditions should be retrievable
         for (int i = 0; i < 100; i++)

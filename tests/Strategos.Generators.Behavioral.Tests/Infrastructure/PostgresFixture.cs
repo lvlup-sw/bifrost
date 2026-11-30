@@ -132,14 +132,14 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
     {
         if (this.container is not null)
         {
-            await StartWithRuntimeDiagnosticsAsync(() => this.container.StartAsync()).ConfigureAwait(false);
+            await StartWithRuntimeDiagnosticsAsync(() => this.container.StartAsync());
             return;
         }
 
         // Protected CI has already provisioned an isolated PostgreSQL service.
         // Missing or unreachable fixture inputs fail before any assertions run.
         await using var connection = new Npgsql.NpgsqlConnection(this.ConnectionString);
-        await connection.OpenAsync().ConfigureAwait(false);
+        await connection.OpenAsync();
     }
 
     /// <summary>
@@ -155,7 +155,7 @@ public sealed class PostgresFixture : IAsyncInitializer, IAsyncDisposable
 
         try
         {
-            await startContainer().ConfigureAwait(false);
+            await startContainer();
         }
         catch (Exception ex) when (ex is not ContainerRuntimeUnavailableException)
         {
