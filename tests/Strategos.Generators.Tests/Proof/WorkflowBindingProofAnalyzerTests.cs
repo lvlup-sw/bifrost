@@ -168,6 +168,57 @@ public sealed class WorkflowBindingProofAnalyzerTests
         await Assert.That(diagnostics).IsEmpty();
     }
 
+    [Test]
+    public async Task UnboundWorkflowForkSharedWrite_ReportsAgwf050AtFork()
+    {
+        var result = RunBindingGenerator(ForkCollisionSource(
+            ".Touches(ActionResource.External(\"ledger\"))",
+            bindWorkflow: false));
+        var diagnostic = result.Diagnostics.Single(item => item.Severity == DiagnosticSeverity.Error);
+
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF050");
+        await Assert.That(diagnostic.Descriptor.CustomTags).Contains(WellKnownDiagnosticTags.NotConfigurable);
+        await Assert.That(diagnostic.Location.SourceTree!.GetText().ToString(diagnostic.Location.SourceSpan))
+            .IsEqualTo("Fork");
+        await Assert.That(diagnostic.GetMessage()).Contains("paths 0 and 1");
+        await Assert.That(diagnostic.GetMessage()).Contains("write/write=external|ledger");
+    }
+
+    [Test]
+    public async Task UnboundWorkflowForkHandlerWriteAndRead_ReportsAgwf050()
+    {
+        var result = RunBindingGenerator(ForkConfidenceFootprintSource(
+            leftHandlerContract: ".Requires(order => order.Shared == 0)",
+            rightHandlerContract: ".Modifies(order => order.Shared)",
+            bindWorkflow: false));
+        var diagnostic = result.Diagnostics.Single(item => item.Severity == DiagnosticSeverity.Error);
+
+        await Assert.That(diagnostic.Id).IsEqualTo("AGWF050");
+        await Assert.That(diagnostic.GetMessage()).Contains("path 1 write/path 0 read=property|Shared");
+    }
+
+    [Test]
+    public async Task UnboundWorkflowForkDisjointHandlerWrites_IsAllowed()
+    {
+        var result = RunBindingGenerator(ForkConfidenceFootprintSource(
+            leftHandlerContract: ".Modifies(order => order.LeftOnly)",
+            rightHandlerContract: ".Modifies(order => order.RightOnly)",
+            bindWorkflow: false));
+
+        await Assert.That(result.Diagnostics.Where(item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
+    }
+
+    [Test]
+    public async Task UnboundWorkflowForkSameLocalResourceOnDifferentSubjects_IsAllowed()
+    {
+        var result = RunBindingGenerator(ForkCollisionSource(
+            ".Modifies(item => item.Shared)",
+            bindWorkflow: false,
+            rightUsesDifferentSubject: true));
+
+        await Assert.That(result.Diagnostics.Where(item => item.Severity == DiagnosticSeverity.Error)).IsEmpty();
+    }
+
     /// <summary>Parallel paths cannot both write the same external frame resource.</summary>
     [Test]
     public async Task ForkPathsWritingSameExternalResource_ReportAgwf041()
@@ -1059,7 +1110,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
         string source,
         bool requireLocalBindings = false)
     {
-        string[] allowed = ["AGWF039", "AGWF040", "AGWF041", "AGWF042", "AGWF044", "AGWF045"];
+        string[] allowed = ["AGWF039", "AGWF040", "AGWF041", "AGWF042", "AGWF044", "AGWF045", "AGWF050"];
         var result = requireLocalBindings
             ? GeneratorTestHelper.RunGeneratorWithProperties(
                 source,
@@ -1072,7 +1123,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
         var unexpectedErrors = result.Diagnostics
             .Where(static diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .Where(static diagnostic => diagnostic.Id is not (
-                "AGWF039" or "AGWF040" or "AGWF041" or "AGWF042" or "AGWF044" or "AGWF045"))
+                "AGWF039" or "AGWF040" or "AGWF041" or "AGWF042" or "AGWF044" or "AGWF045" or "AGWF050"))
             .ToArray();
         if (unexpectedErrors.Length > 0)
         {
@@ -1403,7 +1454,10 @@ public sealed class WorkflowBindingProofAnalyzerTests
         }
         """;
 
-    private static string ForkCollisionSource(string frameDeclaration) => $$"""
+    private static string ForkCollisionSource(
+        string frameDeclaration,
+        bool bindWorkflow = true,
+        bool rightUsesDifferentSubject = false) => $$"""
         using System;
         using System.Threading;
         using System.Threading.Tasks;
@@ -1418,7 +1472,8 @@ public sealed class WorkflowBindingProofAnalyzerTests
 
         namespace BindingProof;
 
-        public sealed class Order { }
+        public sealed class Order { public int Shared { get; set; } }
+        public sealed class Shipment { public int Shared { get; set; } }
         public sealed class OrderChanged<T> { }
 
         public sealed class OrdersOntology : DomainOntology
@@ -1431,11 +1486,12 @@ public sealed class WorkflowBindingProofAnalyzerTests
                 {
                     obj.Action("run")
                         {{frameDeclaration}}
-                        .BoundToWorkflow("fork-order");
+                        {{(bindWorkflow ? ".BoundToWorkflow(\"fork-order\")" : string.Empty)}};
                     obj.Action("noop");
                     obj.Action("left"){{frameDeclaration}};
                     obj.Action("right"){{frameDeclaration}};
                 });
+                builder.Object<Shipment>("Shipment", obj => obj.Action("right"){{frameDeclaration}});
             }
         }
 
@@ -1471,7 +1527,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
                     path => path.Then<LeftStep>(step => step.Performs(
                         new WorkflowActionReference("orders", "Order", "left"))),
                     path => path.Then<RightStep>(step => step.Performs(
-                        new WorkflowActionReference("orders", "Order", "right"))))
+                        new WorkflowActionReference("orders", "{{(rightUsesDifferentSubject ? "Shipment" : "Order")}}", "right"))))
                 .Join<JoinStep>(step => step.Performs(
                     new WorkflowActionReference("orders", "Order", "noop")))
                 .Finally<DoneStep>(step => step.Performs(
@@ -1481,7 +1537,8 @@ public sealed class WorkflowBindingProofAnalyzerTests
 
     private static string ForkConfidenceFootprintSource(
         string leftHandlerContract,
-        string rightHandlerContract) => $$"""
+        string rightHandlerContract,
+        bool bindWorkflow = true) => $$"""
         using System;
         using System.Threading;
         using System.Threading.Tasks;
@@ -1515,7 +1572,7 @@ public sealed class WorkflowBindingProofAnalyzerTests
                         .Modifies(order => order.Shared)
                         .Modifies(order => order.LeftOnly)
                         .Modifies(order => order.RightOnly)
-                        .BoundToWorkflow("fork-confidence");
+                        {{(bindWorkflow ? ".BoundToWorkflow(\"fork-confidence\")" : string.Empty)}};
                     obj.Action("preserve")
                         .Requires(order => order.Shared == 0);
                     obj.Action("noop");

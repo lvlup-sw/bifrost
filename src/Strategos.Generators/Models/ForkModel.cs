@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using Microsoft.CodeAnalysis;
+
 using Strategos.Generators.Polyfills;
 
 namespace Strategos.Generators.Models;
@@ -35,6 +37,9 @@ internal sealed record ForkModel(
     IReadOnlyList<ForkPathModel> Paths,
     string JoinStepName)
 {
+    /// <summary>Gets the authored Fork method location, if available.</summary>
+    public Location? SourceLocation { get; init; }
+
     /// <summary>
     /// Gets the number of parallel paths in this fork.
     /// </summary>

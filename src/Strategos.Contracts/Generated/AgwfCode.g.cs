@@ -193,6 +193,10 @@ public enum AgwfCode
     /// <summary>AGWF049 — Closed-enum wire slot carries an unknown value.</summary>
     [JsonStringEnumMemberName("AGWF049")]
     ImportClosedEnumValueUnknown,
+
+    /// <summary>AGWF050 — Fork paths have conflicting action frames.</summary>
+    [JsonStringEnumMemberName("AGWF050")]
+    ForkFrameConflict,
 }
 
 public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
@@ -252,6 +256,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             "AGWF047" => AgwfCode.ProofCatalogUnreadable,
             "AGWF048" => AgwfCode.ProofCatalogDuplicateIdentity,
             "AGWF049" => AgwfCode.ImportClosedEnumValueUnknown,
+            "AGWF050" => AgwfCode.ForkFrameConflict,
             _ => throw new JsonException("Unknown AgwfCode wire token."),
         };
     }
@@ -306,6 +311,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             AgwfCode.ProofCatalogUnreadable => "AGWF047",
             AgwfCode.ProofCatalogDuplicateIdentity => "AGWF048",
             AgwfCode.ImportClosedEnumValueUnknown => "AGWF049",
+            AgwfCode.ForkFrameConflict => "AGWF050",
             _ => throw new JsonException("Unknown AgwfCode value."),
         };
 

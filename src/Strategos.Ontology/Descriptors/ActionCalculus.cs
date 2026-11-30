@@ -712,6 +712,30 @@ public static class ActionCalculus
                 branches);
     }
 
+    /// <summary>Gets the resources with write/write or write/read interference between two action footprints.</summary>
+    /// <param name="leftWrites">The left action's write frame.</param>
+    /// <param name="leftReads">The left action's read footprint.</param>
+    /// <param name="rightWrites">The right action's write frame.</param>
+    /// <param name="rightReads">The right action's read footprint.</param>
+    /// <returns>The distinct conflicting resources. An empty frame means the actions are partitionable.</returns>
+    public static ActionFrame FindPartitionConflicts(
+        ActionFrame leftWrites,
+        ActionFrame leftReads,
+        ActionFrame rightWrites,
+        ActionFrame rightReads)
+    {
+        ArgumentNullException.ThrowIfNull(leftWrites);
+        ArgumentNullException.ThrowIfNull(leftReads);
+        ArgumentNullException.ThrowIfNull(rightWrites);
+        ArgumentNullException.ThrowIfNull(rightReads);
+
+        return new ActionFrame(ActionFrameConflicts.Find(
+            leftWrites.Resources,
+            leftReads.Resources,
+            rightWrites.Resources,
+            rightReads.Resources).Select(static conflict => conflict.Resource));
+    }
+
     private static string? FindParallelRollbackInterference(
         ImmutableArray<ActionRollbackPlan> branches)
     {
@@ -726,15 +750,16 @@ public static class ActionCalculus
             for (var rightIndex = leftIndex + 1; rightIndex < branches.Length; rightIndex++)
             {
                 var right = branches[rightIndex];
-                conflicts.AddRange(left.Frame.Resources
-                    .Intersect(right.Frame.Resources)
-                    .Select(resource => (resource, true, leftIndex, rightIndex)));
-                conflicts.AddRange(left.Frame.Resources
-                    .Intersect(right.ReadFootprint.Resources)
-                    .Select(resource => (resource, false, leftIndex, rightIndex)));
-                conflicts.AddRange(right.Frame.Resources
-                    .Intersect(left.ReadFootprint.Resources)
-                    .Select(resource => (resource, false, rightIndex, leftIndex)));
+                conflicts.AddRange(ActionFrameConflicts.Find(
+                    left.Frame.Resources,
+                    left.ReadFootprint.Resources,
+                    right.Frame.Resources,
+                    right.ReadFootprint.Resources)
+                    .Select(conflict => (
+                        conflict.Resource,
+                        conflict.IsWriteWrite,
+                        conflict.LeftIsWriter ? leftIndex : rightIndex,
+                        conflict.LeftIsWriter ? rightIndex : leftIndex)));
             }
         }
 

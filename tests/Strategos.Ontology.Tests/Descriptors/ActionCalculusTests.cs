@@ -68,6 +68,22 @@ public sealed class ActionCalculusTests
     }
 
     [Test]
+    public async Task FindPartitionConflicts_IncludesBothWriteReadDirectionsAndExcludesSharedReads()
+    {
+        var sharedWrite = ActionResource.External("ledger");
+        var leftWrite = ActionResource.Property("Body");
+        var rightWrite = ActionResource.Property("Title");
+        var sharedRead = ActionResource.Property("Category");
+        var conflicts = ActionCalculus.FindPartitionConflicts(
+            new ActionFrame([sharedWrite, leftWrite]),
+            new ActionFrame([rightWrite, sharedRead]),
+            new ActionFrame([sharedWrite, rightWrite]),
+            new ActionFrame([leftWrite, sharedRead]));
+
+        await Assert.That(conflicts.Resources).IsEquivalentTo([leftWrite, rightWrite, sharedWrite]);
+    }
+
+    [Test]
     public async Task ActionDescriptor_DefensivelySnapshotsTouchedResources()
     {
         var resources = new List<ActionResource> { ActionResource.Property("Body") };

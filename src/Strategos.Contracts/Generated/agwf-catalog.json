@@ -1,6 +1,6 @@
 {
   "catalog_version": "0.2.0",
-  "count": 43,
+  "count": 44,
   "entries": [
     {
       "name": "EmptyWorkflowName",
@@ -345,6 +345,14 @@
       "summary": "Closed-enum wire slot carries an unknown value",
       "remediation": "Import file '{0}' declares {1} at {2}. A closed enum is not an extension point — both runtimes match {3} BY VALUE, so check for a member name used in place of its wire value (PascalCase for snake_case), or a class retired in an earlier contract major. The {3} vocabulary is exactly: {4}.",
       "since": "3.0.0"
+    },
+    {
+      "name": "ForkFrameConflict",
+      "id": "AGWF050",
+      "severity": "error",
+      "summary": "Fork paths have conflicting action frames",
+      "remediation": "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps.",
+      "since": "0.17.0"
     }
   ]
 }

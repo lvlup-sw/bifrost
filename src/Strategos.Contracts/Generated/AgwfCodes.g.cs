@@ -143,5 +143,8 @@ namespace Strategos.Contracts.Generated
 
         /// <summary>AGWF049 — Closed-enum wire slot carries an unknown value.</summary>
         public const string ImportClosedEnumValueUnknown = "AGWF049";
+
+        /// <summary>AGWF050 — Fork paths have conflicting action frames.</summary>
+        public const string ForkFrameConflict = "AGWF050";
     }
 }

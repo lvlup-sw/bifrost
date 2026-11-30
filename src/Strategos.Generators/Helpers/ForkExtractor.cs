@@ -121,7 +121,12 @@ internal static class ForkExtractor
             ForkId: forkId,
             PreviousStepName: previousStepName ?? string.Empty,
             Paths: paths,
-            JoinStepName: joinStepName ?? string.Empty);
+            JoinStepName: joinStepName ?? string.Empty)
+        {
+            SourceLocation = forkInvocation.Expression is MemberAccessExpressionSyntax memberAccess
+                ? memberAccess.Name.GetLocation()
+                : forkInvocation.GetLocation(),
+        };
 
         return true;
     }

@@ -70,8 +70,8 @@ internal static class WorkflowBindingProofAnalyzer
             context.ReportDiagnostic(Diagnostic.Create(
                 WorkflowDiagnostics.WorkflowContractUnprovable,
                 Location.None,
-                "(every bound workflow)",
-                "(every bound action)",
+                "(every workflow with a proof obligation)",
+                "(every action covered by that obligation)",
                 $"the workflow binding proof failed internally with {exception.GetType().Name}: {exception.Message}"));
         }
     }
@@ -81,15 +81,10 @@ internal static class WorkflowBindingProofAnalyzer
     /// would otherwise have discharged.
     /// </summary>
     /// <remarks>
-    /// Two disjunct sources, because either alone is unsound. The ontology binding set is
-    /// unknown once the scan has thrown, so bindings use a conservative syntactic
-    /// over-approximation: any tree that mentions the binding method. That scan is blind to the
-    /// other obligation, typed derived compensation, which <see
-    /// cref="ReportTypedCompensationBindingBoundaries"/> rejects precisely when nothing binds the
-    /// workflow — so a compilation that declares a typed inverse and never writes
-    /// <c>BoundToWorkflow</c> is exactly the compilation the text scan calls vacuous and the
-    /// proof calls refuted. That obligation is read from the workflow models, which the catch
-    /// path still holds intact, using the same predicate the proof itself applies.
+    /// If catalog construction failed, the proof has no semantic binding set. Look for
+    /// textual workflow-binding calls as a conservative approximation, then scan the
+    /// workflow models for typed compensation or statically bound fork occurrences.
+    /// Both kinds of typed step can carry obligations without an aggregate ontology binding.
     /// </remarks>
     /// <param name="compilation">The compilation under analysis.</param>
     /// <param name="workflows">The workflow models the failed proof was given.</param>
@@ -108,7 +103,10 @@ internal static class WorkflowBindingProofAnalyzer
         try
         {
             return workflows.Any(workflow =>
-                BuildOccurrenceMap(workflow).Values.Any(DeclaresTypedOrDynamicCompensation));
+                BuildOccurrenceMap(workflow).Values.Any(DeclaresTypedOrDynamicCompensation)
+                || workflow.Forks?.SelectMany(fork => fork.Paths)
+                    .SelectMany(path => EnumerateForkPathOccurrences(path.Steps))
+                    .Any(step => step.ActionResolution == WorkflowActionReferenceResolution.Resolved) == true);
         }
         catch (OperationCanceledException)
         {
@@ -173,6 +171,7 @@ internal static class WorkflowBindingProofAnalyzer
         var catalog = localCatalog.WithImported(imported.Actions, imported.Lattices);
 
         ReportEmissionIdentityCollisions(context, catalog, workflows);
+        ReportForkFrameConflicts(context, catalog, workflows);
         var workflowGroups = workflows
             .OrderBy(model => model.WorkflowName, StringComparer.Ordinal)
             .GroupBy(model => model.WorkflowName, StringComparer.Ordinal)
@@ -980,10 +979,7 @@ internal static class WorkflowBindingProofAnalyzer
             return false;
         }
 
-        var reads = action.Requirement.AtomReads.Values
-            .Concat(action.Guarantee.AtomReads.Values)
-            .SelectMany(resources => resources)
-            .Where(IsStateResource)
+        var reads = EnumerateStateReads(action)
             .Distinct(StringComparer.Ordinal)
             .OrderBy(resource => resource, StringComparer.Ordinal)
             .ToImmutableArray();
@@ -1840,6 +1836,81 @@ internal static class WorkflowBindingProofAnalyzer
         return false;
     }
 
+    private static void ReportForkFrameConflicts(
+        SourceProductionContext context,
+        OntologyActionCatalog catalog,
+        ImmutableArray<WorkflowModel> workflows)
+    {
+        foreach (var workflow in workflows)
+        {
+            if (workflow.Forks is null)
+            {
+                continue;
+            }
+
+            foreach (var fork in workflow.Forks)
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                var paths = fork.Paths
+                    .OrderBy(path => path.PathIndex)
+                    .Select(path => BuildDeclaredForkFootprint(catalog, path))
+                    .ToImmutableArray();
+                foreach (var (left, right, conflicts) in FindForkConflicts(paths))
+                {
+                    context.ReportDiagnostic(Diagnostic.Create(
+                        WorkflowDiagnostics.ForkFrameConflict,
+                        fork.SourceLocation ?? Location.None,
+                        workflow.WorkflowName,
+                        fork.ForkId,
+                        left.PathIndex,
+                        right.PathIndex,
+                        FormatForkConflicts(left, right, conflicts)));
+                }
+            }
+        }
+    }
+
+    private static ForkFootprint BuildDeclaredForkFootprint(
+        OntologyActionCatalog catalog,
+        ForkPathModel path)
+    {
+        var writes = ImmutableHashSet.CreateBuilder<ForkResource>();
+        var reads = ImmutableHashSet.CreateBuilder<ForkResource>();
+        foreach (var step in EnumerateForkPathOccurrences(path.Steps))
+        {
+            if (step.ActionResolution != WorkflowActionReferenceResolution.Resolved || step.Action is not { } reference)
+            {
+                continue;
+            }
+
+            var matches = catalog.Resolve(new ActionIdentity(
+                reference.DomainName,
+                reference.ObjectTypeName,
+                reference.ActionName));
+            if (matches.Length == 1)
+            {
+                var action = matches[0];
+                writes.UnionWith(action.Frame.Select(resource => ScopeForkResource(action.Identity, resource)));
+                reads.UnionWith(EnumerateStateReads(action)
+                    .Select(resource => ScopeForkResource(action.Identity, resource)));
+            }
+        }
+
+        return new ForkFootprint(path.PathIndex, writes.ToImmutable(), reads.ToImmutable());
+    }
+
+    // Properties and links are local to the action subject. Events and external
+    // resources can interfere across subjects.
+    private static ForkResource ScopeForkResource(ActionIdentity action, string resource) =>
+        IsStateResource(resource)
+            ? new ForkResource(resource, action.DomainName, action.ObjectTypeName)
+            : new ForkResource(resource);
+
+    private static IEnumerable<string> EnumerateStateReads(OntologyActionContract action) =>
+        action.Requirement.AtomReads.Values.Concat(action.Guarantee.AtomReads.Values)
+            .SelectMany(resources => resources)
+            .Where(IsStateResource);
+
     private static bool ProveForkNoninterference(
         SourceProductionContext context,
         WorkflowModel workflow,
@@ -1864,60 +1935,76 @@ internal static class WorkflowBindingProofAnalyzer
                 .Select(path => BuildForkFootprint(path, resolved, rootFailureDiversions))
                 .ToImmutableArray();
 
-            for (var leftIndex = 0; leftIndex < paths.Length; leftIndex++)
+            foreach (var (left, right, conflicts) in FindForkConflicts(paths))
             {
-                for (var rightIndex = leftIndex + 1; rightIndex < paths.Length; rightIndex++)
-                {
-                    var left = paths[leftIndex];
-                    var right = paths[rightIndex];
-                    var writeWrite = left.Writes.Intersect(right.Writes)
-                        .OrderBy(value => value, StringComparer.Ordinal)
-                        .ToImmutableArray();
-                    var leftWriteRightRead = left.Writes.Intersect(right.Reads)
-                        .OrderBy(value => value, StringComparer.Ordinal)
-                        .ToImmutableArray();
-                    var rightWriteLeftRead = right.Writes.Intersect(left.Reads)
-                        .OrderBy(value => value, StringComparer.Ordinal)
-                        .ToImmutableArray();
-                    if (writeWrite.IsEmpty
-                        && leftWriteRightRead.IsEmpty
-                        && rightWriteLeftRead.IsEmpty)
-                    {
-                        continue;
-                    }
-
-                    var conflicts = new List<string>();
-                    if (!writeWrite.IsEmpty)
-                    {
-                        conflicts.Add("write/write=" + string.Join(",", writeWrite));
-                    }
-
-                    if (!leftWriteRightRead.IsEmpty)
-                    {
-                        conflicts.Add(
-                            $"path {left.PathIndex} write/path {right.PathIndex} read="
-                            + string.Join(",", leftWriteRightRead));
-                    }
-
-                    if (!rightWriteLeftRead.IsEmpty)
-                    {
-                        conflicts.Add(
-                            $"path {right.PathIndex} write/path {left.PathIndex} read="
-                            + string.Join(",", rightWriteLeftRead));
-                    }
-
-                    ReportRefinementFailure(
-                        context,
-                        workflow,
-                        boundAction,
-                        $"fork '{fork.ForkId}' paths {left.PathIndex} and {right.PathIndex} interfere: "
-                            + string.Join("; ", conflicts));
-                    return false;
-                }
+                ReportRefinementFailure(
+                    context,
+                    workflow,
+                    boundAction,
+                    $"fork '{fork.ForkId}' paths {left.PathIndex} and {right.PathIndex} interfere: "
+                        + FormatForkConflicts(left, right, conflicts));
+                return false;
             }
         }
 
         return true;
+    }
+
+    private static IEnumerable<(
+        ForkFootprint Left,
+        ForkFootprint Right,
+        ImmutableArray<(ForkResource Resource, bool IsWriteWrite, bool LeftIsWriter)> Conflicts)> FindForkConflicts(
+        ImmutableArray<ForkFootprint> paths)
+    {
+        for (var leftIndex = 0; leftIndex < paths.Length; leftIndex++)
+        {
+            var left = paths[leftIndex];
+            for (var rightIndex = leftIndex + 1; rightIndex < paths.Length; rightIndex++)
+            {
+                var right = paths[rightIndex];
+                var conflicts = ActionFrameConflicts.Find(
+                    left.Writes,
+                    left.Reads,
+                    right.Writes,
+                    right.Reads)
+                    .OrderBy(conflict => conflict.Resource.Name, StringComparer.Ordinal)
+                    .ThenBy(conflict => conflict.Resource.Domain, StringComparer.Ordinal)
+                    .ThenBy(conflict => conflict.Resource.ObjectType, StringComparer.Ordinal)
+                    .ToImmutableArray();
+                if (!conflicts.IsEmpty)
+                {
+                    yield return (left, right, conflicts);
+                }
+            }
+        }
+    }
+
+    private static string FormatForkConflicts(
+        ForkFootprint left,
+        ForkFootprint right,
+        ImmutableArray<(ForkResource Resource, bool IsWriteWrite, bool LeftIsWriter)> conflicts)
+    {
+        var writeWrite = conflicts.Where(conflict => conflict.IsWriteWrite).Select(conflict => conflict.Resource);
+        var leftWritesRightReads = conflicts.Where(conflict => !conflict.IsWriteWrite && conflict.LeftIsWriter)
+            .Select(conflict => conflict.Resource);
+        var rightWritesLeftReads = conflicts.Where(conflict => !conflict.IsWriteWrite && !conflict.LeftIsWriter)
+            .Select(conflict => conflict.Resource);
+        var messages = new List<string>();
+        Add("write/write", writeWrite);
+        Add($"path {left.PathIndex} write/path {right.PathIndex} read", leftWritesRightReads);
+        Add($"path {right.PathIndex} write/path {left.PathIndex} read", rightWritesLeftReads);
+        return string.Join("; ", messages);
+
+        void Add(string label, IEnumerable<ForkResource> resources)
+        {
+            var joined = string.Join(",", resources.Select(resource => resource.Domain is null
+                ? resource.Name
+                : $"{resource.Name} ({resource.Domain}/{resource.ObjectType})"));
+            if (joined.Length > 0)
+            {
+                messages.Add(label + "=" + joined);
+            }
+        }
     }
 
     private static ForkFootprint BuildForkFootprint(
@@ -1937,11 +2024,12 @@ internal static class WorkflowBindingProofAnalyzer
             path.PathIndex,
             occurrences
                 .SelectMany(occurrence => occurrence.Proof.Frame)
-                .ToImmutableHashSet(StringComparer.Ordinal),
+                .Select(resource => new ForkResource(resource))
+                .ToImmutableHashSet(),
             occurrences
                 .SelectMany(occurrence => occurrence.Proof.Reads)
-                .Where(IsStateResource)
-                .ToImmutableHashSet(StringComparer.Ordinal));
+                .Select(resource => new ForkResource(resource))
+                .ToImmutableHashSet());
     }
 
     private static ImmutableArray<ProvenOccurrence> BuildRootFailureDiversions(
@@ -2122,8 +2210,10 @@ internal static class WorkflowBindingProofAnalyzer
 
     private sealed record ForkFootprint(
         int PathIndex,
-        ImmutableHashSet<string> Writes,
-        ImmutableHashSet<string> Reads);
+        ImmutableHashSet<ForkResource> Writes,
+        ImmutableHashSet<ForkResource> Reads);
+
+    private readonly record struct ForkResource(string Name, string? Domain = null, string? ObjectType = null);
 
     private static bool ProveGraphSeams(
         SourceProductionContext context,
