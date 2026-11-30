@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed — Diagnostic-fork admission is bound to saga state
+
+- **A diagnostic fork is admitted only at the saga's current anchor phase, on evidence the
+  workflow already recorded.** The generated `Handle(Fork{Pascal}Command)` used to accept any
+  command whose `Anchor` named a declared anchor and whose evidence map had non-empty strings,
+  regardless of where the saga was. It then recorded `{Pascal}WorkflowForked` with the
+  submitted map and seeded the edge's compensation or `OnFailure` recovery. Now:
+  - the saga's own `Phase` must be one of the edge's declared anchors, and `cmd.Anchor` must
+    name that same phase. A command naming another edge's anchor, or sent while the saga is
+    elsewhere, is refused before any counter, `ForkBlocked` transition, audit event, or
+    compensation seed;
+  - every evidence field the fired trigger declares must be the id of an event already
+    recorded in this workflow's Marten stream, other than an earlier `{Pascal}WorkflowForked`
+    record;
+  - the `{Pascal}WorkflowForked` event carries the verified trigger and an evidence map rebuilt
+    from those event ids (canonical `D` format, declared fields only), never the submitted
+    dictionary.
+
+  The event-sourced handler is now `async Task<OutgoingMessages> Handle(..., CancellationToken)`
+  so it can query the stream. **Behaviour change:** a saga-document workflow has no event
+  stream to verify evidence against, so its fork decision site now refuses every fork. Callers
+  of an event-sourced workflow must cite stream event ids as evidence values.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes

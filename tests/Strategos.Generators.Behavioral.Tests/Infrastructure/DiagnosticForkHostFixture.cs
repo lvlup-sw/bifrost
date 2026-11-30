@@ -122,6 +122,36 @@ public sealed class DiagnosticForkHostFixture : IAsyncInitializer, IAsyncDisposa
     }
 
     /// <summary>
+    /// Records <paramref name="count"/> anchor-step completions in the workflow's Marten
+    /// stream and returns their event ids in append order — the durable workflow facts a
+    /// fork occurrence's evidence must cite.
+    /// </summary>
+    /// <param name="workflowId">The workflow/stream identity.</param>
+    /// <param name="count">How many events to record.</param>
+    /// <returns>The recorded events' ids, as the canonical strings a fork cites.</returns>
+    public async Task<IReadOnlyList<string>> RecordStreamEventsAsync(Guid workflowId, int count)
+    {
+        var runtime = this.RequireHost();
+        var store = runtime.Services.GetRequiredService<IDocumentStore>();
+        await using (var session = store.LightweightSession())
+        {
+            var state = new DiagnosticForkState { Id = workflowId, WorkflowId = workflowId };
+            for (var i = 0; i < count; i++)
+            {
+                session.Events.Append(
+                    workflowId,
+                    new DfAnchorStepCompleted(workflowId, Guid.NewGuid(), state, Confidence: null, DateTimeOffset.UtcNow));
+            }
+
+            await session.SaveChangesAsync();
+        }
+
+        await using var query = store.QuerySession();
+        var events = await query.Events.FetchStreamAsync(workflowId);
+        return events.Select(e => e.Id.ToString("D")).ToList();
+    }
+
+    /// <summary>
     /// Publishes the fork decision command and awaits all synchronously-tracked cascaded
     /// activity (the guard evaluation and, on a valid fork, the seeded compensation).
     /// </summary>
