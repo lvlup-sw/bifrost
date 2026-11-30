@@ -7,7 +7,7 @@ build emits three artifacts from it:
   NuGet content (`contentFiles/any/any/schemas/`).
 - **C# records** (`Generated/*.g.cs`) — compiled into this DLL. Basileus
   references the DLL.
-- **Zod modules** (`Generated/zod/*.ts`) — the TypeScript projection Exarchos
+- **Zod modules** (`Generated/zod/*.ts`) — the TypeScript projection Remit
   pins (#219). Strategos owns every projection of the types it authors: one
   source, one emitter, one direction, one version.
 
@@ -21,7 +21,7 @@ schemas/json-schema/*.json
    │ Generated/*.g.cs   →   compiled into LevelUp.Strategos.Contracts.dll
    ├─ scripts/emit-zod.mjs  (+ x-strategos-references-v1)
    │  ▼
-   │ Generated/zod/*.ts  →   consumed by Exarchos from the contracts-v* tag
+   │ Generated/zod/*.ts  →   consumed by Remit from the contracts-v* tag
    └─ x-strategos-* metadata → ContractOntologyCatalog (Ontology adapter)
 ```
 
@@ -147,7 +147,7 @@ Migration from 0.14.0:
 Replace combinator `kind`/`children`/`child` fields with `all-of`, `any-of`, `not`, or
 `scope`/`node`. Leaf kinds remain `grep`, `structural`, `heuristic`; every leaf requires
 `pattern` and allows optional `threshold` and `file-glob`. Empty arrays and scope
-objects are valid. No evaluator is shipped. Exarchos must rename `fileGlob` to
+objects are valid. No evaluator is shipped. Remit must rename `fileGlob` to
 `file-glob`, including nested scopes; it is not accepted as an alias.
 
 Structural unions emit abstract C# bases with generated converters and sealed arms.
@@ -160,11 +160,11 @@ Severity maps retain `IReadOnlyDictionary<string, InvariantSeverityLevel>` in C#
 Schema and the built Zod package. `CatalogRoundTripTests` reads the same normalized
 JSON and proves C# round-trip preservation. Frontmatter uses the locked YAML parser;
 missing, malformed, empty, or incomplete fixtures fail the gate. The NuGet corpus is
-separate from the workflow builder fixtures. Source revisions and the three-key Exarchos
-migration are recorded in `fixtures/invariants/manifest.json`. Exarchos implementation
-is tracked in [exarchos#1902](https://github.com/lvlup-sw/exarchos/issues/1902).
+separate from the workflow builder fixtures. Source revisions and the three-key Remit
+migration are recorded in `fixtures/invariants/manifest.json`. Remit implementation
+is tracked in consumer issue #1902.
 
-## Cross-product round-trip (T31, exarchos#1247)
+## Cross-product round-trip (T31, remit#1247)
 
 `scripts/cross-product-roundtrip.mjs` is the offline equivalence harness
 (design §Resilience item 2). It generates Zod from **our own** bundled JSON
@@ -174,12 +174,12 @@ the C# side (`CrossProductRoundTripTests`) additionally validates a
 representative IR against our NJsonSchema schema.
 
 **The external-coordination seam is closed by #219.** This harness was designed
-when Exarchos owned the Zod derivation, so its production arm was "run our
-fixtures against Exarchos's published, pinned Zod snapshot" — a gate that fires
+when Remit owned the Zod derivation, so its production arm was "run our
+fixtures against Remit's published, pinned Zod snapshot" — a gate that fires
 in a different repository, at a different time, and protects the consumer rather
 than the contract. Strategos now emits the Zod itself, so there is one artifact
 and nothing to reconcile: `scripts/verify-zod-conformance.mjs` runs the corpus
-against `Generated/zod`, the artifact Exarchos pins. The `--zod-source` flag
+against `Generated/zod`, the artifact Remit pins. The `--zod-source` flag
 remains for pointing the harness at an arbitrary Zod barrel.
 
 ```
@@ -194,7 +194,7 @@ per document into `Generated/zod/`, plus a barrel `index.ts` and the shared
 `_references.ts` runtime. The output is committed and diffed by the same
 codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
 CI. Distribution for GA is the existing `contracts-v*` git-tag channel that
-Exarchos already reads the schemas from; an npm package is a follow-up.
+Remit already reads the schemas from; an npm package is a follow-up.
 
 **The emitter is total.** Every JSON Schema keyword it meets is either lowered
 or an error. This matters more than it looks: every fixture in the conformance
@@ -321,7 +321,7 @@ vocabulary flows through the shared IR to both runtimes:
 Both slots are **optional and additive** (a `JsonSchemaDiff` NON-BREAKING
 change; a gate-less workflow omits them). Gate declarations are **consumer-plane
 data** — the generated saga does not consume them; they exist so cross-product
-consumers (Exarchos Zod, Basileus) and the visualization/diff tooling see the
+consumers (Remit Zod, Basileus) and the visualization/diff tooling see the
 gate model directly on the wire.
 
 **Dangling `gateId`.** A `GateStep.gateId` that references an `id` **absent from
@@ -331,7 +331,7 @@ cross-object id references within the document. This contract therefore does
 **not** reject a dangling `gateId`; the slots validate structurally in
 isolation. Enforcement lives with the *consumers of the schema*, not the schema:
 
-- **Zod consumers** (Exarchos) refine it themselves — a `.superRefine` (or
+- **Zod consumers** (Remit) refine it themselves — a `.superRefine` (or
   equivalent) that asserts every `gateId` resolves to a declared `gates[].id`.
 - **The build-time import front-end** rejects a dangling `gateId` at import
   (forward-reference to DR-13 / task 018 / DR-15) — that is where a gate-bearing
@@ -369,7 +369,7 @@ that the listing supports the trusted publisher and clear any staged
 candidate that conflicts with the CI publish before pushing the release tag.
 
 After the release, check the npm version and its provenance against the
-tag, verify that NuGet serves the same version, and test a fresh Exarchos
+tag, verify that NuGet serves the same version, and test a fresh Remit
 install after removing the GitHub Packages scope and token configuration.
 
 **Version history:** 0.2.0 debuted events + workflow IR (no 0.1.0); 0.3.0 added
@@ -405,5 +405,5 @@ so a 0.12.0 document parses unchanged and no allowlist entry is needed. Consumer
 upgrade before receiving one of the new diagnostic tokens. The package embeds all schema
 families under
 `contentFiles/any/any/schemas/` and the builder-fixture corpus under
-`contentFiles/any/any/fixtures/` so Exarchos can extract both. See `CHANGELOG.md`
+`contentFiles/any/any/fixtures/` so Remit can extract both. See `CHANGELOG.md`
 → "Cross-product breaking changes".
