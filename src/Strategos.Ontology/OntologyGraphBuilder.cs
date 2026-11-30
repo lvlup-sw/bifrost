@@ -1862,9 +1862,8 @@ public sealed class OntologyGraphBuilder
     /// DR-3 + DR-10 (Tasks 13, 17): drains each registered
     /// <see cref="IOntologySource"/>'s <c>LoadAsync</c> and applies each
     /// emitted delta to the per-domain <see cref="OntologyBuilder"/>.
-    /// Synchronous bridging of the async stream is intentional —
-    /// <see cref="Build"/> is sync and Strategos 2.5.0 ships only the
-    /// startup drain. Source-raised exceptions are wrapped in
+    /// <see cref="Build"/> drains sources synchronously during startup.
+    /// Source-raised exceptions are wrapped in
     /// <see cref="OntologyCompositionException"/> with the offending
     /// <see cref="IOntologySource.SourceId"/> in the message so logs and
     /// incident reports attribute the failure to the right ingester.
@@ -1873,12 +1872,8 @@ public sealed class OntologyGraphBuilder
         "Usage",
         "VSTHRD002:Synchronously waiting on tasks or awaiters",
         Justification =
-            "Intentional sync bridge at the OntologyGraphBuilder startup boundary. " +
-            "Build() is sync by design and Strategos 2.5.0 only drains LoadAsync " +
-            "once at composition; the async surface exists for forward compatibility " +
-            "(live invalidation lands in v2.6.0+ via SubscribeAsync). Task.Run + " +
-            "ConfigureAwait(false) protects callers running under a captured " +
-            "SynchronizationContext (e.g. WPF/UI).")]
+            "Build() drains sources synchronously during startup. Task.Run executes " +
+            "the async drain without depending on the calling thread's synchronization context.")]
     private void DrainSources(
         Dictionary<string, OntologyBuilder> buildersByDomain,
         CancellationToken cancellationToken)
