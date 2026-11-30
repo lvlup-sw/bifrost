@@ -853,6 +853,11 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return ApplyExpressionLegacy(items, include.Source);
         }
 
+        if (expression is PageExpression page)
+        {
+            return ApplyExpressionLegacy(items, page.Source).Skip(page.Offset).Take(page.Limit).ToList();
+        }
+
         // RootExpression or other — return all items (base case)
         return items;
     }
