@@ -47,7 +47,7 @@ dotnet build strategos.slnx
 dotnet test --solution strategos.slnx        # --solution is required on the .NET 10 SDK
 ```
 
-Tests are **TUnit on Microsoft.Testing.Platform** (pinned in `global.json`). Assertions must be awaited — `await Assert.That(x).IsEqualTo(y);` — an un-awaited assertion silently passes. Warnings are errors (`LvlupTreatWarningsAsErrors`). `dotnet test --filter` does **not** select tests in this repo; run one project or one class with the tree-node filter:
+Tests are **TUnit on Microsoft.Testing.Platform** (pinned in `global.json`). Assertions must be awaited — `await Assert.That(x).IsEqualTo(y);` — an un-awaited assertion silently passes. The build treats warnings as errors through `TreatWarningsAsErrors`. Follow the async continuation policy in [CONTRIBUTING.md](CONTRIBUTING.md). `dotnet test --filter` does **not** select tests in this repo; run one project or one class with the tree-node filter:
 
 ```bash
 dotnet run --project tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/InMemoryTraversalIdentityTests/*"

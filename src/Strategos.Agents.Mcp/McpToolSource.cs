@@ -102,9 +102,9 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
         try
         {
-            var client = await GetOrCreateClientAsync(cts.Token).ConfigureAwait(false);
+            var client = await GetOrCreateClientAsync(cts.Token);
 
-            var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token).ConfigureAwait(false);
+            var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token);
 
             var result = new List<AIFunction>(tools.Count);
             foreach (var tool in tools)
@@ -147,7 +147,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             return existing;
         }
 
-        await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _lifecycleGate.WaitAsync(cancellationToken);
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -162,7 +162,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                     transport,
                     clientOptions: null,
                     loggerFactory: null,
-                    cancellationToken: cancellationToken).ConfigureAwait(false);
+                    cancellationToken: cancellationToken);
             }
 
             return _client;
@@ -179,7 +179,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         // Swap out the client under the lifecycle gate so a concurrent GetToolsAsync
         // initializer cannot resurrect _client after we decide to dispose it.
         McpClient? client;
-        await _lifecycleGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await _lifecycleGate.WaitAsync(CancellationToken.None);
         try
         {
             if (_disposed)
@@ -200,7 +200,7 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         {
             try
             {
-                await client.DisposeAsync().ConfigureAwait(false);
+                await client.DisposeAsync();
             }
             catch (Exception ex)
             {

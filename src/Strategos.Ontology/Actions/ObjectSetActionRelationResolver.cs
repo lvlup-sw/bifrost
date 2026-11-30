@@ -102,7 +102,7 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
 
         expression = new FilterExpression(expression, principalIdPredicate);
 
-        var result = await provider.ExecuteAsync<object>(expression, ct).ConfigureAwait(false);
+        var result = await provider.ExecuteAsync<object>(expression, ct);
         return result.Items.Count > 0;
     }
 

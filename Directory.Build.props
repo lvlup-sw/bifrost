@@ -8,7 +8,7 @@
     <EnableNETAnalyzers>true</EnableNETAnalyzers>
     <AnalysisLevel>latest</AnalysisLevel>
     <RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild>
-    <LvlupTreatWarningsAsErrors>true</LvlupTreatWarningsAsErrors>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- MinVer: recognize v-prefixed tags like v1.0.0 -->
     <MinVerTagPrefix>v</MinVerTagPrefix>
   </PropertyGroup>

@@ -145,7 +145,7 @@ public sealed class LoopDetectorSemanticAllocationTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(result.LoopDetected).IsTrue();
@@ -180,7 +180,7 @@ public sealed class LoopDetectorSemanticAllocationTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        await detector.DetectAsync(ledger).ConfigureAwait(false);
+        await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(capturedOutputs).HasCount(5);
@@ -218,7 +218,7 @@ public sealed class LoopDetectorSemanticAllocationTests
         var ledger = CreateLedgerWithEntries(entries);
 
         // Act
-        await detector.DetectAsync(ledger).ConfigureAwait(false);
+        await detector.DetectAsync(ledger);
 
         // Assert
         await Assert.That(capturedOutputs).HasCount(5);

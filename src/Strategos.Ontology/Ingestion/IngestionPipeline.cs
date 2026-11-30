@@ -70,7 +70,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
             allChunks.AddRange(chunks);
         }
 
-        return await ExecuteCoreAsync(allChunks, sw, ct).ConfigureAwait(false);
+        return await ExecuteCoreAsync(allChunks, sw, ct);
     }
 
     /// <inheritdoc />
@@ -88,7 +88,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
             allChunks.AddRange(chunks);
         }
 
-        return await ExecuteCoreAsync(allChunks, sw, ct).ConfigureAwait(false);
+        return await ExecuteCoreAsync(allChunks, sw, ct);
     }
 
     private async Task<IngestionResult> ExecuteCoreAsync(
@@ -106,7 +106,7 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
 
         // Phase 2: Embed all chunk contents in a single batch
         var chunkContents = allChunks.Select(c => c.Content).ToList();
-        var embeddings = await _embedder.EmbedBatchAsync(chunkContents, ct).ConfigureAwait(false);
+        var embeddings = await _embedder.EmbedBatchAsync(chunkContents, ct);
 
         if (embeddings.Count != totalChunks)
         {
@@ -130,11 +130,11 @@ public sealed class IngestionPipeline<T> : IIngestionPipeline<T>
         // (conventional descriptor resolution).
         if (_descriptorName is not null)
         {
-            await _writer.StoreBatchAsync<T>(_descriptorName, mappedItems, ct).ConfigureAwait(false);
+            await _writer.StoreBatchAsync<T>(_descriptorName, mappedItems, ct);
         }
         else
         {
-            await _writer.StoreBatchAsync<T>(mappedItems, ct).ConfigureAwait(false);
+            await _writer.StoreBatchAsync<T>(mappedItems, ct);
         }
 
         _progress?.Report(new IngestionProgress(totalChunks, totalChunks, "Storing"));

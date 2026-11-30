@@ -42,7 +42,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<Uri>(expectedUri));
 
         // Act
-        var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None).ConfigureAwait(false);
+        var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -68,7 +68,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<Uri>(expectedUri));
 
         // Act
-        var result = await store.StoreAsync(stringArtifact, "string-category", CancellationToken.None).ConfigureAwait(false);
+        var result = await store.StoreAsync(stringArtifact, "string-category", CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsEqualTo(expectedUri);
@@ -94,7 +94,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<Uri>(expectedUri));
 
         // Act
-        var result = await store.StoreAsync(artifact, "test-category", cts.Token).ConfigureAwait(false);
+        var result = await store.StoreAsync(artifact, "test-category", cts.Token);
 
         // Assert
         await Assert.That(result).IsEqualTo(expectedUri);
@@ -120,7 +120,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<TestArtifact>(expectedArtifact));
 
         // Act
-        var result = await store.RetrieveAsync<TestArtifact>(reference, CancellationToken.None).ConfigureAwait(false);
+        var result = await store.RetrieveAsync<TestArtifact>(reference, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -146,7 +146,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<string>(expectedArtifact));
 
         // Act
-        var result = await store.RetrieveAsync<string>(reference, CancellationToken.None).ConfigureAwait(false);
+        var result = await store.RetrieveAsync<string>(reference, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsEqualTo(expectedArtifact);
@@ -173,7 +173,7 @@ public class IArtifactStoreTests
             .Returns(new ValueTask<TestArtifact>(expectedArtifact));
 
         // Act
-        var result = await store.RetrieveAsync<TestArtifact>(reference, cts.Token).ConfigureAwait(false);
+        var result = await store.RetrieveAsync<TestArtifact>(reference, cts.Token);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -198,7 +198,7 @@ public class IArtifactStoreTests
             .Returns(ValueTask.CompletedTask);
 
         // Act & Assert - should complete without exception
-        await store.DeleteAsync(reference, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(reference, CancellationToken.None);
         _ = store.Received(1).DeleteAsync(reference, Arg.Any<CancellationToken>());
     }
 
@@ -221,7 +221,7 @@ public class IArtifactStoreTests
             .Returns(ValueTask.CompletedTask);
 
         // Act & Assert - should complete without exception (idempotent)
-        await store.DeleteAsync(reference, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(reference, CancellationToken.None);
         _ = store.Received(1).DeleteAsync(reference, Arg.Any<CancellationToken>());
     }
 
@@ -244,7 +244,7 @@ public class IArtifactStoreTests
             .Returns(ValueTask.CompletedTask);
 
         // Act
-        await store.DeleteAsync(reference, cts.Token).ConfigureAwait(false);
+        await store.DeleteAsync(reference, cts.Token);
 
         // Assert
         _ = store.Received(1).DeleteAsync(reference, cts.Token);

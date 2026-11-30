@@ -38,23 +38,19 @@ public sealed partial class NpmPackageParityTests
                 + "records were generated from.");
     }
 
-    /// <summary>The package is publishable, and aimed at the private org registry.</summary>
+    /// <summary>The release workflow can publish one manifest to either registry.</summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task Manifest_IsPublishable_ToTheOrgRegistry()
+    public async Task Manifest_LeavesRegistrySelectionToTheReleaseWorkflow()
     {
         var manifest = Manifest();
 
         await Assert.That(manifest.TryGetProperty("private", out _)).IsFalse()
             .Because("a manifest marked private cannot be published at all.");
 
-        var registry = manifest.GetProperty("publishConfig").GetProperty("registry").GetString();
-        await Assert.That(registry).IsEqualTo("https://npm.pkg.github.com")
-            .Because("the package is private to the organization, so it publishes to GitHub Packages.");
-
-        var access = manifest.GetProperty("publishConfig").GetProperty("access").GetString();
-        await Assert.That(access).IsEqualTo("restricted")
-            .Because("'restricted' is what keeps a private package from being published publicly by default.");
+        await Assert.That(manifest.TryGetProperty("publishConfig", out _)).IsFalse()
+            .Because("the public and transition steps publish the same manifest to different registries.");
+        await Assert.That(manifest.GetProperty("license").GetString()).IsEqualTo("Apache-2.0");
     }
 
     /// <summary>

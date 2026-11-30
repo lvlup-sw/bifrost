@@ -70,7 +70,7 @@ public sealed class FileSystemArtifactStore : IArtifactStore
         var filePath = Path.Combine(categoryPath, fileName);
 
         var json = JsonSerializer.Serialize(artifact);
-        await File.WriteAllTextAsync(filePath, json, cancellationToken).ConfigureAwait(false);
+        await File.WriteAllTextAsync(filePath, json, cancellationToken);
 
         _logger.LogDebug("Stored artifact {ArtifactType} to {FilePath} in category {Category}", typeof(T).Name, filePath, category);
 
@@ -96,7 +96,7 @@ public sealed class FileSystemArtifactStore : IArtifactStore
             throw new KeyNotFoundException($"Artifact not found: {reference}");
         }
 
-        var json = await File.ReadAllTextAsync(filePath, cancellationToken).ConfigureAwait(false);
+        var json = await File.ReadAllTextAsync(filePath, cancellationToken);
         var artifact = JsonSerializer.Deserialize<T>(json)
             ?? throw new InvalidOperationException($"Failed to deserialize artifact: {reference}");
 

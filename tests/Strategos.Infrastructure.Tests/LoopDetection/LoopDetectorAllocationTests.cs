@@ -97,7 +97,7 @@ public sealed class LoopDetectorAllocationTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act - Detect loops (this exercises CalculateOscillationScore internally)
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
@@ -126,7 +126,7 @@ public sealed class LoopDetectorAllocationTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();
@@ -158,7 +158,7 @@ public sealed class LoopDetectorAllocationTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - Should not detect oscillation
         await Assert.That(result.DetectedType).IsNotEqualTo(LoopType.Oscillation);
@@ -185,7 +185,7 @@ public sealed class LoopDetectorAllocationTests
         var ledger = CreateLedgerWithEntries(entries.ToArray());
 
         // Act
-        var result = await detector.DetectAsync(ledger).ConfigureAwait(false);
+        var result = await detector.DetectAsync(ledger);
 
         // Assert - Should detect oscillation pattern
         await Assert.That(result.LoopDetected).IsTrue();

@@ -1,0 +1,35 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "AgwfEntryForkFrameConflict.json",
+    "type": "object",
+    "properties": {
+        "id": {
+            "type": "string",
+            "const": "AGWF050"
+        },
+        "severity": {
+            "type": "string",
+            "const": "error"
+        },
+        "summary": {
+            "type": "string",
+            "const": "Fork paths have conflicting action frames"
+        },
+        "remediation": {
+            "type": "string",
+            "const": "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps."
+        },
+        "since": {
+            "type": "string",
+            "const": "0.17.0"
+        }
+    },
+    "required": [
+        "id",
+        "severity",
+        "summary",
+        "remediation",
+        "since"
+    ],
+    "description": "AGWF050 — Parallel fork paths have conflicting action frames (#211)."
+}

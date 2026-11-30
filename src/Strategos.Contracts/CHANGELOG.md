@@ -15,6 +15,16 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.17.0]
+
+### Added
+
+- **Diagnostics family — `AGWF050` (`ForkFrameConflict`, severity `error`):**
+  the workflow generator rejects write/write and write/read conflicts between
+  the declared action footprints of concurrent fork paths (#211).
+  Upgrade strict diagnostic readers to Contracts 0.17.0 before they consume
+  `AGWF050` from newer producers.
+
 ## [0.16.0]
 
 ### Added

@@ -144,8 +144,8 @@ public sealed class OntologyTraverseTool
         // association object (reflection getters; INV-8 governs IDENTITY only).
         var edgeExpression = BuildEdgeViewExpression(sourceDescriptor, request, association, farRole, farClrType);
 
-        var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, ct).ConfigureAwait(false);
-        var edgeResult = await _objectSetProvider.ExecuteAsync<object>(edgeExpression, ct).ConfigureAwait(false);
+        var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, ct);
+        var edgeResult = await _objectSetProvider.ExecuteAsync<object>(edgeExpression, ct);
 
         var edgeAttributeReaders = ResolveEdgeAttributeReaders(association);
 

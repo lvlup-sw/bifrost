@@ -77,7 +77,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
             : [];
         if (enforcedHard.Length == 0 && advisoryHard.Length == 0 && reportableSoft.Length == 0)
         {
-            return await inner.DispatchAsync(authorizedContext, request, ct).ConfigureAwait(false);
+            return await inner.DispatchAsync(authorizedContext, request, ct);
         }
 
         var needsFacts = enforcedHard
@@ -85,22 +85,22 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
             .Concat(reportableSoft)
             .Any(candidate => RequiresTargetFacts(candidate.Predicate));
         var facts = needsFacts
-            ? await ResolveAuthoritativeFactsAsync(authorizedContext, ct).ConfigureAwait(false)
+            ? await ResolveAuthoritativeFactsAsync(authorizedContext, ct)
             : ActionFacts.Empty;
 
         var evaluation = predicateEvaluator.BeginEvaluation(facts, authorizedContext, request);
         var enforcedHardViolations = await EvaluateConstraintsAsync(
             enforcedHard,
             evaluation,
-            ct).ConfigureAwait(false);
+            ct);
         var advisoryHardViolations = await EvaluateConstraintsAsync(
             advisoryHard,
             evaluation,
-            ct).ConfigureAwait(false);
+            ct);
         var softViolations = await EvaluateConstraintsAsync(
             reportableSoft,
             evaluation,
-            ct).ConfigureAwait(false);
+            ct);
 
         if (enforcedHardViolations.Count > 0)
         {
@@ -115,7 +115,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
                     SuggestedCorrection: null));
         }
 
-        var result = await inner.DispatchAsync(authorizedContext, request, ct).ConfigureAwait(false);
+        var result = await inner.DispatchAsync(authorizedContext, request, ct);
         if (result.Violations is not null ||
             (advisoryHardViolations.Count == 0 && softViolations.Count == 0))
         {
@@ -142,7 +142,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         {
             var truthValue = await evaluation.EvaluateAsync(
                 precondition.Predicate,
-                ct).ConfigureAwait(false);
+                ct);
             if (truthValue == PredicateTruthValue.Satisfied)
             {
                 continue;
@@ -177,7 +177,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
 
         try
         {
-            var facts = await factResolver.ResolveAsync(context, ct).ConfigureAwait(false);
+            var facts = await factResolver.ResolveAsync(context, ct);
             if (facts is not null)
             {
                 return facts;

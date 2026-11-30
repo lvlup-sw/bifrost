@@ -35,7 +35,7 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
                      .OrderBy(path => path, StringComparer.Ordinal))
         {
             using var parsed = JsonDocument.Parse(
-                await File.ReadAllTextAsync(schemaFile).ConfigureAwait(false));
+                await File.ReadAllTextAsync(schemaFile));
             if (ContractAction.TryRead(parsed.RootElement, out var action))
             {
                 actions.Add(action!);
@@ -48,7 +48,7 @@ internal sealed class OntologyContractEmitter(string outputDir) : ISchemaEmissio
         await File.WriteAllTextAsync(
             Path.Combine(outputDir, OutputFileName),
             Emit(actions),
-            Encoding.UTF8).ConfigureAwait(false);
+            Encoding.UTF8);
         return 0;
     }
 

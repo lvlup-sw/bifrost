@@ -41,7 +41,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
             Directory.Delete(_testBasePath, recursive: true);
         }
 
-        await Task.CompletedTask.ConfigureAwait(false);
+        await Task.CompletedTask;
     }
 
     // =========================================================================
@@ -59,7 +59,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact = new TestArtifact { Data = "test-data" };
 
         // Act
-        var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None).ConfigureAwait(false);
+        var result = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -77,7 +77,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact = new TestArtifact { Data = "test-data" };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "test-category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "test-category", CancellationToken.None);
 
         // Assert
         var filePath = uri.LocalPath;
@@ -130,7 +130,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact = new TestArtifact { Data = "test-data" };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "my-category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "my-category", CancellationToken.None);
 
         // Assert
         var filePath = uri.LocalPath;
@@ -150,8 +150,8 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact2 = new TestArtifact { Data = "data-2" };
 
         // Act
-        var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None).ConfigureAwait(false);
-        var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri1 = await store.StoreAsync(artifact1, "category", CancellationToken.None);
+        var uri2 = await store.StoreAsync(artifact2, "category", CancellationToken.None);
 
         // Assert
         await Assert.That(uri1).IsNotEqualTo(uri2);
@@ -170,10 +170,10 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         // Arrange
         var store = CreateStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Act
-        var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None).ConfigureAwait(false);
+        var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -219,8 +219,8 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         // Arrange
         var store = CreateStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
-        await store.DeleteAsync(uri, CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
+        await store.DeleteAsync(uri, CancellationToken.None);
 
         // Act & Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None))
@@ -240,11 +240,11 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         // Arrange
         var store = CreateStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
         var filePath = uri.LocalPath;
 
         // Act
-        await store.DeleteAsync(uri, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(File.Exists(filePath)).IsFalse();
@@ -276,7 +276,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var nonExistentUri = new Uri($"file:///{_testBasePath}/nonexistent/12345.json");
 
         // Act & Assert - Should not throw (idempotent)
-        await store.DeleteAsync(nonExistentUri, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(nonExistentUri, CancellationToken.None);
     }
 
     /// <summary>
@@ -288,11 +288,11 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         // Arrange
         var store = CreateStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Act - Delete twice
-        await store.DeleteAsync(uri, CancellationToken.None).ConfigureAwait(false);
-        await store.DeleteAsync(uri, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(uri, CancellationToken.None);
+        await store.DeleteAsync(uri, CancellationToken.None);
 
         // Assert - No exception means success (implicit assertion)
     }
@@ -329,7 +329,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact = new TestArtifact { Data = "test-data" };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
 
         // Assert
         await Assert.That(uri.LocalPath).EndsWith(".dat");
@@ -354,7 +354,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
 
         // Assert - ValueTask should be completed synchronously
         await Assert.That(valueTask.IsCompletedSuccessfully).IsTrue();
-        await valueTask.ConfigureAwait(false);
+        await valueTask;
     }
 
     /// <summary>
@@ -366,7 +366,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         // Arrange
         var store = CreateStore();
         var artifact = new TestArtifact { Data = "test-data" };
-        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
         var filePath = uri.LocalPath;
 
         // Verify file exists before delete
@@ -395,7 +395,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var categoryPath = Path.Combine(_testBasePath, "null-test");
         Directory.CreateDirectory(categoryPath);
         var filePath = Path.Combine(categoryPath, "null-artifact.json");
-        await File.WriteAllTextAsync(filePath, "null", CancellationToken.None).ConfigureAwait(false);
+        await File.WriteAllTextAsync(filePath, "null", CancellationToken.None);
         var uri = new Uri(filePath);
 
         // Act & Assert
@@ -425,7 +425,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
             tasks.Add(store.StoreAsync(artifact, "concurrent", CancellationToken.None).AsTask());
         }
 
-        var uris = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var uris = await Task.WhenAll(tasks);
 
         // Assert - All URIs should be unique
         var uniqueUris = uris.Distinct().ToList();
@@ -447,7 +447,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         for (var i = 0; i < operationCount; i++)
         {
             var artifact = new TestArtifact { Data = $"concurrent-data-{i}" };
-            var uri = await store.StoreAsync(artifact, "concurrent-rw", CancellationToken.None).ConfigureAwait(false);
+            var uri = await store.StoreAsync(artifact, "concurrent-rw", CancellationToken.None);
             storedArtifacts.Add((uri, $"concurrent-data-{i}"));
         }
 
@@ -455,7 +455,7 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var retrieveTasks = storedArtifacts
             .Select(x => store.RetrieveAsync<TestArtifact>(x.Uri, CancellationToken.None).AsTask())
             .ToList();
-        var retrievedArtifacts = await Task.WhenAll(retrieveTasks).ConfigureAwait(false);
+        var retrievedArtifacts = await Task.WhenAll(retrieveTasks);
 
         // Assert - All data should match
         for (var i = 0; i < operationCount; i++)
@@ -479,8 +479,8 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact = new TestArtifact { Data = string.Empty };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "edge-cases", CancellationToken.None).ConfigureAwait(false);
-        var retrieved = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "edge-cases", CancellationToken.None);
+        var retrieved = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(retrieved.Data).IsEqualTo(string.Empty);
@@ -502,8 +502,8 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "complex", CancellationToken.None).ConfigureAwait(false);
-        var retrieved = await store.RetrieveAsync<ComplexTestArtifact>(uri, CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "complex", CancellationToken.None);
+        var retrieved = await store.RetrieveAsync<ComplexTestArtifact>(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(retrieved.Name).IsEqualTo("root");
@@ -526,8 +526,8 @@ public sealed class FileSystemArtifactStoreTests : IAsyncDisposable
         var artifact2 = new TestArtifact { Data = "category-b" };
 
         // Act
-        var uri1 = await store.StoreAsync(artifact1, "category-alpha", CancellationToken.None).ConfigureAwait(false);
-        var uri2 = await store.StoreAsync(artifact2, "category-beta", CancellationToken.None).ConfigureAwait(false);
+        var uri1 = await store.StoreAsync(artifact1, "category-alpha", CancellationToken.None);
+        var uri2 = await store.StoreAsync(artifact2, "category-beta", CancellationToken.None);
 
         // Assert
         await Assert.That(uri1.LocalPath).Contains("category-alpha");

@@ -1,17 +1,13 @@
 {
   "name": "@lvlup-sw/strategos-contracts",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "Zod schemas and TypeScript types for the Strategos workflow/ontology wire contract. Emitted from the TypeSpec sources that also produce the JSON Schema and the LevelUp.Strategos.Contracts C# records, so all three arms agree by construction.",
   "type": "module",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/lvlup-sw/strategos.git",
     "directory": "src/Strategos.Contracts"
-  },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com",
-    "access": "restricted"
   },
   "exports": {
     ".": {
@@ -37,7 +33,7 @@
     "emit:zod": "node scripts/emit-zod.mjs",
     "check:zod": "tsc --project tsconfig.typecheck.json",
     "build:package": "tsc --project tsconfig.build.json",
-    "prepack": "npm run build:package",
+    "prepack": "npm run build:package && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
     "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs"
   },
   "peerDependencies": {

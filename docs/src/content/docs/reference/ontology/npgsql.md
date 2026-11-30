@@ -103,6 +103,15 @@ The `descriptorName` parameter resolves the target table:
 
 Every generated identifier — vertex, junction and association-object table names, `{role}_id` endpoint columns and index names — is capped at PostgreSQL's 63-byte identifier limit (`NAMEDATALEN - 1`): a name within the cap is used verbatim, and a longer one is truncated and given a deterministic hash suffix derived from the full name. The DDL and the relate/unrelate/traversal DML derive each identifier through the same function, so they always agree and two long names never silently collapse onto one table or column.
 
+
+## Bootstrap the graph schema
+
+Call `await provider.EnsureAllSchemasAsync(ct)` during application startup with the ontology graph registered. The provider creates vertex tables, then association-object tables with endpoint foreign keys, then junction tables for declared links. An interface-targeted link gets one junction table per registered implementor. The same descriptor names and identifier rules drive bootstrap, writes, and traversal.
+
+Create the configured PostgreSQL schema first when using a custom schema. The connection role needs permission to create tables and indexes and to install the `vector` extension and, for associations, `btree_gist` if they are absent. Graph bootstrap calls are serialized within the database and run in a transaction. Repeating bootstrap preserves existing tables and data.
+
+Bootstrap creates missing tables. If a previous startup created a vertex-shaped table for an association descriptor, migrate that table to the association-object layout before enabling graph bootstrap. Create association rows through the attributed `RelateAsync` overload, which records both endpoints.
+
 ## Multi-registration partitioning
 
 The same CLR carrier type can be registered under multiple descriptor names — for example a shared content-carrier registered separately for "trading documents" and "knowledge documents," each backed by an independent table partition. The write path mirrors the read path:

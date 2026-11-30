@@ -102,7 +102,7 @@ public class SemanticSimilarityBenchmarks
     [Benchmark(Baseline = true)]
     public async Task<LoopDetectionResult> DetectAsync_HighConfidence_CallsSimilarity()
     {
-        return await _detectorWithTracking.DetectAsync(_highConfidenceLedger).ConfigureAwait(false);
+        return await _detectorWithTracking.DetectAsync(_highConfidenceLedger);
     }
 
     /// <summary>
@@ -113,7 +113,7 @@ public class SemanticSimilarityBenchmarks
     [Benchmark]
     public async Task<LoopDetectionResult> DetectAsync_LowConfidence_CallsSimilarity()
     {
-        return await _detectorWithTracking.DetectAsync(_lowConfidenceLedger).ConfigureAwait(false);
+        return await _detectorWithTracking.DetectAsync(_lowConfidenceLedger);
     }
 
     /// <summary>

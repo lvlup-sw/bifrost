@@ -344,6 +344,9 @@ public sealed class CodegenGuardTests
         var candidateDigest = yaml.IndexOf(
             "candidate_sha256=\"$(sha256sum",
             StringComparison.Ordinal);
+        var npmPack = yaml.IndexOf("npm pack --json", StringComparison.Ordinal);
+        var npmPublish = yaml.IndexOf("--access public --registry", StringComparison.Ordinal);
+        var transition = yaml.IndexOf("--access restricted --registry", StringComparison.Ordinal);
         var push = yaml.IndexOf("dotnet nuget push", StringComparison.Ordinal);
 
         await Assert.That(tagBinding >= 0).IsTrue();
@@ -357,7 +360,12 @@ public sealed class CodegenGuardTests
         await Assert.That(pack > compatibility).IsTrue();
         await Assert.That(candidateDigestStep > pack).IsTrue();
         await Assert.That(candidateDigest > candidateDigestStep).IsTrue();
-        await Assert.That(push > candidateDigest).IsTrue();
+        await Assert.That(npmPack > candidateDigest).IsTrue();
+        await Assert.That(npmPublish > npmPack).IsTrue();
+        await Assert.That(transition > npmPublish).IsTrue();
+        await Assert.That(push > transition).IsTrue();
+        await Assert.That(yaml).Contains("github.ref_name == 'contracts-v0.17.0'");
+        await Assert.That(yaml).Contains("--provenance");
         await Assert.That(yaml).Contains("nupkg_sha256=$candidate_sha256");
         await Assert.That(yaml.Contains("--skip-duplicate", StringComparison.Ordinal)).IsFalse()
             .Because("a duplicate push must not turn different local package bytes into a green release.");

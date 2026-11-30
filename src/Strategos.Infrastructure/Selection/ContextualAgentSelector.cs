@@ -99,8 +99,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
 
         foreach (var agentId in candidates)
         {
-            var beliefResult = await _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken)
-                .ConfigureAwait(false);
+            var beliefResult = await _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken);
 
             // Use existing belief if found with observations, otherwise create prior using factory
             AgentBelief belief;
@@ -152,8 +151,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         ArgumentNullException.ThrowIfNull(outcome, nameof(outcome));
 
         // Get existing belief or create default prior
-        var beliefResult = await _beliefStore.GetBeliefAsync(agentId, taskCategory, cancellationToken)
-            .ConfigureAwait(false);
+        var beliefResult = await _beliefStore.GetBeliefAsync(agentId, taskCategory, cancellationToken);
 
         var belief = beliefResult.IsSuccess
             ? beliefResult.Value
@@ -163,8 +161,7 @@ public sealed class ContextualAgentSelector : IAgentSelector
         var updatedBelief = belief.WithOutcome(outcome);
 
         // Save the updated belief
-        return await _beliefStore.SaveBeliefAsync(updatedBelief, cancellationToken)
-            .ConfigureAwait(false);
+        return await _beliefStore.SaveBeliefAsync(updatedBelief, cancellationToken);
     }
 
     /// <summary>

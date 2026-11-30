@@ -81,7 +81,7 @@ public class AgentBeliefPartialCreditTests
         // Arrange
         var belief = AgentBelief.CreatePrior("agent-1", "General");
         var originalTime = belief.UpdatedAt;
-        await Task.Delay(10).ConfigureAwait(false); // Ensure time passes
+        await Task.Delay(10); // Ensure time passes
         var outcome = AgentOutcome.Succeeded();
 
         // Act

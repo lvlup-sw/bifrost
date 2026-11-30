@@ -55,7 +55,7 @@ public static class AgwfCatalogEmitter
         // Directory.GetFiles (matches RecordEmitter.RunAsync's guard).
         if (string.IsNullOrWhiteSpace(schemasDir) || !Directory.Exists(schemasDir))
         {
-            await Console.Error.WriteLineAsync($"schemas dir not found: {schemasDir}").ConfigureAwait(false);
+            await Console.Error.WriteLineAsync($"schemas dir not found: {schemasDir}");
             return 1;
         }
 
@@ -63,7 +63,7 @@ public static class AgwfCatalogEmitter
         if (entryFiles.Length == 0)
         {
             await Console.Error.WriteLineAsync(
-                $"no AGWF entry schemas ({EntryPrefix}*.json) found in {schemasDir}").ConfigureAwait(false);
+                $"no AGWF entry schemas ({EntryPrefix}*.json) found in {schemasDir}");
             return 1;
         }
 
@@ -74,7 +74,7 @@ public static class AgwfCatalogEmitter
             //   AgwfEntryEmptyWorkflowName.json -> EmptyWorkflowName
             var memberName = Path.GetFileNameWithoutExtension(file)[EntryPrefix.Length..];
 
-            using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(file).ConfigureAwait(false));
+            using var parsed = JsonDocument.Parse(await File.ReadAllTextAsync(file));
             var props = parsed.RootElement.GetProperty("properties");
 
             entries.Add(new AgwfEntry(
@@ -95,12 +95,12 @@ public static class AgwfCatalogEmitter
         if (!File.Exists(enumSchemaPath))
         {
             await Console.Error.WriteLineAsync(
-                $"AGWF enum schema not found: {enumSchemaPath}").ConfigureAwait(false);
+                $"AGWF enum schema not found: {enumSchemaPath}");
             return 1;
         }
 
         using (var enumSchema = JsonDocument.Parse(
-                   await File.ReadAllTextAsync(enumSchemaPath).ConfigureAwait(false)))
+                   await File.ReadAllTextAsync(enumSchemaPath)))
         {
             var enumCodes = enumSchema.RootElement.GetProperty("enum")
                 .EnumerateArray()
@@ -113,18 +113,18 @@ public static class AgwfCatalogEmitter
                     "AGWF authority mismatch: AgwfCode.json and AgwfEntry*.json "
                     + "must declare the same codes in the same stable order. "
                     + $"enum=[{string.Join(",", enumCodes)}], "
-                    + $"entries=[{string.Join(",", entryCodes)}]").ConfigureAwait(false);
+                    + $"entries=[{string.Join(",", entryCodes)}]");
                 return 1;
             }
         }
 
         Directory.CreateDirectory(outputDir);
         await File.WriteAllTextAsync(
-            Path.Combine(outputDir, "AgwfCode.g.cs"), EmitEnum(entries)).ConfigureAwait(false);
+            Path.Combine(outputDir, "AgwfCode.g.cs"), EmitEnum(entries));
         await File.WriteAllTextAsync(
-            Path.Combine(outputDir, "AgwfCodes.g.cs"), EmitCodeConstants(entries)).ConfigureAwait(false);
+            Path.Combine(outputDir, "AgwfCodes.g.cs"), EmitCodeConstants(entries));
         await File.WriteAllTextAsync(
-            Path.Combine(outputDir, "agwf-catalog.json"), EmitCatalogJson(entries)).ConfigureAwait(false);
+            Path.Combine(outputDir, "agwf-catalog.json"), EmitCatalogJson(entries));
 
         // The reference page lives at the repo root (docs/diagnostics/agwf.md),
         // not under the output dir. When the emitter runs against a throwaway
@@ -135,7 +135,7 @@ public static class AgwfCatalogEmitter
         if (docPath is not null)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(docPath)!);
-            await File.WriteAllTextAsync(docPath, EmitMarkdown(entries)).ConfigureAwait(false);
+            await File.WriteAllTextAsync(docPath, EmitMarkdown(entries));
         }
 
         return 0;

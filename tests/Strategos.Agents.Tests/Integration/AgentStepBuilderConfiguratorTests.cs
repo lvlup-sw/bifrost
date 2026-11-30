@@ -376,7 +376,7 @@ public sealed class AgentStepBuilderConfiguratorTests
                 yield return new ChatResponseUpdate(msg.Role, msg.Text);
             }
 
-            await Task.CompletedTask.ConfigureAwait(false);
+            await Task.CompletedTask;
         }
 
         public object? GetService(Type serviceType, object? serviceKey = null) => null;

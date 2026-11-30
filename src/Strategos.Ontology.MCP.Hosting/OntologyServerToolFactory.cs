@@ -189,7 +189,7 @@ public static class OntologyServerToolFactory
                 include,
                 semanticQuery,
                 cursor,
-                ct).ConfigureAwait(false);
+                ct);
         };
 
     private static Delegate ActionHandler(OntologyGraph graph) =>
@@ -222,7 +222,7 @@ public static class OntologyServerToolFactory
                 domain,
                 objectId,
                 filter,
-                ct).ConfigureAwait(false);
+                ct);
         };
 
     private static Delegate ValidateHandler(OntologyGraph graph) =>
@@ -391,7 +391,7 @@ public static class OntologyServerToolFactory
                 // advances past the prior page rather than restarting at offset 0.
                 Cursor: cursor);
 
-            var result = await tool.TraverseAsync(request, ct).ConfigureAwait(false);
+            var result = await tool.TraverseAsync(request, ct);
             return MapTraversalResult(result);
         };
 
@@ -460,7 +460,7 @@ public static class OntologyServerToolFactory
             EventQuery query,
             [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
         {
-            await Task.CompletedTask.ConfigureAwait(false);
+            await Task.CompletedTask;
             yield break;
         }
     }

@@ -41,7 +41,7 @@ public sealed class InMemoryBeliefStoreIndexTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act - Add a belief to trigger index population
-        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true).ConfigureAwait(false);
+        await store.UpdateBeliefAsync("agent-1", "CodeGeneration", success: true);
 
         // Assert - Use reflection to verify internal index types
         var storeType = store.GetType();
@@ -115,24 +115,24 @@ public sealed class InMemoryBeliefStoreIndexTests
             {
                 for (int c = 0; c < categoriesPerTask; c++)
                 {
-                    await store.UpdateBeliefAsync($"agent-{taskId}", $"category-{c}", success: true).ConfigureAwait(false);
+                    await store.UpdateBeliefAsync($"agent-{taskId}", $"category-{c}", success: true);
                 }
             }));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Verify all beliefs were indexed correctly
         for (int t = 0; t < taskCount; t++)
         {
-            var agentBeliefs = await store.GetBeliefsForAgentAsync($"agent-{t}").ConfigureAwait(false);
+            var agentBeliefs = await store.GetBeliefsForAgentAsync($"agent-{t}");
             await Assert.That(agentBeliefs.IsSuccess).IsTrue();
             await Assert.That(agentBeliefs.Value.Count).IsEqualTo(categoriesPerTask);
         }
 
         for (int c = 0; c < categoriesPerTask; c++)
         {
-            var categoryBeliefs = await store.GetBeliefsForCategoryAsync($"category-{c}").ConfigureAwait(false);
+            var categoryBeliefs = await store.GetBeliefsForCategoryAsync($"category-{c}");
             await Assert.That(categoryBeliefs.IsSuccess).IsTrue();
             await Assert.That(categoryBeliefs.Value.Count).IsEqualTo(taskCount);
         }
@@ -153,7 +153,7 @@ public sealed class InMemoryBeliefStoreIndexTests
         // Pre-populate with some data
         for (int i = 0; i < 10; i++)
         {
-            await store.UpdateBeliefAsync($"agent-{i}", "initial-category", success: true).ConfigureAwait(false);
+            await store.UpdateBeliefAsync($"agent-{i}", "initial-category", success: true);
         }
 
         // Act - Concurrent reads and writes
@@ -167,7 +167,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             {
                 try
                 {
-                    await store.UpdateBeliefAsync($"agent-{index % 10}", $"category-{index}", success: true).ConfigureAwait(false);
+                    await store.UpdateBeliefAsync($"agent-{index % 10}", $"category-{index}", success: true);
                 }
                 catch (Exception ex)
                 {
@@ -183,7 +183,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             {
                 try
                 {
-                    await store.GetBeliefsForAgentAsync($"agent-{index % 10}").ConfigureAwait(false);
+                    await store.GetBeliefsForAgentAsync($"agent-{index % 10}");
                 }
                 catch (Exception ex)
                 {
@@ -199,7 +199,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             {
                 try
                 {
-                    await store.GetBeliefsForCategoryAsync($"category-{index % 5}").ConfigureAwait(false);
+                    await store.GetBeliefsForCategoryAsync($"category-{index % 5}");
                 }
                 catch (Exception ex)
                 {
@@ -211,7 +211,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             }));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - No exceptions should have occurred
         await Assert.That(exceptions).IsEmpty();
@@ -231,12 +231,12 @@ public sealed class InMemoryBeliefStoreIndexTests
         // Act - Update the same belief many times
         for (int i = 0; i < updateCount; i++)
         {
-            await store.UpdateBeliefAsync("agent-1", "category-1", success: i % 2 == 0).ConfigureAwait(false);
+            await store.UpdateBeliefAsync("agent-1", "category-1", success: i % 2 == 0);
         }
 
         // Assert - The belief should appear exactly once in each index
-        var byAgent = await store.GetBeliefsForAgentAsync("agent-1").ConfigureAwait(false);
-        var byCategory = await store.GetBeliefsForCategoryAsync("category-1").ConfigureAwait(false);
+        var byAgent = await store.GetBeliefsForAgentAsync("agent-1");
+        var byCategory = await store.GetBeliefsForCategoryAsync("category-1");
 
         await Assert.That(byAgent.IsSuccess).IsTrue();
         await Assert.That(byAgent.Value.Count).IsEqualTo(1)
@@ -272,17 +272,17 @@ public sealed class InMemoryBeliefStoreIndexTests
             {
                 for (int u = 0; u < updatesPerAgent; u++)
                 {
-                    await store.UpdateBeliefAsync(agentId, $"category-{u % 5}", success: true).ConfigureAwait(false);
+                    await store.UpdateBeliefAsync(agentId, $"category-{u % 5}", success: true);
                 }
             }));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Each agent's index contains exactly 5 distinct categories
         for (int a = 0; a < agentCount; a++)
         {
-            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}").ConfigureAwait(false);
+            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
             await Assert.That(beliefs.IsSuccess).IsTrue();
             await Assert.That(beliefs.Value.Count).IsEqualTo(5)
                 .Because("each agent has exactly 5 unique categories");
@@ -300,15 +300,15 @@ public sealed class InMemoryBeliefStoreIndexTests
         // Arrange
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
         var initialBelief = Strategos.Selection.AgentBelief.CreatePrior("agent-1", "category-1");
-        await store.SaveBeliefAsync(initialBelief).ConfigureAwait(false);
+        await store.SaveBeliefAsync(initialBelief);
 
         // Act - Save an updated belief with the same key
         var updatedBelief = initialBelief.WithSuccess().WithSuccess().WithFailure();
-        await store.SaveBeliefAsync(updatedBelief).ConfigureAwait(false);
+        await store.SaveBeliefAsync(updatedBelief);
 
         // Assert - Indices should have exactly one entry with updated values
-        var byAgent = await store.GetBeliefsForAgentAsync("agent-1").ConfigureAwait(false);
-        var byCategory = await store.GetBeliefsForCategoryAsync("category-1").ConfigureAwait(false);
+        var byAgent = await store.GetBeliefsForAgentAsync("agent-1");
+        var byCategory = await store.GetBeliefsForCategoryAsync("category-1");
 
         await Assert.That(byAgent.Value.Count).IsEqualTo(1);
         await Assert.That(byCategory.Value.Count).IsEqualTo(1);
@@ -334,14 +334,14 @@ public sealed class InMemoryBeliefStoreIndexTests
         {
             for (int c = 0; c < categoryCount; c++)
             {
-                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true).ConfigureAwait(false);
+                await store.UpdateBeliefAsync($"agent-{a}", $"category-{c}", success: true);
             }
         }
 
         // Assert - Verify agent indices (sample every 40th agent)
         for (int a = 0; a < agentCount; a += 40)
         {
-            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}").ConfigureAwait(false);
+            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
             await Assert.That(beliefs.IsSuccess).IsTrue();
             await Assert.That(beliefs.Value.Count).IsEqualTo(categoryCount);
         }
@@ -349,7 +349,7 @@ public sealed class InMemoryBeliefStoreIndexTests
         // Assert - Verify category indices (sample every 10th category)
         for (int c = 0; c < categoryCount; c += 10)
         {
-            var beliefs = await store.GetBeliefsForCategoryAsync($"category-{c}").ConfigureAwait(false);
+            var beliefs = await store.GetBeliefsForCategoryAsync($"category-{c}");
             await Assert.That(beliefs.IsSuccess).IsTrue();
             await Assert.That(beliefs.Value.Count).IsEqualTo(agentCount);
         }
@@ -366,13 +366,13 @@ public sealed class InMemoryBeliefStoreIndexTests
         var store = new InMemoryBeliefStore(NullLogger<InMemoryBeliefStore>.Instance);
 
         // Act - GetBeliefAsync creates a prior when belief doesn't exist
-        var result = await store.GetBeliefAsync("new-agent", "new-category").ConfigureAwait(false);
+        var result = await store.GetBeliefAsync("new-agent", "new-category");
 
         // Assert - The prior should be indexed correctly
         await Assert.That(result.IsSuccess).IsTrue();
 
-        var byAgent = await store.GetBeliefsForAgentAsync("new-agent").ConfigureAwait(false);
-        var byCategory = await store.GetBeliefsForCategoryAsync("new-category").ConfigureAwait(false);
+        var byAgent = await store.GetBeliefsForAgentAsync("new-agent");
+        var byCategory = await store.GetBeliefsForCategoryAsync("new-category");
 
         await Assert.That(byAgent.IsSuccess).IsTrue();
         await Assert.That(byAgent.Value.Count).IsEqualTo(1);
@@ -410,7 +410,7 @@ public sealed class InMemoryBeliefStoreIndexTests
                 try
                 {
                     bool success = index % 2 == 0;
-                    await store.UpdateBeliefAsync(agentId, category, success: success).ConfigureAwait(false);
+                    await store.UpdateBeliefAsync(agentId, category, success: success);
 
                     var key = $"{agentId}_{category}";
                     if (success)
@@ -423,8 +423,8 @@ public sealed class InMemoryBeliefStoreIndexTests
                     }
 
                     // Concurrent read
-                    await store.GetBeliefsForAgentAsync(agentId).ConfigureAwait(false);
-                    await store.GetBeliefsForCategoryAsync(category).ConfigureAwait(false);
+                    await store.GetBeliefsForAgentAsync(agentId);
+                    await store.GetBeliefsForCategoryAsync(category);
                 }
                 catch (Exception ex)
                 {
@@ -436,7 +436,7 @@ public sealed class InMemoryBeliefStoreIndexTests
             }));
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - No exceptions and data consistency
         await Assert.That(exceptions).IsEmpty();
@@ -444,7 +444,7 @@ public sealed class InMemoryBeliefStoreIndexTests
         // Verify all beliefs are accessible and have correct counts
         for (int a = 0; a < 3; a++)
         {
-            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}").ConfigureAwait(false);
+            var beliefs = await store.GetBeliefsForAgentAsync($"agent-{a}");
             await Assert.That(beliefs.IsSuccess).IsTrue();
             await Assert.That(beliefs.Value.Count).IsLessThanOrEqualTo(2)
                 .Because("each agent should have at most 2 categories");
@@ -477,11 +477,11 @@ public sealed class InMemoryBeliefStoreIndexTests
             }
         }
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - Exactly one entry in each index
-        var byAgent = await store.GetBeliefsForAgentAsync("agent-x").ConfigureAwait(false);
-        var byCategory = await store.GetBeliefsForCategoryAsync("category-y").ConfigureAwait(false);
+        var byAgent = await store.GetBeliefsForAgentAsync("agent-x");
+        var byCategory = await store.GetBeliefsForCategoryAsync("category-y");
 
         await Assert.That(byAgent.Value.Count).IsEqualTo(1);
         await Assert.That(byCategory.Value.Count).IsEqualTo(1);

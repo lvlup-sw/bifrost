@@ -896,7 +896,7 @@ public sealed class AgentStepBaseIntegrationTests
             CancellationToken cancellationToken = default)
         {
             _sequence.Add(_selfTag);
-            return await Inner.GetResponseAsync(messages, options, cancellationToken).ConfigureAwait(false);
+            return await Inner.GetResponseAsync(messages, options, cancellationToken);
         }
 
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(

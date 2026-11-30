@@ -33,7 +33,9 @@
 #                         diagnostic (AGWF010 for the generator path via the
 #                         CONFIGURABLE_CONTROL variant, AONT004 for the analyzer
 #                         path), so no arm can pass on an inert build flag.
-#   7. cross-assembly   - a producer project declaring the ontology and a consumer
+#   7. fork frames      - ordinary workflows with disjoint lane actions build.
+#                         A shared write fails with AGWF050 only, even with NoWarn.
+#   8. cross-assembly   - a producer project declaring the ontology and a consumer
 #                         project declaring the workflow, both built against the
 #                         packed analyzers. Proves the packed generator exports a
 #                         proof catalog, that the consumer reads it and proves the
@@ -284,6 +286,10 @@ public sealed class OrdersOntology : DomainOntology
                 .Ensures(order => order.Stage == 2)
                 .Modifies(order => order.Stage);
 
+#if FORK_FRAME_PROBE || CONFLICTING_FORK
+            obj.Action("audit").Touches(ActionResource.External("audit"));
+#endif
+
             obj.Action("undo-complete")
                 .Requires(order => order.Stage == 2)
 #if ILLEGAL_CONTRACT
@@ -343,6 +349,33 @@ public static partial class ConsumerProbeWorkflowDefinition
                 "orders", "Order", "undo-complete")));
 #endif
 }
+
+#if FORK_FRAME_PROBE || CONFLICTING_FORK
+public sealed class ForkEntryStep : ProbeStep { }
+public sealed class ForkLeftStep : ProbeStep { }
+public sealed class ForkRightStep : ProbeStep { }
+public sealed class ForkJoinStep : ProbeStep { }
+public sealed class ForkDoneStep : ProbeStep { }
+
+[Workflow("consumer-fork")]
+public static partial class ConsumerForkWorkflowDefinition
+{
+    public static WorkflowDefinition<FlowState> Definition => Workflow<FlowState>
+        .Create("consumer-fork")
+        .StartWith<ForkEntryStep>()
+        .Fork(
+            path => path.Then<ForkLeftStep>(step => step
+                .Performs(new WorkflowActionReference("orders", "Order", "receive"))),
+            path => path.Then<ForkRightStep>(step => step
+#if CONFLICTING_FORK
+                .Performs(new WorkflowActionReference("orders", "Order", "complete"))))
+#else
+                .Performs(new WorkflowActionReference("orders", "Order", "audit"))))
+#endif
+        .Join<ForkJoinStep>()
+        .Finally<ForkDoneStep>();
+}
+#endif
 
 #if CONFIGURABLE_CONTROL
 // The suppression matrix's channel control. A workflow with steps and no
@@ -834,7 +867,24 @@ fi
 
 echo "OK: AONT216, AGWF044 and AGWF045 all survived <NoWarn> and .editorconfig severity=none."
 
-# --- Arm 7: the cross-assembly seam, at the packed tier (#204) -------------
+# #211 — the packed analyzer must check action frames even when there is no
+# aggregate ontology action bound to the workflow.
+DISJOINT_FORK_LOG="$PROBE_DIR/disjoint-fork.log"
+run_probe_arm "$DISJOINT_FORK_LOG" FORK_FRAME_PROBE /p:ProbeNoWarn=AONT004 -warnaserror
+if [[ "$probe_arm_status" -ne 0 ]]; then
+  echo "FAIL: the packed consumer's disjoint fork should compile." >&2
+  cat "$DISJOINT_FORK_LOG" >&2
+  exit 2
+fi
+
+CONFLICTING_FORK_LOG="$PROBE_DIR/conflicting-fork.log"
+run_probe_arm "$CONFLICTING_FORK_LOG" CONFLICTING_FORK /p:ProbeNoWarn=AGWF050
+require_sole_error "$CONFLICTING_FORK_LOG" AGWF050 \
+  'paths 0 and 1 have conflicting action frames: write/write=property|Stage (orders/Order)' \
+  'the packed conflicting fork under <NoWarn>'
+echo "OK: the disjoint packed fork compiles and the conflicting fork fails with AGWF050."
+
+# --- Arm 8: the cross-assembly seam, at the packed tier (#204) -------------
 #
 # Every arm above lives in ONE compilation, which is the shape the #167 proof was
 # always complete for. This one splits the binding across a real assembly
@@ -1011,7 +1061,7 @@ build_xasm() {
     "$@" > "$log" 2>&1 || true
 }
 
-# (7a) legal — the producer exports, the consumer proves.
+# (8a) legal — the producer exports, the consumer proves.
 write_producer_project with-generator
 write_producer_source 0
 if ! dotnet restore "$XASM_DIR/consumer/XasmConsumer.csproj" \
@@ -1036,7 +1086,7 @@ if ! grep -Fq "Build succeeded" "$PROBE_DIR/xasm-legal.log"; then
 fi
 echo "OK: a workflow binding declared in a referenced assembly builds clean through the packed analyzers."
 
-# (7b) illegal seam — the imported contract no longer refines.
+# (8b) illegal seam — the imported contract no longer refines.
 write_producer_source 9
 build_xasm "$PROBE_DIR/xasm-illegal.log"
 if ! grep -Fq "AGWF041" "$PROBE_DIR/xasm-illegal.log"; then
@@ -1046,7 +1096,7 @@ if ! grep -Fq "AGWF041" "$PROBE_DIR/xasm-illegal.log"; then
 fi
 echo "OK: an illegal seam across an assembly boundary is refuted with AGWF041."
 
-# (7c) unexported — the producer has no generator, so nothing carries the contract.
+# (8c) unexported — the producer has no generator, so nothing carries the contract.
 write_producer_project without-generator
 write_producer_source 0
 if ! dotnet restore "$XASM_DIR/producer/ProducerProbe.csproj" \

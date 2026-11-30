@@ -68,7 +68,7 @@ internal sealed class HybridQueryCoordinator
         if (!hybridOptions.EnableKeyword)
         {
             return await DenseOnlyAsync(
-                similarityExpression, request, new HybridMeta(Hybrid: false), ct).ConfigureAwait(false);
+                similarityExpression, request, new HybridMeta(Hybrid: false), ct);
         }
 
         // Hybrid requested but no provider registered → degraded dense-only
@@ -83,10 +83,10 @@ internal sealed class HybridQueryCoordinator
             }
 
             var degradedMeta = new HybridMeta(Hybrid: false, Degraded: "no-keyword-provider");
-            return await DenseOnlyAsync(similarityExpression, request, degradedMeta, ct).ConfigureAwait(false);
+            return await DenseOnlyAsync(similarityExpression, request, degradedMeta, ct);
         }
 
-        return await ExecuteHybridAsync(similarityExpression, request, hybridOptions, ct).ConfigureAwait(false);
+        return await ExecuteHybridAsync(similarityExpression, request, hybridOptions, ct);
     }
 
     private async Task<SemanticQueryResult> DenseOnlyAsync(
@@ -96,8 +96,7 @@ internal sealed class HybridQueryCoordinator
         CancellationToken ct)
     {
         var dense = await _objectSetProvider
-            .ExecuteSimilarityAsync<object>(similarityExpression, ct)
-            .ConfigureAwait(false);
+            .ExecuteSimilarityAsync<object>(similarityExpression, ct);
 
         return SemanticQueryResult.FromRequest(
             request, dense.Items, dense.Scores, hybridMeta, ResponseMeta.ForGraph(_graph));
@@ -138,15 +137,15 @@ internal sealed class HybridQueryCoordinator
         // still await Task.WhenAll for cancellation-token propagation symmetry.
         try
         {
-            await Task.WhenAll(denseTask, sparseTask).ConfigureAwait(false);
+            await Task.WhenAll(denseTask, sparseTask);
         }
         catch when (denseTask.IsFaulted)
         {
             // Re-throw the dense exception below by awaiting the task directly.
         }
 
-        var dense = await denseTask.ConfigureAwait(false);
-        var sparseOrNull = await sparseTask.ConfigureAwait(false);
+        var dense = await denseTask;
+        var sparseOrNull = await sparseTask;
 
         if (sparseOrNull is null)
         {
@@ -187,8 +186,7 @@ internal sealed class HybridQueryCoordinator
         try
         {
             return await _keywordProvider!
-                .SearchAsync(new KeywordSearchRequest(query, collection, sparseTopK), ct)
-                .ConfigureAwait(false);
+                .SearchAsync(new KeywordSearchRequest(query, collection, sparseTopK), ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

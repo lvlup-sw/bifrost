@@ -11,7 +11,7 @@ namespace LevelUp.Strategos.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **39 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **44 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -65,6 +65,7 @@ enum AgwfCode {
   ProofCatalogUnreadable: "AGWF047",
   ProofCatalogDuplicateIdentity: "AGWF048",
   ImportClosedEnumValueUnknown: "AGWF049",
+  ForkFrameConflict: "AGWF050",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -495,4 +496,14 @@ model AgwfEntryImportClosedEnumValueUnknown {
   summary: "Closed-enum wire slot carries an unknown value";
   remediation: "Import file '{0}' declares {1} at {2}. A closed enum is not an extension point — both runtimes match {3} BY VALUE, so check for a member name used in place of its wire value (PascalCase for snake_case), or a class retired in an earlier contract major. The {3} vocabulary is exactly: {4}.";
   since: "3.0.0";
+}
+
+/** AGWF050 — Parallel fork paths have conflicting action frames (#211). */
+@jsonSchema
+model AgwfEntryForkFrameConflict {
+  id: "AGWF050";
+  severity: "error";
+  summary: "Fork paths have conflicting action frames";
+  remediation: "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps.";
+  since: "0.17.0";
 }

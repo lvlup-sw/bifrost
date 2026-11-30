@@ -53,6 +53,7 @@ export * from "./AgwfEntryDuplicatePermittedForkTrigger.js";
 export * from "./AgwfEntryDuplicateStepName.js";
 export * from "./AgwfEntryEmptyWorkflowName.js";
 export * from "./AgwfEntryEventSourcedRequiresState.js";
+export * from "./AgwfEntryForkFrameConflict.js";
 export * from "./AgwfEntryForkWithoutJoin.js";
 export * from "./AgwfEntryImportClosedEnumValueUnknown.js";
 export * from "./AgwfEntryImportDanglingGateId.js";

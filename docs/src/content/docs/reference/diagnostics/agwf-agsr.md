@@ -36,6 +36,7 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Stra
 | AGWF047 | Error | A referenced assembly's proof catalog cannot be read |
 | AGWF048 | Error | Two assemblies declare one ordinal action identity |
 | AGWF049 | Error | A closed-enum wire slot carries a value outside its vocabulary |
+| AGWF050 | Error | Concurrent fork paths declare conflicting action frames |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
 
@@ -113,6 +114,7 @@ and a class retired in an earlier contract major is not an accepted value at all
 | Code | Cause | Fix |
 |---|---|---|
 | `AGWF049` | A closed-enum wire slot declares a token the enum does not define. The diagnostic names the import file, the construct, the JSON path, the enum, and its full vocabulary. | Use the wire value. The two common cases are a member name written where its value belongs (`Typecheck` for `typecheck`, `RatificationFailure` for `ratification_failure`) and a value retired by an earlier contract major. |
+| `AGWF050` | Two fork paths have a write/write or write/read conflict in their statically resolved action footprints. The diagnostic identifies the fork, both zero-based path indices, and the conflicting resources. | Split the resources across paths or move the conflicting actions into sequential steps. |
 
 The accepted set is not written in the generator. It is emitted from the same TypeSpec
 that produces the enum, linked into the generator as source, and pinned against the

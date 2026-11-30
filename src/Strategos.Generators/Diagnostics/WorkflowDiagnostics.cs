@@ -793,4 +793,15 @@ internal static class WorkflowDiagnostics
         isEnabledByDefault: true,
         description: "Compensability is derived and propagates: a rollback scope is valid only when every forward leaf that can complete before failure has one statically closed, contract-correct inverse action.",
         customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>Two fork paths write the same resource or write a resource read by the other path.</summary>
+    public static readonly DiagnosticDescriptor ForkFrameConflict = new(
+        id: AgwfCodes.ForkFrameConflict,
+        title: "Fork paths have conflicting action frames",
+        messageFormat: "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "Fork paths execute concurrently. Split the conflicting resources or move the conflicting actions into sequential steps.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
 }

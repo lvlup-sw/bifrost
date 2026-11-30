@@ -65,13 +65,13 @@ public sealed class InMemoryArtifactStoreLruTests
         for (int i = 0; i < 10; i++)
         {
             var artifact = new TestArtifact { Data = $"data-{i}" };
-            var uri = await store.StoreAsync(artifact, "category", CancellationToken.None).ConfigureAwait(false);
+            var uri = await store.StoreAsync(artifact, "category", CancellationToken.None);
             uris.Add(uri);
         }
 
         // Assert - recent items should be retrievable
         var lastUri = uris[^1];
-        var lastResult = await store.RetrieveAsync<TestArtifact>(lastUri, CancellationToken.None).ConfigureAwait(false);
+        var lastResult = await store.RetrieveAsync<TestArtifact>(lastUri, CancellationToken.None);
         await Assert.That(lastResult.Data).IsEqualTo("data-9");
 
         // Assert - oldest items should have been evicted
@@ -94,8 +94,8 @@ public sealed class InMemoryArtifactStoreLruTests
         var artifact = new TestArtifact { Data = "hello-lru" };
 
         // Act
-        var uri = await store.StoreAsync(artifact, "test", CancellationToken.None).ConfigureAwait(false);
-        var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "test", CancellationToken.None);
+        var result = await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(result.Data).IsEqualTo("hello-lru");
@@ -113,10 +113,10 @@ public sealed class InMemoryArtifactStoreLruTests
             Options.Create(new InMemoryArtifactStoreOptions { MaxCapacity = 100 }));
 
         var artifact = new TestArtifact { Data = "to-delete" };
-        var uri = await store.StoreAsync(artifact, "test", CancellationToken.None).ConfigureAwait(false);
+        var uri = await store.StoreAsync(artifact, "test", CancellationToken.None);
 
         // Act
-        await store.DeleteAsync(uri, CancellationToken.None).ConfigureAwait(false);
+        await store.DeleteAsync(uri, CancellationToken.None);
 
         // Assert
         await Assert.That(async () => await store.RetrieveAsync<TestArtifact>(uri, CancellationToken.None))

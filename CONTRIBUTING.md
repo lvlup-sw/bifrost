@@ -33,6 +33,14 @@ We use StyleCop analyzers to enforce consistent code style across the codebase.
 - Interfaces prefixed with `I`
 - Async methods suffixed with `Async`
 
+### Async continuations
+
+`Lvlup.Build` applies `ConfigureAwait(false)` to plain `Task` and `ValueTask`
+awaits during the build. Use plain awaits for those types and retain explicit
+capture where required. Keep `.ConfigureAwait(false)` on an async enumerable
+after `.WithCancellation(...)`. The configured enumerator's awaiters already
+carry a capture policy and the build rewriter leaves them alone.
+
 ## Cross-product API stability (builder interfaces)
 
 The 7 `Strategos.Builders` interfaces — `IWorkflowBuilder<TState>`,

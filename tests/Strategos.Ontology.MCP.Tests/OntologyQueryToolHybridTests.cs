@@ -597,7 +597,7 @@ public sealed class OntologyQueryToolHybridTests
             .Returns(async callInfo =>
             {
                 var ct = callInfo.Arg<CancellationToken>();
-                await Task.Delay(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(30), ct);
                 return (IReadOnlyList<KeywordSearchResult>)Array.Empty<KeywordSearchResult>();
             });
 
@@ -644,7 +644,7 @@ public sealed class OntologyQueryToolHybridTests
             {
                 denseStart = DateTimeOffset.UtcNow;
                 denseStartedGate.Release();
-                await sparseStartedGate.WaitAsync().ConfigureAwait(false);
+                await sparseStartedGate.WaitAsync();
                 denseEnd = DateTimeOffset.UtcNow;
                 return new ScoredObjectSetResult<object>(denseItems, 1, ObjectSetInclusion.Properties, denseScores);
             });
@@ -656,7 +656,7 @@ public sealed class OntologyQueryToolHybridTests
             {
                 sparseStart = DateTimeOffset.UtcNow;
                 sparseStartedGate.Release();
-                await denseStartedGate.WaitAsync().ConfigureAwait(false);
+                await denseStartedGate.WaitAsync();
                 sparseEnd = DateTimeOffset.UtcNow;
                 return (IReadOnlyList<KeywordSearchResult>)new List<KeywordSearchResult>
                 {

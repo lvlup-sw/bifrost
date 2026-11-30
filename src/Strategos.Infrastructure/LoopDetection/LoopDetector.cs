@@ -108,8 +108,7 @@ public sealed class LoopDetector : ILoopDetector
         // Pass IEnumerable directly to avoid List allocation - the calculator
         // is responsible for materialization if needed
         var semanticScore = await _similarityCalculator
-            .CalculateMaxSimilarityAsync(recentEntries.Select(e => e.Output), cancellationToken)
-            .ConfigureAwait(false);
+            .CalculateMaxSimilarityAsync(recentEntries.Select(e => e.Output), cancellationToken);
 
         // Calculate frustration score
         var frustrationScore = CalculateFrustrationScore(recentEntries);

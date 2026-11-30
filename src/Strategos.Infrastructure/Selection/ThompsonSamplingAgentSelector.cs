@@ -93,7 +93,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
         // Convert ValueTask to Task for Task.WhenAll compatibility
         var beliefTasks = candidates.Select(agentId =>
             _beliefStore.GetBeliefAsync(agentId, categoryName, cancellationToken).AsTask());
-        var beliefResults = await Task.WhenAll(beliefTasks).ConfigureAwait(false);
+        var beliefResults = await Task.WhenAll(beliefTasks);
 
         // 4. Sample from Beta posteriors for each candidate
         var bestAgentId = candidates[0];
@@ -154,7 +154,7 @@ public sealed class ThompsonSamplingAgentSelector : IAgentSelector
             agentId,
             taskCategory,
             outcome.Success,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
     }
 
     /// <summary>

@@ -50,6 +50,8 @@
     <!-- #167 consumes the exact same dependency-free proof kernel and Roslyn
          predicate parser as the ontology analyzer. Source links keep the two
          analyzer assemblies isolated while preventing semantic drift. -->
+    <Compile Include="..\Strategos.Ontology\ActionLogic\ActionFrameConflicts.cs"
+             Link="ActionLogic\ActionFrameConflicts.cs" />
     <Compile Include="..\Strategos.Ontology\ActionLogic\LogicFormula.cs"
              Link="ActionLogic\LogicFormula.cs" />
     <Compile Include="..\Strategos.Ontology\ActionLogic\FiniteDomainSolver.cs"

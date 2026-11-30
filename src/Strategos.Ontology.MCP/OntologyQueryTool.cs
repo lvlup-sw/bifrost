@@ -129,7 +129,7 @@ public sealed class OntologyQueryTool
             var request = new SemanticQueryRequest(
                 descriptor.Name, semanticQuery, topK, minRelevance, distanceMetric,
                 filter, traverseLink, interfaceName, include);
-            return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct).ConfigureAwait(false);
+            return await ExecuteSemanticQueryAsync(expression, request, hybridOptions, ct);
         }
 
         // One row past the page tells whether another page follows. The provider pushes
@@ -137,7 +137,7 @@ public sealed class OntologyQueryTool
         // returns more than it was asked for cannot widen the response.
         var offset = DecodeCursorOffset(cursor);
         var paged = new PageExpression(expression, offset, MaxPageSize + 1);
-        var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct).ConfigureAwait(false);
+        var result = await _objectSetProvider.ExecuteAsync<object>(paged, ct);
 
         var hasMore = result.Items.Count > MaxPageSize;
         var items = hasMore ? result.Items.Take(MaxPageSize).ToList() : result.Items;
@@ -202,7 +202,7 @@ public sealed class OntologyQueryTool
         var query = new EventQuery(domain, objectType, objectId, since, eventTypes);
         var events = new List<OntologyEvent>();
 
-        await foreach (var evt in _eventStreamProvider.QueryEventsAsync(query, ct).ConfigureAwait(false))
+        await foreach (var evt in _eventStreamProvider.QueryEventsAsync(query, ct))
         {
             events.Add(evt);
         }
@@ -228,16 +228,14 @@ public sealed class OntologyQueryTool
         if (hybridOptions is null)
         {
             var dense = await _objectSetProvider
-                .ExecuteSimilarityAsync<object>(similarityExpression, ct)
-                .ConfigureAwait(false);
+                .ExecuteSimilarityAsync<object>(similarityExpression, ct);
 
             return SemanticQueryResult.FromRequest(
                 request, dense.Items, dense.Scores, hybridMeta: null, CurrentMeta());
         }
 
         return await _hybridCoordinator
-            .ExecuteAsync(similarityExpression, request, hybridOptions, ct)
-            .ConfigureAwait(false);
+            .ExecuteAsync(similarityExpression, request, hybridOptions, ct);
     }
 
     /// <summary>

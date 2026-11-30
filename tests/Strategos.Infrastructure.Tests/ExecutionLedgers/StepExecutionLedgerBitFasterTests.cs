@@ -43,8 +43,8 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result = new TestResult { Value = "cached-value" };
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert
         await Assert.That(cached).IsNotNull();
@@ -118,8 +118,8 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result = new TestResult { Value = "cached-value" };
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert - should work with default dictionary implementation
         await Assert.That(cached).IsNotNull();
@@ -164,12 +164,12 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         for (var i = 1; i <= 4; i++)
         {
             var result = new TestResult { Value = $"value-{i}" };
-            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
         }
 
         // Assert - First entry should be evicted, last 3 should be present
-        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None).ConfigureAwait(false);
-        var last = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None).ConfigureAwait(false);
+        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
+        var last = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None);
 
         await Assert.That(first).IsNull();
         await Assert.That(last).IsNotNull();
@@ -194,12 +194,12 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var ttl = TimeSpan.FromMinutes(5);
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
         // Advance time past TTL
         timeProvider.Advance(TimeSpan.FromMinutes(6));
 
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert
         await Assert.That(cached).IsNull();
@@ -222,9 +222,9 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result2 = new TestResult { Value = "second" };
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result1, null, CancellationToken.None).ConfigureAwait(false);
-        await ledger.CacheResultAsync("step", "hash", result2, null, CancellationToken.None).ConfigureAwait(false);
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result1, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step", "hash", result2, null, CancellationToken.None);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert
         await Assert.That(cached).IsNotNull();
@@ -253,8 +253,8 @@ public sealed partial class StepExecutionLedgerBitFasterTests
 
         // Act
         var inputHash = ledger.ComputeInputHash(input);
-        await ledger.CacheResultAsync("process-step", inputHash, result, null, CancellationToken.None).ConfigureAwait(false);
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("process-step", inputHash, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("process-step", inputHash, result, null, CancellationToken.None);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("process-step", inputHash, CancellationToken.None);
 
         // Assert
         await Assert.That(cached).IsNotNull();
@@ -283,12 +283,12 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var ttl = TimeSpan.FromMinutes(5);
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
         // Advance time to exactly TTL (not past it)
         timeProvider.Advance(ttl);
 
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert - Entry should still be valid at exact boundary
         await Assert.That(cached).IsNotNull();
@@ -313,12 +313,12 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var ttl = TimeSpan.FromMinutes(5);
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, ttl, CancellationToken.None);
 
         // Advance time to just past TTL
         timeProvider.Advance(ttl + TimeSpan.FromTicks(1));
 
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert - Entry should be expired
         await Assert.That(cached).IsNull();
@@ -341,12 +341,12 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result = new TestResult { Value = "persistent-value" };
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
 
         // Advance time significantly
         timeProvider.Advance(TimeSpan.FromDays(365));
 
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert - Entry should still exist
         await Assert.That(cached).IsNotNull();
@@ -380,14 +380,14 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result4 = new TestResult { Value = "fourth" };
 
         // Act - Add 4 entries (exceeding capacity of 3)
-        await ledger.CacheResultAsync("step-1", "hash", result1, null, CancellationToken.None).ConfigureAwait(false);
-        await ledger.CacheResultAsync("step-2", "hash", result2, null, CancellationToken.None).ConfigureAwait(false);
-        await ledger.CacheResultAsync("step-3", "hash", result3, null, CancellationToken.None).ConfigureAwait(false);
-        await ledger.CacheResultAsync("step-4", "hash", result4, null, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step-1", "hash", result1, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-2", "hash", result2, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-3", "hash", result3, null, CancellationToken.None);
+        await ledger.CacheResultAsync("step-4", "hash", result4, null, CancellationToken.None);
 
         // Assert - First entry should be evicted, last 3 should exist
-        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None).ConfigureAwait(false);
-        var fourth = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None).ConfigureAwait(false);
+        var first = await ledger.TryGetCachedResultAsync<TestResult>("step-1", "hash", CancellationToken.None);
+        var fourth = await ledger.TryGetCachedResultAsync<TestResult>("step-4", "hash", CancellationToken.None);
 
         await Assert.That(first).IsNull();
         await Assert.That(fourth).IsNotNull();
@@ -436,13 +436,13 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         for (var i = 1; i <= 5; i++)
         {
             var result = new TestResult { Value = $"value-{i}" };
-            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
         }
 
         // Assert - All 5 entries should be present
         for (var i = 1; i <= 5; i++)
         {
-            var cached = await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None).ConfigureAwait(false);
+            var cached = await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None);
             await Assert.That(cached).IsNotNull();
             await Assert.That(cached!.Value).IsEqualTo($"value-{i}");
         }
@@ -472,16 +472,16 @@ public sealed partial class StepExecutionLedgerBitFasterTests
             .Select(async i =>
             {
                 var result = new TestResult { Value = $"value-{i}" };
-                await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+                await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
             });
 
-        await Task.WhenAll(tasks).ConfigureAwait(false);
+        await Task.WhenAll(tasks);
 
         // Assert - All entries should be retrievable
         var retrievedCount = 0;
         for (var i = 0; i < taskCount; i++)
         {
-            var cached = await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None).ConfigureAwait(false);
+            var cached = await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None);
             if (cached != null)
             {
                 retrievedCount++;
@@ -509,7 +509,7 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         for (var i = 0; i < 50; i++)
         {
             var result = new TestResult { Value = $"initial-{i}" };
-            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+            await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
         }
 
         // Act - Execute concurrent reads and writes
@@ -517,17 +517,17 @@ public sealed partial class StepExecutionLedgerBitFasterTests
             .Select(async i =>
             {
                 var result = new TestResult { Value = $"new-{i}" };
-                await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
+                await ledger.CacheResultAsync($"step-{i}", "hash", result, null, CancellationToken.None);
             });
 
         var readTasks = Enumerable.Range(0, 50)
             .Select(async i =>
             {
-                await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None).ConfigureAwait(false);
+                await ledger.TryGetCachedResultAsync<TestResult>($"step-{i}", "hash", CancellationToken.None);
             });
 
         // Assert - No exceptions should be thrown
-        await Assert.That(async () => await Task.WhenAll(writeTasks.Concat(readTasks)).ConfigureAwait(false))
+        await Assert.That(async () => await Task.WhenAll(writeTasks.Concat(readTasks)))
             .ThrowsNothing();
     }
 
@@ -546,8 +546,8 @@ public sealed partial class StepExecutionLedgerBitFasterTests
         var result = new TestResult { Value = "test-value" };
 
         // Act
-        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None).ConfigureAwait(false);
-        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync("step", "hash", result, null, CancellationToken.None);
+        var cached = await ledger.TryGetCachedResultAsync<TestResult>("step", "hash", CancellationToken.None);
 
         // Assert - Should work with default dictionary implementation
         await Assert.That(cached).IsNotNull();

@@ -42,7 +42,7 @@ public class IStepExecutionLedgerTests
             .Returns((TestStepResult?)null);
 
         // Act
-        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None).ConfigureAwait(false);
+        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNull();
@@ -64,7 +64,7 @@ public class IStepExecutionLedgerTests
             .Returns(expectedResult);
 
         // Act
-        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None).ConfigureAwait(false);
+        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, CancellationToken.None);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -92,7 +92,7 @@ public class IStepExecutionLedgerTests
             .Returns(expectedResult);
 
         // Act
-        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, cts.Token).ConfigureAwait(false);
+        var result = await ledger.TryGetCachedResultAsync<TestStepResult>(stepName, inputHash, cts.Token);
 
         // Assert
         await Assert.That(result).IsNotNull();
@@ -120,7 +120,7 @@ public class IStepExecutionLedgerTests
             .Returns(Task.CompletedTask);
 
         // Act & Assert - should complete without exception
-        await ledger.CacheResultAsync(stepName, inputHash, result, ttl, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync(stepName, inputHash, result, ttl, CancellationToken.None);
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, ttl, Arg.Any<CancellationToken>());
     }
 
@@ -146,7 +146,7 @@ public class IStepExecutionLedgerTests
             .Returns(Task.CompletedTask);
 
         // Act & Assert - should complete without exception
-        await ledger.CacheResultAsync(stepName, inputHash, result, null, CancellationToken.None).ConfigureAwait(false);
+        await ledger.CacheResultAsync(stepName, inputHash, result, null, CancellationToken.None);
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, null, Arg.Any<CancellationToken>());
     }
 
@@ -172,7 +172,7 @@ public class IStepExecutionLedgerTests
             .Returns(Task.CompletedTask);
 
         // Act
-        await ledger.CacheResultAsync(stepName, inputHash, result, ttl, cts.Token).ConfigureAwait(false);
+        await ledger.CacheResultAsync(stepName, inputHash, result, ttl, cts.Token);
 
         // Assert
         _ = ledger.Received(1).CacheResultAsync(stepName, inputHash, result, ttl, cts.Token);

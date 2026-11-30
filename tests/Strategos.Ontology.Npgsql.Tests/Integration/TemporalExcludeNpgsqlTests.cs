@@ -111,11 +111,11 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         var harness = new TemporalExcludeHarness(dataSource);
         try
         {
-            await harness.CreateSchemaAsync().ConfigureAwait(false);
+            await harness.CreateSchemaAsync();
         }
         catch
         {
-            await dataSource.DisposeAsync().ConfigureAwait(false);
+            await dataSource.DisposeAsync();
             throw;
         }
 
@@ -139,7 +139,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             ("validFrom", validFrom),
             ("validTo", (object?)validTo ?? DBNull.Value),
             ("personId", personId),
-            ("companyId", companyId)).ConfigureAwait(false);
+            ("companyId", companyId));
     }
 
     public async Task RetractAllOpenAsync(string personId, string companyId)
@@ -155,7 +155,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             + "AND p.data->>'Id' = @personId AND c.data->>'Id' = @companyId "
             + "AND a.system_to IS NULL;",
             ("personId", personId),
-            ("companyId", companyId)).ConfigureAwait(false);
+            ("companyId", companyId));
     }
 
     /// <summary>
@@ -170,7 +170,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         // CLR mapping (Npgsql maps bare timestamptz to a UTC DateTime).
         await using var cmd = _dataSource.CreateCommand(
             "SELECT clock_timestamp()::timestamptz;");
-        var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        var scalar = await cmd.ExecuteScalarAsync();
         return scalar switch
         {
             DateTimeOffset dto => dto,
@@ -191,7 +191,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         var sql = SqlGenerator.BuildAsOfTransactionTimeSql(_schema, AssocTable);
         await using var cmd = _dataSource.CreateCommand($"SELECT count(*) FROM ({sql}) sub;");
         cmd.Parameters.AddWithValue("asOfTx", asOfTx);
-        var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
 
@@ -199,32 +199,31 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
     {
         try
         {
-            await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;").ConfigureAwait(false);
+            await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;");
         }
         catch (NpgsqlException)
         {
             // Best-effort cleanup.
         }
 
-        await _dataSource.DisposeAsync().ConfigureAwait(false);
+        await _dataSource.DisposeAsync();
     }
 
     private async Task CreateSchemaAsync()
     {
-        await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";").ConfigureAwait(false);
+        await ExecuteAsync($"CREATE SCHEMA IF NOT EXISTS \"{_schema}\";");
 
         foreach (var endpoint in new[] { "person", "company" })
         {
             await ExecuteAsync(
                 $"CREATE TABLE \"{_schema}\".\"{endpoint}\" "
-                + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);")
-                .ConfigureAwait(false);
+                + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
         }
 
         await ExecuteAsync("INSERT INTO \"" + _schema + "\".\"person\" (data) VALUES "
-            + "(@d::jsonb);", ("d", JsonSerializer.Serialize(new { Id = "p1" }))).ConfigureAwait(false);
+            + "(@d::jsonb);", ("d", JsonSerializer.Serialize(new { Id = "p1" })));
         await ExecuteAsync("INSERT INTO \"" + _schema + "\".\"company\" (data) VALUES "
-            + "(@d::jsonb);", ("d", JsonSerializer.Serialize(new { Id = "c1" }))).ConfigureAwait(false);
+            + "(@d::jsonb);", ("d", JsonSerializer.Serialize(new { Id = "c1" })));
 
         var association = new ObjectTypeDescriptor("Employment", typeof(object), "hr")
         {
@@ -239,13 +238,13 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         // The SAME DDL the provider emits — including the btree_gist extension, the
         // temporal EXCLUDE, and the as-of-now partial index.
         var ddl = SqlGenerator.BuildAssociationObjectTableDdl(_schema, association);
-        await ExecuteAsync(ddl).ConfigureAwait(false);
+        await ExecuteAsync(ddl);
     }
 
     private async Task<long> ScalarAsync(string sql)
     {
         await using var cmd = _dataSource.CreateCommand(sql);
-        var scalar = await cmd.ExecuteScalarAsync().ConfigureAwait(false);
+        var scalar = await cmd.ExecuteScalarAsync();
         return Convert.ToInt64(scalar);
     }
 
@@ -257,6 +256,6 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
             cmd.Parameters.AddWithValue(name, value);
         }
 
-        await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+        await cmd.ExecuteNonQueryAsync();
     }
 }

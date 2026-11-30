@@ -64,9 +64,8 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     messages,
                     _configuration.StreamingHandler,
                     context,
-                    cancellationToken)
-                .ConfigureAwait(false);
-            return await FinalizeAsync(streamedResponse, state, cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
+            return await FinalizeAsync(streamedResponse, state, cancellationToken);
         }
 
         ChatResponse<TResult>? response;
@@ -75,8 +74,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             response = await _chatClient.GetResponseAsync<TResult>(
                     messages,
                     _configuration.ChatOptions,
-                    cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
+                    cancellationToken: cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -100,7 +98,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                 "Chat client returned a null response.");
         }
 
-        return await FinalizeAsync(response, state, cancellationToken).ConfigureAwait(false);
+        return await FinalizeAsync(response, state, cancellationToken);
     }
 
     /// <summary>
@@ -148,7 +146,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             throw new AgentStructuredOutputException(response.Text);
         }
 
-        return await _configuration.ApplyResult(state, typedResult!, cancellationToken).ConfigureAwait(false);
+        return await _configuration.ApplyResult(state, typedResult!, cancellationToken);
     }
 
     /// <summary>
@@ -183,7 +181,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
             {
                 // MoveNext faults (e.g. cancellation, transport errors) surface here; we do
                 // NOT wrap them as streaming-handler failures.
-                if (!await enumerator.MoveNextAsync().ConfigureAwait(false))
+                if (!await enumerator.MoveNextAsync())
                 {
                     break;
                 }
@@ -196,8 +194,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
                     try
                     {
                         await handler
-                            .OnTokenReceivedAsync(update.Text, context.WorkflowId, context.StepName, cancellationToken)
-                            .ConfigureAwait(false);
+                            .OnTokenReceivedAsync(update.Text, context.WorkflowId, context.StepName, cancellationToken);
                     }
                     catch (OperationCanceledException)
                     {
@@ -214,7 +211,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         }
         finally
         {
-            await enumerator.DisposeAsync().ConfigureAwait(false);
+            await enumerator.DisposeAsync();
         }
 
         // Materialize the accumulated updates into a typed response, mirroring the buffered
@@ -226,8 +223,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
         try
         {
             await handler
-                .OnResponseCompletedAsync(fullText, context.WorkflowId, context.StepName, cancellationToken)
-                .ConfigureAwait(false);
+                .OnResponseCompletedAsync(fullText, context.WorkflowId, context.StepName, cancellationToken);
         }
         catch (OperationCanceledException)
         {

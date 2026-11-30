@@ -85,7 +85,7 @@ public class LoopDetectorBenchmarks
     [Benchmark(Baseline = true)]
     public async Task<LoopDetectionResult> DetectAsync_NoLoop()
     {
-        return await _detector.DetectAsync(_noLoopLedger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_noLoopLedger);
     }
 
     /// <summary>
@@ -96,7 +96,7 @@ public class LoopDetectorBenchmarks
     [Benchmark]
     public async Task<LoopDetectionResult> DetectAsync_RepetitionLoop()
     {
-        return await _detector.DetectAsync(_repetitionLedger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_repetitionLedger);
     }
 
     /// <summary>
@@ -107,7 +107,7 @@ public class LoopDetectorBenchmarks
     [Benchmark]
     public async Task<LoopDetectionResult> DetectAsync_OscillationLoop()
     {
-        return await _detector.DetectAsync(_oscillationLedger).ConfigureAwait(false);
+        return await _detector.DetectAsync(_oscillationLedger);
     }
 
     /// <summary>
