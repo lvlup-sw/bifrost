@@ -36,7 +36,7 @@ export interface GateStep {
   "gateId"?: string;
 }
 
-export const GateStepSchema: z.ZodType<GateStep> = z.looseObject({
+export const GateStepSchema: z.ZodType<GateStep, Record<string, unknown>, z.core.$ZodTypeInternals<GateStep, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("gate"),
     "stepId": z.string(),
     "stepName": z.string(),

@@ -417,11 +417,16 @@ internal static class CommandsEmitter
         sb.AppendLine("/// <summary>");
         sb.AppendLine($"/// Resume the workflow from the {approval.PhaseName} approval checkpoint.");
         sb.AppendLine("/// </summary>");
+        sb.AppendLine("/// <remarks>");
+        sb.AppendLine("/// <c>ApprovalRequestId</c> must be the <c>RequestId</c> of the approval request being answered.");
+        sb.AppendLine("/// The saga ignores a decision unless it is parked at this checkpoint with that request pending.");
+        sb.AppendLine("/// </remarks>");
         sb.AppendLine($"public sealed partial record Resume{approval.ApprovalPointName}ApprovalCommand(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");
         sb.AppendLine("    Strategos.Models.ApprovalDecision Decision,");
         sb.AppendLine("    string? SelectedOptionId,");
-        sb.AppendLine("    string? Instructions);");
+        sb.AppendLine("    string? Instructions,");
+        sb.AppendLine("    string ApprovalRequestId);");
     }
 
     private static void EmitRequestApprovalEvent(StringBuilder sb, WorkflowModel model, ApprovalModel approval)
@@ -434,7 +439,8 @@ internal static class CommandsEmitter
         sb.AppendLine("    string ApprovalPointName,");
         sb.AppendLine("    string Context,");
         sb.AppendLine("    TimeSpan Timeout,");
-        sb.AppendLine("    IReadOnlyList<Strategos.Models.ApprovalOption>? Options);");
+        sb.AppendLine("    IReadOnlyList<Strategos.Models.ApprovalOption>? Options,");
+        sb.AppendLine("    string ApprovalRequestId);");
     }
 
     private static void EmitSetPendingApprovalCommand(StringBuilder sb, WorkflowModel model, ApprovalModel approval)

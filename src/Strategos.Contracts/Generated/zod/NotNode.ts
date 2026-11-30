@@ -13,6 +13,6 @@ export interface NotNode {
   "not": CheckNode;
 }
 
-export const NotNodeSchema: z.ZodType<NotNode> = z.strictObject({
+export const NotNodeSchema: z.ZodType<NotNode, Record<string, unknown>, z.core.$ZodTypeInternals<NotNode, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.strictObject({
     "not": z.lazy(() => CheckNodeSchema),
   });

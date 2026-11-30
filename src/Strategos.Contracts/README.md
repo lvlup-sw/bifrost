@@ -209,6 +209,14 @@ the parsed value differ from the input). Descriptions are not emitted either —
 the prose lives in the schema and in the TypeSpec, and copying it would triple
 the artifact.
 
+**Unions dispatch on their discriminator.** When each arm requires the same
+property with a distinct constant value, the emitter uses `z.discriminatedUnion`.
+Recursive unions with shared recursive fields require a discriminator. The emitter
+rejects a schema that cannot meet this requirement.
+
+Services that validate untrusted documents should cap request size and JSON nesting
+depth before validation. The .NET import front end limits JSON nesting to 128.
+
 **Referential rules.** `@references(collection, idField)` on a TypeSpec property
 declares that its value must name an entry of a collection on the root document.
 The decorator rejects bad authoring at `tsp compile` time — a collection that is

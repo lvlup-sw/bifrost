@@ -170,11 +170,11 @@ public sealed class CodegenGuardTests
                   "properties": {
                     "requiredExact": {
                       "type": "string",
-                      "pattern": ".*\\S.*"
+                      "pattern": "\\S"
                     },
                     "optionalExact": {
                       "type": "string",
-                      "pattern": ".*\\S.*"
+                      "pattern": "\\S"
                     },
                     "unrelatedPattern": {
                       "type": "string",
@@ -193,7 +193,7 @@ public sealed class CodegenGuardTests
                 {
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "type": "string",
-                  "pattern": ".*\\S.*"
+                  "pattern": "\\S"
                 }
                 """);
 
@@ -362,7 +362,7 @@ public sealed class CodegenGuardTests
         await Assert.That(yaml.Contains("--skip-duplicate", StringComparison.Ordinal)).IsFalse()
             .Because("a duplicate push must not turn different local package bytes into a green release.");
         await Assert.That(yaml).Contains(
-            "actions/setup-node@820762786026740c76f36085b0efc47a31fe5020");
+            "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1");
         // Least privilege, pinned EXACTLY rather than by the absence of one scope.
         // The workflow gained `packages: write` when it began publishing the
         // Zod/TypeScript package to GitHub Packages (exarchos#1901). Pinning the whole

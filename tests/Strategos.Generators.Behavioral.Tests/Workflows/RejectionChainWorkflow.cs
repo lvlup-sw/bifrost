@@ -217,7 +217,8 @@ public sealed class PurchasingManagerApprovalDecisionHandler(WorkflowInvocationL
             requested.WorkflowId,
             ApprovalDecision.Rejected,
             "refuse",
-            null);
+            null,
+            requested.ApprovalRequestId);
     }
 }
 

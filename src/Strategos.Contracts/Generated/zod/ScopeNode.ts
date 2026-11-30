@@ -16,7 +16,7 @@ export interface ScopeNode {
   "node": CheckNode;
 }
 
-export const ScopeNodeSchema: z.ZodType<ScopeNode> = z.strictObject({
+export const ScopeNodeSchema: z.ZodType<ScopeNode, Record<string, unknown>, z.core.$ZodTypeInternals<ScopeNode, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.strictObject({
     "scope": CheckScopeSchema,
     "node": z.lazy(() => CheckNodeSchema),
   });

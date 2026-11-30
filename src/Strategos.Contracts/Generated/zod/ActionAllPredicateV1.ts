@@ -14,7 +14,7 @@ export interface ActionAllPredicateV1 {
   "predicates": Array<ActionPredicateV1>;
 }
 
-export const ActionAllPredicateV1Schema: z.ZodType<ActionAllPredicateV1> = z.looseObject({
+export const ActionAllPredicateV1Schema: z.ZodType<ActionAllPredicateV1, Record<string, unknown>, z.core.$ZodTypeInternals<ActionAllPredicateV1, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("all"),
     "predicates": z.array(z.lazy(() => ActionPredicateV1Schema)),
   });

@@ -196,7 +196,8 @@ public sealed class FinanceControllerApprovalDecisionHandler(WorkflowInvocationL
             requested.WorkflowId,
             ApprovalDecision.Rejected,
             "refuse",
-            null);
+            null,
+            requested.ApprovalRequestId);
     }
 }
 

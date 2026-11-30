@@ -16,7 +16,7 @@ export interface LowConfidenceHandlerDefinition {
   "rejoinStepId"?: string;
 }
 
-export const LowConfidenceHandlerDefinitionSchema: z.ZodType<LowConfidenceHandlerDefinition> = z.looseObject({
+export const LowConfidenceHandlerDefinitionSchema: z.ZodType<LowConfidenceHandlerDefinition, Record<string, unknown>, z.core.$ZodTypeInternals<LowConfidenceHandlerDefinition, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "handlerId": z.string(),
     "handlerSteps": z.array(z.lazy(() => StepDefinitionSchema)),
     "isTerminal": z.boolean(),

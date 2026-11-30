@@ -35,7 +35,7 @@ export interface SkillStep {
   "stepType": string;
 }
 
-export const SkillStepSchema: z.ZodType<SkillStep> = z.looseObject({
+export const SkillStepSchema: z.ZodType<SkillStep, Record<string, unknown>, z.core.$ZodTypeInternals<SkillStep, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "kind": z.literal("skill"),
     "stepId": z.string(),
     "stepName": z.string(),

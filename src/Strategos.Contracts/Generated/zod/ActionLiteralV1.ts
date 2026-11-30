@@ -14,6 +14,6 @@ import { ActionNullLiteralV1Schema } from "./ActionNullLiteralV1.js";
 import { ActionStringLiteralV1Schema } from "./ActionStringLiteralV1.js";
 import { ActionSymbolLiteralV1Schema } from "./ActionSymbolLiteralV1.js";
 
-export const ActionLiteralV1Schema = z.union([ActionNullLiteralV1Schema, ActionBooleanLiteralV1Schema, ActionIntegerLiteralV1Schema, ActionDecimalLiteralV1Schema, ActionStringLiteralV1Schema, ActionEnumLiteralV1Schema, ActionSymbolLiteralV1Schema]);
+export const ActionLiteralV1Schema = z.discriminatedUnion("kind", [ActionNullLiteralV1Schema, ActionBooleanLiteralV1Schema, ActionIntegerLiteralV1Schema, ActionDecimalLiteralV1Schema, ActionStringLiteralV1Schema, ActionEnumLiteralV1Schema, ActionSymbolLiteralV1Schema]);
 
 export type ActionLiteralV1 = z.infer<typeof ActionLiteralV1Schema>;

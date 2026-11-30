@@ -20,7 +20,7 @@ export interface ApprovalDefinition {
   "hasContext"?: true;
 }
 
-export const ApprovalDefinitionSchema: z.ZodType<ApprovalDefinition> = z.looseObject({
+export const ApprovalDefinitionSchema: z.ZodType<ApprovalDefinition, Record<string, unknown>, z.core.$ZodTypeInternals<ApprovalDefinition, Record<string, unknown>> & { propValues: z.core.util.PropValues }> = z.looseObject({
     "approvalPointId": z.string(),
     "approverType": z.string(),
     "precedingStepId": z.string(),

@@ -184,7 +184,8 @@ public sealed class UnderwriterApprovalDecisionHandler(WorkflowInvocationLog log
             requested.WorkflowId,
             ApprovalDecision.Approved,
             "release",
-            null);
+            null,
+            requested.ApprovalRequestId);
     }
 }
 

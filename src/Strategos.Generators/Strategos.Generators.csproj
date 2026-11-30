@@ -54,6 +54,8 @@
              Link="ActionLogic\LogicFormula.cs" />
     <Compile Include="..\Strategos.Ontology\ActionLogic\FiniteDomainSolver.cs"
              Link="ActionLogic\FiniteDomainSolver.cs" />
+    <Compile Include="..\Strategos.Ontology\ActionLogic\DecimalNormalization.cs"
+             Link="ActionLogic\DecimalNormalization.cs" />
     <Compile Include="..\Strategos.Ontology.Generators\Analyzers\ActionCompositionAnalyzer.cs"
              Link="SharedAnalyzers\ActionCompositionAnalyzer.cs" />
     <Compile Include="..\Strategos.Ontology.Generators\Analyzers\ActionCompositionAnalyzer.WorkflowBridge.cs"

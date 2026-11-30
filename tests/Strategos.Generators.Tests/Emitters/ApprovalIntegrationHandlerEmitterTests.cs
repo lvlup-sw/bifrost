@@ -198,10 +198,11 @@ public class ApprovalIntegrationHandlerEmitterTests
     }
 
     /// <summary>
-    /// Verifies that Emit returns SetPendingApprovalCommand.
+    /// Verifies that the handler submits and times out the request id the saga issued,
+    /// rather than minting its own and rebinding the saga's pending request.
     /// </summary>
     [Test]
-    public async Task EmitHandleAsync_ReturnsSetPendingApprovalCommand()
+    public async Task EmitHandleAsync_UsesSagaIssuedRequestId()
     {
         // Arrange
         var emitter = new ApprovalIntegrationHandlerEmitter();
@@ -213,7 +214,9 @@ public class ApprovalIntegrationHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("SetManagerReviewPendingApprovalCommand");
+        await Assert.That(result).Contains("var requestId = evt.ApprovalRequestId;");
+        await Assert.That(result).Contains("new ManagerReviewApprovalTimeoutCommand(evt.WorkflowId, requestId)");
+        await Assert.That(result).DoesNotContain("SetManagerReviewPendingApprovalCommand");
     }
 
     /// <summary>

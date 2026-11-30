@@ -32,6 +32,13 @@ namespace Strategos.Generators.Emitters.Saga;
 internal sealed class SagaApprovalHandlersEmitter
 {
     /// <summary>
+    /// The generated expression that mints the id of a new approval request. The saga
+    /// records it as <c>PendingApprovalRequestId</c> in the same handler that enters the
+    /// checkpoint, so a resume can only be accepted for a request this checkpoint issued.
+    /// </summary>
+    internal const string NewApprovalRequestIdExpression = "$\"approval-{WorkflowId:N}-{Guid.NewGuid():N}\"";
+
+    /// <summary>
     /// Emits a handler method for an approval resume command.
     /// </summary>
     /// <param name="sb">The <see cref="StringBuilder"/> to append generated code to.</param>
@@ -148,11 +155,11 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine($"        {commandName} cmd)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
-        sb.AppendLine("        PendingApprovalRequestId = null;");
-        sb.AppendLine();
+        EmitDecisionBindingGuard(sb, model, approval, "return;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
         sb.AppendLine("                    ApprovalInstructions = cmd.Instructions;");
@@ -163,6 +170,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                break;");
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
             model,
@@ -172,7 +180,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                break;");
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
-        sb.AppendLine("                // Stay in approval phase, await another response");
+        sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                break;");
         sb.AppendLine("        }");
         sb.AppendLine("    }");
@@ -190,11 +198,11 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         EmitDerivedResumePhaseGuard(sb, model, approval);
-        sb.AppendLine("        PendingApprovalRequestId = null;");
-        sb.AppendLine();
+        EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
         sb.AppendLine("                    ApprovalInstructions = cmd.Instructions;");
@@ -205,6 +213,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                return null;");
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
             model,
@@ -213,7 +222,7 @@ internal sealed class SagaApprovalHandlersEmitter
             isVoidHandler: false);
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
-        sb.AppendLine("                // Stay in approval phase, await another response");
+        sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
         sb.AppendLine("            default:");
@@ -238,11 +247,11 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         EmitDerivedResumePhaseGuard(sb, model, approval);
-        sb.AppendLine("        PendingApprovalRequestId = null;");
-        sb.AppendLine();
+        EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
         sb.AppendLine("                    ApprovalInstructions = cmd.Instructions;");
@@ -261,6 +270,7 @@ internal sealed class SagaApprovalHandlersEmitter
 
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
             model,
@@ -269,7 +279,7 @@ internal sealed class SagaApprovalHandlersEmitter
             isVoidHandler: false);
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
-        sb.AppendLine("                // Stay in approval phase, await another response");
+        sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
         sb.AppendLine("            default:");
@@ -298,11 +308,11 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         EmitDerivedResumePhaseGuard(sb, model, approval);
-        sb.AppendLine("        PendingApprovalRequestId = null;");
-        sb.AppendLine();
+        EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
         sb.AppendLine("                    ApprovalInstructions = cmd.Instructions;");
@@ -337,6 +347,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                };");
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
             model,
@@ -346,7 +357,7 @@ internal sealed class SagaApprovalHandlersEmitter
             returnAsEnumerable: true);
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
-        sb.AppendLine("                // Stay in approval phase, await another response");
+        sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
         sb.AppendLine("            default:");
@@ -373,11 +384,11 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         EmitDerivedResumePhaseGuard(sb, model, approval);
-        sb.AppendLine("        PendingApprovalRequestId = null;");
-        sb.AppendLine();
+        EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
         sb.AppendLine("                    ApprovalInstructions = cmd.Instructions;");
@@ -388,6 +399,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine(";");
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
             model,
@@ -396,7 +408,7 @@ internal sealed class SagaApprovalHandlersEmitter
             isVoidHandler: false);
         sb.AppendLine();
         sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
-        sb.AppendLine("                // Stay in approval phase, await another response");
+        sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
         sb.AppendLine("            default:");
@@ -466,12 +478,8 @@ internal sealed class SagaApprovalHandlersEmitter
             model,
             approval,
             returnStatement: "return null;");
-        sb.AppendLine("        // Race condition guard: check if approval was already received");
-        sb.AppendLine("        if (PendingApprovalRequestId != cmd.ApprovalRequestId)");
-        sb.AppendLine("        {");
-        sb.AppendLine("            return null; // Approval already received");
-        sb.AppendLine("        }");
-        sb.AppendLine();
+        sb.AppendLine("        // Race condition guard: a timeout only fires for the request still pending at this checkpoint");
+        EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        PendingApprovalRequestId = null;");
         sb.AppendLine();
 
@@ -488,12 +496,14 @@ internal sealed class SagaApprovalHandlersEmitter
             // Nested approval configured - transition to escalated approval phase
             var nestedApproval = approval.NestedEscalationApprovals[0];
             sb.AppendLine($"        Phase = {model.PhaseEnumName}.{nestedApproval.PhaseName};");
+            sb.AppendLine($"        PendingApprovalRequestId = {NewApprovalRequestIdExpression};");
             sb.AppendLine($"        return new Request{nestedApproval.ApprovalPointName}ApprovalEvent(");
             sb.AppendLine("            WorkflowId,");
             sb.AppendLine($"            \"{nestedApproval.ApprovalPointName}\",");
             sb.AppendLine("            \"Escalated from timeout\",");
             sb.AppendLine("            TimeSpan.FromHours(4),");
-            sb.AppendLine("            null);");
+            sb.AppendLine("            null,");
+            sb.AppendLine("            PendingApprovalRequestId);");
         }
         else if (approval.IsEscalationTerminal)
         {
@@ -557,8 +567,37 @@ internal sealed class SagaApprovalHandlersEmitter
             model,
             approval,
             returnStatement: "return;");
+        sb.AppendLine();
+        sb.AppendLine("        // Only a request still outstanding at this checkpoint may be rebound; a decided,");
+        sb.AppendLine("        // timed-out, or escalated checkpoint must not be reopened.");
+        sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.{approval.PhaseName} || PendingApprovalRequestId is null)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
         sb.AppendLine("        PendingApprovalRequestId = cmd.ApprovalRequestId;");
         sb.AppendLine("    }");
+    }
+
+    /// <summary>
+    /// Emits the guard that binds an approval control message to the checkpoint the saga
+    /// is parked at and to the request that checkpoint is waiting on. The resume command
+    /// is routed by <c>WorkflowId</c> alone, so without this a decision for another
+    /// checkpoint, an escalated request, or an already-answered request would act.
+    /// </summary>
+    private static void EmitDecisionBindingGuard(
+        StringBuilder sb,
+        WorkflowModel model,
+        ApprovalModel approval,
+        string returnStatement)
+    {
+        sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.{approval.PhaseName}");
+        sb.AppendLine("            || PendingApprovalRequestId is null");
+        sb.AppendLine("            || PendingApprovalRequestId != cmd.ApprovalRequestId)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            {returnStatement}");
+        sb.AppendLine("        }");
+        sb.AppendLine();
     }
 
     private static void EmitRejectionHandling(

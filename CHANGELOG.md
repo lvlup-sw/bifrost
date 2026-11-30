@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Ontology queries require a registered object type. The MCP query tool resolves the type
+  through the ontology, and the PostgreSQL provider uses the registered descriptor for
+  direct, streaming, and similarity reads when a graph is available.
+- Generated approval handlers accept decisions for the outstanding request at their
+  checkpoint. Deferred decisions preserve that request and its timeout.
+
+### Fixed
+
+- Exact-decimal normalization strips trailing zeros without a full-width division per
+  digit. The ontology validation tool treats oversized JSON numbers as unknown facts.
+- Agent selection rejects confidence outside the finite range from zero to one and
+  invalid belief shape parameters.
+
+### Breaking changes
+
+- Generated `Resume{Point}ApprovalCommand` and `Request{Point}ApprovalEvent` records
+  now carry an `ApprovalRequestId`. Hosts must pass the request's ID back with the
+  decision. The generated approval integration handler uses the saga-issued ID.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes
