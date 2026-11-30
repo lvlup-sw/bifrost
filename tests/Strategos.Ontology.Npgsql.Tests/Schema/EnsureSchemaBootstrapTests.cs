@@ -1,9 +1,12 @@
+using System.Linq.Expressions;
 using global::Npgsql;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Strategos.Ontology;
 using Strategos.Ontology.Builder;
+using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Npgsql.Internal;
+using Strategos.Ontology.Npgsql.Schema;
 using Strategos.Ontology.Npgsql.Tests.Integration;
 using Strategos.Ontology.ObjectSets;
 
@@ -122,6 +125,128 @@ public class EnsureSchemaBootstrapTests
             await Assert.That(await harness.TableExistsAsync("knowledge_documents")).IsTrue();
         }
     }
+
+    [Test]
+    public async Task BuildGraphSchemaDdl_UsesReadAndWriteTablesForDeclaredLinks()
+    {
+        var graph = BuildEdgeGraph();
+        var options = new PgVectorOptions { Schema = "bootstrap" };
+        var association = graph.ObjectTypes.Single(descriptor => descriptor.Kind == ObjectKind.Association);
+        var plain = PgVectorObjectSetProvider.ResolveRelateJunction(graph, "Doc", "Notes", "Note");
+        var polymorphic = PgVectorObjectSetProvider.ResolveRelateJunction(graph, "Doc", "References", "ImportedNote");
+
+        var statements = PgVectorObjectSetProvider.BuildGraphSchemaDdl(graph, options, dimensions: 3);
+
+        await Assert.That(statements.Count).IsEqualTo(6);
+        await Assert.That(statements[2]).Contains("CREATE TABLE IF NOT EXISTS \"bootstrap\".\"imported_note\"");
+        await Assert.That(statements[3]).IsEqualTo(SqlGenerator.BuildAssociationObjectTableDdl(options.Schema, association));
+        await Assert.That(statements[4]).IsEqualTo(SqlGenerator.BuildJunctionTableDdlForResolvedTargets(options.Schema, [plain]).Single());
+        await Assert.That(statements[5]).IsEqualTo(SqlGenerator.BuildJunctionTableDdlForResolvedTargets(options.Schema, [polymorphic]).Single());
+        await Assert.That(statements[5]).Contains("doc_references_imported_note");
+    }
+
+    [Test]
+    public async Task BuildGraphSchemaDdl_JunctionAndObjectSharePhysicalName_RejectsCollision()
+    {
+        var graph = BuildEdgeGraph(importedDescriptorName: "DocNotes");
+        var options = new PgVectorOptions { Schema = "bootstrap" };
+
+        await Assert.That(() => PgVectorObjectSetProvider.BuildGraphSchemaDdl(graph, options, dimensions: 3))
+            .Throws<OntologySchemaIdentifierException>();
+    }
+
+    [Test]
+    [SkipIfNoPostgres]
+    public async Task EnsureAllSchemasAsync_FreshGraph_CreatesEdgesUsedByRelateAndTraverse()
+    {
+        var graph = BuildEdgeGraph();
+        await using var harness = await BootstrapHarness.CreateAsync(RequireConn(), graph);
+        var provider = harness.Provider;
+
+        // Two startup callers share the database and must agree on one set of tables.
+        await Task.WhenAll(provider.EnsureAllSchemasAsync(), provider.EnsureAllSchemasAsync());
+
+        await provider.StoreAsync("Doc", new Doc { Id = "source" });
+        await provider.StoreAsync("Note", new Note { Id = "target" });
+        await provider.RelateAsync("Doc", "source", "Notes", "Note", "target");
+        await provider.RelateAsync("Doc", "source", "Notes", "Note", "target", "DocNote",
+            new BootstrapAssociation("association"));
+
+        await provider.EnsureAllSchemasAsync();
+
+        Expression<Func<Doc, bool>> predicate = doc => doc.Id == "source";
+        var source = new FilterExpression(new RootExpression(typeof(Doc), "Doc"), predicate);
+        var traversal = new TraverseLinkExpression(source, "Notes", typeof(Note), targetDescriptorName: null);
+        var targets = await provider.ExecuteAsync<Note>(traversal);
+        await Assert.That(targets.Items.Select(note => note.Id).ToArray()).IsEquivalentTo(["target"]);
+
+        var associations = await provider.ExecuteAsync<BootstrapAssociation>(
+            new RootExpression(typeof(BootstrapAssociation), "DocNote"));
+        await Assert.That(associations.Items.Select(edge => edge.Id).ToArray()).IsEquivalentTo(["association"]);
+        await Assert.That(await harness.TableExistsAsync("doc_references_imported_note")).IsTrue();
+    }
+
+    [Test]
+    [SkipIfNoPostgres]
+    public async Task EnsureAllSchemasAsync_LegacyAssociationTable_RollsBackNewTables()
+    {
+        var graph = BuildEdgeGraph();
+        await using var harness = await BootstrapHarness.CreateAsync(RequireConn(), graph);
+        var provider = harness.Provider;
+        await provider.EnsureSchemaAsync<BootstrapAssociation>("DocNote");
+        await provider.StoreAsync("DocNote", new BootstrapAssociation("legacy"));
+
+        await Assert.That(async () => await provider.EnsureAllSchemasAsync()).Throws<PostgresException>();
+
+        var associations = await provider.ExecuteAsync<BootstrapAssociation>(
+            new RootExpression(typeof(BootstrapAssociation), "DocNote"));
+        await Assert.That(associations.Items.Select(edge => edge.Id).ToArray()).IsEquivalentTo(["legacy"]);
+        await Assert.That(await harness.TableExistsAsync("doc")).IsFalse();
+    }
+
+    private static OntologyGraph BuildEdgeGraph(string importedDescriptorName = "ImportedNote")
+    {
+        var key = new PropertyDescriptor("Id", typeof(string));
+        var noteInterface = new InterfaceDescriptor("NoteReference", typeof(object));
+        var association = new ObjectTypeDescriptor("DocNote", typeof(BootstrapAssociation), "edges")
+        {
+            Kind = ObjectKind.Association,
+            KeyProperty = key,
+            AssociationEndpoints = [new("Document", "Doc"), new("Note", "Note")],
+        };
+        var doc = new ObjectTypeDescriptor("Doc", typeof(Doc), "edges")
+        {
+            KeyProperty = key,
+            Links =
+            [
+                new("Notes", string.Empty, LinkCardinality.OneToMany) { TargetSymbolKey = "edge-note" },
+                new("References", noteInterface.Name, LinkCardinality.OneToMany),
+            ],
+        };
+        var note = new ObjectTypeDescriptor("Note", typeof(Note), "edges")
+        {
+            KeyProperty = key,
+            SymbolKey = "edge-note",
+        };
+        var imported = new ObjectTypeDescriptor
+        {
+            Name = importedDescriptorName,
+            DomainName = "edges",
+            SymbolKey = "edge-imported-note",
+            KeyProperty = key,
+            ImplementedInterfaces = [noteInterface],
+        };
+
+        ObjectTypeDescriptor[] objects = [association, doc, note, imported];
+        return new OntologyGraph(
+            domains: [new DomainDescriptor("edges") { ObjectTypes = objects }],
+            objectTypes: objects,
+            interfaces: [noteInterface],
+            crossDomainLinks: [],
+            workflowChains: []);
+    }
+
+    private sealed record BootstrapAssociation(string Id);
 
     private static string RequireConn()
     {

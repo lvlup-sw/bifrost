@@ -1304,27 +1304,111 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     /// <inheritdoc />
     /// <remarks>
-    /// G-7 / CL-7 (#132): the GRAPH-WIDE bootstrap. Iterates
-    /// <see cref="OntologyGraph.ObjectTypes"/> and ensures a vertex table for EVERY
-    /// registered object descriptor in one call, so a host can stand up the entire
-    /// physical layout at startup without hand-rolling a per-type registration walk.
-    /// Each descriptor's table name and unique-index key property are read straight
-    /// from the descriptor (by NAME, INV-8), so a multi-registered carrier's distinct
-    /// partitions each get their own table. A graph-less provider has nothing to
-    /// enumerate, so this is a no-op. INV-2: raw Npgsql DDL only.
+    /// Creates vertex tables first, then association-object tables and link junctions.
+    /// Names are derived from the graph descriptors, including SymbolKey-only targets
+    /// and the individual implementors of an interface-typed link. A provider without
+    /// a graph has nothing to provision.
     /// </remarks>
     public async Task EnsureAllSchemasAsync(CancellationToken ct = default)
     {
-        if (_graph is null)
+        if (_graph is null || _graph.ObjectTypes.Count == 0)
         {
             return;
         }
 
-        foreach (var descriptor in _graph.ObjectTypes)
+        var ddl = BuildGraphSchemaDdl(_graph, _options, _embeddingProvider.Dimensions, ct);
+        await ApplySchemaDdlAsync(ddl, ct).ConfigureAwait(false);
+    }
+
+    private async Task ApplySchemaDdlAsync(IReadOnlyList<string> ddl, CancellationToken ct)
+    {
+        await using var connection = await _dataSource.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(ct).ConfigureAwait(false);
+
+        // Serialize schema bootstrap calls within the database. Extension installation is
+        // database-wide, and concurrent CREATE IF NOT EXISTS can still race in catalogs.
+        await using var command = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended('Strategos.Ontology.Npgsql.SchemaBootstrap', 0));",
+            connection,
+            transaction);
+        await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+        foreach (var statement in ddl)
+        {
+            command.CommandText = statement;
+            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(ct).ConfigureAwait(false);
+    }
+
+    internal static IReadOnlyList<string> BuildGraphSchemaDdl(
+        OntologyGraph graph, PgVectorOptions options, int dimensions, CancellationToken ct = default)
+    {
+        var ddl = new List<string>();
+        var associations = new List<Descriptors.ObjectTypeDescriptor>();
+        var identities = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var descriptor in graph.ObjectTypes)
         {
             ct.ThrowIfCancellationRequested();
-            var tableName = SqlGenerator.ObjectTableName(descriptor.Name);
-            await EnsureSchemaForTableAsync(tableName, descriptor.KeyProperty?.Name, ct).ConfigureAwait(false);
+            var table = SqlGenerator.ObjectTableName(descriptor.Name);
+            AddTableIdentity(table, $"object '{descriptor.DomainName}.{descriptor.Name}'");
+
+            if (descriptor.Kind == Descriptors.ObjectKind.Association)
+            {
+                associations.Add(descriptor);
+                continue;
+            }
+
+            ddl.Add(SqlGenerator.BuildSchemaCreationDdl(
+                options.Schema, table, dimensions, options.IndexType, keyPropertyName: descriptor.KeyProperty?.Name));
+        }
+
+        foreach (var association in associations)
+        {
+            ct.ThrowIfCancellationRequested();
+            ddl.Add(SqlGenerator.BuildAssociationObjectTableDdl(options.Schema, association));
+        }
+
+        foreach (var source in graph.ObjectTypes)
+        {
+            var sourceTable = SqlGenerator.ObjectTableName(source.Name);
+            foreach (var link in source.Links)
+            {
+                ct.ThrowIfCancellationRequested();
+                var isPolymorphic = IsPolymorphicLink(graph, link);
+                var junctions = ResolveLinkTargetDescriptors(graph, link)
+                    .Select(target => new JunctionTableDescriptor
+                    {
+                        SourceTable = sourceTable,
+                        LinkName = link.Name,
+                        TargetDescriptorName = target,
+                        TargetTable = SqlGenerator.ObjectTableName(target),
+                        IsPolymorphic = isPolymorphic,
+                    })
+                    .ToArray();
+
+                foreach (var junction in junctions)
+                {
+                    var table = SqlGenerator.JunctionTableNameFor(junction);
+                    AddTableIdentity(table, $"link '{source.DomainName}.{source.Name}.{link.Name}' to '{junction.TargetDescriptorName}'");
+                }
+
+                ddl.AddRange(SqlGenerator.BuildJunctionTableDdlForResolvedTargets(options.Schema, junctions));
+            }
+        }
+
+        return ddl;
+
+        void AddTableIdentity(string table, string identity)
+        {
+            if (identities.TryGetValue(table, out var existing))
+            {
+                throw new OntologySchemaIdentifierException(existing, identity, table);
+            }
+
+            identities.Add(table, identity);
         }
     }
 
@@ -1336,7 +1420,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// DDL shape in lockstep across the single-descriptor, per-type (all-descriptor),
     /// and graph-wide bootstrap paths. INV-2: raw Npgsql DDL only.
     /// </summary>
-    private async Task EnsureSchemaForTableAsync(string tableName, string? keyPropertyName, CancellationToken ct)
+    private Task EnsureSchemaForTableAsync(string tableName, string? keyPropertyName, CancellationToken ct)
     {
         var ddl = SqlGenerator.BuildSchemaCreationDdl(
             _options.Schema,
@@ -1345,8 +1429,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             _options.IndexType,
             keyPropertyName: keyPropertyName);
 
-        await using var cmd = _dataSource.CreateCommand(ddl);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return ApplySchemaDdlAsync([ddl], ct);
     }
 
     /// <summary>
