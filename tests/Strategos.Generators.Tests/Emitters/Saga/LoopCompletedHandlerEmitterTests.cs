@@ -280,7 +280,7 @@ public class LoopCompletedHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("return new StartRefine_StartCommand(WorkflowId)");
+        await Assert.That(result).Contains("return RecordStepStart(new StartRefine_StartCommand(WorkflowId))");
     }
 
     // =============================================================================
@@ -314,7 +314,7 @@ public class LoopCompletedHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("return new StartFinalizeStepCommand(WorkflowId)");
+        await Assert.That(result).Contains("return RecordStepStart(new StartFinalizeStepCommand(WorkflowId))");
     }
 
     // =============================================================================
@@ -466,7 +466,7 @@ public class LoopCompletedHandlerEmitterTests
         // Assert — the confidence comparison and the route to the handler start command are
         // emitted, ahead of the loop-condition machinery.
         await Assert.That(result).Contains("evt.Confidence is double confidenceScore && confidenceScore < 0.85");
-        await Assert.That(result).Contains("return new StartHumanReviewStepCommand(WorkflowId);");
+        await Assert.That(result).Contains("return RecordStepStart(new StartHumanReviewStepCommand(WorkflowId));");
         await Assert.That(result).Contains("Phase = TestWorkflowPhase.HumanReviewStep;");
 
         // The gate precedes the max-iteration guard (routes before the loop continues/exits).

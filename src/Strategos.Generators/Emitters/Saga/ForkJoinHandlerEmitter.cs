@@ -112,6 +112,12 @@ internal sealed class ForkJoinHandlerEmitter
             sb,
             compensationOccurrence,
             "yield break;");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            StepDispatchBinding.StartCommandFor(model, phaseName, baseStepName, forkKey),
+            phaseName: null,
+            "yield break;");
 
         if (fork.HasConfidenceGate)
         {
@@ -266,7 +272,7 @@ internal sealed class ForkJoinHandlerEmitter
                 sb.AppendLine($"                        WorkflowId, \"{step.StepName}\", Fork_{sanitizedId}_LowConfidenceScore, {threshold}, DateTimeOffset.UtcNow));");
             }
 
-            sb.AppendLine($"                return new {command}(WorkflowId);");
+            sb.AppendLine($"                return {StepDispatchBinding.Dispatch(command)};");
         }
 
         sb.AppendLine("            default:");
@@ -348,14 +354,18 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine($"    /// <returns>The start command for {fork.JoinStepName}.</returns>");
         // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
         var usesDerivedRuntime = CompensationTopology.UsesDerivedRuntime(model);
-        sb.AppendLine(usesDerivedRuntime
-            ? $"    public {joinStepCommand}? Handle("
-            : $"    public {joinStepCommand} Handle(");
+        sb.AppendLine($"    public {joinStepCommand}? Handle(");
         sb.AppendLine($"        JoinFork_{sanitizedId}_Command cmd,");
         sb.AppendLine($"        ILogger<{sagaClassName}> logger)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
+        sb.AppendLine();
+        sb.AppendLine("        // The join runs only once every path this saga started has completed.");
+        sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.Joining_{sanitizedId} || !CheckJoinReady_{sanitizedId}())");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return null;");
+        sb.AppendLine("        }");
         sb.AppendLine();
         if (usesDerivedRuntime)
         {
@@ -384,7 +394,7 @@ internal sealed class ForkJoinHandlerEmitter
         sb.AppendLine("            WorkflowId);");
         sb.AppendLine();
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{fork.JoinStepName};");
-        sb.AppendLine($"        return new {joinStepCommand}(WorkflowId);");
+        sb.AppendLine($"        return {StepDispatchBinding.Dispatch(joinStepCommand)};");
         sb.AppendLine("    }");
     }
 

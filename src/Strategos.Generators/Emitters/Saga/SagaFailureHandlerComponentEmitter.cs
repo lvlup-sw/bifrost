@@ -137,7 +137,7 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         }
 
         sb.AppendLine();
-        sb.AppendLine($"        return new {startCommandName}(WorkflowId);");
+        sb.AppendLine($"        return {StepDispatchBinding.Dispatch(startCommandName)};");
         sb.AppendLine("    }");
     }
 
@@ -175,17 +175,20 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         sb.AppendLine($"    /// Handles the {startCommandName} - transitions phase and dispatches to worker.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine($"    /// <param name=\"cmd\">The start command.</param>");
-        sb.AppendLine($"    /// <returns>The command to execute the worker.</returns>");
-        sb.AppendLine($"    public {workerCommandName} Handle(");
+        sb.AppendLine($"    /// <returns>The command to execute the worker, or null when this saga did not dispatch the start.</returns>");
+        sb.AppendLine($"    public {workerCommandName}? Handle(");
         sb.AppendLine($"        {startCommandName} cmd)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         sb.AppendLine();
+        StepDispatchBinding.EmitStartGuard(sb, startCommandName, "return null;");
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.{phaseName};");
         sb.AppendLine();
+        sb.AppendLine("        var executionId = Guid.NewGuid();");
+        StepDispatchBinding.EmitRecordExecution(sb, startCommandName, "executionId");
         sb.AppendLine($"        return new {workerCommandName}(");
         sb.AppendLine("            WorkflowId,");
-        sb.AppendLine("            Guid.NewGuid(),");
+        sb.AppendLine("            executionId,");
         sb.AppendLine("            State,");
         sb.AppendLine("            FailedStepName!,");
         sb.AppendLine("            FailureExceptionMessage,");
@@ -204,6 +207,8 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         string? nextStepName)
     {
         var completedEventName = $"FailureHandler_{sanitizedId}_{stepName}Completed";
+        var startCommandName = $"StartFailureHandler_{sanitizedId}_{stepName}Command";
+        var phaseName = $"FailureHandler_{sanitizedId}_{stepName}";
 
         sb.AppendLine("    /// <summary>");
         sb.AppendLine($"    /// Handles the {completedEventName} event.");
@@ -220,6 +225,7 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
             sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
             StateApplicationHelper.EmitSessionGuard(sb, model);
             sb.AppendLine();
+            StepDispatchBinding.EmitCompletionGuard(sb, model, startCommandName, phaseName, "return;");
             StateApplicationHelper.EmitStateApplication(sb, model);
             sb.AppendLine($"        Phase = {model.PhaseEnumName}.Failed;");
             sb.AppendLine("        MarkCompleted();");
@@ -234,6 +240,7 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
             sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
             StateApplicationHelper.EmitSessionGuard(sb, model);
             sb.AppendLine();
+            StepDispatchBinding.EmitCompletionGuard(sb, model, startCommandName, phaseName, "return;");
             StateApplicationHelper.EmitStateApplication(sb, model);
             sb.AppendLine("    }");
         }
@@ -242,14 +249,15 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
             // Chain to next step
             var nextStartCommandName = $"StartFailureHandler_{sanitizedId}_{nextStepName}Command";
             sb.AppendLine($"    /// <returns>The command to start the next failure handler step.</returns>");
-            sb.AppendLine($"    public {nextStartCommandName} Handle(");
+            sb.AppendLine($"    public {nextStartCommandName}? Handle(");
             EmitFailureHandlerParams(sb, model, completedEventName);
             sb.AppendLine("    {");
             sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
             StateApplicationHelper.EmitSessionGuard(sb, model);
             sb.AppendLine();
+            StepDispatchBinding.EmitCompletionGuard(sb, model, startCommandName, phaseName, "return null;");
             StateApplicationHelper.EmitStateApplication(sb, model);
-            sb.AppendLine($"        return new {nextStartCommandName}(WorkflowId);");
+            sb.AppendLine($"        return {StepDispatchBinding.Dispatch(nextStartCommandName)};");
             sb.AppendLine("    }");
         }
     }

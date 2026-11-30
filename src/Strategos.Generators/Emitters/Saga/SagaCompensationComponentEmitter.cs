@@ -1942,7 +1942,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
         {
             var firstHandler = model.FailureHandlers!.First();
             var command = $"StartFailureHandler_{Sanitize(firstHandler.HandlerId)}_{firstHandler.FirstStepPhaseName}Command";
-            sb.AppendLine($"{indent}yield return new {command}(WorkflowId);");
+            sb.AppendLine($"{indent}yield return {StepDispatchBinding.Dispatch(command)};");
         }
         else
         {
@@ -2127,7 +2127,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
         {
             var inverse = NamingHelper.GetSimpleTypeName(
                 compensatedSteps[0].Compensation!.CompensationStepTypeName);
-            sb.AppendLine($"        yield return new Execute{inverse}WorkerCommand(WorkflowId, Guid.NewGuid(), State);");
+            EmitLegacyInverseDispatch(sb, inverse, "        ");
         }
         else
         {
@@ -2136,7 +2136,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
                 var inverse = NamingHelper.GetSimpleTypeName(step.Compensation!.CompensationStepTypeName);
                 sb.AppendLine($"        if (cmd.FailedStepName == {Literal(step.StepName)})");
                 sb.AppendLine("        {");
-                sb.AppendLine($"            yield return new Execute{inverse}WorkerCommand(WorkflowId, Guid.NewGuid(), State);");
+                EmitLegacyInverseDispatch(sb, inverse, "            ");
                 sb.AppendLine("            yield break;");
                 sb.AppendLine("        }");
             }
@@ -2174,7 +2174,7 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
         {
             var firstHandler = model.FailureHandlers!.First();
             var command = $"StartFailureHandler_{Sanitize(firstHandler.HandlerId)}_{firstHandler.FirstStepPhaseName}Command";
-            sb.AppendLine($"    public {command} Handle(");
+            sb.AppendLine($"    public {command}? Handle(");
             sb.AppendLine($"        {eventName} evt,");
             StateApplicationHelper.EmitSessionParameter(sb, model);
             sb.AppendLine($"        ILogger<{model.SagaClassName}> logger)");
@@ -2182,8 +2182,14 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
             sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
             StateApplicationHelper.EmitSessionGuard(sb, model);
             sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
+            StepDispatchBinding.EmitCompletionGuard(
+                sb,
+                model,
+                $"Execute{inverseStepName}WorkerCommand",
+                "Compensating",
+                "return null;");
             StateApplicationHelper.EmitStateApplication(sb, model);
-            sb.AppendLine($"        return new {command}(WorkflowId);");
+            sb.AppendLine($"        return {StepDispatchBinding.Dispatch(command)};");
             sb.AppendLine("    }");
             return;
         }
@@ -2196,10 +2202,24 @@ internal sealed class SagaCompensationComponentEmitter : ISagaComponentEmitter
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(evt, nameof(evt));");
         StateApplicationHelper.EmitSessionGuard(sb, model);
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            $"Execute{inverseStepName}WorkerCommand",
+            "Compensating",
+            "return;");
         StateApplicationHelper.EmitStateApplication(sb, model);
         sb.AppendLine($"        Phase = {model.PhaseEnumName}.Failed;");
         sb.AppendLine("        MarkCompleted();");
         sb.AppendLine("    }");
+    }
+
+    private static void EmitLegacyInverseDispatch(StringBuilder sb, string inverse, string indent)
+    {
+        var workerCommand = $"Execute{inverse}WorkerCommand";
+        sb.AppendLine($"{indent}var inverseExecutionId = Guid.NewGuid();");
+        StepDispatchBinding.EmitRecordExecution(sb, workerCommand, "inverseExecutionId", indent);
+        sb.AppendLine($"{indent}yield return new {workerCommand}(WorkflowId, inverseExecutionId, State);");
     }
 
     private static string Literal(string value) => SymbolDisplay.FormatLiteral(value, quote: true);

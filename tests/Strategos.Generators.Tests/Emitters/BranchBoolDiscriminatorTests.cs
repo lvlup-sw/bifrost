@@ -144,8 +144,8 @@ public sealed class BranchBoolDiscriminatorTests
         emitter.EmitRoutingHandler(sb, model, "AssessIncident", branch);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("true => new StartPageOnCallCommand(WorkflowId)");
-        await Assert.That(result).Contains("false => new StartFileTicketCommand(WorkflowId)");
+        await Assert.That(result).Contains("true => RecordStepStart(new StartPageOnCallCommand(WorkflowId))");
+        await Assert.That(result).Contains("false => RecordStepStart(new StartFileTicketCommand(WorkflowId))");
         await Assert.That(result).DoesNotContain("_ =>")
             .Because("reverting the bool-exhaustiveness skip reintroduces the unreachable default.");
     }
@@ -167,7 +167,7 @@ public sealed class BranchBoolDiscriminatorTests
         emitter.EmitRoutingHandler(sb, model, "AssessIncident", branch);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("true => new StartPageOnCallCommand(WorkflowId)");
+        await Assert.That(result).Contains("true => RecordStepStart(new StartPageOnCallCommand(WorkflowId))");
         await Assert.That(result).Contains("_ => throw new InvalidOperationException")
             .Because("a single true arm is not exhaustive; the default fallback must remain.");
     }
@@ -246,8 +246,8 @@ public sealed class BranchBoolDiscriminatorTests
         emitter.EmitHandler(sb, model, "AssessIncident", context);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("true => new StartPageOnCallCommand(WorkflowId)");
-        await Assert.That(result).Contains("false => new StartFileTicketCommand(WorkflowId)");
+        await Assert.That(result).Contains("true => RecordStepStart(new StartPageOnCallCommand(WorkflowId))");
+        await Assert.That(result).Contains("false => RecordStepStart(new StartFileTicketCommand(WorkflowId))");
         await Assert.That(result).DoesNotContain("_ =>")
             .Because("loop-exit bool routing has the same CS8510 discarded-arm defect as the main branch switch.");
     }

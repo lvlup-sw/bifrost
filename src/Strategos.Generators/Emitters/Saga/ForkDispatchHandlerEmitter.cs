@@ -93,6 +93,12 @@ internal sealed class ForkDispatchHandlerEmitter
             stepName,
             pathKey: null,
             exitStatement: "yield break;");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            $"Start{stepName}Command",
+            stepName,
+            "yield break;");
 
         // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -171,7 +177,7 @@ internal sealed class ForkDispatchHandlerEmitter
                 var first = path.Steps[0];
                 var key = PathRoutingKey.ForFork(fork.ForkId, path.PathIndex, first.PhaseName);
                 var startStem = naming.StartCommandStem(key, first.StepName);
-                sb.AppendLine($"        yield return new Start{startStem}Command(WorkflowId);");
+                sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch($"Start{startStem}Command")};");
             }
         }
 

@@ -188,10 +188,10 @@ public class SagaFailureHandlerComponentEmitterTests
         var output = sb.ToString();
 
         // Step1 completed should return start command for Step2
-        await Assert.That(output).Contains("return new StartFailureHandler_multi_step_Step2Command");
+        await Assert.That(output).Contains("return RecordStepStart(new StartFailureHandler_multi_step_Step2Command");
 
         // Step2 completed should return start command for Step3
-        await Assert.That(output).Contains("return new StartFailureHandler_multi_step_Step3Command");
+        await Assert.That(output).Contains("return RecordStepStart(new StartFailureHandler_multi_step_Step3Command");
 
         // Step3 is last - no chaining, just mark completed
         await Assert.That(output).Contains("FailureHandler_multi_step_Step3Completed");

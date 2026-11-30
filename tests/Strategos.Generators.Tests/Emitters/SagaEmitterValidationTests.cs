@@ -134,7 +134,7 @@ public class SagaEmitterValidationTests
         var result = SagaEmitter.Emit(model);
 
         // Assert - Standard handler now includes ILogger method injection
-        await Assert.That(result).Contains("ExecuteProcessDataWorkerCommand Handle(");
+        await Assert.That(result).Contains("ExecuteProcessDataWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessDataCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
         await Assert.That(result).DoesNotContain("// Validation guard");
@@ -159,7 +159,7 @@ public class SagaEmitterValidationTests
         var result = SagaEmitter.Emit(model);
 
         // Assert - Should not crash and should generate standard handler with ILogger
-        await Assert.That(result).Contains("ExecuteProcessStepWorkerCommand Handle(");
+        await Assert.That(result).Contains("ExecuteProcessStepWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessStepCommand command,");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
     }
@@ -251,7 +251,7 @@ public class SagaEmitterValidationTests
         await Assert.That(result).Contains("ILogger<MixedWorkflowSaga> logger)");
 
         // Assert - Process uses standard handler with ILogger injection
-        await Assert.That(result).Contains("ExecuteProcessWorkerCommand Handle(");
+        await Assert.That(result).Contains("ExecuteProcessWorkerCommand? Handle(");
         await Assert.That(result).Contains("StartProcessCommand command,");
     }
 

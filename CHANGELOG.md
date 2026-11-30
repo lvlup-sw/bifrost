@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **Generated sagas act only on dispatches they made.** A step's completed event is applied
+  only while the saga is in that step and only when it carries the execution id the saga
+  minted when it dispatched the worker; the claim is consumed, so a replay is ignored. A
+  start command is accepted only when the saga itself cascaded it, a fork join only once
+  every path has completed, and an approval resume, timeout or pending-request command only
+  at its own checkpoint. Before this, anyone able to publish on the workflow's transport who
+  knew a saga id could send a later step's completion with a state of their choosing, or a
+  later step's start command, and pass an approval checkpoint or finish the saga.
+- Sagas gain two persisted members, `PendingStepStarts` and `ActiveStepExecutions`. A saga
+  persisted by an earlier generator has neither, so a start or completion for a step that
+  build dispatched is ignored: drain in-flight sagas before deploying, and do not run the
+  previous build alongside this one, since an older instance drops both members when it
+  rewrites the saga.
+
 ## [3.0.0] - 2026-09-11
 
 The first stable release since 2.10.0, and the whole of 3.0. It **supersedes and includes

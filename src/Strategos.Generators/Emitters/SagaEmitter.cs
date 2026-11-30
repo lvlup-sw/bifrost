@@ -28,6 +28,7 @@ namespace Strategos.Generators.Emitters;
 /// <list type="number">
 ///   <item><description>Properties (WorkflowId, State, Phase, loop counters)</description></item>
 ///   <item><description>Concurrency error policy (static Configure(HandlerChain))</description></item>
+///   <item><description>Step dispatch binding (recorded starts and running executions)</description></item>
 ///   <item><description>Loop condition methods (ShouldExitXxxLoop)</description></item>
 ///   <item><description>Start method (static factory)</description></item>
 ///   <item><description>Step handlers (start and completed for each step)</description></item>
@@ -45,6 +46,7 @@ internal static class SagaEmitter
     [
         new SagaPropertiesEmitter(),
         new SagaConcurrencyPolicyEmitter(),
+        new SagaStepDispatchBindingEmitter(),
         new SagaLoopConditionsEmitter(),
         new SagaStartMethodEmitter(),
         new SagaStepHandlersEmitter(),

@@ -83,7 +83,7 @@ internal sealed class SagaStartMethodEmitter : ISagaComponentEmitter
         sb.AppendLine();
 
         // Create and return first step command
-        sb.AppendLine($"        var stepCommand = new Start{firstStepName}Command(command.WorkflowId);");
+        sb.AppendLine($"        var stepCommand = saga.{StepDispatchBinding.Dispatch($"Start{firstStepName}Command", "command.WorkflowId")};");
         sb.AppendLine();
         sb.AppendLine("        return (saga, stepCommand);");
         sb.AppendLine("    }");
