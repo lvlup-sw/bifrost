@@ -346,12 +346,31 @@ isolation. Enforcement lives with the *consumers of the schema*, not the schema:
 
 ## Versioning & publishing (T32)
 
-This package versions at **0.13.0** (see `Strategos.Contracts.csproj`). Per the
-repo convention, MinVer derives versions from the `v*` release tag; to pin the
+The current version is pinned in `Strategos.Contracts.csproj`. Per the repo convention, MinVer derives versions from the `v*` release tag; to pin the
 contracts version explicitly — independent of the product line — we set
 `<MinVerSkip>true</MinVerSkip>` + `<Version>` + `<PackageVersion>` (MinVer
 silently overwrites a bare `<Version>` otherwise), driven by the single
 `<ContractsVersion>` property and the `contracts-v*` publish tag.
+
+The publish workflow verifies that the tag, NuGet project, and TypeScript
+manifest agree on one version. It publishes the public npm package with
+provenance before pushing the NuGet package. The `contracts-v0.16.0` transition
+tag publishes the same npm tarball to GitHub Packages for existing consumers.
+Subsequent tags publish it only to npm.
+
+Before the first public release, an npm organization maintainer must confirm
+ownership of `@lvlup-sw`, establish the package listing, and configure a
+[GitHub Actions trusted publisher](https://docs.npmjs.com/trusted-publishers/)
+for owner `lvlup-sw`, repository `strategos`, workflow
+`publish-contracts.yml`, and environment `nuget-publish` with `npm publish`
+enabled. npm's [staging API](https://api-docs.npmjs.com/) can create a package
+listing with a placeholder and leave the candidate awaiting review. Verify
+that the listing supports the trusted publisher and clear any staged
+candidate that conflicts with the CI publish before pushing the release tag.
+
+After the release, check the npm version and its provenance against the
+tag, verify that NuGet serves the same version, and test a fresh Exarchos
+install after removing the GitHub Packages scope and token configuration.
 
 **Version history:** 0.2.0 debuted events + workflow IR (no 0.1.0); 0.3.0 added
 the semantic-merge-queue surface (`MergeGateDecision` / `JourneyResult` /

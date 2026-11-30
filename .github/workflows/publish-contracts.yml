@@ -23,13 +23,13 @@ env:
 
 # Mirrors the product publish workflow's trusted-publishing setup.
 permissions:
-  id-token: write   # OIDC token for NuGet trusted publishing
+  id-token: write   # OIDC for NuGet and npm trusted publishing
   contents: write   # Create the GitHub Release
   packages: write   # Publish the Zod/TypeScript package to GitHub Packages
 
 jobs:
   publish-contracts:
-    name: Publish LevelUp.Strategos.Contracts to NuGet
+    name: Publish Contracts packages
     runs-on: ubuntu-latest
     environment: nuget-publish
     steps:
@@ -60,6 +60,7 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '24'
+          package-manager-cache: false
 
       - name: Verify tag matches pinned ContractsVersion
         # The package version is pinned in the csproj, not derived from the tag.
@@ -74,7 +75,7 @@ jobs:
             echo "::error::Tag contracts-v$tag_version does not match pinned <ContractsVersion>$pinned. Update the csproj or retag."
             exit 1
           fi
-          # One tag publishes two packages. They must carry one version, or a
+          # One tag publishes the .NET and TypeScript packages. They must carry one version, or a
           # consumer pinning the npm package gets schemas from a different release
           # than the C# records were generated from.
           if [[ "$npm_version" != "$pinned" ]]; then
@@ -228,6 +229,71 @@ jobs:
       - name: List packages
         run: ls -la ./packages/
 
+      - name: Pack the Zod/TypeScript package
+        id: npm-package
+        working-directory: src/Strategos.Contracts
+        run: |
+          pack="$(npm pack --json --pack-destination "$RUNNER_TEMP")"
+          filename="$(jq -er '.[0].filename' <<< "$pack")"
+          integrity="$(jq -er '.[0].integrity' <<< "$pack")"
+          npm_spec="$(node -p "require('./package.json').name + '@' + require('./package.json').version")"
+          {
+            echo "tarball=$RUNNER_TEMP/$filename"
+            echo "integrity=$integrity"
+            echo "spec=$npm_spec"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish the Zod/TypeScript package to npm
+        # npm generates provenance automatically for a public package
+        # published via OIDC from this public repository.
+        working-directory: src/Strategos.Contracts
+        env:
+          NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}
+          NPM_INTEGRITY: ${{ steps.npm-package.outputs.integrity }}
+          NPM_SPEC: ${{ steps.npm-package.outputs.spec }}
+        run: |
+          registry=https://registry.npmjs.org
+          # A rerun can resume after npm succeeded and a later registry failed.
+          if published="$(npm view "$NPM_SPEC" dist --json --registry "$registry")"; then
+            if [[ -n "$published" ]]; then
+              if jq -e --arg integrity "$NPM_INTEGRITY" \
+                '.integrity == $integrity and (.attestations.url | type == "string")' \
+                <<< "$published" >/dev/null; then
+                echo "$NPM_SPEC already exists with matching integrity and attestations."
+                exit 0
+              fi
+              echo "::error::$NPM_SPEC already exists without matching integrity and attestations."
+              exit 1
+            fi
+          elif ! jq -e '.error.code == "E404"' <<< "$published" >/dev/null; then
+            echo "::error::Could not verify the public registry version."
+            exit 1
+          fi
+          npm publish "$NPM_TARBALL" --ignore-scripts --access public --registry "$registry" --provenance
+
+      - name: Publish the transition release to GitHub Packages
+        if: github.ref_name == 'contracts-v0.16.0'
+        working-directory: src/Strategos.Contracts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}
+          NPM_INTEGRITY: ${{ steps.npm-package.outputs.integrity }}
+          NPM_SPEC: ${{ steps.npm-package.outputs.spec }}
+        run: |
+          registry=https://npm.pkg.github.com
+          npmrc="$(mktemp)"
+          trap 'rm -f "$npmrc"' EXIT
+          printf '@lvlup-sw:registry=%s\n//npm.pkg.github.com/:_authToken=%s\n' "$registry" "$NODE_AUTH_TOKEN" > "$npmrc"
+          export NPM_CONFIG_USERCONFIG="$npmrc"
+          if npm publish "$NPM_TARBALL" --ignore-scripts --access restricted --registry "$registry"; then
+            exit 0
+          fi
+          published_integrity="$(npm view "$NPM_SPEC" dist.integrity --registry "$registry")"
+          if [[ "$published_integrity" != "$NPM_INTEGRITY" ]]; then
+            echo "::error::GitHub Packages does not serve $NPM_SPEC with the expected integrity."
+            exit 1
+          fi
+
       - name: NuGet login (OIDC)
         id: login
         # SHA-pinned: this step mints the NuGet push credential from the OIDC
@@ -252,34 +318,6 @@ jobs:
               --api-key ${{ steps.login.outputs.NUGET_API_KEY }} \
               --source https://api.nuget.org/v3/index.json
           done
-
-      - name: Build the Zod/TypeScript package
-        working-directory: src/Strategos.Contracts
-        run: npm run build:package
-
-      - name: Publish the Zod/TypeScript package to GitHub Packages
-        # Private to the organization: the scope is @lvlup-sw and the registry is
-        # GitHub Packages, so GITHUB_TOKEN authenticates it and no long-lived
-        # credential is stored. Exarchos consumes and pins this rather than
-        # deriving its own stand-in (exarchos#1901).
-        working-directory: src/Strategos.Contracts
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          npm config set @lvlup-sw:registry https://npm.pkg.github.com
-          npm config set //npm.pkg.github.com/:_authToken "$NODE_AUTH_TOKEN"
-          # Re-publishing an existing version is not an error worth failing the
-          # whole release for: the NuGet half may already have succeeded, and the
-          # symbols-push failure on contracts-v0.12.0 is the precedent for making
-          # a late step idempotent rather than fatal.
-          if npm publish --ignore-scripts 2>&1 | tee /tmp/npm-publish.log; then
-            echo "published"
-          elif grep -qiE "cannot publish over|already exists|conflict" /tmp/npm-publish.log; then
-            echo "::warning::npm package version already published; leaving it as is."
-          else
-            echo "::error::npm publish failed for a reason other than an existing version."
-            exit 1
-          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
