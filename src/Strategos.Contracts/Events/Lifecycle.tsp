@@ -112,7 +112,7 @@ model TaskFailedData {
 @jsonSchema
 model TaskEscalationData {
   taskId: string;
-  escalationTarget: "exarchos" | "human";
+  escalationTarget: "remit" | "human";
   suggestedAction: "local-teammate" | "human-guidance" | "re-dispatch";
   @maxLength(500)
   reason?: string;

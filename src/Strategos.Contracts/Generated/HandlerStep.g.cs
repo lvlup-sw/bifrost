@@ -45,7 +45,7 @@ public sealed record HandlerStep : StepDefinition
     public bool IsTerminal { get; init; }
 
     /// <summary>
-    /// Reserved federation placement (default `exarchos`); no behavior in 0.2.0.
+    /// Reserved federation placement (default `remit`); no behavior in 0.2.0.
     /// </summary>
     [JsonPropertyName("runtime")]
     public StepRuntime? Runtime { get; init; }

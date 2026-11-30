@@ -10,7 +10,7 @@
             "anyOf": [
                 {
                     "type": "string",
-                    "const": "exarchos"
+                    "const": "remit"
                 },
                 {
                     "type": "string",

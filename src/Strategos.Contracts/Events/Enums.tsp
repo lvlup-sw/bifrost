@@ -10,7 +10,7 @@ namespace LevelUp.Strategos.Contracts;
  */
 @jsonSchema
 enum EventSource {
-  exarchos,
+  remit,
   basileus,
 }
 

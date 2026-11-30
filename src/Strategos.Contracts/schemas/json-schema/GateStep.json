@@ -25,7 +25,7 @@
         },
         "runtime": {
             "$ref": "StepRuntime.json",
-            "description": "Reserved federation placement (default `exarchos`); no behavior in 0.2.0."
+            "description": "Reserved federation placement (default `remit`); no behavior in 0.2.0."
         },
         "configuration": {
             "$ref": "StepConfigurationDefinition.json",

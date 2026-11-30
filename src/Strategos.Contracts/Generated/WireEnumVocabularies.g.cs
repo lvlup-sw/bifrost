@@ -91,7 +91,7 @@ namespace Strategos.Contracts.Generated
         /// <summary>The 2 wire values of the closed <c>EventSource</c> enum.</summary>
         public static readonly string[] EventSource = new[]
         {
-            "exarchos",
+            "remit",
             "basileus",
         };
 
@@ -226,7 +226,7 @@ namespace Strategos.Contracts.Generated
         /// <summary>The 3 wire values of the closed <c>StepRuntime</c> enum.</summary>
         public static readonly string[] StepRuntime = new[]
         {
-            "exarchos",
+            "remit",
             "strategos",
             "remote",
         };

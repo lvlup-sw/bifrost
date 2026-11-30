@@ -15,7 +15,7 @@ namespace Strategos.Contracts.Tests.Workflow;
 /// <c>.tsp</c> and asserts the wire step is a 5-kind discriminated union
 /// (<c>skill | handler | gate | delegate | approval</c>) where every arm pins
 /// its <c>kind</c> discriminator and reserves the optional
-/// <c>runtime: exarchos | strategos | remote</c> federation slot.
+/// <c>runtime: remit | strategos | remote</c> federation slot.
 /// </summary>
 [Property("Category", "WorkflowIr")]
 [NotInParallel("tsp-compile")]
@@ -62,7 +62,7 @@ public class StepDefinitionSchemaTests
             await Assert.That(props.TryGetProperty("runtime", out var runtime)).IsTrue()
                 .Because($"arm {armName} must reserve the runtime federation slot.");
             var runtimeValues = EventSchemas.EnumValues(runtime);
-            await Assert.That(runtimeValues).Contains("exarchos");
+            await Assert.That(runtimeValues).Contains("remit");
             await Assert.That(runtimeValues).Contains("strategos");
             await Assert.That(runtimeValues).Contains("remote");
 
@@ -70,7 +70,7 @@ public class StepDefinitionSchemaTests
                 ? reqEl.EnumerateArray().Select(e => e.GetString()).ToHashSet()
                 : new HashSet<string?>();
             await Assert.That(required.Contains("runtime")).IsFalse()
-                .Because("runtime must be optional (default exarchos), not required.");
+                .Because("runtime must be optional (default remit), not required.");
         }
 
         foreach (var kind in ExpectedKinds)

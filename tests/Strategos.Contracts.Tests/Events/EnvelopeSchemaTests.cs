@@ -13,7 +13,7 @@ namespace Strategos.Contracts.Tests.Events;
 /// <c>.tsp</c> and asserts the emitted JSON Schema carries the required
 /// envelope fields (<c>streamId</c>, <c>sequence:int32</c>, <c>timestamp</c>,
 /// <c>type</c> discriminator), the optional correlation/causation/agent fields,
-/// a <c>source</c> constrained to <c>exarchos | basileus</c>, and a <c>data</c>
+/// a <c>source</c> constrained to <c>remit | basileus</c>, and a <c>data</c>
 /// payload that admits unknown <c>type</c> values (forward-compat: logged, never
 /// rejected).
 /// </summary>
@@ -62,13 +62,13 @@ public class EnvelopeSchemaTests
                 .Because($"{name} must be optional.");
         }
 
-        // source is constrained to exactly exarchos | basileus (enum ref).
+        // source is constrained to exactly remit | basileus (enum ref).
         var source = props.GetProperty("source");
         var sourceValues = EventSchemas.EnumValues(source);
-        await Assert.That(sourceValues).Contains("exarchos");
+        await Assert.That(sourceValues).Contains("remit");
         await Assert.That(sourceValues).Contains("basileus");
         await Assert.That(sourceValues.Count).IsEqualTo(2)
-            .Because("source must be exactly { exarchos, basileus }.");
+            .Because("source must be exactly { remit, basileus }.");
 
         // data is the forward-compatible payload: an open object (unknown event
         // shapes representable, never rejected). TypeSpec emits Record<unknown>

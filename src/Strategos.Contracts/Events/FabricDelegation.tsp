@@ -63,7 +63,7 @@ model CrossTierDependencyResolvedData {
   resolvedByTaskId: string;
 
   /** Tier that resolved the dependency. */
-  resolvedByTier: "exarchos" | "basileus";
+  resolvedByTier: "remit" | "basileus";
 
   branch: string;
   commitSha: string;

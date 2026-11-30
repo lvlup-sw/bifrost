@@ -12,7 +12,7 @@ namespace Strategos.Contracts.Tests.Events;
 /// <summary>
 /// T11 — Basileus wire compatibility. The generated <c>SdlcEventEnvelope</c>
 /// record must serialize to JSON whose key shape matches the known Basileus
-/// envelope wire contract (<c>Basileus.Core.Events.Sdlc.ExarchosEventDto</c>):
+/// envelope wire contract (<c>Basileus.Core.Events.Sdlc.RemitEventDto</c>):
 /// camelCase <c>streamId / sequence / timestamp / type / correlationId /
 /// causationId / agentId / agentRole / source / schemaVersion / data</c>. This
 /// is validation only — Basileus is not migrated here (basileus#152).
@@ -20,7 +20,7 @@ namespace Strategos.Contracts.Tests.Events;
 [Property("Category", "Events")]
 public class BasileusCompatTests
 {
-    /// <summary>The Basileus envelope wire keys, transcribed from ExarchosEventDto.</summary>
+    /// <summary>The Basileus envelope wire keys, transcribed from RemitEventDto.</summary>
     private static readonly string[] BasileusEnvelopeKeys =
     [
         "streamId", "sequence", "timestamp", "type",
@@ -49,7 +49,7 @@ public class BasileusCompatTests
         Set(envelopeType!, instance, "Timestamp", "2026-05-24T00:00:00Z");
         Set(envelopeType!, instance, "Type", "task.progressed");
         Set(envelopeType!, instance, "CorrelationId", "corr-1");
-        Set(envelopeType!, instance, "Source", "exarchos");
+        Set(envelopeType!, instance, "Source", "remit");
 
         var json = JsonSerializer.Serialize(instance, envelopeType!);
         using var doc = JsonDocument.Parse(json);
@@ -70,9 +70,9 @@ public class BasileusCompatTests
                 .Because($"required envelope key '{key}' must serialize.");
         }
 
-        // source must serialize as its string wire value ('exarchos'), not a
+        // source must serialize as its string wire value ('remit'), not a
         // numeric enum ordinal — Basileus reads source as a string.
-        await Assert.That(doc.RootElement.GetProperty("source").GetString()).IsEqualTo("exarchos")
+        await Assert.That(doc.RootElement.GetProperty("source").GetString()).IsEqualTo("remit")
             .Because("the source enum must serialize to its string wire value for Basileus.");
 
         // sequence serializes as a JSON number (int32 → matches Basileus long).

@@ -6,6 +6,6 @@
 
 import { z } from "zod";
 
-export const StepRuntimeSchema = z.enum(["exarchos", "strategos", "remote"]);
+export const StepRuntimeSchema = z.enum(["remit", "strategos", "remote"]);
 
 export type StepRuntime = z.infer<typeof StepRuntimeSchema>;

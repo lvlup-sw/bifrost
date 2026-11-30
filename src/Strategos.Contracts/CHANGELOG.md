@@ -15,6 +15,15 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.18.0]
+
+### Changed
+
+- The local agent runtime is now `remit` in workflow step placement, event source,
+  cross-tier dependency resolution and escalation targets. Move producers and
+  consumers to this version together. Keep recorded event bytes intact when
+  importing historical workflows.
+
 ## [0.17.0]
 
 ### Added

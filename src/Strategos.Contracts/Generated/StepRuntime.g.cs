@@ -14,15 +14,15 @@ namespace Strategos.Contracts.Generated;
 
 /// <summary>
 /// Reserved runtime placement for a step (v3.3.0 federation forward-compat slot).
-/// Optional on every step kind; absence means the default `exarchos`. No behavior
+/// Optional on every step kind; absence means the default `remit`. No behavior
 /// is attached in 0.2.0 — the slot exists so a future federation release is an
 /// additive minor, not a breaking V2.
 /// </summary>
 [JsonConverter(typeof(StepRuntimeJsonConverter))]
 public enum StepRuntime
 {
-    [JsonStringEnumMemberName("exarchos")]
-    Exarchos,
+    [JsonStringEnumMemberName("remit")]
+    Remit,
 
     [JsonStringEnumMemberName("strategos")]
     Strategos,
@@ -42,7 +42,7 @@ public sealed class StepRuntimeJsonConverter : JsonConverter<StepRuntime>
 
         return reader.GetString() switch
         {
-            "exarchos" => StepRuntime.Exarchos,
+            "remit" => StepRuntime.Remit,
             "strategos" => StepRuntime.Strategos,
             "remote" => StepRuntime.Remote,
             _ => throw new JsonException("Unknown StepRuntime wire token."),
@@ -53,7 +53,7 @@ public sealed class StepRuntimeJsonConverter : JsonConverter<StepRuntime>
     {
         var token = value switch
         {
-            StepRuntime.Exarchos => "exarchos",
+            StepRuntime.Remit => "remit",
             StepRuntime.Strategos => "strategos",
             StepRuntime.Remote => "remote",
             _ => throw new JsonException("Unknown StepRuntime value."),
