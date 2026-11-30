@@ -257,12 +257,12 @@ jobs:
           if published="$(npm view "$NPM_SPEC" dist --json --registry "$registry")"; then
             if [[ -n "$published" ]]; then
               if jq -e --arg integrity "$NPM_INTEGRITY" \
-                '.integrity == $integrity and (.attestations.url | type == "string")' \
+                '.integrity == $integrity and (.attestations.provenance.predicateType | type == "string")' \
                 <<< "$published" >/dev/null; then
-                echo "$NPM_SPEC already exists with matching integrity and attestations."
+                echo "$NPM_SPEC already exists with matching integrity and provenance."
                 exit 0
               fi
-              echo "::error::$NPM_SPEC already exists without matching integrity and attestations."
+              echo "::error::$NPM_SPEC already exists without matching integrity and provenance."
               exit 1
             fi
           elif ! jq -e '.error.code == "E404"' <<< "$published" >/dev/null; then
