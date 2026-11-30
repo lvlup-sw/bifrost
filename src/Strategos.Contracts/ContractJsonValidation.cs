@@ -36,11 +36,17 @@ internal static class ContractJsonValidation
             return;
         }
 
-        if (string.IsNullOrWhiteSpace(value))
+        foreach (var character in value)
         {
-            throw new JsonException(
-                $"Contract property '{propertyName}' must contain at least one non-whitespace character.");
+            // ECMAScript \s differs from .NET's whitespace set at NEL and BOM.
+            if (character != '\uFEFF' && (character == '\u0085' || !char.IsWhiteSpace(character)))
+            {
+                return;
+            }
         }
+
+        throw new JsonException(
+            $"Contract property '{propertyName}' must contain at least one non-whitespace character.");
     }
 
     internal static void RequireEnumTypeName(

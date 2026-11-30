@@ -447,7 +447,7 @@ internal static class CommandsEmitter
     private static void EmitSetPendingApprovalCommand(StringBuilder sb, WorkflowModel model, ApprovalModel approval)
     {
         sb.AppendLine("/// <summary>");
-        sb.AppendLine($"/// Set the pending approval request ID for the {approval.PhaseName} checkpoint.");
+        sb.AppendLine($"/// Legacy pending approval message for the {approval.PhaseName} checkpoint. The saga owns the request ID.");
         sb.AppendLine("/// </summary>");
         sb.AppendLine($"public sealed partial record Set{approval.ApprovalPointName}PendingApprovalCommand(");
         sb.AppendLine("    [property: Wolverine.Persistence.Sagas.SagaIdentity] Guid WorkflowId,");

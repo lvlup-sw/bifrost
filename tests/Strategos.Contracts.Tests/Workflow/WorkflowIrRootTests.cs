@@ -57,15 +57,17 @@ public class WorkflowIrRootTests
     }
 
     /// <summary>
-    /// The generated contract rejects empty and whitespace-only workflow identities
-    /// during both JSON deserialization and serialization.
+    /// The generated contract applies the schema whitespace rule in both JSON directions.
     /// </summary>
-    /// <param name="workflowName">Invalid workflow identity.</param>
+    /// <param name="workflowName">Workflow identity to check.</param>
+    /// <param name="valid">Whether the JSON Schema pattern accepts the name.</param>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    [Arguments("")]
-    [Arguments("   ")]
-    public async Task WorkflowIrRoot_GeneratedContract_RejectsBlankName(string workflowName)
+    [Arguments("", false)]
+    [Arguments("   ", false)]
+    [Arguments("\uFEFF", false)]
+    [Arguments("\u0085", true)]
+    public async Task WorkflowIrRoot_GeneratedContract_MatchesSchemaWhitespace(string workflowName, bool valid)
     {
         var json = $$"""
             {
@@ -95,6 +97,14 @@ public class WorkflowIrRootTests
 
         var read = () => JsonSerializer.Deserialize<WorkflowDefinitionV1>(json, ContractsJson.Options);
         var write = () => JsonSerializer.Serialize(value, ContractsJson.Options);
+
+        if (valid)
+        {
+            await Assert.That(read()!.Name).IsEqualTo(workflowName);
+            var serialized = JsonSerializer.Deserialize<WorkflowDefinitionV1>(write(), ContractsJson.Options);
+            await Assert.That(serialized!.Name).IsEqualTo(workflowName);
+            return;
+        }
 
         await Assert.That(read).Throws<JsonException>();
         await Assert.That(write).Throws<JsonException>();

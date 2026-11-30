@@ -105,6 +105,21 @@ public sealed class ZodProjectionTests
     }
 
     /// <summary>
+    /// Recursive discriminators are parsed structurally in both Zod directions.
+    /// </summary>
+    [Test]
+    public async Task Projection_RecursiveDiscriminatorsUseStructuralGuards()
+    {
+        foreach (var name in new[] { "ActionPredicateV1", "StepDefinition" })
+        {
+            var source = await File.ReadAllTextAsync(Path.Combine(ZodDir, name + ".ts"));
+
+            await Assert.That(source).Contains(".pipe(z.looseObject({ [\"kind\"]: z.literal([");
+            await Assert.That(source).DoesNotContain(".pipe(z.custom");
+        }
+    }
+
+    /// <summary>
     /// The emitted projection type-checks, accepts the whole #53 builder corpus,
     /// and rejects both declared reference violations — including the exact
     /// document AGWF032 rejects, at the exact position AGWF032 reports.

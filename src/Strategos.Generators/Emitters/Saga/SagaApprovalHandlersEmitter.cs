@@ -556,27 +556,14 @@ internal sealed class SagaApprovalHandlersEmitter
 
         // XML documentation
         sb.AppendLine("    /// <summary>");
-        sb.AppendLine($"    /// Handles the set pending approval command for {approval.ApprovalPointName}.");
+        sb.AppendLine($"    /// Accepts the legacy set pending approval message for {approval.ApprovalPointName} without changing the request.");
         sb.AppendLine("    /// </summary>");
         sb.AppendLine("    /// <param name=\"cmd\">The set pending approval command.</param>");
         sb.AppendLine("    public void Handle(");
         sb.AppendLine($"        {commandName} cmd)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
-        EmitDerivedApprovalLifecycleGuard(
-            sb,
-            model,
-            approval,
-            returnStatement: "return;");
-        sb.AppendLine();
-        sb.AppendLine("        // Only a request still outstanding at this checkpoint may be rebound; a decided,");
-        sb.AppendLine("        // timed-out, or escalated checkpoint must not be reopened.");
-        sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.{approval.PhaseName} || PendingApprovalRequestId is null)");
-        sb.AppendLine("        {");
-        sb.AppendLine("            return;");
-        sb.AppendLine("        }");
-        sb.AppendLine();
-        sb.AppendLine("        PendingApprovalRequestId = cmd.ApprovalRequestId;");
+        sb.AppendLine("        // The saga issues its own approval request ID. Ignore legacy updates.");
         sb.AppendLine("    }");
     }
 

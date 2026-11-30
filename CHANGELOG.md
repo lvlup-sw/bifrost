@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated `Resume{Point}ApprovalCommand` and `Request{Point}ApprovalEvent` records
   now carry an `ApprovalRequestId`. Hosts must pass the request's ID back with the
   decision. The generated approval integration handler uses the saga-issued ID.
+  Legacy pending-approval messages leave that ID unchanged.
 - Drain in-flight sagas before deploying workflows regenerated with dispatch tracking.
   Older saga documents have no recorded dispatches. Avoid running the old and new
   workflow versions together against the same saga documents.

@@ -394,9 +394,12 @@ function discriminatorOf(arms, context) {
 function discriminatorGuard(node, keyword, discriminator, context) {
   const type = typeExpression(node, { ...context, where: `${context.where}.${keyword}` });
   const member = JSON.stringify(discriminator.key);
-  return `.pipe(z.custom<${type}>((value) => typeof value === "object" && value !== null && ` +
-    `([${discriminator.values.join(", ")}] as unknown[]).includes((value as Record<string, unknown>)[${member}]), ` +
-    `{ message: ${JSON.stringify(`${discriminator.key} must be one of ${discriminator.values.join(", ")}`)} }))`;
+  const values = discriminator.values.join(", ");
+  const error = JSON.stringify(`${discriminator.key} must be one of ${values}`);
+  // Object and literal parsing still run when an enclosing encode precheck skips refinements.
+  // The loose object preserves the payload. The discriminated union supplies the full type.
+  return `.pipe(z.looseObject({ [${member}]: z.literal([${values}], { error: ${error} }) }) ` +
+    `as unknown as z.ZodType<${type}, ${type}>)`;
 }
 
 /**

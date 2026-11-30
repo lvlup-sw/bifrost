@@ -26,7 +26,8 @@ and carry a line here.
 - Non-blank strings use a linear-time pattern across TypeSpec, JSON Schema, and Zod.
   The accepted values stay the same. The structural schema diff records all 29
   pattern changes in the 0.16.0 allowlist. The Zod emitter also rejects unanchored
-  patterns with unbounded quantifiers.
+  patterns with unbounded quantifiers. The CLR guard uses the same ECMAScript
+  whitespace rules.
 - The Zod emitter dispatches tagged unions by their discriminators. Recursive unions
   with shared recursive fields require a discriminator to prevent repeated validation.
 
