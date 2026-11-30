@@ -2,7 +2,7 @@
 #
 # lvlup-sw/.github reads this file from the tip of main (never from the PR),
 # checks it against its ci/policy.json, and runs it on the tested merge in the
-# secretless ci-pr cluster. The mandatory secret scan, CodeQL and dependency
+# secretless ci-pr cluster. The mandatory secret scan and dependency
 # review run first and are not listed here. Step logic lives in scripts/ci/.
 #
 # Queues: pr-small runs 2 vCPU work, pr-large runs 4 vCPU work. Every image is
