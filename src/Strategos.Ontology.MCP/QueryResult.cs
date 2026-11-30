@@ -14,4 +14,20 @@ public record QueryResult(
     public string? TraverseLink { get; init; }
     public string? InterfaceName { get; init; }
     public string? Include { get; init; }
+
+    /// <summary>
+    /// <c>true</c> when the query matched more items than one page
+    /// (<see cref="OntologyQueryTool.MaxPageSize"/>) holds.
+    /// </summary>
+    [JsonPropertyName("truncated")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Truncated { get; init; }
+
+    /// <summary>
+    /// Opaque continuation cursor for the next page when <see cref="Truncated"/> is
+    /// <c>true</c>; pass it back as the query's <c>cursor</c>. <c>null</c> on the last page.
+    /// </summary>
+    [JsonPropertyName("nextCursor")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextCursor { get; init; }
 }

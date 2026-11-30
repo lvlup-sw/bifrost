@@ -110,7 +110,7 @@ public class OntologyActionToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -195,7 +195,7 @@ public class OntologyActionToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 

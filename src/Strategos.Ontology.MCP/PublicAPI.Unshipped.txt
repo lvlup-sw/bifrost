@@ -1,1 +1,8 @@
 #nullable enable
+const Strategos.Ontology.MCP.OntologyActionTool.MaxBatchSize = 100 -> int
+const Strategos.Ontology.MCP.OntologyQueryTool.MaxPageSize = 100 -> int
+Strategos.Ontology.MCP.OntologyQueryTool.QueryAsync(string! objectType, string? domain, string? filter, string? traverseLink, string? interfaceName, string? include, string? semanticQuery, string? cursor, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Strategos.Ontology.MCP.QueryResultUnion!>!
+Strategos.Ontology.MCP.QueryResult.NextCursor.get -> string?
+Strategos.Ontology.MCP.QueryResult.NextCursor.init -> void
+Strategos.Ontology.MCP.QueryResult.Truncated.get -> bool
+Strategos.Ontology.MCP.QueryResult.Truncated.init -> void
