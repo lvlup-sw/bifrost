@@ -190,7 +190,7 @@ All on `pull_request` / `push` to `main` unless noted; org reusables are pinned 
 | Contracts codegen guard | [contracts-codegen-guard.yml](../../.github/workflows/contracts-codegen-guard.yml) | Regenerate-and-diff: `schemas/`, `Generated/`, the ontology contract adapter and `docs/diagnostics/` are emitter-owned |
 | Contracts schema diff | [contracts-schema-diff.yml](../../.github/workflows/contracts-schema-diff.yml) | Two arms (published baseline, merge base); every BREAKING change must be allowlisted with a version inside the compared window |
 | Benchmarks | [benchmark-regression.yml](../../.github/workflows/benchmark-regression.yml) (PRs touching selection / loop detection / ledgers, 20 % threshold); [benchmark-full.yml](../../.github/workflows/benchmark-full.yml) (manual) | Performance targets in [PERFORMANCE.md](../architecture/benchmarks/PERFORMANCE.md) |
-| Supply chain (#147) | [codeql.yml](../../.github/workflows/codeql.yml), [trufflehog.yml](../../.github/workflows/trufflehog.yml), [dependency-review.yml](../../.github/workflows/dependency-review.yml) | Buildless CodeQL (plus weekly), verified-secret scan, vulnerable-dependency review |
+| Supply chain (#147) | [CodeQL](../../.github/workflows/codeql.yml), [TruffleHog](../../.github/workflows/trufflehog.yml), [Buildkite enrollment](https://github.com/lvlup-sw/.github/blob/main/ci/workloads/native_enrollments/strategos.json) | Buildless CodeQL on PRs, pushes to `main`, and weekly, plus secret scanning and dependency review |
 
 ---
 
