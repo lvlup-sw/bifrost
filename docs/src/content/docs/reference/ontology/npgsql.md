@@ -20,6 +20,7 @@ PostgreSQL 13+ with the `vector` extension installed and loadable. The provider 
 | `Schema` | `string` | `"public"` | Database schema for tables and indexes. |
 | `AutoCreateSchema` | `bool` | `false` | When `true`, the provider creates tables and indexes on first use. When `false`, callers must invoke `EnsureSchemaAsync<T>` explicitly. |
 | `IndexType` | `PgVectorIndexType` | `IvfFlat` | Vector index type — see below. |
+| `DefaultReadLimit` | `int` | `100` | Maximum rows for an unpaged structural select. Set this to a positive value. Explicit `PageExpression` reads use the requested page size. |
 
 ## PgVectorIndexType
 

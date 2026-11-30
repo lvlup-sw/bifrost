@@ -120,6 +120,7 @@ public sealed class CompletedEventClosureTests
         "SagaNotFoundHandlersEmitter",
         "SagaPropertiesEmitter",
         "SagaStartMethodEmitter",
+        "SagaStepDispatchBindingEmitter",
         "SagaStepHandlersEmitter",
         "SagaTimeoutComponentEmitter",
     ];

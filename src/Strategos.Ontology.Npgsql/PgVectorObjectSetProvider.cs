@@ -303,12 +303,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        // DR-12: a link traversal lowers to a junction-aware, depth-tiered
-        // vertex ⋈ junction ⋈ vertex statement (graph-driven), NOT a plain
-        // WHERE-over-one-table select — route it through the traversal seam.
-        var (sql, parameters) = ExpressionTranslator.IsTraversal(expression)
-            ? LowerTraversal(expression)
-            : LowerSelect(expression);
+        var (sql, parameters, defaultLimit) = LowerRead(expression);
 
         var items = new List<T>();
 
@@ -332,7 +327,51 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             }
         }
 
+        WarnIfDefaultLimitReached(expression, defaultLimit, rowIndex);
         return new ObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties);
+    }
+
+    /// <summary>
+    /// Lowers a read expression for <see cref="ExecuteAsync{T}"/> and
+    /// <see cref="StreamAsync{T}"/>. An outermost <see cref="PageExpression"/> is pushed
+    /// into the statement as <c>LIMIT</c>/<c>OFFSET</c>; an unpaged structural select is
+    /// bounded by <see cref="PgVectorOptions.DefaultReadLimit"/>, which is returned as
+    /// <c>DefaultLimit</c> so the caller can report a read that filled it.
+    /// </summary>
+    [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
+    private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters, int? DefaultLimit) LowerRead(
+        ObjectSetExpression expression)
+    {
+        if (expression is PageExpression page)
+        {
+            // DR-12: a link traversal lowers to a junction-aware, depth-tiered
+            // vertex ⋈ junction ⋈ vertex statement (graph-driven), NOT a plain
+            // WHERE-over-one-table select — route it through the traversal seam.
+            if (ExpressionTranslator.IsTraversal(page.Source))
+            {
+                var (traversalSql, traversalParameters) = LowerTraversal(page.Source);
+                return (SqlGenerator.BuildPagedQuery(traversalSql, page.Limit, page.Offset), traversalParameters, null);
+            }
+
+            var (pagedSql, pagedParameters) = LowerSelect(page.Source, page.Limit, page.Offset);
+            return (pagedSql, pagedParameters, null);
+        }
+
+        if (ExpressionTranslator.IsTraversal(expression))
+        {
+            var (traversalSql, traversalParameters) = LowerTraversal(expression);
+            return (traversalSql, traversalParameters, null);
+        }
+
+        var limit = _options.DefaultReadLimit;
+        if (limit < 1)
+        {
+            throw new InvalidOperationException(
+                $"{nameof(PgVectorOptions)}.{nameof(PgVectorOptions.DefaultReadLimit)} must be at least 1 (was {limit}).");
+        }
+
+        var (sql, parameters) = LowerSelect(expression, limit, offset: 0);
+        return (sql, parameters, limit);
     }
 
     /// <summary>
@@ -342,12 +381,25 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// </summary>
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerSelect(
-        ObjectSetExpression expression)
+        ObjectSetExpression expression,
+        int limit,
+        int offset)
     {
         var tableName = ResolveTableName(expression, _graph);
         var translation = ExpressionTranslator.Translate(expression);
-        var sql = SqlGenerator.BuildSelectQuery(_options.Schema, tableName, translation.WhereClause);
+        var sql = SqlGenerator.BuildSelectQuery(_options.Schema, tableName, translation.WhereClause, limit, offset);
         return (sql, translation.Parameters);
+    }
+
+    private void WarnIfDefaultLimitReached(ObjectSetExpression expression, int? defaultLimit, int rowCount)
+    {
+        if (defaultLimit is { } limit && rowCount >= limit)
+        {
+            _logger.LogWarning(
+                "Unpaged read of {ObjectType} stopped at the {Limit}-row default read limit; wrap the expression in a PageExpression to read further rows",
+                expression.RootObjectTypeName,
+                limit);
+        }
     }
 
     /// <summary>
@@ -369,11 +421,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        // DR-12: route a link traversal through the depth-tiered traversal seam,
-        // a plain read through the single-table select — symmetric with ExecuteAsync.
-        var (sql, parameters) = ExpressionTranslator.IsTraversal(expression)
-            ? LowerTraversal(expression)
-            : LowerSelect(expression);
+        // Symmetric with ExecuteAsync: the same lowering, page and default limit.
+        var (sql, parameters, defaultLimit) = LowerRead(expression);
 
         await using var cmd = _dataSource.CreateCommand(sql);
         AddTranslatedParameters(cmd, parameters);
@@ -394,6 +443,8 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 _logger.LogWarning("Failed to deserialize {TypeName} from JSON data at row {RowIndex} during streaming", typeof(T).Name, rowIndex);
             }
         }
+
+        WarnIfDefaultLimitReached(expression, defaultLimit, rowIndex);
     }
 
     /// <inheritdoc />

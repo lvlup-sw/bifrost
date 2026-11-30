@@ -147,8 +147,8 @@ public class BranchHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("OrderStatus.Approved => new StartApproved_ProcessCommand(WorkflowId)");
-        await Assert.That(result).Contains("OrderStatus.Rejected => new StartRejected_HandleCommand(WorkflowId)");
+        await Assert.That(result).Contains("OrderStatus.Approved => RecordStepStart(new StartApproved_ProcessCommand(WorkflowId))");
+        await Assert.That(result).Contains("OrderStatus.Rejected => RecordStepStart(new StartRejected_HandleCommand(WorkflowId))");
     }
 
     /// <summary>
@@ -188,7 +188,7 @@ public class BranchHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("_ => new StartDefault_HandleCommand(WorkflowId)");
+        await Assert.That(result).Contains("_ => RecordStepStart(new StartDefault_HandleCommand(WorkflowId))");
         await Assert.That(result).DoesNotContain("throw new InvalidOperationException");
     }
 
@@ -300,9 +300,9 @@ public class BranchHandlerEmitterTests
         var result = sb.ToString();
 
         // Assert - Handler now uses method injection for ILogger (multiline signature)
-        await Assert.That(result).Contains("public StartFinalizeStepCommand Handle(");
+        await Assert.That(result).Contains("public StartFinalizeStepCommand? Handle(");
         await Assert.That(result).Contains("ILogger<TestWorkflowSaga> logger)");
-        await Assert.That(result).Contains("return new StartFinalizeStepCommand(WorkflowId)");
+        await Assert.That(result).Contains("return RecordStepStart(new StartFinalizeStepCommand(WorkflowId))");
     }
 
     // =============================================================================
@@ -367,7 +367,7 @@ public class BranchHandlerEmitterTests
         var result = sb.ToString();
         var failureRoute = result.IndexOf("StateTransitionFailure", StringComparison.Ordinal);
         var rejoin = result.IndexOf(
-            "yield return new StartFinalizeStepCommand(WorkflowId)",
+            "yield return RecordStepStart(new StartFinalizeStepCommand(WorkflowId))",
             StringComparison.Ordinal);
 
         await Assert.That(result).Contains("public IEnumerable<object> Handle(");
@@ -441,7 +441,7 @@ public class BranchHandlerEmitterTests
             new LowConfidenceHandlerChainModel([lowConfidenceStep]));
         var scenarios = new (BranchModel Branch, ConfidenceModel? Confidence, string Successor)[]
         {
-            (CreateBranchWithRejoin(), null, "yield return new StartFinalizeStepCommand(WorkflowId)"),
+            (CreateBranchWithRejoin(), null, "yield return RecordStepStart(new StartFinalizeStepCommand(WorkflowId))"),
             (CreateBranch(), null, "Phase = TestWorkflowPhase.Completed;"),
             (CreateBranchWithRejoin(), confidence, "if (evt.Confidence"),
         };

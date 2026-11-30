@@ -109,10 +109,11 @@ public sealed class DiagnosticForkLoweringTests
     }
 
     /// <summary>
-    /// CompensationSeed lowering proof: a valid fork (permitted trigger + complete evidence
-    /// at a declared anchor) seeds compensation through the merged trigger site (#140) — the
-    /// declared seed's rollback step runs — and appends the WorkflowForked audit event
-    /// carrying the fired trigger's evidence map.
+    /// CompensationSeed lowering proof: a valid fork (permitted trigger at the saga's current
+    /// anchor phase, every declared evidence field citing an event recorded in the workflow
+    /// stream) seeds compensation through the merged trigger site (#140) — the declared
+    /// seed's rollback step runs — and appends the WorkflowForked audit event carrying the
+    /// verified event ids.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
@@ -121,22 +122,23 @@ public sealed class DiagnosticForkLoweringTests
         var workflowId = Guid.NewGuid();
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(workflowId);
+        var recorded = await this.host.RecordStreamEventsAsync(workflowId, 2);
 
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             workflowId,
             "DfAnchorStep",
             "ratification_failure",
-            Evidence(("provisionalStampEventId", "stamp-evt-1"), ("taints", "taint-a"))));
+            Evidence(("provisionalStampEventId", recorded[0]), ("taints", recorded[1]))));
 
         // The fork admitted: its seeded compensation ran the declared rollback step exactly once.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(1);
 
-        // The WorkflowForked audit event landed in the stream carrying the occurrence data.
+        // The WorkflowForked audit event landed in the stream carrying the verified event ids.
         var forked = await this.host.WaitForStreamEventAsync<DiagnosticForkProofWorkflowForked>(workflowId);
         await Assert.That(forked).IsNotNull();
         await Assert.That(forked!.Trigger).IsEqualTo("ratification_failure");
-        await Assert.That(forked.Evidence["provisionalStampEventId"]).IsEqualTo("stamp-evt-1");
-        await Assert.That(forked.Evidence["taints"]).IsEqualTo("taint-a");
+        await Assert.That(forked.Evidence["provisionalStampEventId"]).IsEqualTo(recorded[0]);
+        await Assert.That(forked.Evidence["taints"]).IsEqualTo(recorded[1]);
     }
 
     /// <summary>
@@ -154,20 +156,21 @@ public sealed class DiagnosticForkLoweringTests
         var admittedId = Guid.NewGuid();
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(admittedId);
+        var admittedEvents = await this.host.RecordStreamEventsAsync(admittedId, 2);
 
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             admittedId,
             "DfAnchorStep",
             "gate_contradiction",
-            Evidence(("leftGateId", "gate-L"), ("rightGateId", "gate-R"))));
+            Evidence(("leftGateId", admittedEvents[0]), ("rightGateId", admittedEvents[1]))));
 
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(1);
 
         var forked = await this.host.WaitForStreamEventAsync<DiagnosticForkProofWorkflowForked>(admittedId);
         await Assert.That(forked).IsNotNull();
         await Assert.That(forked!.Trigger).IsEqualTo("gate_contradiction");
-        await Assert.That(forked.Evidence["leftGateId"]).IsEqualTo("gate-L");
-        await Assert.That(forked.Evidence["rightGateId"]).IsEqualTo("gate-R");
+        await Assert.That(forked.Evidence["leftGateId"]).IsEqualTo(admittedEvents[0]);
+        await Assert.That(forked.Evidence["rightGateId"]).IsEqualTo(admittedEvents[1]);
 
         // Refused: gate_contradiction carrying the WRONG (ratification) evidence — its own
         // declared fields are absent. The old hardcoded guard checked only
@@ -176,12 +179,13 @@ public sealed class DiagnosticForkLoweringTests
         var refusedId = Guid.NewGuid();
         this.host.Invocations.Reset();
         await this.SeedAtAnchorAsync(refusedId);
+        var refusedEvents = await this.host.RecordStreamEventsAsync(refusedId, 2);
 
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             refusedId,
             "DfAnchorStep",
             "gate_contradiction",
-            Evidence(("provisionalStampEventId", "stamp-evt-1"), ("taints", "taint-a"))));
+            Evidence(("provisionalStampEventId", refusedEvents[0]), ("taints", refusedEvents[1]))));
 
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(0);
 
@@ -205,12 +209,13 @@ public sealed class DiagnosticForkLoweringTests
 
         // Seed already AT the maxForks bound (the edge declares MaxForks(1)).
         await this.SeedAtAnchorAsync(workflowId, diagnosticForkCount: 1);
+        var recorded = await this.host.RecordStreamEventsAsync(workflowId, 2);
 
         await this.host.PublishForkAsync(new ForkDiagnosticForkProofCommand(
             workflowId,
             "DfAnchorStep",
             "ratification_failure",
-            Evidence(("provisionalStampEventId", "stamp-evt-1"), ("taints", "taint-a"))));
+            Evidence(("provisionalStampEventId", recorded[0]), ("taints", recorded[1]))));
 
         // Overflowing fork blocked: no further compensation seeded.
         await Assert.That(this.host.Invocations.CountFor(nameof(DfRollbackStep))).IsEqualTo(0);

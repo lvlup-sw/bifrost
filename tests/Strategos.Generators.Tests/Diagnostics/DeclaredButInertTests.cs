@@ -199,7 +199,7 @@ public sealed class DeclaredButInertTests
 
         await Assert.That(handler).Contains("if (evt.Confidence is double confidenceScore && confidenceScore < 0.85)")
             .Because("the ending case's last step declared a threshold, and this handler is the only one that sees its event");
-        await Assert.That(handler).Contains("yield return new StartHumanReviewCommand(WorkflowId);")
+        await Assert.That(handler).Contains("yield return RecordStepStart(new StartHumanReviewCommand(WorkflowId));")
             .Because("a below-threshold score must reach the declared handler chain");
         await Assert.That(handler.IndexOf("confidenceScore < 0.85", StringComparison.Ordinal))
             .IsLessThan(handler.IndexOf("MarkCompleted();", StringComparison.Ordinal))
@@ -221,7 +221,7 @@ public sealed class DeclaredButInertTests
 
         await Assert.That(handler).Contains("if (evt.Confidence is double confidenceScore && confidenceScore < 0.85)")
             .Because("the rejoining case's last step declared a threshold, and this handler is the only one that sees its event");
-        await Assert.That(handler).Contains("yield return new StartHumanReviewCommand(WorkflowId);")
+        await Assert.That(handler).Contains("yield return RecordStepStart(new StartHumanReviewCommand(WorkflowId));")
             .Because("a below-threshold score must reach the declared handler chain");
         await Assert.That(handler.IndexOf("confidenceScore < 0.85", StringComparison.Ordinal))
             .IsLessThan(handler.IndexOf("StartSettleClaimCommand", StringComparison.Ordinal))
@@ -249,10 +249,10 @@ public sealed class DeclaredButInertTests
         var saga = GeneratorTestHelper.GetGeneratedSource(GeneratorTestHelper.RunGenerator(source), "Saga.g.cs");
 
         await Assert.That(saga)
-            .Contains("ClaimKind.Collision => new StartAssessDamageCommand(WorkflowId),")
+            .Contains("ClaimKind.Collision => RecordStepStart(new StartAssessDamageCommand(WorkflowId)),")
             .Because("the case's first step is the step it declared, not the handler named inside its OnLowConfidence lambda");
         await Assert.That(saga)
-            .DoesNotContain("=> new StartHumanReviewCommand(WorkflowId),")
+            .DoesNotContain("=> RecordStepStart(new StartHumanReviewCommand(WorkflowId)),")
             .Because("the low-confidence handler is reached from the gate, never from the branch's routing switch");
     }
 

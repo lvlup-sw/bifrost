@@ -68,7 +68,7 @@ public class UnboundLoweringDifferentialPinTests
         var transitions = GeneratorTestHelper.GetGeneratedSource(result, "A1NonexhaustiveTransitions.g.cs");
 
         await Assert.That(saga)
-            .Contains("_ => new StartA1RecordCommand(WorkflowId)")
+            .Contains("_ => RecordStepStart(new StartA1RecordCommand(WorkflowId))")
             .Because("the dispatcher's default arm falls through to the next main-flow step (unchanged since 2.12)");
 
         await Assert.That(transitions)
@@ -166,7 +166,7 @@ public class UnboundLoweringDifferentialPinTests
         var transitions = GeneratorTestHelper.GetGeneratedSource(result, "B5UnderscoreInstanceTransitions.g.cs");
 
         await Assert.That(saga)
-            .Contains("return new StartScan_Do_WorkCommand(WorkflowId);")
+            .Contains("return RecordStepStart(new StartScan_Do_WorkCommand(WorkflowId));")
             .Because("2.12 matched loop ownership by phase-name prefix and treated 'Scan_Do_Work' as nested, so the continue edge restarted at Scan_B5Check and skipped Do_Work on every later iteration");
 
         await Assert.That(transitions)
@@ -233,7 +233,7 @@ public class UnboundLoweringDifferentialPinTests
         var notifyCompleted = HandlerBodyFor(saga, "E1NotifyEscalationCompleted evt");
 
         await Assert.That(timeoutHandler)
-            .Contains("return new StartE1NotifyEscalationCommand(WorkflowId);")
+            .Contains("return RecordStepStart(new StartE1NotifyEscalationCommand(WorkflowId));")
             .Because("the outer escalation's first step is E1NotifyEscalation");
 
         await Assert.That(phase)

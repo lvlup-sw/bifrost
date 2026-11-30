@@ -133,7 +133,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -184,7 +184,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -208,7 +208,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>(testItems, testItems.Count, ObjectSetInclusion.Properties);
             });
 
@@ -359,7 +359,7 @@ public class OntologyQueryToolTests
             .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
             .Returns(callInfo =>
             {
-                capturedExpression = callInfo.Arg<ObjectSetExpression>();
+                capturedExpression = ((PageExpression)callInfo.Arg<ObjectSetExpression>()).Source;
                 return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
             });
 
@@ -376,6 +376,50 @@ public class OntologyQueryToolTests
         await Assert.That(root!.ObjectTypeName).IsEqualTo("trading_documents");
         // Ensure the CLR type was still correctly resolved from the graph.
         await Assert.That(root.ObjectType).IsEqualTo(typeof(TestPosition));
+    }
+
+    [Test]
+    public async Task QueryAsync_Structural_RequestsOneRowPastPageSize()
+    {
+        ObjectSetExpression? submitted = null;
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(callInfo =>
+            {
+                submitted = callInfo.Arg<ObjectSetExpression>();
+                return new ObjectSetResult<object>([], 0, ObjectSetInclusion.Properties);
+            });
+
+        await _tool.QueryAsync(objectType: "TestPosition", domain: "trading", include: "Properties");
+
+        await Assert.That(submitted).IsTypeOf<PageExpression>();
+        var page = (PageExpression)submitted!;
+        await Assert.That(page.Limit).IsEqualTo(OntologyQueryTool.MaxPageSize + 1);
+        await Assert.That(page.Source).IsTypeOf<IncludeExpression>();
+    }
+
+    [Test]
+    public async Task QueryAsync_ProviderReturningExtraRows_ReturnsOnePageAndCursor()
+    {
+        var oversized = Enumerable.Range(0, OntologyQueryTool.MaxPageSize + 5)
+            .Select(i => (object)new TestPosition { Id = "p" + i })
+            .ToList();
+        _objectSetProvider
+            .ExecuteAsync<object>(Arg.Any<ObjectSetExpression>(), Arg.Any<CancellationToken>())
+            .Returns(new ObjectSetResult<object>(oversized, oversized.Count, ObjectSetInclusion.Properties));
+
+        var result = (QueryResult)await _tool.QueryAsync(objectType: "TestPosition", domain: "trading");
+
+        await Assert.That(result.Items).HasCount().EqualTo(OntologyQueryTool.MaxPageSize);
+        await Assert.That(result.Truncated).IsTrue();
+        await Assert.That(result.NextCursor).IsNotNull();
+
+        await _tool.QueryAsync(
+            "TestPosition", "trading", null, null, null, null, null, result.NextCursor);
+
+        await _objectSetProvider.Received(1).ExecuteAsync<object>(
+            Arg.Is<PageExpression>(page => page.Offset == OntologyQueryTool.MaxPageSize),
+            Arg.Any<CancellationToken>());
     }
 
     private static OntologyGraph BuildExplicitNameGraph()

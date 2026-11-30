@@ -296,7 +296,7 @@ public class SagaStartMethodEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("var stepCommand = new StartValidateStepCommand(command.WorkflowId)");
+        await Assert.That(result).Contains("var stepCommand = saga.RecordStepStart(new StartValidateStepCommand(command.WorkflowId))");
     }
 
     /// <summary>

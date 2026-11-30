@@ -149,16 +149,27 @@ public sealed class ForkPathConfidenceTests
         var events = session.Events;
         var logger = NullLogger<ForkPathConfidenceSaga>.Instance;
         var now = DateTimeOffset.UtcNow;
-        var intake = new ForkConfIntakeStepCompleted(workflowId, Guid.NewGuid(), state, null, now);
         var assessStart = new StartForkConfAssessStepCommand(workflowId);
         var siblingStart = new StartForkConfSecondPathStepCommand(workflowId);
 
+        // Each intake completion is the result of an intake execution the saga dispatched.
+        IEnumerable<object> CompleteIntake()
+        {
+            var intakeExecutionId = Guid.NewGuid();
+            saga.Phase = ForkPathConfidencePhase.ForkConfIntakeStep;
+            saga.ActiveStepExecutions[nameof(StartForkConfIntakeStepCommand)] = intakeExecutionId;
+            return saga.Handle(
+                new ForkConfIntakeStepCompleted(workflowId, intakeExecutionId, state, null, now),
+                session,
+                logger);
+        }
+
         // Restart the fork with a result from the former execution still in flight.
-        _ = saga.Handle(intake, session, logger).ToArray();
+        _ = CompleteIntake().ToArray();
         var former = saga.Handle(assessStart, logger).ToArray();
         var formerWorker = former.OfType<ExecuteForkConfAssessStepWorkerCommand>().Single();
         var staleTimeout = former.OfType<ForkPathConfidenceSaga.ForkConfAssessStepTimeout>().Single();
-        _ = saga.Handle(intake, session, logger).ToArray();
+        _ = CompleteIntake().ToArray();
         var staleResult = new ForkConfAssessStepCompleted(workflowId, formerWorker.StepExecutionId, state, 0.1, now);
         await Assert.That(saga.Handle(staleResult, session, logger).ToArray().Length).IsEqualTo(0);
 

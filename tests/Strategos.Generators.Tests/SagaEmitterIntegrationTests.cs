@@ -724,7 +724,7 @@ public class SagaEmitterIntegrationTests
 
         // Assert - ValidatePayment has no validation, should return normal worker command type
         // and include ILogger method injection
-        await Assert.That(sagaSource).Contains("ExecuteValidatePaymentWorkerCommand Handle(");
+        await Assert.That(sagaSource).Contains("ExecuteValidatePaymentWorkerCommand? Handle(");
         await Assert.That(sagaSource).Contains("StartValidatePaymentCommand command,");
         await Assert.That(sagaSource).Contains("ILogger<ProcessPaymentSaga> logger)");
     }

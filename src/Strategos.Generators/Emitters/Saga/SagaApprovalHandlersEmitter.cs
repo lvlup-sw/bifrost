@@ -155,6 +155,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine($"        {commandName} cmd)");
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
+        EmitDerivedApprovalLifecycleGuard(sb, model, approval, returnStatement: "return;");
         EmitDecisionBindingGuard(sb, model, approval, "return;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
@@ -265,7 +266,7 @@ internal sealed class SagaApprovalHandlersEmitter
         }
         else
         {
-            sb.AppendLine($"                return new Start{nextStepName}Command(WorkflowId);");
+            sb.AppendLine($"                return {StepDispatchBinding.Dispatch($"Start{nextStepName}Command")};");
         }
 
         sb.AppendLine();
@@ -340,7 +341,7 @@ internal sealed class SagaApprovalHandlersEmitter
         {
             if (path.StepNames.Count > 0)
             {
-                sb.AppendLine($"                    new Start{path.StepNames[0]}Command(WorkflowId),");
+                sb.AppendLine($"                    {StepDispatchBinding.Dispatch($"Start{path.StepNames[0]}Command")},");
             }
         }
 
@@ -489,7 +490,7 @@ internal sealed class SagaApprovalHandlersEmitter
             // Escalation steps configured - transition to first step
             var firstStep = approval.EscalationSteps[0].StepName;
             sb.AppendLine($"        Phase = {model.PhaseEnumName}.{firstStep};");
-            sb.AppendLine($"        return new Start{firstStep}Command(WorkflowId);");
+            sb.AppendLine($"        return {StepDispatchBinding.Dispatch($"Start{firstStep}Command")};");
         }
         else if (approval.NestedEscalationApprovals is not null && approval.NestedEscalationApprovals.Count > 0)
         {
@@ -615,11 +616,11 @@ internal sealed class SagaApprovalHandlersEmitter
             sb.AppendLine($"                Phase = {model.PhaseEnumName}.{firstRejectionStep};");
             if (returnAsEnumerable)
             {
-                sb.AppendLine($"                return new object[] {{ new Start{firstRejectionStep}Command(WorkflowId) }};");
+                sb.AppendLine($"                return new object[] {{ {StepDispatchBinding.Dispatch($"Start{firstRejectionStep}Command")} }};");
             }
             else
             {
-                sb.AppendLine($"                return new Start{firstRejectionStep}Command(WorkflowId);");
+                sb.AppendLine($"                return {StepDispatchBinding.Dispatch($"Start{firstRejectionStep}Command")};");
             }
         }
         else
@@ -732,6 +733,13 @@ internal sealed class SagaApprovalHandlersEmitter
     {
         if (!CompensationTopology.UsesDerivedRuntime(model))
         {
+            sb.AppendLine();
+            sb.AppendLine("        // Approval control messages are valid only at their persisted checkpoint.");
+            sb.AppendLine($"        if (Phase != {model.PhaseEnumName}.{approval.PhaseName})");
+            sb.AppendLine("        {");
+            sb.AppendLine($"            {returnStatement}");
+            sb.AppendLine("        }");
+            sb.AppendLine();
             return;
         }
 

@@ -262,7 +262,7 @@ public class SagaApprovalHandlersEmitterTests
         var result = sb.ToString();
 
         // Assert
-        await Assert.That(result).Contains("return new StartProcessOrderCommand(WorkflowId);");
+        await Assert.That(result).Contains("return RecordStepStart(new StartProcessOrderCommand(WorkflowId));");
     }
 
     // =============================================================================

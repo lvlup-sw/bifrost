@@ -168,6 +168,9 @@ public static class OntologyServerToolFactory
             string? interfaceName = null,
             string? include = null,
             string? semanticQuery = null,
+            // Continuation cursor from a previous page's nextCursor; structural results
+            // are returned at most OntologyQueryTool.MaxPageSize items at a time.
+            string? cursor = null,
             CancellationToken ct = default) =>
         {
             var tool = new OntologyQueryTool(
@@ -185,7 +188,8 @@ public static class OntologyServerToolFactory
                 interfaceName,
                 include,
                 semanticQuery,
-                ct: ct).ConfigureAwait(false);
+                cursor,
+                ct).ConfigureAwait(false);
         };
 
     private static Delegate ActionHandler(OntologyGraph graph) =>

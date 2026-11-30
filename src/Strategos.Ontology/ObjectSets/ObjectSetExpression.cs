@@ -35,6 +35,7 @@ public abstract class ObjectSetExpression
         IncludeExpression inc => WalkToRoot(inc.Source),
         SimilarityExpression s => WalkToRoot(s.Source),
         TraverseLinkExpression t => WalkToRoot(t.Source),
+        PageExpression p => WalkToRoot(p.Source),
         _ => throw new InvalidOperationException($"Unknown expression type: {expr.GetType().Name}")
     };
 }
@@ -199,6 +200,41 @@ public sealed class IncludeExpression : ObjectSetExpression
 
     public ObjectSetExpression Source { get; }
     public ObjectSetInclusion Inclusion { get; }
+}
+
+/// <summary>
+/// Page expression — bounds a source expression to the <see cref="Limit"/> items that
+/// follow the first <see cref="Offset"/> items. Providers push the bound into the
+/// backing store, so a paged read never materializes the rest of the set.
+/// </summary>
+/// <remarks>
+/// A page is the OUTERMOST node of a read: providers apply it to the whole result of
+/// <see cref="Source"/>, and do not accept it as the source of another node.
+/// </remarks>
+public sealed class PageExpression : ObjectSetExpression
+{
+    public PageExpression(ObjectSetExpression source, int offset, int limit)
+        : base(source?.ObjectType ?? throw new ArgumentNullException(nameof(source)))
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+
+        Source = source;
+        Offset = offset;
+        Limit = limit;
+    }
+
+    public ObjectSetExpression Source { get; }
+
+    /// <summary>
+    /// The number of leading items of <see cref="Source"/> to skip.
+    /// </summary>
+    public int Offset { get; }
+
+    /// <summary>
+    /// The maximum number of items the page returns.
+    /// </summary>
+    public int Limit { get; }
 }
 
 /// <summary>

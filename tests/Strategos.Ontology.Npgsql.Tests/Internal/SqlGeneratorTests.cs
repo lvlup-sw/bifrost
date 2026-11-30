@@ -76,11 +76,11 @@ public class SqlGeneratorTests
     }
 
     [Test]
-    public async Task BuildSelectQuery_NoWhere_ReturnsSelectAll()
+    public async Task BuildSelectQuery_NoWhere_ReturnsDefaultLimitedSelect()
     {
         var sql = SqlGenerator.BuildSelectQuery("public", "document");
 
-        await Assert.That(sql).IsEqualTo("SELECT id, data FROM \"public\".\"document\"");
+        await Assert.That(sql).IsEqualTo("SELECT id, data FROM \"public\".\"document\" ORDER BY id LIMIT 100");
     }
 
     [Test]
@@ -88,7 +88,7 @@ public class SqlGeneratorTests
     {
         var sql = SqlGenerator.BuildSelectQuery("public", "document", "data->>'Name' = @p0");
 
-        await Assert.That(sql).IsEqualTo("SELECT id, data FROM \"public\".\"document\" WHERE data->>'Name' = @p0");
+        await Assert.That(sql).IsEqualTo("SELECT id, data FROM \"public\".\"document\" WHERE data->>'Name' = @p0 ORDER BY id LIMIT 100");
     }
 
     [Test]

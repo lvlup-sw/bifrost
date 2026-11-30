@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   direct, streaming, and similarity reads when a graph is available.
 - Generated approval handlers accept decisions for the outstanding request at their
   checkpoint. Deferred decisions preserve that request and its timeout.
+- Structural ontology queries return up to 100 items per page and provide a continuation
+  cursor when more items match. Batch actions above 100 matches are refused before
+  dispatch. The PostgreSQL provider applies page bounds in SQL. The graphless in-memory
+  provider rejects raw string filters it cannot evaluate.
+- Generated sagas require a recorded dispatch for step starts and match completions
+  to the active execution. Once a completion is claimed, replaying it has no effect.
+- Diagnostic forks require the saga to be at the declared anchor and each required
+  evidence field to reference an event in that workflow's Marten stream.
 
 ### Fixed
 
@@ -27,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Generated `Resume{Point}ApprovalCommand` and `Request{Point}ApprovalEvent` records
   now carry an `ApprovalRequestId`. Hosts must pass the request's ID back with the
   decision. The generated approval integration handler uses the saga-issued ID.
+- Drain in-flight sagas before deploying workflows regenerated with dispatch tracking.
+  Older saga documents have no recorded dispatches. Avoid running the old and new
+  workflow versions together against the same saga documents.
+- Diagnostic forks require event-sourced workflows. Saga-document workflows refuse
+  forks because they cannot verify stream evidence.
+- Unpaged PostgreSQL structural selects default to 100 rows. Use `PageExpression`
+  to read further rows or configure `PgVectorOptions.DefaultReadLimit`.
 
 ## [3.0.0] - 2026-09-11
 

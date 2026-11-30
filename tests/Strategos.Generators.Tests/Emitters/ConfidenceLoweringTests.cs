@@ -306,7 +306,7 @@ public class ConfidenceLoweringTests
         await Assert.That(handler).Contains("\"StateTransitionFailure\"");
         await Assert.That(handler).DoesNotContain("yield return new StartLogFailureCommand");
         await Assert.That(sagaSource).Contains(
-            "return new StartFailureHandler_ProcessOrder_FailureHandler0_LogFailureCommand(WorkflowId);");
+            "return RecordStepStart(new StartFailureHandler_ProcessOrder_FailureHandler0_LogFailureCommand(WorkflowId));");
 
         // The Failed-phase guard must precede the confidence comparison so a step
         // that BOTH fails AND gates on confidence routes to the failure path, not

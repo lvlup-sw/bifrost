@@ -576,7 +576,7 @@ public class CompensationLoweringTests
         // its first step's start command) instead of MarkCompleted().
         await Assert.That(sagaSource).Contains("RollbackPaymentCompleted evt");
         await Assert.That(sagaSource)
-            .Contains("return new StartFailureHandler_ProcessOrder_FailureHandler0_NotifyFailureCommand(WorkflowId)");
+            .Contains("return RecordStepStart(new StartFailureHandler_ProcessOrder_FailureHandler0_NotifyFailureCommand(WorkflowId))");
 
         // The terminal OnFailure completed handler — not the compensation one — ends
         // the saga in the Failed phase.

@@ -23,20 +23,25 @@ namespace Strategos.Generators.Emitters.Saga;
 /// <see cref="DiagnosticForkModel"/> declares:
 /// <list type="number">
 ///   <item><description>
-///     <b>Anchor guard</b> — the fork is admissible only at a declared anchor step
-///     moniker (<see cref="DiagnosticForkModel.AnchorStepMonikers"/>); a fork whose
-///     anchor is not declared is refused.
+///     <b>Anchor guard</b> — the fork is admissible only while the saga's own
+///     <c>Phase</c> is a declared anchor step moniker
+///     (<see cref="DiagnosticForkModel.AnchorStepMonikers"/>) of the edge, and only when
+///     the command names that same phase as its anchor. The command's anchor string is a
+///     claim checked against saga state, never the authority itself: a fork that names an
+///     anchor the saga is not sitting at is refused, and the phase selects the one edge
+///     whose rollback the fork may seed.
 ///   </description></item>
 ///   <item><description>
-///     <b>Permitted-trigger + per-trigger evidence guard</b> (the DR-8 occurrence-
+///     <b>Permitted-trigger + per-trigger durable-evidence guard</b> (the DR-8 occurrence-
 ///     completeness chokepoint) — the fork is admitted only for a permitted trigger whose
-///     occurrence evidence map carries at least every field that trigger declared
-///     (<see cref="PermittedForkTriggerModel.RequiredEvidenceFields"/>), each present and
-///     non-empty (extra keys are ignored). A fork WITHOUT a permitted trigger, or WHOSE map
-///     omits any of the fired trigger's declared fields, is refused — so a
-///     <c>gate_contradiction</c> fork must
-///     carry its own <c>leftGateId</c>/<c>rightGateId</c>, not ratification evidence, and
-///     an unjustified occurrence cannot be born.
+///     occurrence evidence map carries every field that trigger declared
+///     (<see cref="PermittedForkTriggerModel.RequiredEvidenceFields"/>), and only when every
+///     one of those values is the id of an event already recorded in this workflow's own
+///     event stream (excluding earlier <c>{Pascal}WorkflowForked</c> records). The audit
+///     event's evidence map is minted from those verified event ids, so a caller-supplied
+///     value (or an undeclared extra key) never reaches the stream. A saga-document
+///     workflow has no stream to verify against, so its fork decision site refuses every
+///     fork.
 ///   </description></item>
 ///   <item><description>
 ///     <b>maxForks bound</b> (<see cref="DiagnosticForkModel.MaxForks"/>, the loop
@@ -48,8 +53,7 @@ namespace Strategos.Generators.Emitters.Saga;
 /// </para>
 /// <para>
 /// On a valid fork the handler appends the <c>{Pascal}WorkflowForked</c> audit stream
-/// event (event-sourced mode only — mirroring the <c>EventsEmitter</c>
-/// <c>IsEventSourced</c>-gated pattern) at this single decision site, then seeds
+/// event at this single decision site, then seeds
 /// compensation by routing the fork's declared compensation seed into the merged
 /// <c>Compensate</c>/<c>OnFailure</c> trigger site (#140) via the shared
 /// <c>Trigger{Pascal}FailureHandlerCommand</c>.
@@ -102,24 +106,39 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine();
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Handles the diagnostic-fork decision command (DR-9) - the single occurrence");
-        sb.AppendLine("    /// chokepoint where a diagnostic fork is born. Enforces the anchor guard, the");
-        sb.AppendLine("    /// permitted-trigger + per-trigger evidence-completeness guard, and the per-edge");
-        sb.AppendLine("    /// maxForks bound; on a valid fork appends the WorkflowForked audit event");
-        sb.AppendLine("    /// (event-sourced) and seeds compensation via the merged failure/compensation");
-        sb.AppendLine("    /// trigger site.");
+        sb.AppendLine("    /// chokepoint where a diagnostic fork is born. Enforces the anchor guard against");
+        sb.AppendLine("    /// the saga's current phase, the permitted-trigger + per-trigger durable-evidence");
+        sb.AppendLine("    /// guard, and the per-edge maxForks bound; on a valid fork appends the");
+        sb.AppendLine("    /// WorkflowForked audit event (minted from the verified stream event ids) and");
+        sb.AppendLine("    /// seeds compensation via the merged failure/compensation trigger site.");
         sb.AppendLine("    /// </summary>");
-        sb.AppendLine("    /// <param name=\"cmd\">The fork decision command carrying the occurrence (trigger + evidence map).</param>");
+        sb.AppendLine("    /// <param name=\"cmd\">The fork decision command carrying the occurrence claim (anchor + trigger + evidence map).</param>");
         StateApplicationHelper.EmitSessionParameterDoc(sb, model);
         sb.AppendLine("    /// <param name=\"logger\">The injected logger.</param>");
-        sb.AppendLine("    /// <returns>The compensation trigger command when the fork is admitted; empty otherwise.</returns>");
-        sb.AppendLine("    public IEnumerable<object> Handle(");
-        sb.AppendLine($"        {commandName} cmd,");
-        StateApplicationHelper.EmitSessionParameter(sb, model);
-        sb.AppendLine($"        ILogger<{sagaClassName}> logger)");
+        if (model.IsEventSourced)
+        {
+            sb.AppendLine("    /// <param name=\"cancellationToken\">Cancels the evidence lookup.</param>");
+            sb.AppendLine("    /// <returns>The compensation trigger command when the fork is admitted; empty otherwise.</returns>");
+            sb.AppendLine("    public async global::System.Threading.Tasks.Task<OutgoingMessages> Handle(");
+            sb.AppendLine($"        {commandName} cmd,");
+            StateApplicationHelper.EmitSessionParameter(sb, model);
+            sb.AppendLine($"        ILogger<{sagaClassName}> logger,");
+            sb.AppendLine("        global::System.Threading.CancellationToken cancellationToken)");
+        }
+        else
+        {
+            sb.AppendLine("    /// <returns>Always empty: a saga-document workflow has no event stream to verify fork evidence against.</returns>");
+            sb.AppendLine("    public OutgoingMessages Handle(");
+            sb.AppendLine($"        {commandName} cmd,");
+            sb.AppendLine($"        ILogger<{sagaClassName}> logger)");
+        }
+
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         StateApplicationHelper.EmitSessionGuard(sb, model);
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(logger, nameof(logger));");
+        sb.AppendLine();
+        sb.AppendLine("        var messages = new OutgoingMessages();");
         sb.AppendLine();
 
         if (CompensationTopology.UsesDerivedRuntime(model))
@@ -138,61 +157,108 @@ internal sealed class DiagnosticForkHandlerEmitter
             sb.AppendLine("            || CompensationFailureMessage is not null");
             sb.AppendLine("            || CompensationJournal?.Any(entry => entry?.Status is \"Failed\" or \"OutcomeUnknown\") == true)");
             sb.AppendLine("        {");
-            sb.AppendLine("            yield break;");
+            sb.AppendLine("            return messages;");
             sb.AppendLine("        }");
             sb.AppendLine();
         }
+
+        // The saga's own phase is the anchor authority; the command's anchor string is
+        // only the caller's claim about it.
+        sb.AppendLine("        var currentPhase = Phase.ToString();");
+        sb.AppendLine();
 
         for (var i = 0; i < forks.Count; i++)
         {
             EmitEdgeBlock(sb, model, forks[i], i, eventName, triggerCommandName, canSeedCompensation);
         }
 
-        // Anchor guard fall-through: a fork whose anchor is not a declared fork anchor
-        // is refused (it reaches no edge block above).
+        // Anchor guard fall-through: no edge is anchored at the saga's current phase, or
+        // the command named a different anchor than the phase the saga is at.
         sb.AppendLine("        logger.LogWarning(");
-        sb.AppendLine("            \"Refusing diagnostic fork for workflow {WorkflowId}: anchor {Anchor} is not a declared fork anchor\",");
+        sb.AppendLine("            \"Refusing diagnostic fork for workflow {WorkflowId}: anchor {Anchor} is not a declared fork anchor at the current phase {Phase}\",");
         sb.AppendLine("            WorkflowId,");
-        sb.AppendLine("            cmd.Anchor);");
+        sb.AppendLine("            cmd.Anchor,");
+        sb.AppendLine("            currentPhase);");
+        sb.AppendLine("        return messages;");
         sb.AppendLine("    }");
 
-        EmitEvidenceCompletenessHelper(sb);
+        if (model.IsEventSourced)
+        {
+            EmitDurableEvidenceResolver(sb, eventName);
+        }
     }
 
     /// <summary>
-    /// Emits the shared per-trigger evidence-completeness helper (DR-8): true only when the
-    /// occurrence evidence map carries every one of the fired trigger's declared evidence
-    /// field names with a present, non-empty value. Driving the guard off the declared
-    /// fields is what makes each trigger require ITS OWN evidence rather than a single
-    /// hardcoded ratification shape.
+    /// Emits the durable-evidence resolver (DR-8): every declared evidence field of the
+    /// fired trigger must carry the id of an event already recorded in THIS workflow's
+    /// stream. The resolver returns a NEW evidence map built from the verified event ids
+    /// (canonical <c>D</c> format, declared fields only), or null when any value is
+    /// missing, is not an event id, names an event outside the stream, or names an
+    /// earlier <c>WorkflowForked</c> record (a fork cannot be justified by its own audit
+    /// trail).
     /// </summary>
     /// <param name="sb">The <see cref="StringBuilder"/> to append generated code to.</param>
-    private static void EmitEvidenceCompletenessHelper(StringBuilder sb)
+    /// <param name="eventName">The workflow's <c>{Pascal}WorkflowForked</c> event type name.</param>
+    private static void EmitDurableEvidenceResolver(StringBuilder sb, string eventName)
     {
         sb.AppendLine();
         sb.AppendLine("    /// <summary>");
-        sb.AppendLine("    /// Returns true when the fork occurrence evidence map carries every one of the");
-        sb.AppendLine("    /// fired trigger's declared evidence field names with a present, non-empty value");
-        sb.AppendLine("    /// (the DR-8 per-trigger occurrence-completeness check).");
+        sb.AppendLine("    /// Resolves the fork occurrence evidence against this workflow's event stream: every");
+        sb.AppendLine("    /// declared field must name an event already recorded in the stream (other than a");
+        sb.AppendLine("    /// prior WorkflowForked record). Returns the evidence map minted from the verified");
+        sb.AppendLine("    /// event ids, or null when any field is not a durable workflow fact.");
         sb.AppendLine("    /// </summary>");
-        sb.AppendLine("    private static bool ForkEvidenceComplete(");
-        sb.AppendLine("        System.Collections.Generic.IReadOnlyDictionary<string, string> evidence,");
-        sb.AppendLine("        params string[] requiredFields)");
+        sb.AppendLine("    private async global::System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string, string>?> ResolveDurableForkEvidenceAsync(");
+        sb.AppendLine("        IDocumentSession session,");
+        sb.AppendLine("        System.Collections.Generic.IReadOnlyDictionary<string, string>? evidence,");
+        sb.AppendLine("        string[] requiredFields,");
+        sb.AppendLine("        global::System.Threading.CancellationToken cancellationToken)");
         sb.AppendLine("    {");
-        sb.AppendLine("        if (evidence is null)");
+        sb.AppendLine("        if (evidence is null || requiredFields.Length == 0)");
         sb.AppendLine("        {");
-        sb.AppendLine("            return false;");
+        sb.AppendLine("            return null;");
         sb.AppendLine("        }");
         sb.AppendLine();
-        sb.AppendLine("        foreach (var field in requiredFields)");
+        sb.AppendLine("        var claimed = new Guid[requiredFields.Length];");
+        sb.AppendLine("        for (var i = 0; i < requiredFields.Length; i++)");
         sb.AppendLine("        {");
-        sb.AppendLine("            if (!evidence.TryGetValue(field, out var value) || string.IsNullOrWhiteSpace(value))");
+        sb.AppendLine("            if (!evidence.TryGetValue(requiredFields[i], out var value)");
+        sb.AppendLine("                || !Guid.TryParse(value, out var eventId)");
+        sb.AppendLine("                || eventId == Guid.Empty)");
         sb.AppendLine("            {");
-        sb.AppendLine("                return false;");
+        sb.AppendLine("                return null;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            claimed[i] = eventId;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var streamId = WorkflowId;");
+        sb.AppendLine("        var recorded = await global::System.Linq.Queryable.Where(");
+        sb.AppendLine("                session.Events.QueryAllRawEvents(),");
+        sb.AppendLine("                e => e.StreamId == streamId && global::System.Linq.Enumerable.Contains(claimed, e.Id))");
+        sb.AppendLine("            .ToListAsync(cancellationToken);");
+        sb.AppendLine();
+        sb.AppendLine("        var durable = new HashSet<Guid>();");
+        sb.AppendLine("        foreach (var recordedEvent in recorded)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            if (recordedEvent.StreamId == streamId && recordedEvent.Data is not {eventName})");
+        sb.AppendLine("            {");
+        sb.AppendLine("                durable.Add(recordedEvent.Id);");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
         sb.AppendLine();
-        sb.AppendLine("        return true;");
+        sb.AppendLine("        var minted = new Dictionary<string, string>(StringComparer.Ordinal);");
+        sb.AppendLine("        for (var i = 0; i < requiredFields.Length; i++)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (!durable.Contains(claimed[i]))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return null;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            minted[requiredFields[i]] = claimed[i].ToString(\"D\");");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        return minted;");
         sb.AppendLine("    }");
     }
 
@@ -205,8 +271,6 @@ internal sealed class DiagnosticForkHandlerEmitter
         string triggerCommandName,
         bool canSeedCompensation)
     {
-        var permittedVar = $"edge{edgeIndex}Permitted";
-        var evidenceVar = $"edge{edgeIndex}EvidencePresent";
         var countVar = fork.CountPropertyName;
         var admittedVar = $"edge{edgeIndex}Admitted";
 
@@ -234,8 +298,8 @@ internal sealed class DiagnosticForkHandlerEmitter
                 out compensationSeedOccurrence!);
         }
 
-        sb.AppendLine($"        // Diagnostic fork edge {edgeIndex} - admissible at anchor(s): {string.Join(", ", fork.AnchorStepMonikers)}.");
-        sb.Append("        if (");
+        sb.AppendLine($"        // Diagnostic fork edge {edgeIndex} - admissible only while the saga is at anchor(s): {string.Join(", ", fork.AnchorStepMonikers)}.");
+        sb.Append("        if (cmd.Anchor == currentPhase && (");
         for (var a = 0; a < fork.AnchorStepMonikers.Count; a++)
         {
             if (a > 0)
@@ -245,36 +309,42 @@ internal sealed class DiagnosticForkHandlerEmitter
             }
 
             var anchorLiteral = SymbolDisplay.FormatLiteral(fork.AnchorStepMonikers[a], quote: true);
-            sb.Append($"cmd.Anchor == {anchorLiteral}");
+            sb.Append($"currentPhase == {anchorLiteral}");
         }
 
-        sb.AppendLine(")");
+        sb.AppendLine("))");
         sb.AppendLine("        {");
 
-        // Permitted-trigger + per-trigger evidence-completeness guard (DR-8 occurrence
-        // chokepoint). The permitted check is the disjunction of the edge's triggers; the
-        // evidence check is a per-trigger switch requiring every one of the fired trigger's
-        // declared RequiredEvidenceFields, so each trigger requires its own evidence.
-        sb.AppendLine("            // Occurrence-completeness guard (DR-8): admit only a permitted trigger whose");
-        sb.AppendLine("            // occurrence evidence map carries the fields THAT trigger declared; a fork");
-        sb.AppendLine("            // without a permitted trigger or missing its declared evidence is refused.");
-        sb.Append($"            var {permittedVar} =");
-        for (var t = 0; t < fork.PermittedTriggers.Count; t++)
+        if (!model.IsEventSourced)
         {
-            var wireLiteral = SymbolDisplay.FormatLiteral(PascalToSnake(fork.PermittedTriggers[t].TriggerName), quote: true);
-            if (t > 0)
-            {
-                sb.AppendLine();
-                sb.Append($"                || cmd.Trigger == {wireLiteral}");
-            }
-            else
-            {
-                sb.Append($" cmd.Trigger == {wireLiteral}");
-            }
+            // Saga-document persistence keeps no event history, so no evidence value can be
+            // checked against a durable workflow fact; the occurrence cannot be justified.
+            sb.AppendLine("            // Durable-evidence guard (DR-8): a saga-document workflow keeps no event");
+            sb.AppendLine("            // stream, so no evidence value can be verified as a recorded workflow fact.");
+            sb.AppendLine("            logger.LogWarning(");
+            sb.AppendLine("                \"Refusing diagnostic fork for workflow {WorkflowId}: trigger {Trigger} evidence cannot be verified without an event-sourced workflow stream\",");
+            sb.AppendLine("                WorkflowId,");
+            sb.AppendLine("                cmd.Trigger);");
+            sb.AppendLine("            return messages;");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            return;
         }
 
-        sb.AppendLine(";");
-        sb.AppendLine($"            var {evidenceVar} = cmd.Trigger switch");
+        var triggerVar = $"edge{edgeIndex}Trigger";
+        var fieldsVar = $"edge{edgeIndex}Fields";
+        var evidenceVar = $"edge{edgeIndex}Evidence";
+
+        // Permitted-trigger + per-trigger durable-evidence guard (DR-8 occurrence
+        // chokepoint). The switch selects the fired trigger's own wire value and declared
+        // RequiredEvidenceFields, so each trigger requires its own evidence; the resolver
+        // then requires each of those values to be a recorded event in this stream.
+        sb.AppendLine("            // Occurrence guard (DR-8): admit only a permitted trigger whose declared");
+        sb.AppendLine("            // evidence fields each name an event already recorded in this workflow's");
+        sb.AppendLine("            // stream. The audit record carries the verified ids, never the caller's map.");
+        sb.AppendLine($"            string? {triggerVar};");
+        sb.AppendLine($"            string[] {fieldsVar};");
+        sb.AppendLine("            switch (cmd.Trigger)");
         sb.AppendLine("            {");
         for (var t = 0; t < fork.PermittedTriggers.Count; t++)
         {
@@ -283,18 +353,28 @@ internal sealed class DiagnosticForkHandlerEmitter
             var fieldArgs = string.Join(
                 ", ",
                 trigger.RequiredEvidenceFields.Select(f => SymbolDisplay.FormatLiteral(f, quote: true)));
-            sb.AppendLine($"                {wireLiteral} => ForkEvidenceComplete(cmd.Evidence, {fieldArgs}),");
+            sb.AppendLine($"                case {wireLiteral}:");
+            sb.AppendLine($"                    {triggerVar} = {wireLiteral};");
+            sb.AppendLine($"                    {fieldsVar} = new[] {{ {fieldArgs} }};");
+            sb.AppendLine("                    break;");
         }
 
-        sb.AppendLine("                _ => false,");
-        sb.AppendLine("            };");
-        sb.AppendLine($"            if (!{permittedVar} || !{evidenceVar})");
+        sb.AppendLine("                default:");
+        sb.AppendLine($"                    {triggerVar} = null;");
+        sb.AppendLine($"                    {fieldsVar} = System.Array.Empty<string>();");
+        sb.AppendLine("                    break;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine($"            var {evidenceVar} = {triggerVar} is null");
+        sb.AppendLine("                ? null");
+        sb.AppendLine($"                : await ResolveDurableForkEvidenceAsync(session, cmd.Evidence, {fieldsVar}, cancellationToken);");
+        sb.AppendLine($"            if ({triggerVar} is null || {evidenceVar} is null)");
         sb.AppendLine("            {");
         sb.AppendLine("                logger.LogWarning(");
-        sb.AppendLine("                    \"Refusing diagnostic fork for workflow {WorkflowId}: trigger {Trigger} is not permitted or its declared evidence is incomplete\",");
+        sb.AppendLine("                    \"Refusing diagnostic fork for workflow {WorkflowId}: trigger {Trigger} is not permitted or its declared evidence is not recorded in the workflow stream\",");
         sb.AppendLine("                    WorkflowId,");
         sb.AppendLine("                    cmd.Trigger);");
-        sb.AppendLine("                yield break;");
+        sb.AppendLine("                return messages;");
         sb.AppendLine("            }");
         sb.AppendLine();
 
@@ -321,7 +401,7 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine($"                    {fork.MaxForks},");
         sb.AppendLine("                    WorkflowId);");
         sb.AppendLine($"                Phase = {model.PhaseEnumName}.ForkBlocked;");
-        sb.AppendLine("                yield break;");
+        sb.AppendLine("                return messages;");
         sb.AppendLine("            }");
         sb.AppendLine();
 
@@ -331,7 +411,7 @@ internal sealed class DiagnosticForkHandlerEmitter
             {
                 sb.AppendLine("            CompensationFailureMessage = \"Diagnostic-fork compensation seed is absent from the compiled topology; saga retained.\";");
                 sb.AppendLine($"            Phase = {model.PhaseEnumName}.Failed;");
-                sb.AppendLine("            yield break;");
+                sb.AppendLine("            return messages;");
                 sb.AppendLine();
             }
             else
@@ -347,7 +427,7 @@ internal sealed class DiagnosticForkHandlerEmitter
                 sb.AppendLine("                    \"DiagnosticFork\",");
                 sb.AppendLine($"                    out var edge{edgeIndex}FailureClaim))");
                 sb.AppendLine("            {");
-                sb.AppendLine("                yield break;");
+                sb.AppendLine("                return messages;");
                 sb.AppendLine("            }");
                 sb.AppendLine();
             }
@@ -355,26 +435,23 @@ internal sealed class DiagnosticForkHandlerEmitter
 
         sb.AppendLine($"            {countVar} = {admittedVar} + 1;");
 
-        if (model.IsEventSourced)
-        {
-            sb.AppendLine();
-            sb.AppendLine("            // Append the WorkflowForked audit stream event at the single decision site,");
-            sb.AppendLine("            // carrying the fired trigger's own evidence map (DR-8 occurrence payload).");
-            sb.AppendLine("            session.Events.Append(");
-            sb.AppendLine("                WorkflowId,");
-            sb.AppendLine($"                new {eventName}(");
-            sb.AppendLine("                    WorkflowId,");
-            sb.AppendLine($"                    \"{SchemaVersionLiteral}\",");
-            sb.AppendLine("                    cmd.Trigger,");
-            sb.AppendLine("                    cmd.Evidence,");
-            sb.AppendLine("                    DateTimeOffset.UtcNow));");
-        }
+        sb.AppendLine();
+        sb.AppendLine("            // Append the WorkflowForked audit stream event at the single decision site,");
+        sb.AppendLine("            // carrying the verified trigger and the evidence minted from recorded event ids.");
+        sb.AppendLine("            session.Events.Append(");
+        sb.AppendLine("                WorkflowId,");
+        sb.AppendLine($"                new {eventName}(");
+        sb.AppendLine("                    WorkflowId,");
+        sb.AppendLine($"                    \"{SchemaVersionLiteral}\",");
+        sb.AppendLine($"                    {triggerVar},");
+        sb.AppendLine($"                    {evidenceVar},");
+        sb.AppendLine("                    DateTimeOffset.UtcNow));");
 
         sb.AppendLine();
         sb.AppendLine("            logger.LogInformation(");
         sb.AppendLine("                \"Diagnostic fork admitted for workflow {WorkflowId} on trigger {Trigger}; seeding compensation to {Seed}\",");
         sb.AppendLine("                WorkflowId,");
-        sb.AppendLine("                cmd.Trigger,");
+        sb.AppendLine($"                {triggerVar},");
         sb.AppendLine($"                {seedLiteral});");
 
         if (canSeedCompensation)
@@ -382,14 +459,14 @@ internal sealed class DiagnosticForkHandlerEmitter
             sb.AppendLine();
             sb.AppendLine("            // Seed compensation via the merged Compensate/OnFailure trigger site (#140):");
             sb.AppendLine("            // the fork routes rollback to its declared compensation seed.");
-            sb.AppendLine($"            yield return new {triggerCommandName}(");
+            sb.AppendLine($"            messages.Add(new {triggerCommandName}(");
             sb.AppendLine("                WorkflowId,");
             sb.AppendLine($"                {seedLiteral},");
             sb.AppendLine("                \"Diagnostic fork remediation seeded by a permitted fork trigger.\",");
             sb.AppendLine("                \"DiagnosticFork\",");
             if (compensationSeedOccurrence is null)
             {
-                sb.AppendLine("                null);");
+                sb.AppendLine("                null));");
             }
             else
             {
@@ -404,11 +481,11 @@ internal sealed class DiagnosticForkHandlerEmitter
                 sb.AppendLine($"                CompensationJournalSequenceAtDispatch = edge{edgeIndex}FailureClaim.JournalSequenceAtDispatch,");
                 sb.AppendLine($"                FailedForwardExecutionId = edge{edgeIndex}FailureClaim.ForwardExecutionId,");
                 sb.AppendLine("                FailureOccurredAfterForwardCompletion = true,");
-                sb.AppendLine("            };");
+                sb.AppendLine("            });");
             }
         }
 
-        sb.AppendLine("            yield break;");
+        sb.AppendLine("            return messages;");
         sb.AppendLine("        }");
         sb.AppendLine();
     }

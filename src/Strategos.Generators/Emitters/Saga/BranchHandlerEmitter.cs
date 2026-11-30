@@ -124,6 +124,12 @@ internal sealed class BranchHandlerEmitter
             stepName,
             pathKey: null,
             exitStatement: needsReducedFailureRouting ? "yield break;" : "return default!;");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            $"Start{stepName}Command",
+            stepName,
+            needsReducedFailureRouting ? "yield break;" : "return null!;");
 
         // Apply state change
         if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -212,11 +218,11 @@ internal sealed class BranchHandlerEmitter
             if (branchCase.CaseValueLiteral == "_" || branchCase.CaseValueLiteral == "default")
             {
                 // Otherwise case (default)
-                sb.AppendLine($"{baseIndent}    _ => new {firstStepCommand}(WorkflowId),");
+                sb.AppendLine($"{baseIndent}    _ => {StepDispatchBinding.Dispatch(firstStepCommand)},");
             }
             else
             {
-                sb.AppendLine($"{baseIndent}    {branchCase.CaseValueLiteral} => new {firstStepCommand}(WorkflowId),");
+                sb.AppendLine($"{baseIndent}    {branchCase.CaseValueLiteral} => {StepDispatchBinding.Dispatch(firstStepCommand)},");
             }
         }
 
@@ -237,7 +243,7 @@ internal sealed class BranchHandlerEmitter
             {
                 // Route unhandled cases to rejoin (passthrough)
                 var rejoinCommand = $"Start{branch.RejoinStepName}Command";
-                sb.AppendLine($"{baseIndent}    _ => new {rejoinCommand}(WorkflowId),");
+                sb.AppendLine($"{baseIndent}    _ => {StepDispatchBinding.Dispatch(rejoinCommand)},");
             }
             else
             {
@@ -328,7 +334,7 @@ internal sealed class BranchHandlerEmitter
             // Uses method injection for ILogger to work with Wolverine's saga rehydration pattern
             sb.AppendLine(needsReducedFailureRouting
                 ? "    public IEnumerable<object> Handle("
-                : $"    public {rejoinStepCommand} Handle(");
+                : $"    public {rejoinStepCommand}? Handle(");
             sb.AppendLine($"        {eventName} evt,");
             StateApplicationHelper.EmitSessionParameter(sb, model);
             sb.AppendLine($"        ILogger<{sagaClassName}> logger)");
@@ -344,6 +350,12 @@ internal sealed class BranchHandlerEmitter
                 stepName,
                 PathRoutingKey.ForBranch(branch.BranchId, branchCase.BranchPathPrefix, stepName),
                 needsReducedFailureRouting ? "yield break;" : "return default!;");
+            StepDispatchBinding.EmitCompletionGuard(
+                sb,
+                model,
+                $"Start{stepName}Command",
+                stepName,
+                needsReducedFailureRouting ? "yield break;" : "return null;");
 
             // Apply state change
             if (!string.IsNullOrEmpty(model.StateTypeName))
@@ -377,8 +389,8 @@ internal sealed class BranchHandlerEmitter
             sb.AppendLine();
 
             sb.AppendLine(needsReducedFailureRouting
-                ? $"        yield return new {rejoinStepCommand}(WorkflowId);"
-                : $"        return new {rejoinStepCommand}(WorkflowId);");
+                ? $"        yield return {StepDispatchBinding.Dispatch(rejoinStepCommand)};"
+                : $"        return {StepDispatchBinding.Dispatch(rejoinStepCommand)};");
             if (needsReducedFailureRouting)
             {
                 sb.AppendLine("        yield break;");
@@ -408,6 +420,12 @@ internal sealed class BranchHandlerEmitter
                 model,
                 stepName,
                 PathRoutingKey.ForBranch(branch.BranchId, branchCase.BranchPathPrefix, stepName),
+                needsReducedFailureRouting ? "yield break;" : "return;");
+            StepDispatchBinding.EmitCompletionGuard(
+                sb,
+                model,
+                $"Start{stepName}Command",
+                stepName,
                 needsReducedFailureRouting ? "yield break;" : "return;");
 
             // Apply state change
@@ -515,6 +533,12 @@ internal sealed class BranchHandlerEmitter
             completedPhaseName,
             PathRoutingKey.ForBranch(branch.BranchId, branchCase.BranchPathPrefix, completedPhaseName),
             "yield break;");
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            $"Start{completedPhaseName}Command",
+            completedPhaseName,
+            "yield break;");
 
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
@@ -571,7 +595,7 @@ internal sealed class BranchHandlerEmitter
         }
 
         sb.AppendLine();
-        sb.AppendLine($"            yield return new {lowConfidenceCommand}(WorkflowId);");
+        sb.AppendLine($"            yield return {StepDispatchBinding.Dispatch(lowConfidenceCommand)};");
         sb.AppendLine("            yield break;");
         sb.AppendLine("        }");
         sb.AppendLine();
@@ -584,7 +608,7 @@ internal sealed class BranchHandlerEmitter
             sb.AppendLine("            WorkflowId,");
             sb.AppendLine($"            \"{branch.RejoinStepName}\");");
             sb.AppendLine();
-            sb.AppendLine($"        yield return new Start{branch.RejoinStepName}Command(WorkflowId);");
+            sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch($"Start{branch.RejoinStepName}Command")};");
         }
         else
         {
@@ -661,6 +685,14 @@ internal sealed class BranchHandlerEmitter
             occurrences,
             distinctPhases,
             discriminatorRoutingKey);
+
+        StepDispatchBinding.EmitCompletionGuard(
+            sb,
+            model,
+            occurrences
+                .Select(static o => ($"Start{o.PhaseName}Command", (string?)o.PhaseName))
+                .ToList(),
+            "yield break;");
 
         if (!string.IsNullOrEmpty(model.StateTypeName))
         {
@@ -971,7 +1003,7 @@ internal sealed class BranchHandlerEmitter
         }
 
         sb.AppendLine();
-        sb.AppendLine($"{indent}    yield return new {lowConfidenceCommand}(WorkflowId);");
+        sb.AppendLine($"{indent}    yield return {StepDispatchBinding.Dispatch(lowConfidenceCommand)};");
         sb.AppendLine($"{indent}    yield break;");
         sb.AppendLine($"{indent}}}");
         sb.AppendLine();
@@ -1032,7 +1064,7 @@ internal sealed class BranchHandlerEmitter
             sb.AppendLine($"{indent}    nameof({command}),");
             sb.AppendLine($"{indent}    WorkflowId);");
             sb.AppendLine();
-            sb.AppendLine($"{indent}yield return new {command}(WorkflowId);");
+            sb.AppendLine($"{indent}yield return {StepDispatchBinding.Dispatch(command)};");
             sb.AppendLine($"{indent}yield break;");
             return;
         }

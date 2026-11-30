@@ -126,7 +126,7 @@ public sealed class LoopExitBranchFinallyTests
     {
         var handler = HandlerFor("PayClaimCompleted");
 
-        await Assert.That(handler).Contains("return new StartCloseClaimCommand(WorkflowId);")
+        await Assert.That(handler).Contains("return RecordStepStart(new StartCloseClaimCommand(WorkflowId));")
             .Because("a rejoining loop-exit case must dispatch the declared Finally step.");
         await Assert.That(handler).DoesNotContain("MarkCompleted();")
             .Because("completing at the rejoining case is the skip that left Finally with no incoming edge.");

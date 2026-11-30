@@ -91,7 +91,7 @@ public class SagaEmitterOrchestrationTests
         // Find the StartAnalyzeCommand that appears INSIDE a handler (Handle method)
         // Skip the first one that appears in the Start method return type
         // Handler signature now includes ILogger method injection with line breaks
-        var handleMethodIndex = output.IndexOf("public ExecuteAnalyzeWorkerCommand Handle(", StringComparison.Ordinal);
+        var handleMethodIndex = output.IndexOf("public ExecuteAnalyzeWorkerCommand? Handle(", StringComparison.Ordinal);
 
         await Assert.That(startMethodIndex).IsGreaterThan(0);
         await Assert.That(handleMethodIndex).IsGreaterThan(startMethodIndex);

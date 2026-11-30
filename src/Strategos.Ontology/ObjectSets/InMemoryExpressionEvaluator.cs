@@ -154,6 +154,7 @@ public sealed class InMemoryExpressionEvaluator
             IncludeExpression include => Evaluate<T>(include.Source, itemResolver),
             TraverseLinkExpression traverse => EvaluateTraverseLink<T>(traverse, itemResolver),
             InterfaceNarrowExpression narrow => EvaluateInterfaceNarrow<T>(narrow, itemResolver),
+            PageExpression page => Evaluate<T>(page.Source, itemResolver).Skip(page.Offset).Take(page.Limit).ToList(),
             RawFilterExpression => throw new NotSupportedException(
                 "RawFilterExpression evaluation is not supported by InMemoryExpressionEvaluator. " +
                 "Use ObjectSet<T>.Where() with typed predicates instead of raw filter strings."),

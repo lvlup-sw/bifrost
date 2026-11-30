@@ -816,7 +816,7 @@ public class StepExtractorContextTests
         var saga = GeneratorTestHelper.GetGeneratedSource(result, "Saga.g.cs");
 
         await Assert.That(saga)
-            .Contains("yield return new StartPrimaryAssessmentCommand(WorkflowId);")
+            .Contains("yield return RecordStepStart(new StartPrimaryAssessmentCommand(WorkflowId));")
             .Because("the fork dispatch must target the instance-named start command");
 
         await Assert.That(CountHandlerParameterLines(saga, "StartPrimaryAssessmentCommand command,"))

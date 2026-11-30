@@ -143,6 +143,56 @@ public class InMemoryExpressionEvaluatorTests
     }
 
     [Test]
+    public async Task Evaluate_PageOverRoot_ReturnsRequestedWindow()
+    {
+        var evaluator = new InMemoryExpressionEvaluator(_graph);
+        var sources = new List<EvalSource>
+        {
+            new() { Name = "A", Value = 10 },
+            new() { Name = "B", Value = 3 },
+            new() { Name = "C", Value = 8 },
+        };
+        var resolver = BuildTestResolver(sources: sources);
+        var page = new PageExpression(new RootExpression(typeof(EvalSource), "EvalSource"), offset: 1, limit: 2);
+
+        var result = evaluator.Evaluate<EvalSource>(page, resolver);
+
+        await Assert.That(result).HasCount().EqualTo(2);
+        await Assert.That(result[0].Name).IsEqualTo("B");
+        await Assert.That(result[1].Name).IsEqualTo("C");
+    }
+
+    [Test]
+    public async Task Evaluate_PageOverFilter_PagesTheFilteredSet()
+    {
+        var evaluator = new InMemoryExpressionEvaluator(_graph);
+        var sources = new List<EvalSource>
+        {
+            new() { Name = "A", Value = 10 },
+            new() { Name = "B", Value = 3 },
+            new() { Name = "C", Value = 8 },
+        };
+        var resolver = BuildTestResolver(sources: sources);
+        Expression<Func<EvalSource, bool>> predicate = s => s.Value > 5;
+        var root = new RootExpression(typeof(EvalSource), "EvalSource");
+        var page = new PageExpression(new FilterExpression(root, predicate), offset: 1, limit: 1);
+
+        var result = evaluator.Evaluate<EvalSource>(page, resolver);
+
+        await Assert.That(result).HasCount().EqualTo(1);
+        await Assert.That(result[0].Name).IsEqualTo("C");
+        await Assert.That(page.RootObjectTypeName).IsEqualTo("EvalSource");
+    }
+
+    [Test]
+    public async Task PageExpression_NonPositiveLimit_Throws()
+    {
+        var root = new RootExpression(typeof(EvalSource), "EvalSource");
+
+        await Assert.That(() => new PageExpression(root, offset: 0, limit: 0)).Throws<ArgumentOutOfRangeException>();
+    }
+
+    [Test]
     public async Task Evaluate_FilterExpression_AppliesPredicate()
     {
         var evaluator = new InMemoryExpressionEvaluator(_graph);

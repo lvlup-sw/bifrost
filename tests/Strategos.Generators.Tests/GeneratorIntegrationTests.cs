@@ -576,7 +576,7 @@ public class GeneratorIntegrationTests
         var sagaSource = GeneratorTestHelper.GetGeneratedSource(result, "Saga.g.cs");
 
         // Assert - Should dispatch parallel path start commands using yield return pattern
-        await Assert.That(sagaSource).Contains("yield return new Start");
+        await Assert.That(sagaSource).Contains("yield return RecordStepStart(new Start");
     }
 
     /// <summary>
