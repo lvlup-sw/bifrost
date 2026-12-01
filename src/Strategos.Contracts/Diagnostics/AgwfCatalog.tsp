@@ -11,7 +11,7 @@ namespace LevelUp.Strategos.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **44 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **45 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -66,6 +66,7 @@ enum AgwfCode {
   ProofCatalogDuplicateIdentity: "AGWF048",
   ImportClosedEnumValueUnknown: "AGWF049",
   ForkFrameConflict: "AGWF050",
+  InvalidStepIdentifier: "AGWF051",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -506,4 +507,14 @@ model AgwfEntryForkFrameConflict {
   summary: "Fork paths have conflicting action frames";
   remediation: "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps.";
   since: "0.17.0";
+}
+
+/** AGWF051 — A step instance name or loop name is not a C# identifier. */
+@jsonSchema
+model AgwfEntryInvalidStepIdentifier {
+  id: "AGWF051";
+  severity: "error";
+  summary: "Step instance or loop name is not a C# identifier";
+  remediation: "Workflow '{0}' declares {1} '{2}' at {3}, which is not a valid C# identifier, so no saga is generated. Instance and loop names become generated phase, command, and event names; use letters, digits, and underscores, and do not start with a digit.";
+  since: "0.19.0";
 }

@@ -66,6 +66,7 @@ export * from "./AgwfEntryImportRejectedValidationPredicate.js";
 export * from "./AgwfEntryImportReliabilityBearingGate.js";
 export * from "./AgwfEntryInvalidNamespace.js";
 export * from "./AgwfEntryInvalidPersistenceMode.js";
+export * from "./AgwfEntryInvalidStepIdentifier.js";
 export * from "./AgwfEntryLoopWithoutBody.js";
 export * from "./AgwfEntryMalformedWorkflowJson.js";
 export * from "./AgwfEntryMissingFinally.js";
