@@ -100,45 +100,145 @@ internal sealed record DiagnosticForkModel(
         ThrowHelper.ThrowIfNullOrWhiteSpace(compensationSeedMoniker, nameof(compensationSeedMoniker));
         ThrowHelper.ThrowIfLessThan(maxForks, 1, nameof(maxForks));
 
-        if (anchorStepMonikers.Count == 0)
+        if (FindViolation(anchorStepMonikers, permittedTriggers, compensationSeedMoniker, maxForks) is { } violation)
         {
-            throw new ArgumentException(
-                "A diagnostic fork must declare at least one anchor step.",
-                nameof(anchorStepMonikers));
+            throw new ArgumentException(violation.Message, violation.ParamName);
+        }
+
+        return Construct(anchorStepMonikers, permittedTriggers, compensationSeedMoniker, maxForks);
+    }
+
+    /// <summary>
+    /// Creates a diagnostic-fork model when the arguments meet every floor
+    /// <see cref="Create"/> enforces, and reports the first violated floor otherwise.
+    /// Never throws, so the generator can turn authored or imported input that fails a
+    /// floor into a diagnostic instead of a CS8785 crash.
+    /// </summary>
+    /// <param name="anchorStepMonikers">The anchor step monikers.</param>
+    /// <param name="permittedTriggers">The permitted triggers.</param>
+    /// <param name="compensationSeedMoniker">The compensation seed moniker.</param>
+    /// <param name="maxForks">The upper bound on forks.</param>
+    /// <param name="model">The validated model, or null when a floor is violated.</param>
+    /// <param name="violation">The violated floor, or null when <paramref name="model"/> was created.</param>
+    /// <returns><see langword="true"/> when <paramref name="model"/> was created.</returns>
+    public static bool TryCreate(
+        IReadOnlyList<string>? anchorStepMonikers,
+        IReadOnlyList<PermittedForkTriggerModel>? permittedTriggers,
+        string? compensationSeedMoniker,
+        int maxForks,
+        out DiagnosticForkModel? model,
+        out string? violation)
+    {
+        if (FindViolation(anchorStepMonikers, permittedTriggers, compensationSeedMoniker, maxForks) is { } found)
+        {
+            model = null;
+            violation = found.Message;
+            return false;
+        }
+
+        model = Construct(anchorStepMonikers!, permittedTriggers!, compensationSeedMoniker!, maxForks);
+        violation = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the first edge-level floor (anchor, trigger count, compensation seed, bound)
+    /// the arguments violate, or null when they meet all of them. Trigger contents
+    /// (nulls, duplicates) are not inspected, so a caller holding only the wire trigger
+    /// count can apply the same floors <see cref="Create"/> does.
+    /// </summary>
+    /// <param name="anchorStepMonikers">The anchor step monikers.</param>
+    /// <param name="permittedTriggerCount">The number of permitted triggers declared on the edge.</param>
+    /// <param name="compensationSeedMoniker">The compensation seed moniker.</param>
+    /// <param name="maxForks">The upper bound on forks.</param>
+    /// <returns>A description of the violated floor, or null.</returns>
+    public static string? FindEdgeFloorViolation(
+        IReadOnlyList<string?>? anchorStepMonikers,
+        int permittedTriggerCount,
+        string? compensationSeedMoniker,
+        int maxForks) =>
+        FindEdgeViolation(anchorStepMonikers, permittedTriggerCount, compensationSeedMoniker, maxForks)?.Message;
+
+    private static (string Message, string ParamName)? FindEdgeViolation(
+        IReadOnlyList<string?>? anchorStepMonikers,
+        int permittedTriggerCount,
+        string? compensationSeedMoniker,
+        int maxForks)
+    {
+        if (anchorStepMonikers is null || anchorStepMonikers.Count == 0)
+        {
+            return ("A diagnostic fork must declare at least one anchor step.", nameof(anchorStepMonikers));
         }
 
         foreach (var anchor in anchorStepMonikers)
         {
             if (string.IsNullOrWhiteSpace(anchor))
             {
-                throw new ArgumentException(
-                    "Anchor step monikers must be non-empty.",
-                    nameof(anchorStepMonikers));
+                return ("Anchor step monikers must be non-empty.", nameof(anchorStepMonikers));
             }
         }
 
-        if (permittedTriggers.Count == 0)
+        if (permittedTriggerCount <= 0)
         {
-            throw new ArgumentException(
-                "A diagnostic fork must declare at least one permitted trigger.",
-                nameof(permittedTriggers));
+            return ("A diagnostic fork must declare at least one permitted trigger.", "permittedTriggers");
+        }
+
+        if (string.IsNullOrWhiteSpace(compensationSeedMoniker))
+        {
+            return ("A diagnostic fork must declare a non-empty compensation seed.", nameof(compensationSeedMoniker));
+        }
+
+        if (maxForks < 1)
+        {
+            return (
+                "A diagnostic fork must declare a maxForks bound of at least 1; found "
+                    + maxForks.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".",
+                nameof(maxForks));
+        }
+
+        return null;
+    }
+
+    private static (string Message, string ParamName)? FindViolation(
+        IReadOnlyList<string>? anchorStepMonikers,
+        IReadOnlyList<PermittedForkTriggerModel>? permittedTriggers,
+        string? compensationSeedMoniker,
+        int maxForks)
+    {
+        if (FindEdgeViolation(anchorStepMonikers, permittedTriggers?.Count ?? 0, compensationSeedMoniker, maxForks) is { } edge)
+        {
+            return edge;
+        }
+
+        foreach (var trigger in permittedTriggers!)
+        {
+            if (trigger is null)
+            {
+                return ("Permitted triggers must be non-null.", nameof(permittedTriggers));
+            }
         }
 
         var duplicates = FindDuplicateTriggerNames(permittedTriggers.Select(static t => t.TriggerName));
         if (duplicates.Count > 0)
         {
-            throw new ArgumentException(
-                "A diagnostic fork must declare each trigger at most once. Duplicate: "
-                    + duplicates[0] + ".",
+            return (
+                "A diagnostic fork must declare each trigger at most once. Duplicate: " + duplicates[0] + ".",
                 nameof(permittedTriggers));
         }
 
-        return new DiagnosticForkModel(
+        return null;
+    }
+
+    private static DiagnosticForkModel Construct(
+        IReadOnlyList<string> anchorStepMonikers,
+        IReadOnlyList<PermittedForkTriggerModel> permittedTriggers,
+        string compensationSeedMoniker,
+        int maxForks) =>
+        new(
             AnchorStepMonikers: [.. anchorStepMonikers],
             PermittedTriggers: [.. permittedTriggers],
             CompensationSeedMoniker: compensationSeedMoniker,
             MaxForks: maxForks);
-    }
 
     /// <summary>
     /// Canonicalises a compensation-seed moniker into a C# identifier suffix, the same
@@ -337,25 +437,79 @@ internal sealed record PermittedForkTriggerModel(
         ThrowHelper.ThrowIfNullOrWhiteSpace(triggerName, nameof(triggerName));
         ThrowHelper.ThrowIfNull(requiredEvidenceFields, nameof(requiredEvidenceFields));
 
-        if (requiredEvidenceFields.Count == 0)
+        if (FindViolation(triggerName, requiredEvidenceFields) is { } violation)
         {
-            throw new ArgumentException(
-                "A permitted fork trigger must declare at least one evidence field name.",
-                nameof(requiredEvidenceFields));
+            throw new ArgumentException(violation.Message, violation.ParamName);
+        }
+
+        return new PermittedForkTriggerModel(
+            TriggerName: triggerName,
+            RequiredEvidenceFields: [.. requiredEvidenceFields]);
+    }
+
+    /// <summary>
+    /// Creates a permitted-fork-trigger model when the arguments meet every floor
+    /// <see cref="Create"/> enforces, and reports the first violated floor otherwise. Never throws.
+    /// </summary>
+    /// <param name="triggerName">The closed trigger's enum member name.</param>
+    /// <param name="requiredEvidenceFields">The evidence field names the trigger's occurrences must carry.</param>
+    /// <param name="model">The validated model, or null when a floor is violated.</param>
+    /// <param name="violation">The violated floor, or null when <paramref name="model"/> was created.</param>
+    /// <returns><see langword="true"/> when <paramref name="model"/> was created.</returns>
+    public static bool TryCreate(
+        string? triggerName,
+        IReadOnlyList<string?>? requiredEvidenceFields,
+        out PermittedForkTriggerModel? model,
+        out string? violation)
+    {
+        if (FindViolation(triggerName, requiredEvidenceFields) is { } found)
+        {
+            model = null;
+            violation = found.Message;
+            return false;
+        }
+
+        model = new PermittedForkTriggerModel(
+            TriggerName: triggerName!,
+            RequiredEvidenceFields: [.. requiredEvidenceFields!.Select(static f => f!)]);
+        violation = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Returns the first floor <see cref="Create"/> enforces that the arguments violate, or null
+    /// when they meet all of them.
+    /// </summary>
+    /// <param name="triggerName">The closed trigger's enum member name.</param>
+    /// <param name="requiredEvidenceFields">The evidence field names.</param>
+    /// <returns>A description of the violated floor, or null.</returns>
+    public static string? FindFloorViolation(
+        string? triggerName,
+        IReadOnlyList<string?>? requiredEvidenceFields) =>
+        FindViolation(triggerName, requiredEvidenceFields)?.Message;
+
+    private static (string Message, string ParamName)? FindViolation(
+        string? triggerName,
+        IReadOnlyList<string?>? requiredEvidenceFields)
+    {
+        if (string.IsNullOrWhiteSpace(triggerName))
+        {
+            return ("A permitted fork trigger must declare a non-empty trigger name.", nameof(triggerName));
+        }
+
+        if (requiredEvidenceFields is null || requiredEvidenceFields.Count == 0)
+        {
+            return ("A permitted fork trigger must declare at least one evidence field name.", nameof(requiredEvidenceFields));
         }
 
         foreach (var field in requiredEvidenceFields)
         {
             if (string.IsNullOrWhiteSpace(field))
             {
-                throw new ArgumentException(
-                    "Evidence field names must be non-empty.",
-                    nameof(requiredEvidenceFields));
+                return ("Evidence field names must be non-empty.", nameof(requiredEvidenceFields));
             }
         }
 
-        return new PermittedForkTriggerModel(
-            TriggerName: triggerName,
-            RequiredEvidenceFields: [.. requiredEvidenceFields]);
+        return null;
     }
 }

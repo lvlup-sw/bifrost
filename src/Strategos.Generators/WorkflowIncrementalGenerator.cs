@@ -1031,13 +1031,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             static d => d.Id == WorkflowDiagnostics.DuplicatePermittedForkTrigger.Id);
         var hasDuplicateCompensationSeed = diagnostics.Exists(
             static d => d.Id == WorkflowDiagnostics.DuplicateCompensationSeed.Id);
+        var hasMalformedDiagnosticFork = diagnostics.Exists(
+            static d => d.Id == WorkflowDiagnostics.WorkflowContractUnprovable.Id);
 
         var hasErrors = duplicateSteps.Count > 0
             || (!hasStartWith && firstMethodName is not null)
             || hasForkWithoutJoin
             || emptyLoops.Count > 0
             || hasDuplicatePermittedForkTrigger
-            || hasDuplicateCompensationSeed;
+            || hasDuplicateCompensationSeed
+            || hasMalformedDiagnosticFork;
         if (hasErrors)
         {
             return new WorkflowGeneratorResult(null, diagnostics);
