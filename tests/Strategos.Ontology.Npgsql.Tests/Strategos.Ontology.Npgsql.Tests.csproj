@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/Strategos.Ontology.Npgsql/Strategos.Ontology.Npgsql.csproj" />
+    <ProjectReference Include="../../src/Strategos.Ontology.Embeddings/Strategos.Ontology.Embeddings.csproj" />
     <!--
       DR-9/DR-10 cross-provider parity (t13): consume T12's provider-agnostic
       RationaleOntologyFixture (corpus + relate/traverse SCRIPT) from
@@ -22,6 +23,10 @@
       rather than relocating the fixture to a shared spot.
     -->
     <ProjectReference Include="../Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Strategos.Ontology.Embeddings.Tests/LoopbackEmbeddingServer.cs" Link="LoopbackEmbeddingServer.cs" />
   </ItemGroup>
 
 </Project>

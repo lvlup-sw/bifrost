@@ -20,6 +20,11 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Strategos.Ontology.MCP.Hosting\Strategos.Ontology.MCP.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Ontology.Embeddings\Strategos.Ontology.Embeddings.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Strategos.Ontology.Embeddings.Tests/LoopbackEmbeddingServer.cs" Link="LoopbackEmbeddingServer.cs" />
   </ItemGroup>
 
 </Project>

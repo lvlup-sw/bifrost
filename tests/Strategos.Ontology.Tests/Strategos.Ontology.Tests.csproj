@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Strategos.Ontology\Strategos.Ontology.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Ontology.Embeddings\Strategos.Ontology.Embeddings.csproj" />
     <!-- DR-16 T23: exercises the CurrentAgentIdentity (G1) seam binding for
          PROV-DM provenance. The core ontology stays self-contained (INV-2): only
          the TEST references the identity package, to wire IAgentIdentityAccessor
@@ -40,6 +41,10 @@
     <None Update="Retrieval\Fixtures\qdrant-dbsf-oracle.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Strategos.Ontology.Embeddings.Tests/LoopbackEmbeddingServer.cs" Link="LoopbackEmbeddingServer.cs" />
   </ItemGroup>
 
 </Project>
