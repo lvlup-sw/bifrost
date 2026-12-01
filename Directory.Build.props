@@ -21,7 +21,11 @@
     <RepositoryUrl>https://github.com/levelup-software/strategos</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>workflow;agent;llm;ai;durable;event-sourcing;wolverine;marten;saga;thompson-sampling;ontology;mcp;domain-modeling</PackageTags>
+    <PackageIcon Condition="'$(IsPackable)' != 'false' and Exists('$(MSBuildThisFileDirectory)docs/brand/icon.png')">icon.png</PackageIcon>
   </PropertyGroup>
+  <ItemGroup Condition="'$(IsPackable)' != 'false' and Exists('$(MSBuildThisFileDirectory)docs/brand/icon.png')">
+    <None Include="$(MSBuildThisFileDirectory)docs/brand/icon.png" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
   <PropertyGroup>
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <Deterministic>true</Deterministic>

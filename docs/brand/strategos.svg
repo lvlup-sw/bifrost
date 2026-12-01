@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 128 128" role="img" aria-labelledby="title">
+  <title id="title">Strategos crested helm</title>
+  <rect width="128" height="128" rx="28" fill="#114B56" />
+  <path fill="#E29B38" d="M 101 24 C 82 10, 48 11, 29 31 C 16 45, 13 67, 20 89 C 25 83, 28 74, 29 64 C 31 46, 48 33, 71 33 C 82 33, 92 36, 99 40 C 103 34, 104 28, 101 24 Z" />
+  <path fill="#FCF9F4" d="M 106 59 C 98 45, 81 39, 64 40 C 46 41, 36 53, 35 71 C 34 81, 30 90, 24 97 C 34 99, 45 98, 54 93 L 59 77 L 67 99 C 78 105, 91 107, 101 103 L 95 74 C 85 72, 76 69, 69 65 C 77 61, 90 60, 106 59 Z" />
+</svg>

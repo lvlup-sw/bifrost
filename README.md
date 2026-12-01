@@ -1,4 +1,7 @@
-# Strategos
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/strategos-lockup-dark.svg">
+  <img src="docs/brand/strategos-lockup-light.svg" alt="Strategos" height="56">
+</picture>
 
 [![NuGet](https://img.shields.io/nuget/v/LevelUp.Strategos.svg)](https://www.nuget.org/packages/LevelUp.Strategos)
 [![Contracts on npm](https://img.shields.io/npm/v/%40lvlup-sw%2Fstrategos-contracts)](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts)

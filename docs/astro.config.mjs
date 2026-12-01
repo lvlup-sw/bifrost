@@ -27,7 +27,11 @@ export default defineConfig({
     starlight({
       title: 'Strategos',
       description: 'Deterministic, auditable AI agent workflows for .NET',
-      logo: { src: './src/assets/logo.svg' },
+      logo: {
+        light: './src/assets/strategos-lockup-light.svg',
+        dark: './src/assets/strategos-lockup-dark.svg',
+        replacesTitle: true,
+      },
       favicon: '/logo.svg',
       social: [
         { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/strategos' },
