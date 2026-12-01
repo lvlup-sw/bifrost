@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- A step instance name or loop name that is not a C# identifier is reported as
+  `AGWF051` (Contracts 0.19.0), from C# definitions and imported `*.workflow.json`
+  files alike. Only that workflow is skipped. Before this, the name faulted the
+  source generator and the build lost every generated saga.
 
 ### Fixed
 

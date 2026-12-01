@@ -15,6 +15,7 @@ using Strategos.Contracts.Generated;
 using Strategos.Generators.Diagnostics;
 using Strategos.Generators.Helpers;
 using Strategos.Generators.Models;
+using Strategos.Generators.Utilities;
 
 namespace Strategos.Generators.Import;
 
@@ -865,9 +866,10 @@ internal static class WireToModelBridge
 
     /// <summary>
     /// Scans one importable step list (and, recursively, each step's low-confidence handler chain)
-    /// for a delegate (lambda) step, a validation predicate, a compensation deadline, and a DR-3
-    /// dangling <c>gateId</c>, appending a rejection diagnostic — naming the construct + its JSON
-    /// path — for each.
+    /// for a delegate (lambda) step, a non-identifier instance name, a validation predicate, a
+    /// compensation deadline, and a DR-3 dangling <c>gateId</c>, appending a rejection diagnostic
+    /// — naming the construct + its JSON path — for each. These are exactly the positions
+    /// <see cref="MapStep"/> maps.
     /// </summary>
     private static void ScanImportableSteps(
         IReadOnlyList<StepDefinition> steps,
@@ -904,6 +906,20 @@ internal static class WireToModelBridge
                     workflowName,
                     "<imported-workflow>",
                     $"import file '{jsonFilePath}' declares approval step '{DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)}' at {path}, but approval steps cannot be lowered in an executable step list"));
+            }
+
+            // The instance name is lowered into generated identifiers, and StepModel.Create throws
+            // on a non-identifier. Reject it here so MapStep never reaches that throw.
+            if (GetInstanceName(step) is { } instanceName
+                && !IdentifierValidator.IsValidIdentifier(instanceName))
+            {
+                rejections.Add(Diagnostic.Create(
+                    WorkflowDiagnostics.InvalidStepIdentifier,
+                    Location.None,
+                    workflowName,
+                    "instance name",
+                    instanceName,
+                    $"{path}.instanceName in import file '{jsonFilePath}'"));
             }
 
             // Validation predicate on the step configuration — a runtime-bindable carrier (DR-14).
@@ -1192,6 +1208,13 @@ internal static class WireToModelBridge
     };
 
     /// <summary>
+    /// Gets the declared instance name of a wire step, treating an absent or empty value as no
+    /// instance name.
+    /// </summary>
+    private static string? GetInstanceName(StepDefinition step) =>
+        string.IsNullOrEmpty(step.InstanceName) ? null : step.InstanceName;
+
+    /// <summary>
     /// Maps one importable step definition to a <see cref="StepModel"/>, resolving its moniker and
     /// its retry/timeout/compensation/confidence configuration. Returns null when the moniker does
     /// not resolve or the arm is not importable.
@@ -1214,7 +1237,13 @@ internal static class WireToModelBridge
         }
 
         var stepTypeName = symbol.ToDisplayString(NamespacedTypeFormat);
-        var instanceName = string.IsNullOrEmpty(step.InstanceName) ? null : step.InstanceName;
+        var instanceName = GetInstanceName(step);
+        if (instanceName is not null && !IdentifierValidator.IsValidIdentifier(instanceName))
+        {
+            // ScanImportableSteps has already rejected this; never let StepModel.Create throw.
+            return null;
+        }
+
         WorkflowActionReferenceModel? action = null;
         var actionResolution = WorkflowActionReferenceResolution.Missing;
         if (step.Action is { } actionReference)
