@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 
 using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Events;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Retrieval;
@@ -119,6 +120,11 @@ public sealed class OntologyQueryTool
         // Validate at call entry so the caller observes argument faults synchronously
         // before any retrieval work is initiated (design §6.6).
         hybridOptions?.Validate();
+
+        if (semanticQuery is not null)
+        {
+            EmbeddingInput.ThrowIfTooLong(semanticQuery);
+        }
 
         var descriptor = RequireDescriptor(domain, objectType);
         var inclusion = ParseInclusion(include);

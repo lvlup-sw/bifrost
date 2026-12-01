@@ -1,5 +1,7 @@
 using System.Linq.Expressions;
 
+using Strategos.Ontology.Embeddings;
+
 namespace Strategos.Ontology.ObjectSets;
 
 /// <summary>
@@ -240,6 +242,7 @@ public sealed class PageExpression : ObjectSetExpression
 /// <summary>
 /// Similarity expression — represents a vector/semantic similarity search
 /// applied to a source expression. Carries raw text; provider is responsible for embedding.
+/// The query text is limited to <see cref="EmbeddingInput.MaxCharacters"/>.
 /// </summary>
 public sealed class SimilarityExpression : ObjectSetExpression
 {
@@ -255,7 +258,7 @@ public sealed class SimilarityExpression : ObjectSetExpression
         : base(source.ObjectType)
     {
         ArgumentNullException.ThrowIfNull(source);
-        ArgumentNullException.ThrowIfNull(queryText);
+        EmbeddingInput.ThrowIfTooLong(queryText);
         ArgumentOutOfRangeException.ThrowIfLessThan(topK, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(minRelevance, 0.0);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(minRelevance, 1.0);

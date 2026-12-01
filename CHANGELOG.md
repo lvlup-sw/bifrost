@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- Embedding input is limited to `EmbeddingInput.MaxCharacters` (4096 characters). The MCP
+  query tool refuses a longer `semanticQuery` before any search, `SimilarityExpression`
+  refuses longer query text, and the OpenAI-compatible provider refuses a longer text
+  before sending any request in the call.
 
 ### Fixed
 

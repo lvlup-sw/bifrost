@@ -5,3 +5,6 @@ Strategos.Ontology.ObjectSets.PageExpression.Offset.get -> int
 Strategos.Ontology.ObjectSets.PageExpression.PageExpression(Strategos.Ontology.ObjectSets.ObjectSetExpression! source, int offset, int limit) -> void
 Strategos.Ontology.ObjectSets.PageExpression.Source.get -> Strategos.Ontology.ObjectSets.ObjectSetExpression!
 static Strategos.Ontology.Descriptors.ActionCalculus.FindPartitionConflicts(Strategos.Ontology.Descriptors.ActionFrame! leftWrites, Strategos.Ontology.Descriptors.ActionFrame! leftReads, Strategos.Ontology.Descriptors.ActionFrame! rightWrites, Strategos.Ontology.Descriptors.ActionFrame! rightReads) -> Strategos.Ontology.Descriptors.ActionFrame!
+const Strategos.Ontology.Embeddings.EmbeddingInput.MaxCharacters = 4096 -> int
+Strategos.Ontology.Embeddings.EmbeddingInput
+static Strategos.Ontology.Embeddings.EmbeddingInput.ThrowIfTooLong(string! text, string? paramName = null) -> void
