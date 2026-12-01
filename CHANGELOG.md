@@ -26,6 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AGWF051` (Contracts 0.19.0), from C# definitions and imported `*.workflow.json`
   files alike. Only that workflow is skipped. Before this, the name faulted the
   source generator and the build lost every generated saga.
+- Workflow JSON import reports AGWF042 for the file, and lowers nothing from it, when a
+  fork's origin or join names no step, another fork already uses that origin or join, or
+  a path index is negative or repeated. The same applies to
+  approval points that share a preceding step and diagnostic-fork
+  edges missing an anchor, trigger, evidence field name, compensation seed, or a positive
+  `maxForks`. These inputs used to fault the source generator, which then emitted no
+  workflow in the compilation.
 
 ### Fixed
 
