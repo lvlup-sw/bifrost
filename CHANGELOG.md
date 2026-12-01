@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   edges missing an anchor, trigger, evidence field name, compensation seed, or a positive
   `maxForks`. These inputs used to fault the source generator, which then emitted no
   workflow in the compilation.
+- Embedding input is limited to `EmbeddingInput.MaxCharacters` (4096 characters). The MCP
+  query tool refuses a longer `semanticQuery` before any search, `SimilarityExpression`
+  refuses longer query text, and the OpenAI-compatible provider refuses a longer text
+  before sending any request in the call.
 
 ### Fixed
 
