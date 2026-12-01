@@ -197,6 +197,10 @@ public enum AgwfCode
     /// <summary>AGWF050 — Fork paths have conflicting action frames.</summary>
     [JsonStringEnumMemberName("AGWF050")]
     ForkFrameConflict,
+
+    /// <summary>AGWF051 — Step instance or loop name is not a C# identifier.</summary>
+    [JsonStringEnumMemberName("AGWF051")]
+    InvalidStepIdentifier,
 }
 
 public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
@@ -257,6 +261,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             "AGWF048" => AgwfCode.ProofCatalogDuplicateIdentity,
             "AGWF049" => AgwfCode.ImportClosedEnumValueUnknown,
             "AGWF050" => AgwfCode.ForkFrameConflict,
+            "AGWF051" => AgwfCode.InvalidStepIdentifier,
             _ => throw new JsonException("Unknown AgwfCode wire token."),
         };
     }
@@ -312,6 +317,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             AgwfCode.ProofCatalogDuplicateIdentity => "AGWF048",
             AgwfCode.ImportClosedEnumValueUnknown => "AGWF049",
             AgwfCode.ForkFrameConflict => "AGWF050",
+            AgwfCode.InvalidStepIdentifier => "AGWF051",
             _ => throw new JsonException("Unknown AgwfCode value."),
         };
 

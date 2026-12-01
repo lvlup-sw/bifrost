@@ -146,5 +146,8 @@ namespace Strategos.Contracts.Generated
 
         /// <summary>AGWF050 — Fork paths have conflicting action frames.</summary>
         public const string ForkFrameConflict = "AGWF050";
+
+        /// <summary>AGWF051 — Step instance or loop name is not a C# identifier.</summary>
+        public const string InvalidStepIdentifier = "AGWF051";
     }
 }

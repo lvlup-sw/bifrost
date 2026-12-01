@@ -15,6 +15,18 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.19.0]
+
+### Added
+
+- **Diagnostics family — `AGWF051` (`InvalidStepIdentifier`, severity `error`):**
+  the workflow generator rejects a step instance name or loop name that is not
+  a C# identifier, from a C# definition or an imported `*.workflow.json`, and
+  generates no saga for that workflow. Previously the name reached a throwing
+  model factory and faulted the whole generator, dropping every workflow's
+  generated source for the compilation. Upgrade strict diagnostic readers to
+  Contracts 0.19.0 before they consume `AGWF051` from newer producers.
+
 ## [0.18.0]
 
 ### Changed
