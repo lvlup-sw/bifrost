@@ -15,6 +15,7 @@ using Strategos.Contracts.Generated;
 using Strategos.Generators.Diagnostics;
 using Strategos.Generators.Helpers;
 using Strategos.Generators.Models;
+using Strategos.Generators.Utilities;
 
 namespace Strategos.Generators.Import;
 
@@ -764,6 +765,81 @@ internal static class WireToModelBridge
             }
         }
 
+        // The remaining DiagnosticForkModel / PermittedForkTriggerModel invariants. Each one is
+        // enforced by a throw in the model factory, so reject it here for the same reason as the
+        // evidence floor above: a throw faults the generator host for the whole compilation.
+        for (var i = 0; i < definition.DiagnosticForks.Count; i++)
+        {
+            var edge = definition.DiagnosticForks[i];
+            var edgePath = $"$.diagnosticForks[{i}]";
+            if (edge.AnchorStepIds.Count == 0)
+            {
+                rejections.Add(ImportStructureRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"declares no anchor step at {edgePath}.anchorStepIds; a diagnostic fork must declare at least one anchor step"));
+            }
+
+            for (var j = 0; j < edge.AnchorStepIds.Count; j++)
+            {
+                if (string.IsNullOrWhiteSpace(edge.AnchorStepIds[j]))
+                {
+                    rejections.Add(ImportStructureRejection(
+                        definition.Name!,
+                        jsonFilePath,
+                        $"declares a blank anchor step at {edgePath}.anchorStepIds[{j}]; anchor step monikers must be non-empty"));
+                }
+            }
+
+            if (edge.PermittedTriggers.Count == 0)
+            {
+                rejections.Add(ImportStructureRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"declares no permitted trigger at {edgePath}.permittedTriggers; a diagnostic fork must declare at least one permitted trigger"));
+            }
+
+            for (var j = 0; j < edge.PermittedTriggers.Count; j++)
+            {
+                var trigger = edge.PermittedTriggers[j];
+                var triggerPath = $"{edgePath}.permittedTriggers[{j}]";
+                if (string.IsNullOrWhiteSpace(trigger.Trigger))
+                {
+                    rejections.Add(ImportStructureRejection(
+                        definition.Name!,
+                        jsonFilePath,
+                        $"declares no trigger at {triggerPath}.trigger; a permitted fork trigger must name its trigger"));
+                }
+
+                for (var k = 0; k < trigger.RequiredEvidenceFields.Count; k++)
+                {
+                    if (string.IsNullOrWhiteSpace(trigger.RequiredEvidenceFields[k]))
+                    {
+                        rejections.Add(ImportStructureRejection(
+                            definition.Name!,
+                            jsonFilePath,
+                            $"declares a blank evidence field at {triggerPath}.requiredEvidenceFields[{k}]; evidence field names must be non-empty"));
+                    }
+                }
+            }
+
+            if (string.IsNullOrWhiteSpace(edge.CompensationSeed))
+            {
+                rejections.Add(ImportStructureRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"declares no compensation seed at {edgePath}.compensationSeed; a diagnostic fork must name its compensation seed"));
+            }
+
+            if (edge.MaxForks < 1)
+            {
+                rejections.Add(ImportStructureRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"declares maxForks {edge.MaxForks.ToString(CultureInfo.InvariantCulture)} at {edgePath}.maxForks; a diagnostic fork must allow at least one fork"));
+            }
+        }
+
         // (7) Closed-enum wire slots carrying a value outside their vocabulary (#221).
         // gates[].class, steps[].runtime, the failure-handler scope and a permitted
         // fork trigger are CLOSED contract enums, but the netstandard2.0 twins carry
@@ -904,6 +980,16 @@ internal static class WireToModelBridge
                     workflowName,
                     "<imported-workflow>",
                     $"import file '{jsonFilePath}' declares approval step '{DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)}' at {path}, but approval steps cannot be lowered in an executable step list"));
+            }
+
+            // The instance name becomes the step's phase name and generated identifiers.
+            if (!string.IsNullOrEmpty(step.InstanceName)
+                && !IdentifierValidator.IsValidIdentifier(step.InstanceName!))
+            {
+                rejections.Add(ImportStructureRejection(
+                    workflowName,
+                    jsonFilePath,
+                    $"declares instance name '{step.InstanceName}' at {path}.instanceName, but an instance name must be a valid C# identifier"));
             }
 
             // Validation predicate on the step configuration — a runtime-bindable carrier (DR-14).
@@ -1215,6 +1301,12 @@ internal static class WireToModelBridge
 
         var stepTypeName = symbol.ToDisplayString(NamespacedTypeFormat);
         var instanceName = string.IsNullOrEmpty(step.InstanceName) ? null : step.InstanceName;
+        if (instanceName is not null && !IdentifierValidator.IsValidIdentifier(instanceName))
+        {
+            // ScanImportableSteps reports this position; StepModel.Create would throw.
+            return null;
+        }
+
         WorkflowActionReferenceModel? action = null;
         var actionResolution = WorkflowActionReferenceResolution.Missing;
         if (step.Action is { } actionReference)
@@ -1407,7 +1499,9 @@ internal static class WireToModelBridge
     /// mints (it is passed the workflow's PascalName) — so the generated fork command/event names
     /// match a C#-authored twin's. The wire <c>forkPointId</c> (the builder's edge id) is
     /// intentionally NOT used for the generated identity. Returns null when a fork path step does
-    /// not resolve.
+    /// not resolve, or (with a stable diagnostic) when a fork endpoint does not name a mapped
+    /// top-level step, two forks share an origin or a join step, or a path index is negative or
+    /// repeated within its fork.
     /// </summary>
     private static IReadOnlyList<ForkModel>? MapForks(
         WorkflowDefinitionV1 definition,
@@ -1422,21 +1516,71 @@ internal static class WireToModelBridge
             return [];
         }
 
+        var workflowName = definition.Name!;
+        var rejected = false;
+
+        // The saga emitter indexes forks by origin and by join phase name; two forks sharing
+        // either key would fault the generator host at emission instead of failing this file.
+        var originForkByStepName = new Dictionary<string, int>(StringComparer.Ordinal);
+        var joinForkByStepName = new Dictionary<string, int>(StringComparer.Ordinal);
+
         var forks = new List<ForkModel>(definition.ForkPoints.Count);
         for (var forkIndex = 0; forkIndex < definition.ForkPoints.Count; forkIndex++)
         {
             var forkPoint = definition.ForkPoints[forkIndex];
+            var forkJsonPath = $"$.forkPoints[{forkIndex}]";
 
-            var previousStepName = forkPoint.FromStepId is { } fromId && stepIdToName.TryGetValue(fromId, out var prev)
-                ? prev
-                : string.Empty;
-            var joinStepName = forkPoint.JoinStepId is { } joinId && stepIdToName.TryGetValue(joinId, out var join)
-                ? join
-                : string.Empty;
+            var previousStepName = BindForkEndpoint(
+                forkPoint.FromStepId,
+                "origin",
+                $"{forkJsonPath}.fromStepId",
+                originForkByStepName,
+                forkIndex,
+                stepIdToName,
+                workflowName,
+                jsonFilePath,
+                diagnostics);
+            var joinStepName = BindForkEndpoint(
+                forkPoint.JoinStepId,
+                "join",
+                $"{forkJsonPath}.joinStepId",
+                joinForkByStepName,
+                forkIndex,
+                stepIdToName,
+                workflowName,
+                jsonFilePath,
+                diagnostics);
+            var forkRejected = previousStepName is null || joinStepName is null;
 
+            var pathSlotByIndex = new Dictionary<int, int>();
             var paths = new List<ForkPathModel>(forkPoint.Paths.Count);
-            foreach (var pathDef in forkPoint.Paths)
+            for (var pathSlot = 0; pathSlot < forkPoint.Paths.Count; pathSlot++)
             {
+                var pathDef = forkPoint.Paths[pathSlot];
+                var pathIndex = pathDef.PathIndex;
+                var pathIndexJsonPath = $"{forkJsonPath}.paths[{pathSlot}].pathIndex";
+                var pathIndexText = pathIndex.ToString(CultureInfo.InvariantCulture);
+                if (pathIndex < 0)
+                {
+                    diagnostics.Add(ImportStructureRejection(
+                        workflowName,
+                        jsonFilePath,
+                        $"declares fork path index {pathIndexText} at {pathIndexJsonPath}, but a fork path index must be a non-negative integer"));
+                    forkRejected = true;
+                }
+                else if (pathSlotByIndex.TryGetValue(pathIndex, out var firstSlot))
+                {
+                    diagnostics.Add(ImportStructureRejection(
+                        workflowName,
+                        jsonFilePath,
+                        $"declares fork path index {pathIndexText} at {pathIndexJsonPath}, but {forkJsonPath}.paths[{firstSlot.ToString(CultureInfo.InvariantCulture)}] already uses it; each path of a fork needs a distinct index"));
+                    forkRejected = true;
+                }
+                else
+                {
+                    pathSlotByIndex[pathIndex] = pathSlot;
+                }
+
                 var pathSteps = new List<StepModel>(pathDef.Steps.Count);
                 foreach (var pathStepDef in pathDef.Steps)
                 {
@@ -1455,11 +1599,24 @@ internal static class WireToModelBridge
                     return null;
                 }
 
+                if (forkRejected)
+                {
+                    continue;
+                }
+
                 paths.Add(ForkPathModel.Create(
-                    pathDef.PathIndex,
+                    pathIndex,
                     pathSteps,
                     hasFailureHandler: pathDef.FailureHandler is not null,
                     isTerminalOnFailure: pathDef.FailureHandler?.IsTerminal ?? false));
+            }
+
+            if (forkRejected)
+            {
+                // Keep scanning so every bad fork in the file is reported, but never hand a
+                // rejected endpoint or index to the model factories.
+                rejected = true;
+                continue;
             }
 
             if (paths.Count < 2)
@@ -1470,13 +1627,73 @@ internal static class WireToModelBridge
 
             forks.Add(ForkModel.Create(
                 $"{pascalName}-Fork{forkIndex}",
-                previousStepName,
+                previousStepName!,
                 paths,
-                joinStepName));
+                joinStepName!));
         }
 
-        return forks;
+        return rejected ? null : forks;
     }
+
+    /// <summary>
+    /// Binds one fork endpoint (origin or join) to the phase name of the top-level step its wire
+    /// id names. The returned name is the value the fork model is built from; null (with a stable
+    /// diagnostic recorded) means the id is absent, names no mapped step, or names a step another
+    /// fork already uses for the same endpoint role.
+    /// </summary>
+    private static string? BindForkEndpoint(
+        string? stepId,
+        string role,
+        string jsonPath,
+        Dictionary<string, int> forkByStepName,
+        int forkIndex,
+        IReadOnlyDictionary<string, string> stepIdToName,
+        string workflowName,
+        string jsonFilePath,
+        List<Diagnostic> diagnostics)
+    {
+        if (stepId is null)
+        {
+            diagnostics.Add(ImportStructureRejection(
+                workflowName,
+                jsonFilePath,
+                $"declares no fork {role} step at {jsonPath}; a fork {role} must name a step in $.steps"));
+            return null;
+        }
+
+        if (!stepIdToName.TryGetValue(stepId, out var stepName))
+        {
+            diagnostics.Add(ImportStructureRejection(
+                workflowName,
+                jsonFilePath,
+                $"declares fork {role} step id '{stepId}' at {jsonPath}, but it names no step in $.steps"));
+            return null;
+        }
+
+        if (forkByStepName.TryGetValue(stepName, out var firstFork))
+        {
+            diagnostics.Add(ImportStructureRejection(
+                workflowName,
+                jsonFilePath,
+                $"declares fork {role} step id '{stepId}' at {jsonPath}, but $.forkPoints[{firstFork.ToString(CultureInfo.InvariantCulture)}] already uses step '{stepName}' as its {role}; each step may be the {role} of at most one fork"));
+            return null;
+        }
+
+        forkByStepName[stepName] = forkIndex;
+        return stepName;
+    }
+
+    /// <summary>
+    /// Builds the stable, non-configurable rejection for an import file whose structure cannot be
+    /// lowered, naming the file and the offending JSON position in the message.
+    /// </summary>
+    private static Diagnostic ImportStructureRejection(string workflowName, string jsonFilePath, string detail) =>
+        Diagnostic.Create(
+            WorkflowDiagnostics.WorkflowContractUnprovable,
+            Location.None,
+            workflowName,
+            "<imported-workflow>",
+            $"import file '{jsonFilePath}' {detail}");
 
     /// <summary>
     /// Maps the wire approval points to context-free <see cref="ApprovalModel"/>s. An approval that
@@ -1498,8 +1715,13 @@ internal static class WireToModelBridge
 
         var approvals = new List<ApprovalModel>(definition.ApprovalPoints.Count);
         var approvalIndex = 0;
-        foreach (var approvalDef in definition.ApprovalPoints)
+
+        // The saga emitter indexes approvals by preceding phase name; a shared preceding step
+        // would fault the generator host at emission instead of failing this file.
+        var approvalSlotByPrecedingStep = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var approvalSlot = 0; approvalSlot < definition.ApprovalPoints.Count; approvalSlot++)
         {
+            var approvalDef = definition.ApprovalPoints[approvalSlot];
             // Context-bearing / escalation / rejection approvals are carriers rejected by task 018.
             if (approvalDef.HasContext
                 || approvalDef.EscalationHandler is not null
@@ -1526,6 +1748,17 @@ internal static class WireToModelBridge
             {
                 return null;
             }
+
+            if (approvalSlotByPrecedingStep.TryGetValue(precedingStepName, out var firstSlot))
+            {
+                diagnostics.Add(ImportStructureRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"declares preceding step id '{approvalDef.PrecedingStepId}' at $.approvalPoints[{approvalSlot.ToString(CultureInfo.InvariantCulture)}].precedingStepId, but $.approvalPoints[{firstSlot.ToString(CultureInfo.InvariantCulture)}] already follows step '{precedingStepName}'; each step may precede at most one approval point"));
+                return null;
+            }
+
+            approvalSlotByPrecedingStep[precedingStepName] = approvalSlot;
 
             // DERIVE the approval-point name (a valid C# identifier) from the approver type name, via
             // the SAME shared derivation the C#-authoring path uses (ApprovalPointNaming.Derive), so

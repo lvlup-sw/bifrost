@@ -118,6 +118,8 @@ public sealed class ClosedEnumVocabularyImportTests
           "diagnosticForks": [
             {
               "fromStepId": "s1",
+              "anchorStepIds": [ "s1" ],
+              "maxForks": 1,
               "compensationSeed": "vocabSeed",
               "permittedTriggers": [
                 { "trigger": "RatificationFailure", "requiredEvidenceFields": [ "stampId" ] }

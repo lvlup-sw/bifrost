@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- Workflow JSON import reports AGWF042 for the file, and lowers nothing from it, when a
+  fork's origin or join names no step, another fork already uses that origin or join, or
+  a path index is negative or repeated. The same applies to step instance names that are
+  not C# identifiers, approval points that share a preceding step, and diagnostic-fork
+  edges missing an anchor, trigger, evidence field name, compensation seed, or a positive
+  `maxForks`. These inputs used to fault the source generator, which then emitted no
+  workflow in the compilation.
 
 ### Fixed
 
