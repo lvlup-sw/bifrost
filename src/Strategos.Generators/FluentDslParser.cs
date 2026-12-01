@@ -38,6 +38,29 @@ internal static class FluentDslParser
     }
 
     /// <summary>
+    /// Reports every step instance name and loop name in the workflow DSL that is not a C#
+    /// identifier. Run before any model extraction; a non-empty result means the workflow must
+    /// not be extracted.
+    /// </summary>
+    /// <param name="typeDeclaration">The type declaration containing the workflow definition.</param>
+    /// <param name="semanticModel">The semantic model for type resolution.</param>
+    /// <param name="workflowName">The workflow name, used in the diagnostic message.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>One diagnostic per offending name.</returns>
+    public static IReadOnlyList<Diagnostic> FindInvalidStepIdentifiers(
+        SyntaxNode typeDeclaration,
+        SemanticModel semanticModel,
+        string workflowName,
+        CancellationToken cancellationToken)
+    {
+        ThrowHelper.ThrowIfNull(typeDeclaration, nameof(typeDeclaration));
+        ThrowHelper.ThrowIfNull(semanticModel, nameof(semanticModel));
+
+        var context = FluentDslParseContext.Create(typeDeclaration, semanticModel, null, cancellationToken);
+        return StepExtractor.CollectInvalidIdentifierDiagnostics(context, workflowName);
+    }
+
+    /// <summary>
     /// Finds the phase names that have at least one occurrence on the workflow's main flow.
     /// </summary>
     /// <param name="typeDeclaration">The type declaration containing the workflow definition.</param>
