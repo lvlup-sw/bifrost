@@ -56,8 +56,8 @@ namespace Strategos.Generators.Import;
 // diagnostic — naming the construct + its JSON path — for every runtime-bindable
 // carrier (delegate steps, branch points, loops, validation predicates,
 // context-bearing approvals) and every semantic violation (a dangling gateId,
-// DR-3; a reliability-bearing gate declaration, DR-2; or an invalid compensation
-// deadline). When the scan finds any, the bridge returns NO model (so NO saga is
+// DR-3; a reliability-bearing gate declaration, DR-2; a diagnostic fork below the
+// model floors; or an invalid compensation deadline). When the scan finds any, the bridge returns NO model (so NO saga is
 // emitted for that workflow) with the rejection diagnostics attached. Re-binding
 // the dropped bodies (condition, lambda, context) is a #100 follow-on (see
 // docs/plans/archive/deferred-features.md).
@@ -225,7 +225,11 @@ internal static class WireToModelBridge
 
         // Diagnostic-fork edges (DR-10) → DiagnosticForkModel, attached to the model. The saga
         // lowering that consumes them is deferred (#151); the bridge only carries the edge.
-        var diagnosticForkModels = MapDiagnosticForks(definition);
+        var diagnosticForkModels = MapDiagnosticForks(definition, jsonFilePath, diagnostics);
+        if (diagnosticForkModels is null)
+        {
+            return new BridgeResult(null, diagnostics);
+        }
 
         // Compose the final step graph exactly as the C#-authoring path does. NOTE the deliberate
         // asymmetry the C# path exhibits:
@@ -577,7 +581,10 @@ internal static class WireToModelBridge
     /// diagnostic-fork permitted trigger declaring no <c>requiredEvidenceFields</c> (DR-8 — the wire
     /// <c>@minItems(1)</c> evidence floor; an empty list would lower an always-true occurrence guard),
     /// and a diagnostic-fork edge that permits the same trigger twice (#156.2 — two same-trigger
-    /// declarations can carry different evidence schemas; reject, do not first-wins-dedup), and
+    /// declarations can carry different evidence schemas; reject, do not first-wins-dedup), a
+    /// diagnostic-fork edge or trigger below a <see cref="DiagnosticForkModel"/> floor (no anchor,
+    /// a blank anchor, no trigger, a blank trigger name or evidence field, a blank compensation
+    /// seed, or a <c>maxForks</c> bound below 1), and
     /// a malformed or non-positive compensation deadline (which must not become an absent policy
     /// or an invalid rollback-journal bound).
     /// </remarks>
@@ -670,6 +677,52 @@ internal static class WireToModelBridge
             }
         }
 
+        // (3b) ForkModel.Create / ForkPathModel.Create throw on a blank previous or join step and a
+        // negative path index. MapForks resolves fromStepId / joinStepId against the top-level step
+        // ids only, so a reference that is absent or names any other step would reach those throws.
+        var topLevelStepIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var step in definition.Steps)
+        {
+            if (!string.IsNullOrEmpty(step.StepId))
+            {
+                topLevelStepIds.Add(step.StepId!);
+            }
+        }
+
+        for (var forkIndex = 0; forkIndex < definition.ForkPoints.Count; forkIndex++)
+        {
+            var fork = definition.ForkPoints[forkIndex];
+            if (fork.FromStepId is null || !topLevelStepIds.Contains(fork.FromStepId))
+            {
+                rejections.Add(UnlowerableImportConstruct(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"$.forkPoints[{forkIndex}].fromStepId",
+                    $"fork point '{DescribeId(fork.ForkPointId)}' must originate from a top-level step id"));
+            }
+
+            if (fork.JoinStepId is null || !topLevelStepIds.Contains(fork.JoinStepId))
+            {
+                rejections.Add(UnlowerableImportConstruct(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"$.forkPoints[{forkIndex}].joinStepId",
+                    $"fork point '{DescribeId(fork.ForkPointId)}' must join at a top-level step id"));
+            }
+
+            for (var pathIndex = 0; pathIndex < fork.Paths.Count; pathIndex++)
+            {
+                if (fork.Paths[pathIndex].PathIndex < 0)
+                {
+                    rejections.Add(UnlowerableImportConstruct(
+                        definition.Name!,
+                        jsonFilePath,
+                        $"$.forkPoints[{forkIndex}].paths[{pathIndex}].pathIndex",
+                        "a fork path index must not be negative"));
+                }
+            }
+        }
+
         // (4) Context-bearing approvals rejected (DR-14): a hasContext marker (task 024), an
         // escalation handler, or a rejection handler carries behavior the wire IR drops on export.
         for (var i = 0; i < definition.ApprovalPoints.Count; i++)
@@ -727,6 +780,34 @@ internal static class WireToModelBridge
                         $"$.diagnosticForks[{i}].permittedTriggers[{j}]",
                         DescribeId(permittedTriggers[j].Trigger)));
                 }
+                else if (PermittedForkTriggerModel.FindFloorViolation(
+                    permittedTriggers[j].Trigger,
+                    permittedTriggers[j].RequiredEvidenceFields) is { } triggerViolation)
+                {
+                    rejections.Add(DiagnosticForkFloorRejection(
+                        definition.Name!,
+                        jsonFilePath,
+                        $"$.diagnosticForks[{i}].permittedTriggers[{j}]",
+                        triggerViolation));
+                }
+            }
+
+            // The remaining DiagnosticForkModel floors: at least one non-blank anchor, at least
+            // one permitted trigger, a non-blank compensation seed and a maxForks bound of at
+            // least 1. The reader stores an absent, non-numeric or out-of-range maxForks as 0,
+            // so the bound check also covers every bound the reader could not bind.
+            var edge = definition.DiagnosticForks[i];
+            if (DiagnosticForkModel.FindEdgeFloorViolation(
+                    edge.AnchorStepIds,
+                    permittedTriggers.Count,
+                    edge.CompensationSeed,
+                    edge.MaxForks) is { } edgeViolation)
+            {
+                rejections.Add(DiagnosticForkFloorRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"$.diagnosticForks[{i}]",
+                    edgeViolation));
             }
 
             // Two PermitTrigger declarations of the same closed trigger on one edge (#156.2).
@@ -1605,9 +1686,9 @@ internal static class WireToModelBridge
                     pathSteps.Add(pathStep);
                 }
 
-                if (pathSteps.Count == 0)
+                if (pathSteps.Count == 0 || pathDef.PathIndex < 0)
                 {
-                    // A fork path with no steps is unrepresentable; do not lower.
+                    // A fork path with no steps or a negative index is unrepresentable; do not lower.
                     return null;
                 }
 
@@ -1633,7 +1714,8 @@ internal static class WireToModelBridge
 
             if (paths.Count < 2)
             {
-                // A fork with fewer than two paths is not a fork; do not lower.
+                // A fork with fewer than two paths is not a fork, and one that does not originate
+                // from and join at a resolved step has no place in the step chain; do not lower.
                 return null;
             }
 
@@ -1794,33 +1876,83 @@ internal static class WireToModelBridge
     /// Maps the wire diagnostic-fork edges (DR-10) to <see cref="DiagnosticForkModel"/>s. Each edge
     /// is carried onto the model; the saga lowering that consumes them is deferred (#151).
     /// </summary>
-    private static IReadOnlyList<DiagnosticForkModel> MapDiagnosticForks(WorkflowDefinitionV1 definition)
+    private static IReadOnlyList<DiagnosticForkModel>? MapDiagnosticForks(
+        WorkflowDefinitionV1 definition,
+        string jsonFilePath,
+        List<Diagnostic> diagnostics)
     {
         if (definition.DiagnosticForks.Count == 0)
         {
             return [];
         }
 
+        // TryCreate, never Create: an edge the rejection pass missed must surface as a
+        // diagnostic, not as a throw that discards every source this generator produces (CS8785).
         var edges = new List<DiagnosticForkModel>(definition.DiagnosticForks.Count);
-        foreach (var edgeDef in definition.DiagnosticForks)
+        for (var i = 0; i < definition.DiagnosticForks.Count; i++)
         {
+            var edgeDef = definition.DiagnosticForks[i];
             var triggers = new List<PermittedForkTriggerModel>(edgeDef.PermittedTriggers.Count);
-            foreach (var trigger in edgeDef.PermittedTriggers)
+            for (var j = 0; j < edgeDef.PermittedTriggers.Count; j++)
             {
-                triggers.Add(PermittedForkTriggerModel.Create(
-                    trigger.Trigger ?? string.Empty,
-                    [.. trigger.RequiredEvidenceFields]));
+                var trigger = edgeDef.PermittedTriggers[j];
+                if (!PermittedForkTriggerModel.TryCreate(
+                        trigger.Trigger,
+                        trigger.RequiredEvidenceFields,
+                        out var triggerModel,
+                        out var triggerViolation))
+                {
+                    diagnostics.Add(DiagnosticForkFloorRejection(
+                        definition.Name!,
+                        jsonFilePath,
+                        $"$.diagnosticForks[{i}].permittedTriggers[{j}]",
+                        triggerViolation!));
+                    return null;
+                }
+
+                triggers.Add(triggerModel!);
             }
 
-            edges.Add(DiagnosticForkModel.Create(
-                [.. edgeDef.AnchorStepIds],
-                triggers,
-                edgeDef.CompensationSeed ?? string.Empty,
-                edgeDef.MaxForks));
+            if (!DiagnosticForkModel.TryCreate(
+                    edgeDef.AnchorStepIds,
+                    triggers,
+                    edgeDef.CompensationSeed,
+                    edgeDef.MaxForks,
+                    out var edgeModel,
+                    out var edgeViolation))
+            {
+                diagnostics.Add(DiagnosticForkFloorRejection(
+                    definition.Name!,
+                    jsonFilePath,
+                    $"$.diagnosticForks[{i}]",
+                    edgeViolation!));
+                return null;
+            }
+
+            edges.Add(edgeModel!);
         }
 
         return edges;
     }
+
+    private static Diagnostic DiagnosticForkFloorRejection(
+        string workflowName,
+        string jsonFilePath,
+        string jsonPath,
+        string violation) =>
+        UnlowerableImportConstruct(workflowName, jsonFilePath, jsonPath, violation);
+
+    private static Diagnostic UnlowerableImportConstruct(
+        string workflowName,
+        string jsonFilePath,
+        string jsonPath,
+        string reason) =>
+        Diagnostic.Create(
+            WorkflowDiagnostics.WorkflowContractUnprovable,
+            Location.None,
+            workflowName,
+            "<imported-workflow>",
+            $"import file '{jsonFilePath}' declares a construct at {jsonPath} that cannot be lowered: {reason}");
 
     /// <summary>
     /// Composes the linear step-NAME order, weaving each fork's parallel path steps INLINE right
