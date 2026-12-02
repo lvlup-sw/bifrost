@@ -54,13 +54,14 @@ public sealed class FileSystemArtifactStore : IArtifactStore
     /// Thrown when <paramref name="artifact"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// Thrown when <paramref name="category"/> is null or whitespace.
+    /// Thrown when <paramref name="category"/> is null, whitespace, or not a single segment of
+    /// ASCII letters, digits, '-', '.', '_' or '~'.
     /// </exception>
     public async ValueTask<Uri> StoreAsync<T>(T artifact, string category, CancellationToken cancellationToken)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(artifact, nameof(artifact));
-        ArgumentException.ThrowIfNullOrWhiteSpace(category, nameof(category));
+        ArtifactCategory.ThrowIfInvalid(category, nameof(category));
 
         var id = Interlocked.Increment(ref _counter);
         var categoryPath = Path.Combine(_options.BasePath, category);

@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- The in-memory and file-system artifact stores accept a category only as a single segment
+  of ASCII letters, digits, `-`, `.`, `_` or `~` (not `.` or `..`). The in-memory store
+  resolves a reference only when its path is exactly `/{category}/{id}` with no query or
+  fragment, so a returned reference always names the artifact it was issued for.
 
 ### Fixed
 
