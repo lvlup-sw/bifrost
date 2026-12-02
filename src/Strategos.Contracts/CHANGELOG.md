@@ -15,6 +15,16 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.19.0]
+
+### Added
+
+- **Diagnostics family — `AGWF051` (`RetryMaxAttemptsAboveLimit`, severity `error`):**
+  the workflow generator rejects a retry `maxAttempts` above 32, from C#
+  `WithRetry` and from an imported `.workflow.json`, before any source is
+  emitted for the workflow. Upgrade strict diagnostic readers to Contracts
+  0.19.0 before they consume `AGWF051` from newer producers.
+
 ## [0.18.0]
 
 ### Changed

@@ -11,7 +11,7 @@ namespace LevelUp.Strategos.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **44 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **45 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -66,6 +66,7 @@ enum AgwfCode {
   ProofCatalogDuplicateIdentity: "AGWF048",
   ImportClosedEnumValueUnknown: "AGWF049",
   ForkFrameConflict: "AGWF050",
+  RetryMaxAttemptsAboveLimit: "AGWF051",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -506,4 +507,14 @@ model AgwfEntryForkFrameConflict {
   summary: "Fork paths have conflicting action frames";
   remediation: "Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps.";
   since: "0.17.0";
+}
+
+/** AGWF051 — Retry maxAttempts above the generator's operational limit. */
+@jsonSchema
+model AgwfEntryRetryMaxAttemptsAboveLimit {
+  id: "AGWF051";
+  severity: "error";
+  summary: "Retry maxAttempts above limit";
+  remediation: "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.";
+  since: "0.19.0";
 }

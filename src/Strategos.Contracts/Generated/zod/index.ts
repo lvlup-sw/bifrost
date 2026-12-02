@@ -77,6 +77,7 @@ export * from "./AgwfEntryProofCatalogDuplicateIdentity.js";
 export * from "./AgwfEntryProofCatalogExportIncomplete.js";
 export * from "./AgwfEntryProofCatalogUnreadable.js";
 export * from "./AgwfEntryRequireConfidenceWithoutHandler.js";
+export * from "./AgwfEntryRetryMaxAttemptsAboveLimit.js";
 export * from "./AgwfEntryRetryMaxAttemptsBelowOne.js";
 export * from "./AgwfEntryUnreachableTermination.js";
 export * from "./AgwfEntryUnresolvableStepMoniker.js";

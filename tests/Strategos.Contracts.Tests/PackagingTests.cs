@@ -70,14 +70,14 @@ public class PackagingTests
     }
 
     /// <summary>
-    /// Verifies that the 0.18.0 package includes the contracts assembly,
+    /// Verifies that the 0.19.0 package includes the contracts assembly,
     /// schemas, and fixtures used by downstream consumers.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
-    public async Task Package_Version_Is_0_18_0_WithKernelSlotsAndExistingContent()
+    public async Task Package_Version_Is_0_19_0_WithKernelSlotsAndExistingContent()
     {
-        const string expectedVersion = "0.18.0";
+        const string expectedVersion = "0.19.0";
 
         // The fixtures are content (T32): ensure they exist on disk first — the
         // #53 export writes them under artifacts/builder-fixtures/.
@@ -124,6 +124,7 @@ public class PackagingTests
             // All four families' schemas embedded under contentFiles/.../schemas/.
             const string schemaPath = "contentFiles/any/any/schemas/";
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryForkFrameConflict.json");
+            await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryRetryMaxAttemptsAboveLimit.json");
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("SdlcEventEnvelope.json", StringComparison.Ordinal))
