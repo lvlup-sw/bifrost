@@ -25,7 +25,9 @@ public record QueryResult(
 
     /// <summary>
     /// Opaque continuation cursor for the next page when <see cref="Truncated"/> is
-    /// <c>true</c>; pass it back as the query's <c>cursor</c>. <c>null</c> on the last page.
+    /// <c>true</c>; pass it back as the query's <c>cursor</c>. <c>null</c> on the last page,
+    /// and on page <see cref="OntologyQueryTool.MaxPageCount"/>, past which a query is
+    /// narrowed rather than paged.
     /// </summary>
     [JsonPropertyName("nextCursor")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

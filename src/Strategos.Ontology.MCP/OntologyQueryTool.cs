@@ -17,9 +17,22 @@ public sealed class OntologyQueryTool
     /// <summary>
     /// Maximum number of items one structural query returns. A larger result set is
     /// returned page by page: the result carries <see cref="QueryResult.NextCursor"/>,
-    /// which the caller passes back to read the next page.
+    /// which the caller passes back to read the next page. Paging stops after
+    /// <see cref="MaxPageCount"/> pages; a result set larger than that is narrowed
+    /// with a filter rather than paged.
     /// </summary>
     public const int MaxPageSize = 100;
+
+    /// <summary>
+    /// Maximum number of pages one structural query can be read through. The last page
+    /// still reports <see cref="QueryResult.Truncated"/> when more items match, but
+    /// carries no <see cref="QueryResult.NextCursor"/>.
+    /// </summary>
+    public const int MaxPageCount = 100;
+
+    // The offset a cursor carries becomes the store's row skip, so the deepest page
+    // bounds the rows one read can make the store walk past.
+    private const int MaxCursorOffset = MaxPageSize * (MaxPageCount - 1);
 
     private const string CursorPrefix = "query:";
     private const int MaxEncodedCursorLength = 24; // Base64 of the prefix and up to 10 digits.
@@ -147,8 +160,8 @@ public sealed class OntologyQueryTool
 
         var hasMore = result.Items.Count > MaxPageSize;
         var items = hasMore ? result.Items.Take(MaxPageSize).ToList() : result.Items;
-        var nextOffset = (long)offset + MaxPageSize;
-        var nextCursor = hasMore && nextOffset <= int.MaxValue ? EncodeCursor((int)nextOffset) : null;
+        var nextOffset = offset + MaxPageSize;
+        var nextCursor = hasMore && nextOffset <= MaxCursorOffset ? EncodeCursor(nextOffset) : null;
 
         return new QueryResult(descriptor.Name, items, CurrentMeta())
         {
@@ -165,8 +178,9 @@ public sealed class OntologyQueryTool
         Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
             CursorPrefix + offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
-    // A null, blank or malformed cursor reads the first page; the cursor only ever
-    // carries an offset, so a tampered value can move the page window but not widen it.
+    // A null, blank or malformed cursor reads the first page, and so does any offset the
+    // tool never issues: one that is not a whole number of pages or lies past the last
+    // page. A tampered cursor can therefore neither widen the page nor deepen the skip.
     private static int DecodeCursorOffset(string? cursor)
     {
         if (cursor is null || cursor.Length > MaxEncodedCursorLength || string.IsNullOrWhiteSpace(cursor))
@@ -183,6 +197,8 @@ public sealed class OntologyQueryTool
                     System.Globalization.NumberStyles.None,
                     System.Globalization.CultureInfo.InvariantCulture,
                     out var offset)
+                && offset <= MaxCursorOffset
+                && offset % MaxPageSize == 0
                 ? offset
                 : 0;
         }
