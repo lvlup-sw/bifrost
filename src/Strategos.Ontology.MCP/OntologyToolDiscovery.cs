@@ -199,7 +199,7 @@ public sealed class OntologyToolDiscovery
         sb.Append($"Domains: {domainNames}. ");
         sb.Append($"{objectTypeCount} object type(s) available. ");
         sb.Append("Supports filter, traverseLink, interface narrowing, include, and semantic search (semanticQuery, topK, minRelevance, distanceMetric). ");
-        sb.Append($"Structural queries return up to {OntologyQueryTool.MaxPageSize} objects per page. Pass nextCursor back as cursor to continue.");
+        sb.Append($"Structural queries return up to {OntologyQueryTool.MaxPageSize} objects per page. Pass nextCursor back as cursor to continue, for up to {OntologyQueryTool.MaxPageCount} pages; narrow the filter to reach further.");
         return sb.ToString();
     }
 

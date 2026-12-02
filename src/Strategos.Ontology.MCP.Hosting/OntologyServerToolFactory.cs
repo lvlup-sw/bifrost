@@ -169,7 +169,8 @@ public static class OntologyServerToolFactory
             string? include = null,
             string? semanticQuery = null,
             // Continuation cursor from a previous page's nextCursor; structural results
-            // are returned at most OntologyQueryTool.MaxPageSize items at a time.
+            // are returned at most OntologyQueryTool.MaxPageSize items at a time, for at
+            // most OntologyQueryTool.MaxPageCount pages.
             string? cursor = null,
             CancellationToken ct = default) =>
         {
