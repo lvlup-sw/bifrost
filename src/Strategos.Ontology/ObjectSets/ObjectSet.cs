@@ -270,8 +270,8 @@ public sealed class ObjectSet<T> where T : class
 
     /// <summary>
     /// Applies an action with explicit dispatch options to every materialized
-    /// object. Use <see cref="ActionDispatchOptions.EnforcePreconditions"/> to
-    /// require every hard action predicate at the authoritative dispatch boundary.
+    /// object. Every hard action predicate is required at the authoritative dispatch
+    /// boundary unless <see cref="ActionDispatchOptions.EnforcePreconditions"/> is false.
     /// </summary>
     /// <param name="principal">Authenticated principal requesting the action.</param>
     /// <param name="actionName">Name of the action to apply.</param>

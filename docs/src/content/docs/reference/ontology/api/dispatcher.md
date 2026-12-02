@@ -50,9 +50,9 @@ The `ReadOnly()` setter flips `ActionDescriptor.IsReadOnly` to `true`. Actions w
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
-| `EnforcePreconditions` | `bool` | `false` | When `true`, the dispatcher evaluates action preconditions before dispatch and returns a failure result if any are unsatisfied. |
+| `EnforcePreconditions` | `bool` | `true` | When `true`, the dispatcher requires every hard precondition to evaluate satisfied before dispatch and returns a failure result if any is unsatisfied or indeterminate. Set to `false` to enforce only hard formulas that contain a relation. |
 
-`ActionDispatchOptions.Default` is a singleton with no enforcement; preconditions and postconditions are metadata by default and enforcement is opt-in.
+`ActionDispatchOptions.Default` is a singleton that enforces every hard precondition, and a context with no options behaves the same way. Opting out is explicit: `new ActionDispatchOptions { EnforcePreconditions = false }`. Hard relation formulas are enforced either way.
 
 ## ActionResult
 

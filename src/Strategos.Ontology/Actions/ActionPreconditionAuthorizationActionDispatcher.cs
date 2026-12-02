@@ -59,7 +59,7 @@ internal sealed class ActionPreconditionAuthorizationActionDispatcher : IActionD
         var authorizedContext = ReferenceEquals(descriptor, context.ActionDescriptor)
             ? context
             : context with { ActionDescriptor = descriptor };
-        var enforceAll = context.Options?.EnforcePreconditions == true;
+        var enforceAll = context.Options?.EnforcePreconditions ?? true;
         var enforcedHard = descriptor.Preconditions
             .Where(candidate => candidate.Strength == ConstraintStrength.Hard)
             .Where(candidate => enforceAll || candidate.Predicate.ContainsRelation)

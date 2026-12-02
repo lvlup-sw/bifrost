@@ -5,8 +5,8 @@ namespace Strategos.Ontology.Actions;
 
 /// <summary>
 /// Compatibility facade for dispatch-time action requirement enforcement.
-/// Relation-bearing hard formulas are always enforced; when general
-/// precondition enforcement is enabled, every hard formula is enforced.
+/// Every hard formula is enforced unless the dispatch options opt out of
+/// general precondition enforcement; relation-bearing hard formulas are always enforced.
 /// </summary>
 public sealed class RelationAuthorizationActionDispatcher : IActionDispatcher
 {

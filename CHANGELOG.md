@@ -22,6 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- Action dispatch enforces every hard precondition by default, including when an
+  `ActionContext` carries no options, as on the `ontology_action` MCP tool and
+  `ObjectSet.ApplyAsync`. Unsatisfied and indeterminate property, link, and custom
+  predicates fail closed before the action runs. `ActionDispatchOptions.EnforcePreconditions`
+  now defaults to `true`; set it to `false` to enforce only hard relation formulas.
+  Denials for property predicates serialize: `PredicateLiteral` no longer exposes its
+  kind-specific accessors to JSON serializers.
 
 ### Fixed
 
