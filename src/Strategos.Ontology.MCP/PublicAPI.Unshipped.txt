@@ -6,3 +6,6 @@ Strategos.Ontology.MCP.QueryResult.NextCursor.get -> string?
 Strategos.Ontology.MCP.QueryResult.NextCursor.init -> void
 Strategos.Ontology.MCP.QueryResult.Truncated.get -> bool
 Strategos.Ontology.MCP.QueryResult.Truncated.init -> void
+Strategos.Ontology.MCP.IActionConfirmationVerifier
+Strategos.Ontology.MCP.IActionConfirmationVerifier.IsConfirmedAsync(Strategos.Ontology.Actions.ActionContext! context, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.ValueTask<bool>
+Strategos.Ontology.MCP.OntologyActionTool.OntologyActionTool(Strategos.Ontology.OntologyGraph! graph, Strategos.Ontology.Actions.IActionDispatcher! actionDispatcher, Strategos.Ontology.ObjectSets.IObjectSetProvider! objectSetProvider, Microsoft.Extensions.Logging.ILogger<Strategos.Ontology.MCP.OntologyActionTool!>! logger, Strategos.Ontology.MCP.IActionConfirmationVerifier? confirmationVerifier) -> void

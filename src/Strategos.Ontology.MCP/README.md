@@ -57,6 +57,8 @@ var result = await actionTool.ExecuteAsync(
 
 Passing no principal is refused before the dispatcher is called. The MCP hosting package resolves this value from the authenticated request automatically.
 
+An action whose descriptor sets `RequiresConfirmation` is refused, single-target or batch, unless the tool was constructed with an `IActionConfirmationVerifier` that confirms the exact principal, action and object about to be dispatched. The verifier decides from server-held state; nothing in the request payload counts as a confirmation. A batch is refused whole when any target is unconfirmed.
+
 ## License
 
 MIT

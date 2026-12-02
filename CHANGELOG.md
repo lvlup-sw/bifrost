@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   of ASCII letters, digits, `-`, `.`, `_` or `~` (not `.` or `..`). The in-memory store
   resolves a reference only when its path is exactly `/{category}/{id}` with no query or
   fragment, so a returned reference always names the artifact it was issued for.
+- The MCP action tool refuses actions marked `RequiresConfirmation` unless a host-registered
+  `IActionConfirmationVerifier` confirms the caller, action and object being dispatched.
+  Request content is not treated as a confirmation, and a batch is refused whole when any
+  target is unconfirmed.
 
 ### Fixed
 
