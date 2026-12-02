@@ -91,13 +91,14 @@ public class ActionDispatcherTests
     }
 
     [Test]
-    public async Task ActionDispatchOptions_Default_DoesNotEnforcePreconditions()
+    public async Task ActionDispatchOptions_Default_EnforcesPreconditions()
     {
         // Arrange & Act
         var options = ActionDispatchOptions.Default;
 
         // Assert
-        await Assert.That(options.EnforcePreconditions).IsFalse();
+        await Assert.That(options.EnforcePreconditions).IsTrue();
+        await Assert.That(new ActionDispatchOptions().EnforcePreconditions).IsTrue();
     }
 
     [Test]

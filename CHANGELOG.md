@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `IActionConfirmationVerifier` confirms the caller, action and object being dispatched.
   Request content is not treated as a confirmation, and a batch is refused whole when any
   target is unconfirmed.
+- Action dispatch enforces every hard precondition by default, including when an
+  `ActionContext` carries no options, as on the `ontology_action` MCP tool and
+  `ObjectSet.ApplyAsync`. Unsatisfied and indeterminate property, link, and custom
+  predicates fail closed before the action runs. `ActionDispatchOptions.EnforcePreconditions`
+  now defaults to `true`; set it to `false` to enforce only hard relation formulas.
+  Denials for property predicates serialize: `PredicateLiteral` no longer exposes its
+  kind-specific accessors to JSON serializers.
 
 ### Fixed
 

@@ -1,6 +1,7 @@
 using System;
 using System.Globalization;
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace Strategos.Ontology.Descriptors;
 
@@ -99,22 +100,27 @@ public sealed record PredicateLiteral
         return new PredicateLiteral(PredicateLiteralKind.Symbol, value);
     }
 
+    [JsonIgnore]
     public bool BooleanValue => Kind == PredicateLiteralKind.Boolean
         ? CanonicalValue == "true"
         : throw WrongKind(PredicateLiteralKind.Boolean);
 
+    [JsonIgnore]
     public BigInteger IntegerValue => Kind == PredicateLiteralKind.Integer
         ? BigInteger.Parse(CanonicalValue, CultureInfo.InvariantCulture)
         : throw WrongKind(PredicateLiteralKind.Integer);
 
+    [JsonIgnore]
     public PredicateDecimal DecimalValue => Kind == PredicateLiteralKind.Decimal
         ? PredicateDecimal.Parse(CanonicalValue)
         : throw WrongKind(PredicateLiteralKind.Decimal);
 
+    [JsonIgnore]
     public string StringValue => Kind is PredicateLiteralKind.String or PredicateLiteralKind.Symbol
         ? CanonicalValue
         : throw WrongKind(PredicateLiteralKind.String);
 
+    [JsonIgnore]
     public string EnumMemberName => Kind == PredicateLiteralKind.Enum
         ? CanonicalValue
         : throw WrongKind(PredicateLiteralKind.Enum);

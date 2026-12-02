@@ -275,8 +275,9 @@ points:
 ```csharp
 // ObjectSet<T>: the principal is now the first argument.
 await positions.ApplyAsync(principal, "Activate", request, ct);
+// Every hard precondition is enforced by default; opting out is explicit.
 await positions.ApplyAsync(principal, "Activate", request,
-    new ActionDispatchOptions { EnforcePreconditions = true }, ct);
+    new ActionDispatchOptions { EnforcePreconditions = false }, ct);
 
 // IOntologyQuery: principal-aware, instance-scoped discovery.
 var candidates = await query.GetCandidateActionsAsync(
@@ -350,7 +351,8 @@ your own `DispatcherDecorators` run:
    through `IActionFactResolver`, evaluates the action's hard formula, and
    fails closed. A hard formula that contains `RelationHolds` is **always**
    enforced, regardless of `ActionDispatchOptions.EnforcePreconditions`; other
-   hard predicates are enforced when that option is set. Unknown is not
+   hard predicates are enforced unless that option is explicitly `false`
+   (a context with no options enforces them). Unknown is not
    allowed: a missing resolver, an absent custom evaluator, or an evaluator
    failure produces `Indeterminate`, which is refused with a structured log
    entry.
@@ -710,9 +712,10 @@ invoking the evaluator. External and event reads remain the evaluator's
 responsibility.
 
 Caller-supplied discovery facts are not trusted at dispatch. The dispatcher
-loads authoritative facts for the target with `IActionFactResolver`. When
-`ActionDispatchOptions.EnforcePreconditions` is true, every hard predicate
-must evaluate `Satisfied`; unsatisfied and indeterminate both fail closed.
+loads authoritative facts for the target with `IActionFactResolver`. Unless
+`ActionDispatchOptions.EnforcePreconditions` is explicitly false, every hard
+predicate must evaluate `Satisfied`; unsatisfied and indeterminate both fail
+closed. A context with no options enforces every hard predicate.
 
 Hard predicates containing a relation remain mandatory even when general
 enforcement is disabled. The complete `AND`/`OR`/`NOT` formula is evaluated.

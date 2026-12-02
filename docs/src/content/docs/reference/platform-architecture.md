@@ -1327,9 +1327,9 @@ Design decisions:
 - `CreatesLinked<TTarget>(string linkName)` declares that executing this action may create new instances of `TTarget` and materialize the specified link.
 - `EmitsEvent<TEvent>()` declares that this action produces the specified event type. The event must be declared on the same object type via `obj.Event<T>()`.
 - All methods are additive. Calling `.Requires()` multiple times adds AND-combined conditions. This mirrors guard clause composition.
-- General hard-precondition enforcement is opt-in via
-  `ActionDispatchOptions.EnforcePreconditions = true`; hard relation formulas
-  are mandatory regardless of that switch.
+- Every hard precondition is enforced at dispatch by default; hosts opt out
+  of general enforcement with `ActionDispatchOptions.EnforcePreconditions =
+  false`. Hard relation formulas are mandatory regardless of that switch.
 - `RequiresSoft()` uses the same `Expression<Func<T, bool>>` pattern as `Requires()`, but sets `ConstraintStrength.Soft`. Soft constraints are advisory -- they appear in constraint reports but do not block `GetValidActions()` results.
 - `RequiresLinkSoft(string linkName)` is the soft variant of `RequiresLink()`. It advises that a link should exist but does not block action availability.
 - `GetCandidateActions()` distinguishes available from indeterminate actions
