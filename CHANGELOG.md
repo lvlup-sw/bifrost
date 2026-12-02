@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- The MCP action tool refuses actions marked `RequiresConfirmation` unless a host-registered
+  `IActionConfirmationVerifier` confirms the caller, action and object being dispatched.
+  Request content is not treated as a confirmation, and a batch is refused whole when any
+  target is unconfirmed.
 
 ### Fixed
 

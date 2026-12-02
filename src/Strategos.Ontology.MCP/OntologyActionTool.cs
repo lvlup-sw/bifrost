@@ -24,6 +24,7 @@ public sealed class OntologyActionTool
     private readonly IActionDispatcher _actionDispatcher;
     private readonly IObjectSetProvider _objectSetProvider;
     private readonly ILogger<OntologyActionTool> _logger;
+    private readonly IActionConfirmationVerifier? _confirmationVerifier;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OntologyActionTool"/> class.
@@ -44,11 +45,34 @@ public sealed class OntologyActionTool
         IActionDispatcher actionDispatcher,
         IObjectSetProvider objectSetProvider,
         ILogger<OntologyActionTool> logger)
+        : this(graph, actionDispatcher, objectSetProvider, logger, confirmationVerifier: null)
+    {
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="OntologyActionTool"/> class with logging
+    /// and a server-side confirmation check for actions that require confirmation.
+    /// </summary>
+    /// <param name="graph">The authoritative ontology graph.</param>
+    /// <param name="actionDispatcher">The dispatcher that runs authorized actions.</param>
+    /// <param name="objectSetProvider">The provider batch actions read their targets from.</param>
+    /// <param name="logger">The logger for batch dispatch failures.</param>
+    /// <param name="confirmationVerifier">
+    /// The server-side confirmation check. When <see langword="null"/>, every action whose
+    /// descriptor requires confirmation is refused.
+    /// </param>
+    public OntologyActionTool(
+        OntologyGraph graph,
+        IActionDispatcher actionDispatcher,
+        IObjectSetProvider objectSetProvider,
+        ILogger<OntologyActionTool> logger,
+        IActionConfirmationVerifier? confirmationVerifier)
     {
         _graph = graph;
         _actionDispatcher = actionDispatcher;
         _objectSetProvider = objectSetProvider;
         _logger = logger;
+        _confirmationVerifier = confirmationVerifier;
     }
 
     /// <summary>
@@ -105,6 +129,11 @@ public sealed class OntologyActionTool
         // which requires resolvedDomain to be non-null (null resolvedDomain yields null descriptor).
         var validDomain = resolvedDomain!;
 
+        if (actionDescriptor.RequiresConfirmation && _confirmationVerifier is null)
+        {
+            return new ActionToolResult([ConfirmationRequired(actionDescriptor, objectType)], CurrentMeta());
+        }
+
         if (objectId is not null)
         {
             return await DispatchSingleAsync(
@@ -140,11 +169,33 @@ public sealed class OntologyActionTool
         {
             ActionDescriptor = action,
         };
+        if (!await IsConfirmedAsync(context, ct))
+        {
+            return new ActionToolResult([ConfirmationRequired(action, objectType)], CurrentMeta());
+        }
+
         var result = await _actionDispatcher.DispatchAsync(context, request, ct);
         return new ActionToolResult([result], CurrentMeta());
     }
 
     private ResponseMeta CurrentMeta() => ResponseMeta.ForGraph(_graph);
+
+    // The context passed to the verifier is the same instance that is dispatched, so the
+    // confirmed principal, action and object are the ones the dispatcher acts on.
+    private async ValueTask<bool> IsConfirmedAsync(ActionContext context, CancellationToken ct)
+    {
+        if (context.ActionDescriptor?.RequiresConfirmation is not true)
+        {
+            return true;
+        }
+
+        return _confirmationVerifier is not null
+            && await _confirmationVerifier.IsConfirmedAsync(context, ct);
+    }
+
+    private static ActionResult ConfirmationRequired(ActionDescriptor action, string objectType) => new(
+        false,
+        Error: $"Action '{action.Name}' on '{objectType}' requires a server-side confirmation that this call does not have.");
 
     private async Task<ActionToolResult> DispatchBatchAsync(
         ActionPrincipal principal,
@@ -180,7 +231,7 @@ public sealed class OntologyActionTool
                 CurrentMeta());
         }
 
-        var results = new List<ActionResult>(queryResult.Items.Count);
+        var contexts = new List<ActionContext>(queryResult.Items.Count);
         foreach (var item in queryResult.Items)
         {
             var itemId = item?.ToString() ?? string.Empty;
@@ -188,6 +239,18 @@ public sealed class OntologyActionTool
             {
                 ActionDescriptor = action,
             };
+            if (!await IsConfirmedAsync(context, ct))
+            {
+                return new ActionToolResult([ConfirmationRequired(action, objectType)], CurrentMeta());
+            }
+
+            contexts.Add(context);
+        }
+
+        var results = new List<ActionResult>(contexts.Count);
+        foreach (var context in contexts)
+        {
+            var itemId = context.ObjectId;
             try
             {
                 var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct);

@@ -207,7 +207,12 @@ public static class OntologyServerToolFactory
                 ?? throw new InvalidOperationException(
                     "ontology_action requires an IActionDispatcher to be registered in the host's service provider.");
 
-            var tool = new OntologyActionTool(graph, dispatcher, ResolveObjectSetProvider(context));
+            var tool = new OntologyActionTool(
+                graph,
+                dispatcher,
+                ResolveObjectSetProvider(context),
+                NullLogger<OntologyActionTool>.Instance,
+                context.Services?.GetService<IActionConfirmationVerifier>());
             var principalResolver = context.Services?.GetService<IActionPrincipalResolver>()
                 ?? ClaimsActionPrincipalResolver.Instance;
             var principal = context.User?.Identity?.IsAuthenticated is not true
