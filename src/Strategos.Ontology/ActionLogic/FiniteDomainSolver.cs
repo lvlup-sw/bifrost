@@ -38,13 +38,50 @@ internal sealed class LogicDecision
 
 internal static class FiniteDomainSolver
 {
+    /// <summary>
+    /// Upper bound, in stable-key characters, on the sub-formulas one
+    /// <see cref="TryForget"/> call may copy. Stable keys spell out the whole
+    /// tree, so this bounds the projected formula and the work spent on it.
+    /// </summary>
+    private const long MaxProjectionCost = 1L << 20;
+
+    /// <summary>
+    /// Upper bound on one satisfiability decision, in characters of the
+    /// memoization keys its search builds plus a per-key overhead. The search
+    /// has no clause learning, so without a bound a small formula can force it
+    /// to enumerate and memoize exponentially many partial assignments.
+    /// </summary>
+    private const long MaxSearchCost = 1L << 22;
+
+    private const int SearchKeyOverhead = 32;
+
+    /// <summary>
+    /// A projected conjunct over at most this many joint domain cells is
+    /// evaluated exhaustively, so tautologies and contradictions left by
+    /// forgetting a resource do not reach the search as opaque structure.
+    /// </summary>
+    private const int MaxLocalSimplificationAssignments = 64;
+
+    private const string ProjectionBudgetExceededReason =
+        "Projecting the written resources out of the predicate exceeds the solver's expansion budget; "
+        + "narrow the frame or split the predicate so each written resource constrains fewer clauses.";
+
+    private const string SearchBudgetExceededReason =
+        "The predicate exceeds the solver's search budget and cannot be decided at build time; "
+        + "simplify the predicate or split the action.";
+
     internal static LogicDecision IsSatisfiable(
         LogicFormula formula,
         CancellationToken cancellationToken = default) =>
-        DecideSatisfiability(formula, cancellationToken, minimizeWitness: true);
+        DecideSatisfiability(
+            formula,
+            new SolverBudget(MaxSearchCost),
+            cancellationToken,
+            minimizeWitness: true);
 
     private static LogicDecision DecideSatisfiability(
         LogicFormula formula,
+        SolverBudget budget,
         CancellationToken cancellationToken,
         bool minimizeWitness)
     {
@@ -64,27 +101,36 @@ internal static class FiniteDomainSolver
             return new LogicDecision(LogicDecisionKind.Invalid, reason: reason);
         }
 
-        var formulaDag = new FormulaDag(formula, cancellationToken);
+        var formulaDag = new FormulaDag(formula, budget, cancellationToken);
         var ordered = domains.Values
             .OrderBy(domain => domain.Resource.Key, StringComparer.Ordinal)
             .ToImmutableArray();
         var assignment = new Dictionary<string, LogicCell>(StringComparer.Ordinal);
         var unsatisfiablePrefixes = new HashSet<string>(StringComparer.Ordinal);
-        if (!Search(
-                formulaDag,
-                ordered,
-                assignment,
-                0,
-                unsatisfiablePrefixes,
-                cancellationToken,
-                out var witness))
+        Dictionary<string, LogicCell> witness;
+        try
         {
-            return new LogicDecision(LogicDecisionKind.Unsatisfiable);
+            if (!Search(
+                    formulaDag,
+                    ordered,
+                    assignment,
+                    0,
+                    unsatisfiablePrefixes,
+                    budget,
+                    cancellationToken,
+                    out witness))
+            {
+                return new LogicDecision(LogicDecisionKind.Unsatisfiable);
+            }
+        }
+        catch (SolverBudgetExceededException)
+        {
+            return new LogicDecision(LogicDecisionKind.Invalid, reason: SearchBudgetExceededReason);
         }
 
         if (minimizeWitness)
         {
-            MinimizeWitness(formula, formulaDag, witness, cancellationToken);
+            MinimizeWitness(formula, formulaDag, witness, budget, cancellationToken);
         }
 
         return new LogicDecision(
@@ -165,35 +211,280 @@ internal static class FiniteDomainSolver
         }
 
         projected = formula;
-        foreach (var resourceKey in resourceKeys
-                     .Where(key => !string.IsNullOrWhiteSpace(key))
-                     .Distinct(StringComparer.Ordinal)
-                     .OrderBy(key => key, StringComparer.Ordinal))
+        var orderedKeys = resourceKeys
+            .Where(key => !string.IsNullOrWhiteSpace(key))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(key => key, StringComparer.Ordinal)
+            .ToArray();
+        if (orderedKeys.Length == 0)
+        {
+            failureReason = null;
+            return true;
+        }
+
+        if (!TryBuildDomains(formula, out _, out failureReason, cancellationToken))
+        {
+            return false;
+        }
+
+        // Existential projection distributes over the conjuncts that do not
+        // mention the forgotten resource, so only the conjuncts that do are
+        // copied once per domain cell. Copies that still compound are charged
+        // against a fixed budget instead of being allocated without bound.
+        var pending = new HashSet<string>(orderedKeys, StringComparer.Ordinal);
+        var conjuncts = new List<LogicFormula?>();
+        var conjunctsByResource = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+        AddProjectionConjuncts(formula, conjuncts, conjunctsByResource, pending, cancellationToken);
+        var budget = new SolverBudget(MaxProjectionCost);
+        foreach (var resourceKey in orderedKeys)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!TryBuildDomains(projected, out var domains, out failureReason, cancellationToken))
+            pending.Remove(resourceKey);
+            if (!conjunctsByResource.TryGetValue(resourceKey, out var indexes))
+            {
+                continue;
+            }
+
+            conjunctsByResource.Remove(resourceKey);
+            var dependent = new List<LogicFormula>(indexes.Count);
+            foreach (var index in indexes)
+            {
+                if (conjuncts[index] is { } conjunct)
+                {
+                    dependent.Add(conjunct);
+                    conjuncts[index] = null;
+                }
+            }
+
+            var scope = LogicFormula.All(dependent);
+            if (!TryBuildDomains(scope, out var domains, out failureReason, cancellationToken))
             {
                 return false;
             }
 
             if (!domains.TryGetValue(resourceKey, out var domain))
             {
+                AddProjectionConjuncts(scope, conjuncts, conjunctsByResource, pending, cancellationToken);
                 continue;
             }
 
-            var current = projected;
             var alternatives = ImmutableArray.CreateBuilder<LogicFormula>(domain.Cells.Length);
             foreach (var cell in domain.Cells)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                alternatives.Add(Substitute(current, resourceKey, cell, cancellationToken));
+                var alternative = SubstituteWithinBudget(
+                    scope,
+                    new Dictionary<string, LogicCell>(StringComparer.Ordinal) { [resourceKey] = cell },
+                    budget,
+                    cancellationToken);
+                if (alternative is null)
+                {
+                    projected = formula;
+                    failureReason = ProjectionBudgetExceededReason;
+                    return false;
+                }
+
+                alternatives.Add(alternative);
             }
 
-            projected = LogicFormula.Any(alternatives);
+            AddProjectionConjuncts(
+                SimplifyLocally(LogicFormula.Any(alternatives), budget, cancellationToken),
+                conjuncts,
+                conjunctsByResource,
+                pending,
+                cancellationToken);
         }
 
+        projected = LogicFormula.All(conjuncts.OfType<LogicFormula>());
         failureReason = null;
         return true;
+    }
+
+    /// <summary>
+    /// Replaces a formula over few joint domain cells by <see cref="LogicFormula.True"/>
+    /// or <see cref="LogicFormula.False"/> when every assignment agrees, and
+    /// otherwise returns it unchanged. Skipped when the budget cannot pay for it.
+    /// </summary>
+    private static LogicFormula SimplifyLocally(
+        LogicFormula formula,
+        SolverBudget budget,
+        CancellationToken cancellationToken)
+    {
+        if (formula.Kind is LogicFormulaKind.True or LogicFormulaKind.False
+            || !TryBuildDomains(formula, out var domainsByKey, out _, cancellationToken))
+        {
+            return formula;
+        }
+
+        var domains = domainsByKey.Values
+            .OrderBy(domain => domain.Resource.Key, StringComparer.Ordinal)
+            .ToArray();
+        long assignments = 1;
+        foreach (var domain in domains)
+        {
+            assignments *= domain.Cells.Length;
+            if (assignments > MaxLocalSimplificationAssignments)
+            {
+                return formula;
+            }
+        }
+
+        if (!budget.TryCharge(assignments * domains.Length * (long)formula.StableKey.Length))
+        {
+            return formula;
+        }
+
+        var cellIndexes = new int[domains.Length];
+        var sawTrue = false;
+        var sawFalse = false;
+        for (var assignment = 0L; assignment < assignments; assignment++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var reduced = formula;
+            for (var i = 0; i < domains.Length; i++)
+            {
+                reduced = Substitute(
+                    reduced,
+                    domains[i].Resource.Key,
+                    domains[i].Cells[cellIndexes[i]],
+                    cancellationToken);
+            }
+
+            if (reduced.Kind is not LogicFormulaKind.True and not LogicFormulaKind.False)
+            {
+                return formula;
+            }
+
+            sawTrue |= reduced.Kind == LogicFormulaKind.True;
+            sawFalse |= reduced.Kind == LogicFormulaKind.False;
+            if (sawTrue && sawFalse)
+            {
+                return formula;
+            }
+
+            for (var i = domains.Length - 1; i >= 0; i--)
+            {
+                if (++cellIndexes[i] < domains[i].Cells.Length)
+                {
+                    break;
+                }
+
+                cellIndexes[i] = 0;
+            }
+        }
+
+        return sawTrue ? LogicFormula.True : LogicFormula.False;
+    }
+
+    private static void AddProjectionConjuncts(
+        LogicFormula formula,
+        List<LogicFormula?> conjuncts,
+        Dictionary<string, List<int>> conjunctsByResource,
+        HashSet<string> pending,
+        CancellationToken cancellationToken)
+    {
+        var operands = formula.Kind == LogicFormulaKind.All
+            ? formula.Operands
+            : ImmutableArray.Create(formula);
+        foreach (var operand in operands)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var index = conjuncts.Count;
+            conjuncts.Add(operand);
+            var resources = new HashSet<string>(StringComparer.Ordinal);
+            CollectResourceKeys(operand, resources, cancellationToken);
+            foreach (var resource in resources)
+            {
+                if (!pending.Contains(resource))
+                {
+                    continue;
+                }
+
+                if (!conjunctsByResource.TryGetValue(resource, out var indexes))
+                {
+                    indexes = new List<int>();
+                    conjunctsByResource.Add(resource, indexes);
+                }
+
+                indexes.Add(index);
+            }
+        }
+    }
+
+    private static void CollectResourceKeys(
+        LogicFormula formula,
+        ISet<string> keys,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (formula.Resource is not null)
+        {
+            keys.Add(formula.Resource.Key);
+            return;
+        }
+
+        foreach (var operand in formula.Operands)
+        {
+            CollectResourceKeys(operand, keys, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Substitutes every assigned resource in one pass, charging each visited
+    /// sub-formula's stable-key length before copying it. A rebuilt node's key
+    /// is never longer than the key it replaces, so the charge bounds what the
+    /// copy can allocate. Returns <see langword="null"/> once the budget is spent.
+    /// </summary>
+    private static LogicFormula? SubstituteWithinBudget(
+        LogicFormula formula,
+        IReadOnlyDictionary<string, LogicCell> assignment,
+        SolverBudget budget,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!budget.TryCharge(formula.StableKey.Length))
+        {
+            return null;
+        }
+
+        switch (formula.Kind)
+        {
+            case LogicFormulaKind.Comparison:
+            case LogicFormulaKind.BooleanAtom:
+                return assignment.TryGetValue(formula.Resource!.Key, out var cell)
+                    ? Substitute(formula, formula.Resource.Key, cell, cancellationToken)
+                    : formula;
+            case LogicFormulaKind.Not:
+                var operand = SubstituteWithinBudget(
+                    formula.Operands[0],
+                    assignment,
+                    budget,
+                    cancellationToken);
+                return operand is null ? null : LogicFormula.Not(operand);
+            case LogicFormulaKind.All:
+            case LogicFormulaKind.Any:
+                var operands = new List<LogicFormula>(formula.Operands.Length);
+                foreach (var child in formula.Operands)
+                {
+                    var substituted = SubstituteWithinBudget(
+                        child,
+                        assignment,
+                        budget,
+                        cancellationToken);
+                    if (substituted is null)
+                    {
+                        return null;
+                    }
+
+                    operands.Add(substituted);
+                }
+
+                return formula.Kind == LogicFormulaKind.All
+                    ? LogicFormula.All(operands)
+                    : LogicFormula.Any(operands);
+            default:
+                return formula;
+        }
     }
 
     /// <summary>
@@ -335,6 +626,7 @@ internal static class FiniteDomainSolver
         Dictionary<string, LogicCell> assignment,
         int index,
         HashSet<string> unsatisfiablePrefixes,
+        SolverBudget budget,
         CancellationToken cancellationToken,
         out Dictionary<string, LogicCell> witness)
     {
@@ -364,6 +656,7 @@ internal static class FiniteDomainSolver
         }
 
         var prefixKey = BuildPrefixKey(domains, assignment, index);
+        budget.Charge(prefixKey.Length + SearchKeyOverhead);
         if (unsatisfiablePrefixes.Contains(prefixKey))
         {
             witness = null!;
@@ -380,6 +673,7 @@ internal static class FiniteDomainSolver
                     assignment,
                     index + 1,
                     unsatisfiablePrefixes,
+                    budget,
                     cancellationToken,
                     out witness))
             {
@@ -399,6 +693,7 @@ internal static class FiniteDomainSolver
         LogicFormula formula,
         FormulaDag formulaDag,
         Dictionary<string, LogicCell> witness,
+        SolverBudget budget,
         CancellationToken cancellationToken)
     {
         foreach (var key in witness.Keys.OrderByDescending(key => key, StringComparer.Ordinal).ToArray())
@@ -406,8 +701,21 @@ internal static class FiniteDomainSolver
             cancellationToken.ThrowIfCancellationRequested();
             var value = witness[key];
             witness.Remove(key);
-            if (formulaDag.Evaluate(witness, cancellationToken) != LogicTruthValue.True
-                && !IsTrueForAllCompletions(formula, witness, cancellationToken))
+            bool removable;
+            try
+            {
+                removable = formulaDag.Evaluate(witness, cancellationToken) == LogicTruthValue.True
+                    || IsTrueForAllCompletions(formula, witness, budget, cancellationToken);
+            }
+            catch (SolverBudgetExceededException)
+            {
+                // The witness found by the search is already complete; an
+                // exhausted budget only stops it from being made smaller.
+                witness[key] = value;
+                return;
+            }
+
+            if (!removable)
             {
                 witness[key] = value;
             }
@@ -417,14 +725,11 @@ internal static class FiniteDomainSolver
     private static bool IsTrueForAllCompletions(
         LogicFormula formula,
         IReadOnlyDictionary<string, LogicCell> assignment,
+        SolverBudget budget,
         CancellationToken cancellationToken)
     {
-        var reduced = formula;
-        foreach (var pair in assignment.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            reduced = Substitute(reduced, pair.Key, pair.Value, cancellationToken);
-        }
+        var reduced = SubstituteWithinBudget(formula, assignment, budget, cancellationToken)
+            ?? throw new SolverBudgetExceededException();
 
         if (ReferenceEquals(reduced, LogicFormula.True))
         {
@@ -438,6 +743,7 @@ internal static class FiniteDomainSolver
 
         var counterexample = DecideSatisfiability(
             LogicFormula.Not(reduced),
+            budget,
             cancellationToken,
             minimizeWitness: false);
         return counterexample.Kind == LogicDecisionKind.Unsatisfiable;
@@ -967,6 +1273,40 @@ internal static class FiniteDomainSolver
             display);
     }
 
+    private sealed class SolverBudget
+    {
+        private long remaining;
+
+        internal SolverBudget(long limit)
+        {
+            remaining = limit;
+        }
+
+        internal bool TryCharge(long cost)
+        {
+            if (cost > remaining)
+            {
+                remaining = 0;
+                return false;
+            }
+
+            remaining -= cost;
+            return true;
+        }
+
+        internal void Charge(long cost)
+        {
+            if (!TryCharge(cost))
+            {
+                throw new SolverBudgetExceededException();
+            }
+        }
+    }
+
+    private sealed class SolverBudgetExceededException : Exception
+    {
+    }
+
     private sealed class LogicDomain
     {
         internal LogicDomain(LogicResource resource, ImmutableArray<LogicCell> cells)
@@ -1003,10 +1343,12 @@ internal static class FiniteDomainSolver
         private readonly Dictionary<string, DagNode> nodes = new(StringComparer.Ordinal);
         private readonly Dictionary<string, LogicTruthValue> evaluations = new(StringComparer.Ordinal);
         private readonly DagNode root;
+        private readonly SolverBudget budget;
         private int nextNodeId;
 
-        internal FormulaDag(LogicFormula formula, CancellationToken cancellationToken)
+        internal FormulaDag(LogicFormula formula, SolverBudget budget, CancellationToken cancellationToken)
         {
+            this.budget = budget;
             root = Intern(formula, cancellationToken);
         }
 
@@ -1045,6 +1387,7 @@ internal static class FiniteDomainSolver
         {
             cancellationToken.ThrowIfCancellationRequested();
             var cacheKey = BuildEvaluationKey(node, assignment);
+            budget.Charge(cacheKey.Length + SearchKeyOverhead);
             if (evaluations.TryGetValue(cacheKey, out var cached))
             {
                 return cached;
