@@ -804,4 +804,22 @@ internal static class WorkflowDiagnostics
         isEnabledByDefault: true,
         description: "Fork paths execute concurrently. Split the conflicting resources or move the conflicting actions into sequential steps.",
         customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>
+    /// Retry maxAttempts above <see cref="Models.RetryModel.MaxSupportedAttempts"/>.
+    /// </summary>
+    /// <remarks>
+    /// A delayed retry lowers to one generated cooldown argument per attempt, so the count is
+    /// bounded before any source is emitted. Not configurable: suppressing it must not let an
+    /// unbounded count reach the emitters.
+    /// </remarks>
+    public static readonly DiagnosticDescriptor RetryMaxAttemptsAboveLimit = new(
+        id: AgwfCodes.RetryMaxAttemptsAboveLimit,
+        title: "Retry maxAttempts above limit",
+        messageFormat: "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "A retry policy is bounded so source generation stays bounded. Lower maxAttempts to the documented limit.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
 }

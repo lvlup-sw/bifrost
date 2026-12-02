@@ -178,7 +178,7 @@ internal static class WireToModelBridge
         var stepIdToName = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var stepDef in definition.Steps)
         {
-            var stepModel = MapStep(stepDef, compilation, jsonFilePath, diagnostics);
+            var stepModel = MapStep(stepDef, workflowName!, compilation, jsonFilePath, diagnostics);
             if (stepModel is null)
             {
                 return new BridgeResult(null, diagnostics);
@@ -310,6 +310,11 @@ internal static class WireToModelBridge
             ForwardStepTypeNames = forwardStepTypeNames,
             TopologyClosureFailures = CollectImportedTopologyClosureFailures(definition, jsonFilePath),
         };
+
+        if (RetryAttemptLimitGuard.Report(model, Location.None, diagnostics))
+        {
+            return new BridgeResult(null, diagnostics);
+        }
 
         return new BridgeResult(model, diagnostics);
     }
@@ -917,6 +922,21 @@ internal static class WireToModelBridge
                     DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)));
             }
 
+            // A delayed retry lowers to one generated cooldown argument per attempt, so the count
+            // is bounded here, before mapping, and the whole workflow is rejected.
+            if (step.Configuration?.Retry is { } retry
+                && retry.MaxAttempts > RetryModel.MaxSupportedAttempts)
+            {
+                var stepName = DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId);
+                rejections.Add(Diagnostic.Create(
+                    WorkflowDiagnostics.RetryMaxAttemptsAboveLimit,
+                    Location.None,
+                    $"{stepName} ({path}.configuration.retry.maxAttempts)",
+                    workflowName,
+                    retry.MaxAttempts,
+                    RetryModel.MaxSupportedAttempts));
+            }
+
             // A compensation deadline is proof-bearing executable configuration. Validate its
             // wire representation before mapping so malformed input cannot silently collapse to
             // an absent policy, and a non-positive value cannot reach the rollback journal.
@@ -1198,6 +1218,7 @@ internal static class WireToModelBridge
     /// </summary>
     private static StepModel? MapStep(
         StepDefinition step,
+        string workflowName,
         Compilation compilation,
         string jsonFilePath,
         List<Diagnostic> diagnostics)
@@ -1237,6 +1258,8 @@ internal static class WireToModelBridge
 
         if (!TryMapConfiguration(
                 step.Configuration,
+                DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId),
+                workflowName,
                 compilation,
                 jsonFilePath,
                 diagnostics,
@@ -1275,6 +1298,8 @@ internal static class WireToModelBridge
     /// </summary>
     private static bool TryMapConfiguration(
         StepConfigurationDefinition? config,
+        string stepName,
+        string workflowName,
         Compilation compilation,
         string jsonFilePath,
         List<Diagnostic> diagnostics,
@@ -1291,6 +1316,18 @@ internal static class WireToModelBridge
         if (config is null)
         {
             return true;
+        }
+
+        if (config.Retry is { MaxAttempts: > RetryModel.MaxSupportedAttempts } overLimit)
+        {
+            diagnostics.Add(Diagnostic.Create(
+                WorkflowDiagnostics.RetryMaxAttemptsAboveLimit,
+                Location.None,
+                stepName,
+                workflowName,
+                overLimit.MaxAttempts,
+                RetryModel.MaxSupportedAttempts));
+            return false;
         }
 
         retry = config.Retry is { } r
@@ -1334,7 +1371,7 @@ internal static class WireToModelBridge
 
         if (config.OnLowConfidence is { } handler)
         {
-            confidence = MapConfidence(config.ConfidenceThreshold ?? 0.0, handler, compilation, jsonFilePath, diagnostics);
+            confidence = MapConfidence(config.ConfidenceThreshold ?? 0.0, handler, workflowName, compilation, jsonFilePath, diagnostics);
         }
 
         return true;
@@ -1365,6 +1402,7 @@ internal static class WireToModelBridge
     private static ConfidenceModel? MapConfidence(
         double threshold,
         LowConfidenceHandlerDefinition handler,
+        string workflowName,
         Compilation compilation,
         string jsonFilePath,
         List<Diagnostic> diagnostics)
@@ -1377,7 +1415,7 @@ internal static class WireToModelBridge
         var handlerSteps = new List<StepModel>(handler.HandlerSteps.Count);
         foreach (var handlerStepDef in handler.HandlerSteps)
         {
-            var handlerStep = MapStep(handlerStepDef, compilation, jsonFilePath, diagnostics);
+            var handlerStep = MapStep(handlerStepDef, workflowName, compilation, jsonFilePath, diagnostics);
             if (handlerStep is null)
             {
                 // A handler step that does not resolve leaves the confidence gate unmappable; the
@@ -1440,7 +1478,7 @@ internal static class WireToModelBridge
                 var pathSteps = new List<StepModel>(pathDef.Steps.Count);
                 foreach (var pathStepDef in pathDef.Steps)
                 {
-                    var pathStep = MapStep(pathStepDef, compilation, jsonFilePath, diagnostics);
+                    var pathStep = MapStep(pathStepDef, definition.Name!, compilation, jsonFilePath, diagnostics);
                     if (pathStep is null)
                     {
                         return null;

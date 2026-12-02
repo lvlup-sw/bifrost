@@ -665,8 +665,19 @@ internal static class WorkerHandlerEmitter
     /// starts at <paramref name="initialDelay"/> and, when a backoff multiplier
     /// is configured, grows geometrically, capped by <c>MaxDelay</c> if present.
     /// </summary>
+    /// <exception cref="System.InvalidOperationException">
+    /// Thrown when <see cref="RetryModel.MaxAttempts"/> exceeds
+    /// <see cref="RetryModel.MaxSupportedAttempts"/>; both front ends reject such a count with
+    /// <c>RetryMaxAttemptsAboveLimit</c> before a model reaches this emitter.
+    /// </exception>
     private static string BuildCooldownSchedule(RetryModel retry, System.TimeSpan initialDelay)
     {
+        if (retry.MaxAttempts > RetryModel.MaxSupportedAttempts)
+        {
+            throw new System.InvalidOperationException(
+                $"Retry maxAttempts {retry.MaxAttempts} exceeds the supported maximum of {RetryModel.MaxSupportedAttempts}.");
+        }
+
         var attempts = retry.MaxAttempts < 1 ? 1 : retry.MaxAttempts;
         var multiplier = retry.BackoffMultiplier ?? 1.0;
         var maxDelay = retry.MaxDelay;
@@ -685,11 +696,37 @@ internal static class WorkerHandlerEmitter
 
             if (multiplier != 1.0)
             {
-                current = System.TimeSpan.FromMilliseconds(current.TotalMilliseconds * multiplier);
+                current = ScaleDelay(current, multiplier);
             }
         }
 
         return string.Join(", ", parts);
+    }
+
+    /// <summary>
+    /// Multiplies a cooldown by the backoff multiplier, saturating at
+    /// <see cref="System.TimeSpan.MaxValue"/> / <see cref="System.TimeSpan.MinValue"/> instead of
+    /// throwing when the product leaves the <see cref="System.TimeSpan"/> range.
+    /// </summary>
+    private static System.TimeSpan ScaleDelay(System.TimeSpan delay, double multiplier)
+    {
+        var milliseconds = delay.TotalMilliseconds * multiplier;
+        if (double.IsNaN(milliseconds))
+        {
+            return delay;
+        }
+
+        if (milliseconds >= System.TimeSpan.MaxValue.TotalMilliseconds)
+        {
+            return System.TimeSpan.MaxValue;
+        }
+
+        if (milliseconds <= System.TimeSpan.MinValue.TotalMilliseconds)
+        {
+            return System.TimeSpan.MinValue;
+        }
+
+        return System.TimeSpan.FromMilliseconds(milliseconds);
     }
 
     /// <summary>
