@@ -65,7 +65,7 @@ public static class ScheduleOccurrenceCalculator
         var normalized = schedule with { Anchor = CanonicalUtc(schedule.Anchor) };
         var first = normalized.Definition.Cadence.Kind == CadenceKind.OneShot
             ? CanonicalUtc(normalized.Definition.Cadence.At!.Value)
-            : Next(normalized.Definition.Cadence, Prepare(normalized.Definition), normalized.Anchor);
+            : Next(normalized, Prepare(normalized.Definition), normalized.Anchor);
         return new WorkflowScheduleState(normalized, first >= normalized.Anchor ? first : null);
     }
 
@@ -95,18 +95,16 @@ public static class ScheduleOccurrenceCalculator
                     occurrences.Add(Occurrence(state.Schedule, instant, now));
                 }
 
-                return Next(definition.Cadence, cadence, instant);
+                return Next(state.Schedule, cadence, instant);
             });
 
         if (next is { } late && late < window.LateBefore && scanned < ScanLimit && occurrences.Count < BatchLimit &&
             CanSkipIntervals())
         {
             // No remaining missed intervals qualify for replay. Advance without scanning them individually.
-            var period = definition.Cadence.Interval!.Value;
-            var count = ((window.LateBefore - late).Ticks - 1) / period.Ticks + 1;
-            var last = late + TimeSpan.FromTicks((count - 1) * period.Ticks);
+            var (last, count) = IntervalScheduleJitter.LastBefore(state.Schedule, late, window.LateBefore);
             window = window with { LatestLate = last, LateCount = window.LateCount + count };
-            next = CalendarMath.Add(last, period);
+            next = Next(state.Schedule, cadence, last);
         }
 
         if (next is { } stillLate && stillLate < window.LateBefore || occurrences.Count == BatchLimit)
@@ -126,7 +124,7 @@ public static class ScheduleOccurrenceCalculator
             {
                 var due = candidate!.Value;
                 occurrences.Add(Occurrence(state.Schedule, due, now));
-                return Next(definition.Cadence, cadence, due);
+                return Next(state.Schedule, cadence, due);
             });
 
         var pending = next is { } remaining && remaining <= window.Through ? window : null;
@@ -251,37 +249,40 @@ public static class ScheduleOccurrenceCalculator
                 : throw new ArgumentException("Use an IANA timezone identifier.", nameof(definition));
         return definition.Cadence switch
         {
-            { Kind: CadenceKind.Cron, Cron: { } expression, Interval: null, At: null }
+            { Kind: CadenceKind.Cron, Cron: { } expression, Interval: null, At: null, Jitter: null }
                 when expression.Length <= 256 && expression.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length == 5
                     => (CronExpression.Parse(expression, CronFormat.Standard), zone),
-            { Kind: CadenceKind.Interval, Cron: null, Interval: { } interval, At: null }
-                when interval.Ticks >= PortablePlatform.TicksPerMicrosecond && interval.Ticks % PortablePlatform.TicksPerMicrosecond == 0
+            { Kind: CadenceKind.Interval, Cron: null, Interval: { } interval, At: null } candidate
+                when interval.Ticks >= PortablePlatform.TicksPerMicrosecond && interval.Ticks % PortablePlatform.TicksPerMicrosecond == 0 &&
+                    IntervalScheduleJitter.IsValid(candidate.Jitter, interval)
                     => (null, zone),
-            { Kind: CadenceKind.OneShot, Cron: null, Interval: null, At: { } at } when at.Offset == TimeSpan.Zero => (null, zone),
-            _ => throw new ArgumentException("Use five-field cron, a positive microsecond interval or an absolute UTC one-shot.", nameof(definition)),
+            { Kind: CadenceKind.OneShot, Cron: null, Interval: null, At: { } at, Jitter: null } when at.Offset == TimeSpan.Zero => (null, zone),
+            _ => throw new ArgumentException("Use five-field cron, a positive microsecond interval with valid spacing, or an absolute UTC one-shot.", nameof(definition)),
         };
     }
 
     private static DateTimeOffset? Next(
-        CadenceDefinition definition, (CronExpression? Cron, TimeZoneInfo Zone) cadence, DateTimeOffset after) =>
-        definition.Kind switch
+        WorkflowSchedule schedule, (CronExpression? Cron, TimeZoneInfo Zone) cadence, DateTimeOffset after) =>
+        schedule.Definition.Cadence.Kind switch
         {
             CadenceKind.OneShot => null,
-            CadenceKind.Interval => CalendarMath.Add(after, definition.Interval!.Value),
+            CadenceKind.Interval => IntervalScheduleJitter.Next(schedule, after),
             CadenceKind.Cron => CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, preserveCronosTransitions: false),
             _ => throw new InvalidOperationException("The installed calendar has an invalid cadence."),
         };
 
-    private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset nominal, DateTimeOffset now,
+    private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset due, DateTimeOffset now,
         string? id = null)
     {
         var definition = schedule.Definition;
+        var nominal = id is null ? IntervalScheduleJitter.NominalAt(schedule, due) : due;
         return new WorkflowOccurrence(
             id ?? OccurrenceId(schedule.Scope, definition.Generation, nominal), schedule.Scope, definition.Generation,
             definition.Job, definition.Input!, schedule.GraphDigest, nominal,
             CalendarMath.Add(now, schedule.AdmissionWindow) ?? CanonicalUtc(DateTimeOffset.MaxValue))
         {
             RejectOnFull = schedule.RejectOnFull,
+            JitteredDueAt = due == nominal ? null : due,
         };
     }
 

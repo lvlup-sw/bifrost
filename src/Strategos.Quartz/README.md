@@ -4,6 +4,8 @@ Register the Strategos PostgreSQL schedule journal before calling `AddStrategosQ
 
 The adapter installs a clustered periodic wake job for the configured service. Use the same service identity, table prefix, and wake interval on every node. Each wake lets the Strategos journal reconcile its due cursors and record occurrences. The journal owns calendar rules, missed occurrences, and duplicate suppression. Register scheduled delivery through the durable package to admit recorded occurrences.
 
+For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpacing)` spreads the actual due times while keeping the nominal occurrence identities stable. The local and PostgreSQL journals apply the same rule. The fraction must be between zero and one. The minimum spacing must be positive and no longer than the interval.
+
 ## Recovery-protected scheduler
 
 Provision the Quartz PostgreSQL tables in a dedicated schema on the independent recovery control database. Use the version of the table definitions that matches the Quartz package. Configure a schema-qualified prefix such as `workflow_wake.qrtz_`. The scheduler login needs `EXECUTE` on `pg_catalog.pg_control_system()` to verify its database. [Quartz PostgreSQL table definitions](https://github.com/quartznet/quartznet/blob/v4.8.1/database/tables/tables_postgres.sql)

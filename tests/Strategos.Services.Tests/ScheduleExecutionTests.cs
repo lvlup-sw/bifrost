@@ -65,6 +65,55 @@ public sealed class ScheduleExecutionTests
     }
 
     [Test]
+    public async Task JitterKeepsNominalIdentityAndCoalescesALargeMissedWindow()
+    {
+        var anchor = DateTimeOffset.UnixEpoch;
+        var period = TimeSpan.FromSeconds(30);
+        var minimumSpacing = TimeSpan.FromSeconds(15);
+        var cadence = CadenceDefinition.Every(period, 1, minimumSpacing);
+        var spec = Spec(anchor, cadence);
+        var individual = ScheduleOccurrenceCalculator.Initialize(spec);
+        var plan = ScheduleOccurrenceCalculator.Reconcile(individual, individual.NextAt!.Value);
+        var first = plan.Occurrences.Single();
+        await Assert.That(first.NominalAt).IsEqualTo(anchor + period);
+        await Assert.That(first.Id).IsEqualTo(ScheduleOccurrenceCalculator.OccurrenceId(spec.Scope, 1, first.NominalAt));
+        await Assert.That(first.JitteredDueAt).IsEqualTo(individual.NextAt);
+        var current = plan.State;
+        var previous = first;
+        for (int ordinal = 2; ordinal <= 700; ordinal++)
+        {
+            plan = ScheduleOccurrenceCalculator.Reconcile(current, current.NextAt!.Value);
+            var observed = plan.Occurrences.Single();
+            var due = observed.JitteredDueAt ?? observed.NominalAt;
+            await Assert.That(observed.NominalAt).IsEqualTo(anchor + (ordinal * period));
+            await Assert.That((due - observed.NominalAt).Duration()).IsLessThanOrEqualTo(TimeSpan.FromSeconds(7.5));
+            await Assert.That(due - (previous.JitteredDueAt ?? previous.NominalAt)).IsGreaterThanOrEqualTo(minimumSpacing);
+            previous = observed;
+            current = plan.State;
+        }
+
+        var cutoff = current.NextAt!.Value.AddTicks(-10);
+        var coalesced = ScheduleOccurrenceCalculator.Reconcile(individual, cutoff);
+        var retained = coalesced.Occurrences.Single();
+        await Assert.That(retained.Id).IsEqualTo(previous.Id);
+        await Assert.That(retained.NominalAt).IsEqualTo(previous.NominalAt);
+        await Assert.That(retained.JitteredDueAt).IsEqualTo(previous.JitteredDueAt);
+        await Assert.That(coalesced.State.NextAt).IsEqualTo(current.NextAt);
+        await Assert.That(coalesced.State.NextNominalAt).IsEqualTo(current.NextNominalAt);
+        var manual = ScheduleOccurrenceCalculator.ManualOccurrence(individual, "manual", anchor);
+        await Assert.That(manual.NominalAt).IsEqualTo(anchor);
+        await Assert.That(manual.JitteredDueAt).IsNull();
+        await Assert.That(ScheduleOccurrenceCalculator.IsValid(spec.Definition with
+        {
+            Cadence = CadenceDefinition.Every(period, double.NaN, minimumSpacing),
+        })).IsFalse();
+        await Assert.That(ScheduleOccurrenceCalculator.IsValid(spec.Definition with
+        {
+            Cadence = CadenceDefinition.Every(period, 0.25, period.Add(TimeSpan.FromSeconds(1))),
+        })).IsFalse();
+    }
+
+    [Test]
     [NotInParallel]
     public async Task SharedScheduleWakeRecordsCommittedOccurrencesAndCursorLagWithoutIdentity()
     {

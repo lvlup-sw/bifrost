@@ -143,6 +143,8 @@ internal sealed partial class DeclarationInterpreter
             return name switch
             {
                 nameof(CadenceDefinition.CronExpression) => CadenceDefinition.CronExpression(args.At<string>(0)),
+                nameof(CadenceDefinition.Every) when args.Count == 3 =>
+                    CadenceDefinition.Every(args.At<TimeSpan>(0), args.Number(1), args.At<TimeSpan>(2)),
                 nameof(CadenceDefinition.Every) => CadenceDefinition.Every(args.At<TimeSpan>(0)),
                 nameof(CadenceDefinition.Once) => CadenceDefinition.Once(args.At<DateTimeOffset>(0)),
                 _ => throw Unsupported(args.Operation, "Use one of the portable cadence factories."),

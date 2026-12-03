@@ -60,6 +60,10 @@ public sealed record WorkflowScheduleState(WorkflowSchedule Schedule, DateTimeOf
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public long Revision { get; init; }
 
+    /// <summary>The unshifted calendar instant for the next due occurrence.</summary>
+    [JsonIgnore]
+    public DateTimeOffset? NextNominalAt => this.NextAt is { } due ? IntervalScheduleJitter.NominalAt(this.Schedule, due) : null;
+
     /// <summary>The current wake token, if an active schedule has another occurrence.</summary>
     [JsonIgnore]
     public ScheduleWake? Wake => this.Lifecycle == ScheduleLifecycle.Active && NextAt is { } next
@@ -72,6 +76,10 @@ public sealed record WorkflowOccurrence(
     string Id, ScheduleScope Scope, long Generation, VersionedKey Job, BindingReference Input, string GraphDigest,
     DateTimeOffset NominalAt, DateTimeOffset AdmissionDeadline)
 {
+    /// <summary>The due time when interval jitter shifted it away from the original nominal instant.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? JitteredDueAt { get; init; }
+
     /// <summary>The delivery policy captured from the installed generation.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RejectOnFull { get; init; }

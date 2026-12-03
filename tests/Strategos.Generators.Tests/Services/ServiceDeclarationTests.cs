@@ -32,6 +32,8 @@ public sealed class ServiceDeclarationTests
                 var pool = service.Pool("local");
                 var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
                 service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
+                service.Schedule("daily", 1, write, CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)))
+                    .Input("exports.schedule.input", ScheduledRequest);
                 service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
                     .Request("exports.project", Request)
                     .Deadline("exports.deadline", Deadline)
@@ -39,6 +41,8 @@ public sealed class ServiceDeclarationTests
             }
 
             private static int Request(int state) => state;
+
+            private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
 
             private static System.DateTimeOffset Deadline(int state) => System.DateTimeOffset.UnixEpoch;
 
@@ -58,6 +62,8 @@ public sealed class ServiceDeclarationTests
         var pool = service.Pool("local");
         var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
         service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
+        service.Schedule("daily", 1, write, CadenceDefinition.Every(TimeSpan.FromSeconds(30), 0.2, TimeSpan.FromSeconds(15)))
+            .Input("exports.schedule.input", ScheduledRequest);
         service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
             .Request("exports.project", Request)
             .Deadline("exports.deadline", Deadline)
@@ -104,6 +110,8 @@ public sealed class ServiceDeclarationTests
     }
 
     private static int Request(int state) => state;
+
+    private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
 
     private static DateTimeOffset Deadline(int state) => DateTimeOffset.UnixEpoch;
 
