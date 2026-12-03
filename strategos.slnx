@@ -5,6 +5,12 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/contracts/" />
+  <Folder Name="/packages/">
+    <Project Path="eng/packaging/Bifrost.Agents/Bifrost.Agents.csproj" />
+    <Project Path="eng/packaging/Bifrost.Knowledge/Bifrost.Knowledge.csproj" />
+    <Project Path="eng/packaging/Bifrost.Mcp/Bifrost.Mcp.csproj" />
+    <Project Path="eng/packaging/Bifrost/Bifrost.csproj" />
+  </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/OrderExport/OrderExport.csproj" />
     <Project Path="samples/Strategos.PrAssurance/Strategos.PrAssurance.csproj" />

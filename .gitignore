@@ -1,6 +1,9 @@
 # Build results
 [Dd]ebug/
 [Rr]elease/
+!/eng/release/
+/eng/release/__pycache__/
+/eng/tests/__pycache__/
 x64/
 x86/
 [Aa][Rr][Mm]/

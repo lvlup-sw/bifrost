@@ -9,3 +9,5 @@ dotnet pack strategos.slnx -c Release -o "$packages"
 bash scripts/verify-generator-consumer-build.sh "$packages"
 bash scripts/pack-to-local-feed.sh "$feed"
 bash scripts/verify-basileus-smoke.sh "$feed"
+bash scripts/verify-bifrost-role-packages.sh "$packages"
+python3 -m unittest discover -s eng/tests -p 'test_release_packages.py'
