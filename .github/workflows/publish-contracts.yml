@@ -17,9 +17,6 @@ on:
 env:
   DOTNET_VERSION: '10.0.x'
   DOTNET_QUALITY: 'preview'
-  CONTRACTS_PROJECT: 'src/Strategos.Contracts/Strategos.Contracts.csproj'
-  CONTRACTS_TESTS_PROJECT: 'tests/Strategos.Contracts.Tests/Strategos.Contracts.Tests.csproj'
-  TESTS_PROJECT: 'tests/Strategos.Tests/Strategos.Tests.csproj'
 
 # Mirrors the product publish workflow's trusted-publishing setup.
 permissions:
@@ -45,7 +42,8 @@ jobs:
           checked_out="$(git rev-parse HEAD)"
           tag_commit="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
           echo "tag=$GITHUB_REF_NAME commit=$tag_commit checkout=$checked_out"
-          if [[ "$checked_out" != "$tag_commit" ]]; then
+          workflow_commit="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          if ! [[ "$checked_out" == "$tag_commit" && "$tag_commit" == "$workflow_commit" ]]; then
             echo "::error::Checkout $checked_out does not match tagged commit $tag_commit."
             exit 2
           fi
@@ -61,58 +59,6 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-
-      - name: Verify tag matches pinned ContractsVersion
-        # The package version is pinned in the csproj, not derived from the tag.
-        # Fail loudly if the tag and the pinned version disagree, so a mistyped
-        # tag can never publish a mislabeled release.
-        run: |
-          tag_version="${GITHUB_REF_NAME#contracts-v}"
-          pinned="$(grep -oP '(?<=<ContractsVersion>)[^<]+' "$CONTRACTS_PROJECT")"
-          npm_version="$(node -p "require('./src/Strategos.Contracts/package.json').version")"
-          echo "tag=$tag_version pinned=$pinned npm=$npm_version"
-          if [[ "$tag_version" != "$pinned" ]]; then
-            echo "::error::Tag contracts-v$tag_version does not match pinned <ContractsVersion>$pinned. Update the csproj or retag."
-            exit 1
-          fi
-          # One tag publishes the .NET and TypeScript packages. They must carry one version, or a
-          # consumer pinning the npm package gets schemas from a different release
-          # than the C# records were generated from.
-          if [[ "$npm_version" != "$pinned" ]]; then
-            echo "::error::package.json version $npm_version does not match pinned <ContractsVersion>$pinned."
-            exit 1
-          fi
-
-      - name: Restore
-        run: dotnet restore "$CONTRACTS_PROJECT"
-
-      - name: Restore locked TypeSpec toolchain
-        working-directory: src/Strategos.Contracts
-        run: npm ci
-
-      - name: Regenerate TypeSpec schemas and C# contracts
-        run: bash scripts/contracts-codegen.sh
-
-      - name: Run Contracts validation suite
-        run: dotnet run --project "$CONTRACTS_TESTS_PROJECT" --configuration Release
-
-      - name: Require generated artifacts to match the tag
-        run: |
-          git diff --exit-code -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
-            docs/diagnostics
-          unexpected="$(git status --porcelain --untracked-files=all -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
-            docs/diagnostics)"
-          if [[ -n "$unexpected" ]]; then
-            echo "::error::Regeneration produced untracked contract artifacts:"
-            echo "$unexpected"
-            exit 1
-          fi
 
       - name: Extract latest published Contracts schemas
         id: published
@@ -170,75 +116,23 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "candidate $candidate_version is bound to published Contracts $previous_version ($nupkg_sha256)"
 
-      - name: Enforce schema compatibility and version policy
-        # Every BREAKING change must be named by an entry in the allowlist whose
-        # `version` falls inside (published, candidate]. The version increment on
-        # its own does not accept a narrowing.
-        run: |
-          node scripts/contracts-schema-diff.mjs \
-            "${{ steps.published.outputs.schemas_dir }}" \
-            "src/Strategos.Contracts/schemas" \
-            "${{ steps.published.outputs.version }}" \
-            "${GITHUB_REF_NAME#contracts-v}" \
-            --allowlist "src/Strategos.Contracts/schemas/breaking-changes.allowlist.json"
-
-      - name: Generate builder-fixture corpus (T24/#53)
-        # The package embeds the >=100-case WorkflowDefinitionV1 fixture corpus
-        # under contentFiles/ for downstream (Exarchos) consumption. The corpus
-        # lives in artifacts/builder-fixtures/ (gitignored) and is produced by
-        # the fixture-export test; it must exist before pack, or the csproj's
-        # Exists()-guarded Content glob silently ships a corpus-less package.
-        run: |
-          dotnet run --project "$TESTS_PROJECT" --configuration Release \
-            -- --treenode-filter "/*/*/FixtureExportTests/*"
-
-      - name: Verify corpus is present and complete
-        run: |
-          index="artifacts/builder-fixtures/index.json"
-          if [[ ! -f "$index" ]]; then
-            echo "::error::Fixture corpus missing ($index); aborting before pack."
-            exit 1
-          fi
-          count="$(grep -oP '(?<="count":\s)\d+' "$index" | head -1)"
-          echo "fixture count=$count"
-          if [[ -z "$count" || "$count" -lt 100 ]]; then
-            echo "::error::Fixture corpus has <100 cases ($count); aborting before pack."
-            exit 1
-          fi
-
-      - name: Pack
-        # No --no-build: pack builds the contracts project after the tagged
-        # revision's TypeSpec/codegen outputs and Contracts tests were revalidated,
-        # then globs the now-present fixture corpus into the package.
-        run: dotnet pack "$CONTRACTS_PROJECT" --configuration Release --output ./packages
-
-      - name: Record candidate package digest
-        id: candidate
+      - name: Build and verify the paired Contracts archives
+        id: npm-package
+        env:
+          STRATEGOS_PUBLISHED_CONTRACTS_SCHEMAS: ${{ steps.published.outputs.schemas_dir }}
+          STRATEGOS_PUBLISHED_CONTRACTS_VERSION: ${{ steps.published.outputs.version }}
         run: |
           set -euo pipefail
-          mapfile -t candidates < <(find ./packages -maxdepth 1 -type f \
-            -name 'LevelUp.Strategos.Contracts.*.nupkg' -print | sort)
-          if [[ "${#candidates[@]}" -ne 1 ]]; then
-            echo "::error::Expected exactly one Contracts nupkg; found ${#candidates[@]}."
-            exit 2
-          fi
-          candidate_sha256="$(sha256sum "${candidates[0]}" | cut -d' ' -f1)"
-          echo "nupkg_sha256=$candidate_sha256" >> "$GITHUB_OUTPUT"
-          echo "candidate Contracts nupkg ${candidates[0]} sha256=$candidate_sha256"
-
-      - name: List packages
-        run: ls -la ./packages/
-
-      - name: Pack the Zod/TypeScript package
-        id: npm-package
-        working-directory: src/Strategos.Contracts
-        run: |
-          pack="$(npm pack --json --pack-destination "$RUNNER_TEMP")"
-          filename="$(jq -er '.[0].filename' <<< "$pack")"
-          integrity="$(jq -er '.[0].integrity' <<< "$pack")"
-          npm_spec="$(node -p "require('./package.json').name + '@' + require('./package.json').version")"
+          bash eng/release/pack.sh strategos-contracts "$GITHUB_REF_NAME" ./packages
+          python3 eng/release/packages.py verify --profile strategos-contracts \
+            --tag "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)" --directory ./packages
+          manifest=./packages/strategos-packages.json
+          filename="$(jq -er '.packages[] | select(.kind == "npm") | .file' "$manifest")"
+          npm_spec="$(jq -er '.packages[] | select(.kind == "npm") | .id + "@" + .version' "$manifest")"
+          tarball="$GITHUB_WORKSPACE/packages/$filename"
+          integrity="sha512-$(openssl dgst -sha512 -binary "$tarball" | openssl base64 -A)"
           {
-            echo "tarball=$RUNNER_TEMP/$filename"
+            echo "tarball=$tarball"
             echo "integrity=$integrity"
             echo "spec=$npm_spec"
           } >> "$GITHUB_OUTPUT"
@@ -322,5 +216,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          files: ./packages/*
+          files: |
+            ./packages/*.nupkg
+            ./packages/*.snupkg
           generate_release_notes: true

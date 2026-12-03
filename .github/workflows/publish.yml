@@ -69,7 +69,7 @@ jobs:
         # compile` — @typespec/compiler needs Node 22+) false-fail here; they are
         # already gated in ci.yml's Node-provisioned job and re-run by the
         # contracts-v* publish workflow, and this workflow does not publish the
-        # version-pinned Contracts package (see the exclusion step after Pack).
+        # version-pinned Contracts package.
         # *Benchmarks.Tests* are perf,
         # not a release gate (skipped in ci.yml too).
         run: |
@@ -83,35 +83,34 @@ jobs:
             dotnet run --project "$proj" --configuration Release --no-build
           done
 
-      - name: Pack
-        run: dotnet pack ${{ env.SOLUTION_PATH }} --no-build --configuration Release --output ./packages
+      - name: Build and verify the product archives
+        run: |
+          set -euo pipefail
+          bash eng/release/pack.sh product "$GITHUB_REF_NAME" ./product-archives
+          python3 eng/release/packages.py verify --profile product \
+            --tag "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)" --directory ./product-archives
 
       - name: Verify stable packed consumers
         if: steps.release-kind.outputs.stable == 'true'
         run: |
           set -euo pipefail
-          bash scripts/verify-generator-consumer-build.sh ./packages
+          probe="$(mktemp -d)"
+          trap 'rm -rf "$probe"' EXIT
+          cp ./product-archives/*.nupkg "$probe/"
+          dotnet pack src/Strategos.Contracts/Strategos.Contracts.csproj -c Release --no-build --output "$probe"
+          bash scripts/verify-generator-consumer-build.sh "$probe"
           bash scripts/pack-to-local-feed.sh ./local-feed
           bash scripts/verify-basileus-smoke.sh ./local-feed
 
-      - name: List packages
-        run: ls -la ./packages/
-
-      - name: Exclude packages outside this release train
-        # Strategos.Contracts is pinned (MinVerSkip) and is published by
-        # publish-contracts.yml from a `contracts-v*` tag, behind its own gates:
-        # tag equals the pinned version, regenerate-and-diff, breaking-change
-        # diff against the published baseline, and the fixture-corpus floor.
-        # Packing the solution still emits its nupkg, and pushing it from here
-        # would publish it with none of those gates run (the v2.10.0 run pushed
-        # Contracts 0.4.0 and survived only as a duplicate). Drop it so this
-        # workflow ships the MinVer-versioned packages only. The core package's
-        # nuspec depends on the pinned Contracts version, so the `contracts-v*`
-        # tag is published before the `v*` tag. Bifrost packages require
-        # the paired archive certification in the unified release workflow.
+      - name: Select the existing Strategos publishing scope
+        # The unified release controller owns publication of Bifrost packages.
         run: |
-          rm -f ./packages/LevelUp.Strategos.Contracts.* ./packages/LevelUp.Bifrost.*
-          ls -la ./packages/
+          set -euo pipefail
+          mkdir ./packages
+          jq -er '.packages[] | select(.id | startswith("LevelUp.Strategos")) | .file' \
+            ./product-archives/strategos-packages.json | while IFS= read -r archive; do
+            cp "./product-archives/$archive" ./packages/
+          done
 
       - name: NuGet login (OIDC)
         id: login

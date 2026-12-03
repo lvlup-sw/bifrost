@@ -325,48 +325,50 @@ public sealed class CodegenGuardTests
             RepoLayout.RepoRoot, ".github", "workflows", "publish-contracts.yml");
         var yaml = await File.ReadAllTextAsync(workflow);
 
+        var packPath = Path.Combine(RepoLayout.RepoRoot, "eng", "release", "pack.sh");
+        var packScript = await File.ReadAllTextAsync(packPath);
+        var contractsPack = packScript[packScript.IndexOf("  strategos-contracts)", StringComparison.Ordinal)..];
+
         var tagBinding = yaml.IndexOf("git rev-list -n 1", StringComparison.Ordinal);
-        var lockedRestore = yaml.IndexOf("npm ci", StringComparison.Ordinal);
-        var regenerate = yaml.IndexOf("contracts-codegen.sh", StringComparison.Ordinal);
-        var tests = yaml.IndexOf("$CONTRACTS_TESTS_PROJECT", StringComparison.Ordinal);
-        var cleanDiff = yaml.IndexOf("git diff --exit-code", StringComparison.Ordinal);
-        var untrackedDiff = yaml.IndexOf(
-            "git status --porcelain --untracked-files=all",
-            StringComparison.Ordinal);
-        var publishedBaseline = yaml.IndexOf(
-            "api.nuget.org/v3-flatcontainer",
-            StringComparison.Ordinal);
-        var compatibility = yaml.IndexOf("contracts-schema-diff.mjs", StringComparison.Ordinal);
-        var pack = yaml.IndexOf("dotnet pack", StringComparison.Ordinal);
-        var candidateDigestStep = yaml.IndexOf(
-            "- name: Record candidate package digest",
-            StringComparison.Ordinal);
-        var candidateDigest = yaml.IndexOf(
-            "candidate_sha256=\"$(sha256sum",
-            StringComparison.Ordinal);
-        var npmPack = yaml.IndexOf("npm pack --json", StringComparison.Ordinal);
+        var publishedBaseline = yaml.IndexOf("api.nuget.org/v3-flatcontainer", StringComparison.Ordinal);
+        var pack = yaml.IndexOf("eng/release/pack.sh strategos-contracts", StringComparison.Ordinal);
+        var verifyManifest = yaml.IndexOf("eng/release/packages.py verify", StringComparison.Ordinal);
+        var npmIntegrity = yaml.IndexOf("openssl dgst -sha512 -binary", StringComparison.Ordinal);
         var npmPublish = yaml.IndexOf("--access public --registry", StringComparison.Ordinal);
         var transition = yaml.IndexOf("--access restricted --registry", StringComparison.Ordinal);
         var push = yaml.IndexOf("dotnet nuget push", StringComparison.Ordinal);
 
         await Assert.That(tagBinding >= 0).IsTrue();
-        await Assert.That(lockedRestore > tagBinding).IsTrue();
-        await Assert.That(regenerate > lockedRestore).IsTrue();
-        await Assert.That(tests > regenerate).IsTrue();
-        await Assert.That(cleanDiff > tests).IsTrue();
-        await Assert.That(untrackedDiff > cleanDiff).IsTrue();
-        await Assert.That(publishedBaseline > untrackedDiff).IsTrue();
-        await Assert.That(compatibility > publishedBaseline).IsTrue();
-        await Assert.That(pack > compatibility).IsTrue();
-        await Assert.That(candidateDigestStep > pack).IsTrue();
-        await Assert.That(candidateDigest > candidateDigestStep).IsTrue();
-        await Assert.That(npmPack > candidateDigest).IsTrue();
-        await Assert.That(npmPublish > npmPack).IsTrue();
+        await Assert.That(publishedBaseline > tagBinding).IsTrue();
+        await Assert.That(pack > publishedBaseline).IsTrue();
+        await Assert.That(verifyManifest > pack).IsTrue();
+        await Assert.That(npmIntegrity > verifyManifest).IsTrue();
+        await Assert.That(npmPublish > npmIntegrity).IsTrue();
         await Assert.That(transition > npmPublish).IsTrue();
         await Assert.That(push > transition).IsTrue();
         await Assert.That(yaml).Contains("github.ref_name == 'contracts-v0.17.0'");
         await Assert.That(yaml).Contains("--provenance");
-        await Assert.That(yaml).Contains("nupkg_sha256=$candidate_sha256");
+        await Assert.That(yaml).DoesNotContain("npm pack");
+
+        var lockedRestore = contractsPack.IndexOf("npm --prefix src/Strategos.Contracts ci", StringComparison.Ordinal);
+        var regenerate = contractsPack.IndexOf("contracts-codegen.sh", StringComparison.Ordinal);
+        var trackedDiff = contractsPack.IndexOf("git diff --exit-code HEAD", StringComparison.Ordinal);
+        var untrackedDiff = contractsPack.IndexOf("git status --porcelain --untracked-files=all", StringComparison.Ordinal);
+        var compatibility = contractsPack.IndexOf("contracts-schema-diff.mjs", StringComparison.Ordinal);
+        var tests = contractsPack.IndexOf("tests/Strategos.Contracts.Tests", StringComparison.Ordinal);
+        var corpus = contractsPack.IndexOf("FixtureExportTests", StringComparison.Ordinal);
+        var dotnetPack = contractsPack.IndexOf("dotnet pack", StringComparison.Ordinal);
+        var npmPack = contractsPack.IndexOf("npm pack", StringComparison.Ordinal);
+
+        await Assert.That(lockedRestore >= 0).IsTrue();
+        await Assert.That(regenerate > lockedRestore).IsTrue();
+        await Assert.That(trackedDiff > regenerate).IsTrue();
+        await Assert.That(untrackedDiff > trackedDiff).IsTrue();
+        await Assert.That(compatibility > untrackedDiff).IsTrue();
+        await Assert.That(tests > compatibility).IsTrue();
+        await Assert.That(corpus > tests).IsTrue();
+        await Assert.That(dotnetPack > corpus).IsTrue();
+        await Assert.That(npmPack > dotnetPack).IsTrue();
         await Assert.That(yaml.Contains("--skip-duplicate", StringComparison.Ordinal)).IsFalse()
             .Because("a duplicate push must not turn different local package bytes into a green release.");
         await Assert.That(yaml).Contains(

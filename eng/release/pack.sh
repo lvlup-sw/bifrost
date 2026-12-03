@@ -42,9 +42,22 @@ case "$profile" in
   strategos-contracts)
     baseline_dir=${STRATEGOS_PUBLISHED_CONTRACTS_SCHEMAS:?Set the independently retrieved published schema directory.}
     baseline_version=${STRATEGOS_PUBLISHED_CONTRACTS_VERSION:?Set the published schema version.}
+    pinned=$(sed -n 's:.*<ContractsVersion>\([^<]*\)</ContractsVersion>.*:\1:p' src/Strategos.Contracts/Strategos.Contracts.csproj)
+    npm_version=$(node -p "require('./src/Strategos.Contracts/package.json').version")
+    if [[ "$version" != "$pinned" || "$version" != "$npm_version" ]]; then
+      echo "The release tag must match the pinned NuGet and npm Contracts versions." >&2
+      exit 1
+    fi
+
     npm --prefix src/Strategos.Contracts ci
     bash scripts/contracts-codegen.sh
-    git diff --exit-code -- src/Strategos.Contracts/Generated src/Strategos.Contracts/schemas src/Strategos.Ontology/Contracts/Generated docs/diagnostics
+    generated=(src/Strategos.Contracts/Generated src/Strategos.Contracts/schemas
+      src/Strategos.Ontology/Contracts/Generated docs/diagnostics)
+    git diff --exit-code HEAD -- "${generated[@]}"
+    if [[ -n $(git status --porcelain --untracked-files=all -- "${generated[@]}") ]]; then
+      echo "Regeneration produced untracked Contracts artifacts." >&2
+      exit 1
+    fi
     node scripts/contracts-schema-diff.mjs "$baseline_dir" src/Strategos.Contracts/schemas "$baseline_version" "$version" \
       --allowlist src/Strategos.Contracts/schemas/breaking-changes.allowlist.json
     dotnet run -c Release --project tests/Strategos.Contracts.Tests

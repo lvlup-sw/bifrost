@@ -915,10 +915,11 @@ public class SchemaDiffTests
             "publish-contracts.yml");
         var workflow = await File.ReadAllTextAsync(workflowPath);
 
-        await Assert.That(workflow).Contains("scripts/contracts-schema-diff.mjs");
-        await Assert.That(workflow).Contains("--allowlist");
-        await Assert.That(workflow).Contains(
-            "src/Strategos.Contracts/schemas/breaking-changes.allowlist.json");
+        await Assert.That(workflow).Contains("eng/release/pack.sh strategos-contracts");
+        var packScriptPath = Path.Combine(RepoLayout.RepoRoot, "eng", "release", "pack.sh");
+        var pack = await File.ReadAllTextAsync(packScriptPath);
+        await Assert.That(pack).Contains("scripts/contracts-schema-diff.mjs");
+        await Assert.That(pack).Contains("--allowlist src/Strategos.Contracts/schemas/breaking-changes.allowlist.json");
     }
 
     private const string DefinitionsBaseSchema =
