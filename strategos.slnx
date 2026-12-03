@@ -20,6 +20,7 @@
   <Project Path="src/Strategos.Ontology.MCP/Strategos.Ontology.MCP.csproj" />
   <Project Path="src/Strategos.Ontology.Npgsql/Strategos.Ontology.Npgsql.csproj" />
   <Project Path="src/Strategos.Ontology/Strategos.Ontology.csproj" />
+  <Project Path="src/Strategos.Quartz/Strategos.Quartz.csproj" />
   <Project Path="src/Strategos.Rag/Strategos.Rag.csproj" />
   <Project Path="src/Strategos.Testing/Strategos.Testing.csproj" />
   <Project Path="src/Strategos/Strategos.csproj" />
@@ -41,6 +42,7 @@
   <Project Path="tests/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj" />
   <Project Path="tests/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj" />
   <Project Path="tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj" />
+  <Project Path="tests/Strategos.Quartz.Tests/Strategos.Quartz.Tests.csproj" />
   <Project Path="tests/Strategos.Rag.Tests/Strategos.Rag.Tests.csproj" />
   <Project Path="tests/Strategos.Services.Tests/Strategos.Services.Tests.csproj" />
   <Project Path="tests/Strategos.Testing.Tests/Strategos.Testing.Tests.csproj" />
