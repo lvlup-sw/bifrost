@@ -6,8 +6,10 @@
 
 using System.Collections.Frozen;
 using System.Diagnostics;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using Strategos.Agents.Abstractions;
 using Strategos.Agents.Exceptions;
 
@@ -105,33 +107,36 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     }
 
     /// <summary>Creates a peer tool source bound to one authenticated tenant and actor.</summary>
-    /// <param name="peerName">A display-safe name for diagnostics.</param>
+    /// <param name="peerName">The expected server name from the authenticated peer.</param>
+    /// <param name="peerVersion">The expected server version from the authenticated peer.</param>
     /// <param name="timeout">Upper bound on the handshake and each tool request.</param>
     /// <param name="createTransport">Creates the transport authenticated for the supplied scope.</param>
     /// <param name="scope">The authenticated scope for the lifetime of this connection.</param>
     /// <param name="resolveCurrentScope">Reads the caller's current authority from the host.</param>
-    /// <param name="requiredGrants">Maps each explicitly imported tool to a required grant.</param>
+    /// <param name="approvedTools">Maps each imported tool to its approved schemas and grant.</param>
     /// <returns>A scoped tool source that checks grants at discovery and invocation.</returns>
     public static McpToolSource ForScopedPeer(
         string peerName,
+        string peerVersion,
         TimeSpan timeout,
         Func<McpPeerScope, CancellationToken, IClientTransport> createTransport,
         McpPeerScope scope,
         Func<McpPeerScope?> resolveCurrentScope,
-        IReadOnlyDictionary<string, string> requiredGrants)
+        IReadOnlyDictionary<string, McpApprovedTool> approvedTools)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(peerName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(peerVersion);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
         ArgumentNullException.ThrowIfNull(createTransport);
         ArgumentNullException.ThrowIfNull(scope);
         ArgumentNullException.ThrowIfNull(resolveCurrentScope);
-        ArgumentNullException.ThrowIfNull(requiredGrants);
-
-        var access = new PeerAccess(scope, resolveCurrentScope, requiredGrants.ToFrozenDictionary(StringComparer.Ordinal));
-        foreach (var (tool, grant) in access.RequiredGrants)
+        ArgumentNullException.ThrowIfNull(approvedTools);
+        var access = new PeerAccess(peerName, peerVersion, scope, resolveCurrentScope,
+            approvedTools.ToFrozenDictionary(StringComparer.Ordinal));
+        foreach (var (tool, contract) in access.ApprovedTools)
         {
-            ArgumentException.ThrowIfNullOrWhiteSpace(tool, nameof(requiredGrants));
-            ArgumentException.ThrowIfNullOrWhiteSpace(grant, nameof(requiredGrants));
+            ArgumentException.ThrowIfNullOrWhiteSpace(tool, nameof(approvedTools));
+            ArgumentNullException.ThrowIfNull(contract, nameof(approvedTools));
         }
 
         return new McpToolSource(peerName, timeout, token => createTransport(scope, token), access);
@@ -153,19 +158,27 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             }
 
             var client = await GetOrCreateClientAsync(cts.Token);
+            _access?.CheckPeer(client);
 
             var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token);
 
             var result = new List<AIFunction>(tools.Count);
-            foreach (var tool in tools)
+            if (_access is null)
             {
-                if (_access is null)
+                result.AddRange(tools);
+            }
+            else
+            {
+                foreach (var family in tools.GroupBy(tool => tool.Name, StringComparer.Ordinal))
                 {
-                    result.Add(tool);
-                }
-                else if (_access.CanUse(tool.Name))
-                {
-                    result.Add(new ScopedPeerTool(tool, _access, _timeout));
+                    var candidates = family.Take(2).ToArray();
+                    if (candidates.Length == 1
+                        && _access.ApprovedTools.TryGetValue(family.Key, out var contract)
+                        && _access.CanUse(contract)
+                        && SchemaMatches(candidates[0], contract))
+                    {
+                        result.Add(new ScopedPeerTool(candidates[0], client, _access, contract, _timeout));
+                    }
                 }
             }
 
@@ -288,20 +301,35 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         return builder.Uri;
     }
 
+    private static bool SchemaMatches(AIFunction peerTool, McpApprovedTool contract) =>
+        JsonElement.DeepEquals(peerTool.JsonSchema, contract.InputSchema)
+        && peerTool.ReturnJsonSchema is { } output
+        && JsonElement.DeepEquals(output, contract.OutputSchema);
+
     private sealed record PeerAccess(
+        string Name,
+        string Version,
         McpPeerScope ConnectionScope,
         Func<McpPeerScope?> ResolveCurrentScope,
-        FrozenDictionary<string, string> RequiredGrants)
+        FrozenDictionary<string, McpApprovedTool> ApprovedTools)
     {
-        public bool CanDiscover() =>
-            GetCurrentScope() is { } scope && RequiredGrants.Values.Any(grant =>
-                ConnectionScope.Grants.Contains(grant) && scope.Grants.Contains(grant));
+        public bool CanDiscover() => GetCurrentScope() is { } scope
+            && ApprovedTools.Values.Any(tool => ConnectionScope.Grants.Contains(tool.RequiredGrant)
+                && scope.Grants.Contains(tool.RequiredGrant));
 
-        public bool CanUse(string tool) =>
-            RequiredGrants.TryGetValue(tool, out var grant)
-            && ConnectionScope.Grants.Contains(grant)
+        public bool CanUse(McpApprovedTool tool) =>
+            ConnectionScope.Grants.Contains(tool.RequiredGrant)
             && GetCurrentScope() is { } scope
-            && scope.Grants.Contains(grant);
+            && scope.Grants.Contains(tool.RequiredGrant);
+
+        public void CheckPeer(McpClient client)
+        {
+            if (!string.Equals(client.ServerInfo.Name, Name, StringComparison.Ordinal)
+                || !string.Equals(client.ServerInfo.Version, Version, StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("Tool peer unavailable.");
+            }
+        }
 
         private McpPeerScope? GetCurrentScope() =>
             ResolveCurrentScope() is { } scope
@@ -311,28 +339,76 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
                 : null;
     }
 
-    private sealed class ScopedPeerTool(AIFunction tool, PeerAccess access, TimeSpan timeout) : AIFunction
+    private sealed class ScopedPeerTool(
+        AIFunction tool, McpClient client, PeerAccess access, McpApprovedTool contract, TimeSpan timeout) : AIFunction
     {
         public override string Name => tool.Name;
 
         public override string Description => tool.Description;
 
-        public override System.Text.Json.JsonElement JsonSchema => tool.JsonSchema;
+        public override JsonElement JsonSchema => contract.InputSchema;
 
-        public override System.Text.Json.JsonElement? ReturnJsonSchema => tool.ReturnJsonSchema;
+        public override JsonElement? ReturnJsonSchema => contract.OutputSchema;
 
         protected override async ValueTask<object?> InvokeCoreAsync(
             AIFunctionArguments arguments,
             CancellationToken cancellationToken)
         {
-            if (!access.CanUse(Name))
+            if (!access.CanUse(contract))
             {
                 throw new UnauthorizedAccessException("Tool unavailable.");
             }
 
+            var input = JsonSerializer.SerializeToElement(arguments.ToDictionary(
+                argument => argument.Key, argument => argument.Value, StringComparer.Ordinal));
+            if (!contract.ValidateInput(input))
+            {
+                throw new ArgumentException("Tool input does not match the approved contract.", nameof(arguments));
+            }
+
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(timeout);
-            return await tool.InvokeAsync(arguments, deadline.Token);
+
+            access.CheckPeer(client);
+            var current = await client.ListToolsAsync(options: null, cancellationToken: deadline.Token);
+            var matching = current.Where(candidate => string.Equals(candidate.Name, Name, StringComparison.Ordinal))
+                .Take(2).ToArray();
+            if (matching.Length != 1 || !SchemaMatches(matching[0], contract) || !access.CanUse(contract))
+            {
+                throw new UnauthorizedAccessException("Tool unavailable.");
+            }
+
+            var result = await client.CallToolAsync(new CallToolRequestParams
+            {
+                Name = Name,
+                Arguments = input.EnumerateObject().ToDictionary(
+                    argument => argument.Name, argument => argument.Value, StringComparer.Ordinal),
+            }, deadline.Token);
+            return ReadOutput(result, contract);
+        }
+
+        private static JsonElement ReadOutput(CallToolResult result, McpApprovedTool contract)
+        {
+            if (result.IsError == true || result.StructuredContent is not { ValueKind: JsonValueKind.Object } output)
+            {
+                throw new InvalidOperationException("Tool output does not match the approved contract.");
+            }
+
+            try
+            {
+                using var document = JsonDocument.Parse(output.GetRawText(),
+                    new JsonDocumentOptions { AllowDuplicateProperties = false });
+                if (contract.ValidateOutput(document.RootElement))
+                {
+                    return document.RootElement.Clone();
+                }
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException("Tool output does not match the approved contract.");
+            }
+
+            throw new InvalidOperationException("Tool output does not match the approved contract.");
         }
     }
 }
