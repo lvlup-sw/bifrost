@@ -63,6 +63,12 @@ public sealed record WorkflowVisitDocument(
 {
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
     public string? FairnessKey { get; init; }
+
+    /// <summary>The original parent and root work of this replacement.</summary>
+    public WorkflowWorkLineage? RerunLineage { get; init; }
+
+    /// <summary>The receipt issued when this original work was replaced.</summary>
+    public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
 }
 
 /// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>

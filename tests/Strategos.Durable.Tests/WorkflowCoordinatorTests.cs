@@ -606,7 +606,7 @@ public sealed partial class WorkflowCoordinatorTests
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
-            IRemoteWorkflowSearchAccess? searchAccess = null)
+            IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -667,6 +667,12 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddStrategosWorkflowEffects(
                         [new("tenant-test", EffectDestination, TimeSpan.FromMinutes(10), new FixtureEffectVerifier())]);
+                }
+
+                if (rerunAccess is not null)
+                {
+                    options.Services.AddSingleton(rerunAccess);
+                    options.Services.AddStrategosEffectFreeWorkReruns<FixtureRerunAccess>();
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(

@@ -1,0 +1,245 @@
+using System.Text;
+using System.Text.Json;
+
+using Marten;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>One exact operator decision to replace a reviewed effect-free allocation.</summary>
+public sealed record WorkflowWorkRerun(
+    DispatchAddress Parent, Guid ParentWorkId, Guid DecisionId, long ExpectedWorkRevision, string Reason);
+
+/// <summary>The original work lineage of an issued replacement.</summary>
+public sealed record WorkflowWorkLineage(Guid ParentWorkId, Guid RootWorkId);
+
+/// <summary>The committed child allocation and preserved ancestry.</summary>
+public sealed record WorkflowWorkRerunReceipt(
+    WorkflowWorkLineage Lineage, DispatchAddress Child, AllocationReceipt Allocation, long ParentRevision);
+
+/// <summary>The disposition of a replacement work request.</summary>
+public enum WorkflowWorkRerunStatus
+{
+    /// <summary>The replacement committed atomically.</summary>
+    Issued,
+
+    /// <summary>The exact operator decision already owns a committed receipt.</summary>
+    Existing,
+
+    /// <summary>The original work is unavailable to the current operator.</summary>
+    NotFound,
+
+    /// <summary>The expected review revision or decision identity differs.</summary>
+    Conflict,
+
+    /// <summary>The original visit cannot be replaced under this policy.</summary>
+    Ineligible,
+
+    /// <summary>The original pinned admission window has closed.</summary>
+    DeadlineElapsed,
+
+    /// <summary>The existing admission policy could not grant the replacement.</summary>
+    Full,
+}
+
+/// <summary>The exact disposition and original receipt, when committed.</summary>
+public sealed record WorkflowWorkRerunResult(WorkflowWorkRerunStatus Status, WorkflowWorkRerunReceipt? Receipt = null);
+
+/// <summary>Authorizes a replacement decision against the persisted original visit.</summary>
+public interface IWorkflowWorkRerunAccess
+{
+    /// <summary>Checks the actor's current scoped operator grant.</summary>
+    ValueTask<bool> AllowsAsync(
+        RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun, CancellationToken cancellationToken);
+}
+
+/// <summary>Issues distinct work only for a proven effect-free isolated visit under review.</summary>
+public sealed class DurableWorkReruns(
+    DurableCoordinator coordinator, IWorkflowWorkRerunAccess access, IWorkerEffectPlan effects, WorkflowEffectJournal journal)
+{
+    /// <summary>Runs the exact scoped replacement or returns its existing committed receipt.</summary>
+    public Task<WorkflowWorkRerunResult> IssueAsync(
+        RemoteJobPrincipal principal, WorkflowWorkRerun rerun, CancellationToken cancellationToken = default) =>
+        coordinator.IssueEffectFreeRerunAsync(principal, rerun, access, effects, journal, cancellationToken);
+}
+
+/// <summary>Registers the explicitly authorized effect-free coordinator issuer.</summary>
+public static class DurableWorkRerunRegistration
+{
+    /// <summary>Binds the issuer to the application's operator policy and registered pinned effect plan.</summary>
+    public static IServiceCollection AddStrategosEffectFreeWorkReruns<TAccess>(this IServiceCollection services)
+        where TAccess : class, IWorkflowWorkRerunAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<IWorkflowWorkRerunAccess, TAccess>();
+        services.TryAddScoped<DurableWorkReruns>();
+        return services;
+    }
+}
+
+/// <summary>The stored decision whose replay returns the original child receipt.</summary>
+public sealed record WorkflowWorkRerunDecision(WorkflowWorkRerun Request, string Actor, WorkflowWorkRerunReceipt Receipt);
+
+public sealed partial class DurableCoordinator
+{
+    internal Task<WorkflowWorkRerunResult> IssueEffectFreeRerunAsync(
+        RemoteJobPrincipal principal, WorkflowWorkRerun rerun, IWorkflowWorkRerunAccess access,
+        IWorkerEffectPlan effects, WorkflowEffectJournal journal, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(rerun);
+        ArgumentNullException.ThrowIfNull(rerun.Parent);
+        ArgumentException.ThrowIfNullOrWhiteSpace(rerun.Reason);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
+        if (rerun.Parent.Tenant != principal.TenantId)
+        {
+            return Task.FromResult(new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.NotFound));
+        }
+
+        if (rerun.ParentWorkId == Guid.Empty || rerun.DecisionId == Guid.Empty || rerun.Parent.InvocationId == Guid.Empty ||
+            rerun.ExpectedWorkRevision < 1 || Encoding.UTF8.GetByteCount(rerun.Reason) > 1024 ||
+            Encoding.UTF8.GetByteCount(principal.ActorId) > 512)
+        {
+            throw new ArgumentException("A work rerun needs a bounded reason and exact decision, visit, work and revision.", nameof(rerun));
+        }
+
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, rerun.Parent.InvocationId, null,
+            new RecoveryScope(rerun.Parent.Tenant, rerun.Parent.Scope),
+            (context, ct) => this.IssueRerunCoreAsync(context, principal, rerun, access, effects, journal, ct), cancellationToken);
+    }
+
+    private async Task<WorkflowWorkRerunResult> IssueRerunCoreAsync(
+        WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request, IWorkflowWorkRerunAccess access,
+        IWorkerEffectPlan effects, WorkflowEffectJournal journal, CancellationToken ct)
+    {
+        var address = request.Parent;
+        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
+            .ConfigureAwait(false);
+        if (observed?.VisitGeneration != address.Generation || observed.WorkId != request.ParentWorkId)
+        {
+            return new(WorkflowWorkRerunStatus.NotFound);
+        }
+
+        var parent = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+        if (parent?.Visit.Intent.Address != address || parent.Visit.WorkId != request.ParentWorkId ||
+            !await access.AllowsAsync(principal, parent.Visit.Intent, request, ct).ConfigureAwait(false))
+        {
+            return new(WorkflowWorkRerunStatus.NotFound);
+        }
+
+        if (parent.IssuedRerun is { } prior)
+        {
+            return prior.Request == request && prior.Actor == principal.ActorId
+                ? new(WorkflowWorkRerunStatus.Existing, prior.Receipt) : new(WorkflowWorkRerunStatus.Conflict);
+        }
+
+        if (observed.ActiveGeneration != address.Generation || observed.CurrentOutcome?.Revision != request.ExpectedWorkRevision)
+        {
+            return new(WorkflowWorkRerunStatus.Conflict);
+        }
+
+        var original = parent.Visit.Intent;
+        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(original.Run), ct).ConfigureAwait(false);
+        if (observed.CurrentOutcome.Outcome.Kind != AllocationOutcomeKind.ReviewRequired ||
+            parent.Visit is not { Phase: DispatchPhase.AwaitingReview, CancellationRequested: false } ||
+            parent.ForkArm is not null || run?.Run != original.Run ||
+            run.CurrentInvocation != original.InvocationId || run.CursorId != original.CursorId || run.NextNode != original.Node ||
+            original.Run.ActivationId is not { } activationId || activations.Find(activationId) is not { } activation ||
+            activation.Manifest.CanonicalJson != run.ActivationManifest)
+        {
+            return new(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == request.ParentWorkId)
+            .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+        if (latestLaunch is not { Phase: SupervisorLaunchPhase.Closed, EffectFreePlan: true } ||
+            latestLaunch.CompensableEffect is not null || latestLaunch.RequiresInferenceEvidence || latestLaunch.Request.Address != address ||
+            latestLaunch.Request.ActivationId != activationId || latestLaunch.Request.Executable != original.Executable ||
+            latestLaunch.Request.InputSchema != original.InputSchema || latestLaunch.Request.ResultSchema != original.ResultSchema ||
+            !MatchesRerunInput(original, latestLaunch.Request.Input) ||
+            effects.Describe(latestLaunch.Request) is not { Count: 0 } ||
+            await journal.HasVisitEffectCasesAsync(context, address, ct).ConfigureAwait(false))
+        {
+            return new(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        return await this.StageRerunAsync(context, principal, request, parent, run, ct).ConfigureAwait(false);
+    }
+
+    private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
+    {
+        using var saved = JsonDocument.Parse(original.InputBytes.AsMemory());
+        return JsonElement.DeepEquals(saved.RootElement, input);
+    }
+
+    private async Task<WorkflowWorkRerunResult> StageRerunAsync(
+        WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request,
+        WorkflowVisitDocument parent, WorkflowRunDocument run, CancellationToken ct)
+    {
+        var original = parent.Visit.Intent;
+        var invocation = Guid.NewGuid();
+        var replacement = original with { InvocationId = invocation, CursorId = Guid.NewGuid(), OperationKey = invocation.ToString("N") };
+        var child = routes.CreateVisit(replacement);
+        if (child.Route != parent.Route || child.FairnessKey != parent.FairnessKey)
+        {
+            return new(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        var tx = context.Transaction;
+        const string savepoint = "strategos_distinct_work_rerun";
+        await tx.SaveAsync(savepoint, ct).ConfigureAwait(false);
+        var allocation = DurableDispatchRoutes.Request(child);
+        var recorded = await allocator.RecordWorkflowIntentAsync(tx, allocation, child.Route.Pending, child.Route.Priority, child.Route.Limits, ct)
+            .ConfigureAwait(false);
+        var admission = recorded == IntentStatus.Recorded
+            ? await allocator.AdmitWorkflowAsync(tx, allocation, child.Route.Limits, ct).ConfigureAwait(false)
+            : new AdmissionResult(recorded == IntentStatus.PendingOverloaded ? AdmissionStatus.Full : AdmissionStatus.Conflict);
+        if (admission is not { Status: AdmissionStatus.Accepted, Receipt: { } receipt })
+        {
+            await tx.RollbackAsync(savepoint, ct).ConfigureAwait(false);
+            await tx.ReleaseAsync(savepoint, ct).ConfigureAwait(false);
+            return new(admission.Status switch
+            {
+                AdmissionStatus.Full => WorkflowWorkRerunStatus.Full,
+                AdmissionStatus.Expired => WorkflowWorkRerunStatus.DeadlineElapsed,
+                _ => WorkflowWorkRerunStatus.Conflict,
+            });
+        }
+
+        var stopped = await allocator.DecideAsync(tx, request.Parent.Tenant, request.ParentWorkId,
+            new AllocationDecision(request.DecisionId, request.ExpectedWorkRevision, principal.ActorId, request.Reason,
+                new(AllocationOutcomeKind.Failed, Reason: "The reviewed effect-free work was replaced.")), ct).ConfigureAwait(false);
+        if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } parentReceipt })
+        {
+            await tx.RollbackAsync(savepoint, ct).ConfigureAwait(false);
+            await tx.ReleaseAsync(savepoint, ct).ConfigureAwait(false);
+            return new(WorkflowWorkRerunStatus.Conflict);
+        }
+
+        await tx.ReleaseAsync(savepoint, ct).ConfigureAwait(false);
+        var ancestry = new WorkflowWorkLineage(request.ParentWorkId, parent.RerunLineage?.RootWorkId ?? request.ParentWorkId);
+        var issued = new WorkflowWorkRerunReceipt(ancestry, replacement.Address, receipt, parentReceipt.Revision);
+        context.Documents.Store(parent with
+        {
+            Visit = parent.Visit with { Phase = DispatchPhase.Completed, LastOutcomeRevision = parentReceipt.Revision },
+            IssuedRerun = new(request, principal.ActorId, issued),
+        });
+        context.Documents.Insert(child with
+        {
+            Visit = child.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
+            RerunLineage = ancestry,
+        });
+        context.Documents.Store(run with { Revision = checked(run.Revision + 1), CurrentInvocation = invocation, CursorId = replacement.CursorId });
+        await context.ObserveWriteAsync("workflow-rerun-issued", ct).ConfigureAwait(false);
+        return new(WorkflowWorkRerunStatus.Issued, issued);
+    }
+}
