@@ -1,0 +1,486 @@
+// Generated from main.tsp by scripts/generate.mjs.
+import type { JsonValue } from "./json-value.js";
+
+export type ArtifactLocation = string;
+
+export interface ArtifactRefV1 {
+  readonly schemaVersion: 1;
+  readonly location: ArtifactLocation;
+  readonly sha256: Sha256;
+  readonly mediaType: MediaType;
+  readonly length: NonnegativeInteger;
+}
+
+export interface DispatchConflictV2 {
+  readonly schemaVersion: 2;
+  readonly kind: "operationKeyCollision";
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly invocationId: Identifier;
+  readonly operationKey: Identifier;
+  readonly generation: SequenceNumber;
+}
+
+export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
+
+export type Identifier = string;
+
+export interface JobKeyV1 {
+  readonly service: Identifier;
+  readonly job: Identifier;
+  readonly version: SequenceNumber;
+}
+
+export interface JobRequestV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly invocationId: Identifier;
+  readonly operationKey: Identifier;
+  readonly generation: SequenceNumber;
+  readonly inputSchema: Identifier;
+  readonly input: JsonValue;
+  readonly admissionDeadline: UtcInstant;
+}
+
+export interface JobResultV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly invocationId: Identifier;
+  readonly workId: Identifier;
+  readonly generation: SequenceNumber;
+  readonly outcomeRevision: SequenceNumber;
+  readonly outcome: OutcomeKindV1;
+  readonly resultSchema?: Identifier;
+  readonly result?: JsonValue;
+  readonly artifact?: ArtifactRefV1;
+  readonly effectId?: Identifier;
+  readonly attemptId?: Identifier;
+}
+
+export type MediaType = string;
+
+export type NonnegativeInteger = number;
+
+export type OutcomeKindV1 = "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired";
+
+export interface ReceiptV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly invocationId: Identifier;
+  readonly operationKey: Identifier;
+  readonly workId: Identifier;
+  readonly generation: SequenceNumber;
+  readonly acceptedAt: UtcInstant;
+  readonly admissionDeadline: UtcInstant;
+}
+
+export interface RoleBindingV1 {
+  readonly schemaVersion: 1;
+  readonly role: HostRoleV1;
+  readonly bindingId: Identifier;
+  readonly job?: JobKeyV1;
+  readonly inputSchema: Identifier;
+  readonly outputSchema: Identifier;
+}
+
+export type SequenceNumber = number;
+
+export type Sha256 = string;
+
+export type UtcInstant = string;
+
+export interface WireTypes {
+  readonly ArtifactRefV1: ArtifactRefV1;
+  readonly DispatchConflictV2: DispatchConflictV2;
+  readonly HostRoleV1: HostRoleV1;
+  readonly JobKeyV1: JobKeyV1;
+  readonly JobRequestV1: JobRequestV1;
+  readonly JobResultV1: JobResultV1;
+  readonly OutcomeKindV1: OutcomeKindV1;
+  readonly ReceiptV1: ReceiptV1;
+  readonly RoleBindingV1: RoleBindingV1;
+}
+
+export const schemaIds = {
+  ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
+  DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
+  HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
+  JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
+  JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
+  JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
+  OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
+  ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
+  RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
+} as const;
+
+export const schemaDocuments = {
+  "ArtifactLocation": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArtifactLocation.json",
+    "type": "string",
+    "minLength": 1,
+    "maxLength": 2048,
+    "description": "An opaque artifact location assigned by the storage provider."
+  },
+  "ArtifactRefV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "location": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ArtifactLocation.json"
+      },
+      "sha256": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Sha256.json"
+      },
+      "mediaType": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/MediaType.json"
+      },
+      "length": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "location",
+      "sha256",
+      "mediaType",
+      "length"
+    ],
+    "description": "Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.",
+    "additionalProperties": false
+  },
+  "DispatchConflictV2": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 2
+      },
+      "kind": {
+        "type": "string",
+        "const": "operationKeyCollision"
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "invocationId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "operationKey": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "kind",
+      "job",
+      "tenantId",
+      "invocationId",
+      "operationKey",
+      "generation"
+    ],
+    "description": "A distinct visit attempted to use an operation key already assigned to another invocation.",
+    "additionalProperties": false
+  },
+  "HostRoleV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
+    "type": "string",
+    "enum": [
+      "coordinator",
+      "dispatcher",
+      "worker"
+    ]
+  },
+  "Identifier": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/Identifier.json",
+    "type": "string",
+    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+    "description": "Logical identifier. Opaque and case-sensitive."
+  },
+  "JobKeyV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
+    "type": "object",
+    "properties": {
+      "service": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "version": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "service",
+      "job",
+      "version"
+    ],
+    "description": "Names a job independently of CLR and TypeScript type names.",
+    "additionalProperties": false
+  },
+  "JobRequestV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "invocationId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "operationKey": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "inputSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "input": {},
+      "admissionDeadline": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "invocationId",
+      "operationKey",
+      "generation",
+      "inputSchema",
+      "input",
+      "admissionDeadline"
+    ],
+    "description": "A portable job submission. Input is validated by the declared application schema.",
+    "additionalProperties": false
+  },
+  "JobResultV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "invocationId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "outcomeRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "outcome": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json"
+      },
+      "resultSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "result": {},
+      "artifact": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json"
+      },
+      "effectId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "attemptId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "invocationId",
+      "workId",
+      "generation",
+      "outcomeRevision",
+      "outcome"
+    ],
+    "description": "A committed disposition and revision for the matching workflow invocation.",
+    "dependentRequired": {
+      "result": [
+        "resultSchema"
+      ],
+      "resultSchema": [
+        "result"
+      ]
+    },
+    "additionalProperties": false
+  },
+  "MediaType": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/MediaType.json",
+    "type": "string",
+    "maxLength": 127,
+    "pattern": "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?![\\s\\S])",
+    "description": "The artifact media type without parameters."
+  },
+  "NonnegativeInteger": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json",
+    "type": "integer",
+    "minimum": 0,
+    "maximum": 9007199254740991,
+    "description": "Nonnegative JSON safe integer."
+  },
+  "OutcomeKindV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
+    "type": "string",
+    "enum": [
+      "succeeded",
+      "failed",
+      "cancelled",
+      "superseded",
+      "reviewRequired"
+    ]
+  },
+  "ReceiptV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "invocationId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "operationKey": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "acceptedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "admissionDeadline": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "invocationId",
+      "operationKey",
+      "workId",
+      "generation",
+      "acceptedAt",
+      "admissionDeadline"
+    ],
+    "description": "Retained record of the decision that admitted a job.",
+    "additionalProperties": false
+  },
+  "RoleBindingV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "role": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json"
+      },
+      "bindingId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "inputSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "outputSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "role",
+      "bindingId",
+      "inputSchema",
+      "outputSchema"
+    ],
+    "description": "Portable named binding. The selected role receives only bindings it needs.",
+    "additionalProperties": false
+  },
+  "SequenceNumber": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json",
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 9007199254740991,
+    "description": "Positive JSON safe integer, shared with JavaScript consumers."
+  },
+  "Sha256": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/Sha256.json",
+    "type": "string",
+    "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+    "description": "The lower-case hexadecimal SHA-256 digest of the immutable content."
+  },
+  "UtcInstant": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json",
+    "type": "string",
+    "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+    "format": "date-time",
+    "description": "An absolute UTC instant with zero to seven fractional-second digits."
+  }
+};

@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "role": {
+      "$ref": "#/$defs/HostRoleV1"
+    },
+    "bindingId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "job": {
+      "$ref": "#/$defs/JobKeyV1"
+    },
+    "inputSchema": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "outputSchema": {
+      "$ref": "#/$defs/Identifier"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "role",
+    "bindingId",
+    "inputSchema",
+    "outputSchema"
+  ],
+  "description": "Portable named binding. The selected role receives only bindings it needs.",
+  "additionalProperties": false,
+  "$defs": {
+    "HostRoleV1": {
+      "type": "string",
+      "enum": [
+        "coordinator",
+        "dispatcher",
+        "worker"
+      ]
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

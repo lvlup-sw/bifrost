@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "job": {
+      "$ref": "#/$defs/JobKeyV1"
+    },
+    "tenantId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "invocationId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "workId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "generation": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "outcomeRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "outcome": {
+      "$ref": "#/$defs/OutcomeKindV1"
+    },
+    "resultSchema": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "result": {},
+    "artifact": {
+      "$ref": "#/$defs/ArtifactRefV1"
+    },
+    "effectId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "attemptId": {
+      "$ref": "#/$defs/Identifier"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "job",
+    "tenantId",
+    "invocationId",
+    "workId",
+    "generation",
+    "outcomeRevision",
+    "outcome"
+  ],
+  "description": "A committed disposition and revision for the matching workflow invocation.",
+  "dependentRequired": {
+    "result": [
+      "resultSchema"
+    ],
+    "resultSchema": [
+      "result"
+    ]
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "ArtifactLocation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "An opaque artifact location assigned by the storage provider."
+    },
+    "ArtifactRefV1": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "location": {
+          "$ref": "#/$defs/ArtifactLocation"
+        },
+        "sha256": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "mediaType": {
+          "$ref": "#/$defs/MediaType"
+        },
+        "length": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "location",
+        "sha256",
+        "mediaType",
+        "length"
+      ],
+      "description": "Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.",
+      "additionalProperties": false
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "MediaType": {
+      "type": "string",
+      "maxLength": 127,
+      "pattern": "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?![\\s\\S])",
+      "description": "The artifact media type without parameters."
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "OutcomeKindV1": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled",
+        "superseded",
+        "reviewRequired"
+      ]
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+      "description": "The lower-case hexadecimal SHA-256 digest of the immutable content."
+    }
+  }
+}

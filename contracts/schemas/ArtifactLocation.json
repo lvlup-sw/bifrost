@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ArtifactLocation.json",
+  "type": "string",
+  "minLength": 1,
+  "maxLength": 2048,
+  "description": "An opaque artifact location assigned by the storage provider."
+}

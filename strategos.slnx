@@ -4,6 +4,7 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Project Path="contracts/Bifrost.Contracts.csproj" />
   <Project Path="src/Strategos.Agents.Mcp/Strategos.Agents.Mcp.csproj" />
   <Project Path="src/Strategos.Agents/Strategos.Agents.csproj" />
   <Project Path="src/Strategos.Benchmarks/Strategos.Benchmarks.csproj" />
@@ -24,6 +25,7 @@
   <Project Path="tests/Strategos.Agents.Tests/Strategos.Agents.Tests.csproj" />
   <Project Path="tests/Strategos.Architecture.Tests/Strategos.Architecture.Tests.csproj" />
   <Project Path="tests/Strategos.Benchmarks.Tests/Strategos.Benchmarks.Tests.csproj" />
+  <Project Path="tests/Strategos.Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj" />
   <Project Path="tests/Strategos.Contracts.Tests/Strategos.Contracts.Tests.csproj" />
   <Project Path="tests/Strategos.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj" />
   <Project Path="tests/Strategos.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj" />

@@ -1,0 +1,326 @@
+[
+  {
+    "name": "named job",
+    "contract": "JobKeyV1",
+    "valid": true,
+    "json": "{\"service\":\"order-export\",\"job\":\"send\",\"version\":1}"
+  },
+  {
+    "name": "job submit",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "retained receipt",
+    "contract": "ReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "immutable artifact",
+    "contract": "ArtifactRefV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "committed outcome",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "review has no worker result",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"reviewRequired\",\"effectId\":\"sink-1\"}"
+  },
+  {
+    "name": "worker binding",
+    "contract": "RoleBindingV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "opaque null input",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":null,\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "present opaque null result",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":null,\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "maximum sequence",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":9007199254740991,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "maximum identifier length",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "location length counts Unicode characters",
+    "contract": "ArtifactRefV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"location\":\"🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "role enum",
+    "contract": "HostRoleV1",
+    "valid": true,
+    "json": "\"dispatcher\""
+  },
+  {
+    "name": "outcome enum",
+    "contract": "OutcomeKindV1",
+    "valid": true,
+    "json": "\"reviewRequired\""
+  },
+  {
+    "name": "integral JSON decimal and exponent",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1.0,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1.00},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1e0,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "wrong schema version",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "schema version as string",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":\"1\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "null job key",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":null,\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "unknown envelope field",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\",\"extra\":false}"
+  },
+  {
+    "name": "unknown nested job field",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1,\"unknown\":true},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "wrong casing for tenant member",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\",\"TenantId\":\"tenant-1\"}"
+  },
+  {
+    "name": "identifier contains whitespace",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders west\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier contains a trailing newline",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders\\n\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier exceeds maximum length",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier starts with punctuation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"-west\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "unsafe generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":9007199254740992,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "non-integer generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1.25,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "nonpositive generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":0,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "numeric timestamp",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":1835439009}"
+  },
+  {
+    "name": "valid ISO date-time offset but wrong wire representation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T13:10:09+01:00\"}"
+  },
+  {
+    "name": "UTC offset written as digits",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09+00:00\"}"
+  },
+  {
+    "name": "lowercase UTC designator",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09z\"}"
+  },
+  {
+    "name": "calendar-invalid day",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2027-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "calendar range excludes a zero year",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"0000-01-01T00:00:00Z\"}"
+  },
+  {
+    "name": "day exceeds calendar month length",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-04-31T12:10:09Z\"}"
+  },
+  {
+    "name": "unrepresentable sub-tick precision",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09.12345678Z\"}"
+  },
+  {
+    "name": "deployed tick format disallows leap seconds",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:60Z\"}"
+  },
+  {
+    "name": "missing input",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "null optional effect identity",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"reviewRequired\",\"effectId\":null}"
+  },
+  {
+    "name": "stringified outcome revision",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":\"2\",\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "unknown outcome literal",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"timeout\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "numeric outcome enum",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":0,\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "result without its schema ID",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "schema ID without present result",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "wrong nested artifact schema version",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":2,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "noncanonical SHA256",
+    "contract": "ArtifactRefV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "unknown role",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"supervisor\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "negative artifact length",
+    "contract": "ArtifactRefV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":-1}"
+  },
+  {
+    "name": "deployment settings cannot be included",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\",\"endpoint\":\"https://example.invalid\"}"
+  },
+  {
+    "name": "absent optional job role binding",
+    "contract": "RoleBindingV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "explicit null optional job role binding",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":null,\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "typed operation collision",
+    "contract": "DispatchConflictV2",
+    "valid": true,
+    "json": "{\"schemaVersion\":2,\"kind\":\"operationKeyCollision\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  },
+  {
+    "name": "unrecognized collision classification",
+    "contract": "DispatchConflictV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"kind\":\"serviceUnavailable\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  },
+  {
+    "name": "legacy revision on collision envelope",
+    "contract": "DispatchConflictV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"kind\":\"operationKeyCollision\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  }
+]

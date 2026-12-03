@@ -1,0 +1,134 @@
+import "@typespec/json-schema";
+
+using TypeSpec.JsonSchema;
+
+@baseUri("https://schemas.lvlup.software/bifrost/v1/")
+namespace Bifrost.Contracts;
+
+@doc("Logical identifier. Opaque and case-sensitive.")
+@pattern("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])")
+scalar Identifier extends string;
+
+@doc("An absolute UTC instant with zero to seven fractional-second digits.")
+@pattern("^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])")
+@format("date-time")
+scalar UtcInstant extends string;
+
+@doc("Positive JSON safe integer, shared with JavaScript consumers.")
+@minValue(1)
+@maxValue(9007199254740991)
+scalar SequenceNumber extends integer;
+
+@doc("Nonnegative JSON safe integer.")
+@minValue(0)
+@maxValue(9007199254740991)
+scalar NonnegativeInteger extends integer;
+
+@doc("The lower-case hexadecimal SHA-256 digest of the immutable content.")
+@pattern("^[a-f0-9]{64}(?![\\s\\S])")
+scalar Sha256 extends string;
+
+@doc("An opaque artifact location assigned by the storage provider.")
+@minLength(1)
+@maxLength(2048)
+scalar ArtifactLocation extends string;
+
+@doc("The artifact media type without parameters.")
+@pattern("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?![\\s\\S])")
+@maxLength(127)
+scalar MediaType extends string;
+
+@doc("Names a job independently of CLR and TypeScript type names.")
+model JobKeyV1 {
+  service: Identifier;
+  job: Identifier;
+  version: SequenceNumber;
+}
+
+@doc("A portable job submission. Input is validated by the declared application schema.")
+model JobRequestV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  invocationId: Identifier;
+  operationKey: Identifier;
+  generation: SequenceNumber;
+  inputSchema: Identifier;
+  input: unknown;
+  admissionDeadline: UtcInstant;
+}
+
+@doc("Retained record of the decision that admitted a job.")
+model ReceiptV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  invocationId: Identifier;
+  operationKey: Identifier;
+  workId: Identifier;
+  generation: SequenceNumber;
+  acceptedAt: UtcInstant;
+  admissionDeadline: UtcInstant;
+}
+
+@doc("Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.")
+model ArtifactRefV1 {
+  schemaVersion: 1;
+  location: ArtifactLocation;
+  sha256: Sha256;
+  mediaType: MediaType;
+  length: NonnegativeInteger;
+}
+
+enum OutcomeKindV1 {
+  succeeded,
+  failed,
+  cancelled,
+  superseded,
+  reviewRequired,
+}
+
+@doc("A committed disposition and revision for the matching workflow invocation.")
+@extension("dependentRequired", #{ result: #["resultSchema"], resultSchema: #["result"] })
+model JobResultV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  invocationId: Identifier;
+  workId: Identifier;
+  generation: SequenceNumber;
+  outcomeRevision: SequenceNumber;
+  outcome: OutcomeKindV1;
+  resultSchema?: Identifier;
+  result?: unknown;
+  artifact?: ArtifactRefV1;
+  effectId?: Identifier;
+  attemptId?: Identifier;
+}
+
+enum HostRoleV1 {
+  coordinator,
+  dispatcher,
+  worker,
+}
+
+@doc("Portable named binding. The selected role receives only bindings it needs.")
+model RoleBindingV1 {
+  schemaVersion: 1;
+  role: HostRoleV1;
+  bindingId: Identifier;
+  job?: JobKeyV1;
+  inputSchema: Identifier;
+  outputSchema: Identifier;
+}
+
+@doc("A distinct visit attempted to use an operation key already assigned to another invocation.")
+model DispatchConflictV2 {
+  schemaVersion: 2;
+  kind: "operationKeyCollision";
+  job: JobKeyV1;
+  tenantId: Identifier;
+  invocationId: Identifier;
+  operationKey: Identifier;
+  generation: SequenceNumber;
+}

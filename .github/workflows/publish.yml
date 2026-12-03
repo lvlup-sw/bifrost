@@ -97,7 +97,7 @@ jobs:
       - name: List packages
         run: ls -la ./packages/
 
-      - name: Exclude the independently versioned Contracts package
+      - name: Exclude packages outside this release train
         # Strategos.Contracts is pinned (MinVerSkip) and is published by
         # publish-contracts.yml from a `contracts-v*` tag, behind its own gates:
         # tag equals the pinned version, regenerate-and-diff, breaking-change
@@ -107,9 +107,10 @@ jobs:
         # Contracts 0.4.0 and survived only as a duplicate). Drop it so this
         # workflow ships the MinVer-versioned packages only. The core package's
         # nuspec depends on the pinned Contracts version, so the `contracts-v*`
-        # tag is published before the `v*` tag.
+        # tag is published before the `v*` tag. Bifrost Contracts require
+        # the paired archive certification in the unified release workflow.
         run: |
-          rm -f ./packages/LevelUp.Strategos.Contracts.*
+          rm -f ./packages/LevelUp.Strategos.Contracts.* ./packages/LevelUp.Bifrost.Contracts.*
           ls -la ./packages/
 
       - name: NuGet login (OIDC)

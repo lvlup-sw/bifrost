@@ -21,6 +21,7 @@ steps:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
     if_changed:
+      - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
@@ -62,6 +63,7 @@ steps:
     agents: { queue: pr-large }
     timeout_in_minutes: 35
     if_changed:
+      - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
@@ -142,6 +144,8 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 18
     if_changed:
+      - "contracts/**"
+      - "tests/Strategos.Bifrost.Contracts.Tests/**"
       - "src/Strategos.Contracts/**"
       - "src/Strategos.Contracts.Codegen/**"
       - "tests/Strategos.Contracts.Tests/**"

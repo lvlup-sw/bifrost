@@ -100,6 +100,13 @@ jobs:
         # sets OutputType=Exe); invoke via `dotnet run`, mirroring basileus-smoke.
         run: dotnet run --project tests/Strategos.Contracts.Tests/Strategos.Contracts.Tests.csproj --configuration Release
 
+      - name: Verify Bifrost TypeSpec output and TypeScript fixtures
+        working-directory: contracts
+        run: npm ci && npm test
+
+      - name: Verify Bifrost .NET fixtures
+        run: dotnet run --project tests/Strategos.Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj --configuration Release
+
   pack-verify:
     name: Pack (verify)
     needs: build-test

@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "location": {
+      "$ref": "#/$defs/ArtifactLocation"
+    },
+    "sha256": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "mediaType": {
+      "$ref": "#/$defs/MediaType"
+    },
+    "length": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "location",
+    "sha256",
+    "mediaType",
+    "length"
+  ],
+  "description": "Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.",
+  "additionalProperties": false,
+  "$defs": {
+    "ArtifactLocation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048,
+      "description": "An opaque artifact location assigned by the storage provider."
+    },
+    "MediaType": {
+      "type": "string",
+      "maxLength": 127,
+      "pattern": "^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+(?![\\s\\S])",
+      "description": "The artifact media type without parameters."
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "Sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+      "description": "The lower-case hexadecimal SHA-256 digest of the immutable content."
+    }
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/Sha256.json",
+  "type": "string",
+  "pattern": "^[a-f0-9]{64}(?![\\s\\S])",
+  "description": "The lower-case hexadecimal SHA-256 digest of the immutable content."
+}
