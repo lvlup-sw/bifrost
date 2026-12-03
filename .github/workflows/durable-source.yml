@@ -57,6 +57,9 @@ jobs:
           dotnet run --project samples/MultiModelRouter --configuration Release
           dotnet run --project samples/ContentPipeline --configuration Release
           dotnet run --project samples/ContentPipeline --configuration Release -- --reject
+          dotnet samples/Strategos.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
+          dotnet samples/Strategos.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
+          bash samples/Strategos.RuntimeParity/verify.sh memory
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
@@ -65,10 +68,11 @@ jobs:
           STRATEGOS_BEHAVIORAL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=legacy;Username=postgres
           STRATEGOS_SAMPLE_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=order_export;Username=postgres
           STRATEGOS_ASSURANCE_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=pr_assurance;Username=postgres
+          STRATEGOS_PARITY_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=runtime_parity;Username=postgres
           SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
         run: |
           set -euo pipefail
-          for database in allocation ontology legacy order_export pr_assurance; do
+          for database in allocation ontology legacy order_export pr_assurance runtime_parity; do
             docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
           done
           docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
@@ -78,6 +82,7 @@ jobs:
             if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
             dotnet "tests/Strategos.$suite.Tests/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
           done
+          bash samples/Strategos.RuntimeParity/verify.sh postgres
           dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
           STRATEGOS_ALLOCATION_TEST_CONN="$STRATEGOS_ASSURANCE_TEST_CONN" \
             dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
