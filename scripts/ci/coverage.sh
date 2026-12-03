@@ -13,8 +13,10 @@
 # That needs either PostgreSQL server binaries in the image (initdb, pg_ctl,
 # createdb), or root with apt-get and package network access, in which case it
 # installs the distribution's PostgreSQL package first. The local server also
-# supplies an allocation database for the Durable and Quartz suites. As root,
-# the server runs as the postgres user.
+# supplies an allocation database for the Durable and Quartz suites. When the
+# worker injects only its disposable behavioral database, both suites use it
+# unless given a separate allocation binding. Recovery remains independent.
+# As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
 THRESHOLD=80
@@ -82,7 +84,10 @@ pg_bindir() {
 }
 
 start_postgres() {
-  [[ -n "${STRATEGOS_BEHAVIORAL_TEST_CONN:-}" ]] && return
+  if [[ -n "${STRATEGOS_BEHAVIORAL_TEST_CONN:-}" ]]; then
+    export STRATEGOS_ALLOCATION_TEST_CONN="${STRATEGOS_ALLOCATION_TEST_CONN:-$STRATEGOS_BEHAVIORAL_TEST_CONN}"
+    return
+  fi
 
   local bin
   bin=$(pg_bindir || true)
