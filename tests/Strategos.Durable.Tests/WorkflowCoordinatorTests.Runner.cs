@@ -126,7 +126,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
-        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"native-runner-{Guid.NewGuid():N}");
         var recovery = new RecoveryRuntimeSession(gate, epoch);
         var artifactAuthority = new SupervisorArtifactAuthority(keyAvailable: true);
@@ -146,6 +146,8 @@ public sealed partial class WorkflowCoordinatorTests
         var sameCluster = fixture.NewTrustedRunner(workload, deployments, backend, recovery);
         await Assert.ThrowsAsync<RecoveryGateException>(() => sameCluster.VerifyStorageAsync());
         await TrustedWorkerRunner.MigrateAsync(control);
+        await using var clock = control.CreateCommand("SELECT clock_timestamp()");
+        var restore = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
         var runner = fixture.NewTrustedRunner(control, deployments, backend, recovery);
         var accepted = await runner.StartAsync(request, claim, CancellationToken.None);
         await Assert.That(accepted.State).IsEqualTo(IsolatedWorkerState.Running);
@@ -169,6 +171,23 @@ public sealed partial class WorkflowCoordinatorTests
         permit.Parameters.AddWithValue(claim.Address.Scope);
         permit.Parameters.AddWithValue(request.LaunchId);
         await Assert.That(await permit.ExecuteScalarAsync()).IsEqualTo(1L);
+
+        var scope = new RecoveryScope(claim.Address.Tenant, claim.Address.Scope);
+        await gate.PauseClaimsAsync(epoch);
+        const string point = "provider-acceptance-point";
+        var replacement = await gate.FenceAsync(new(epoch, "effect-revoked", point, restore));
+        await Assert.That(await fixture.RemoveSupervisorLaunchAsync(request.LaunchId)).IsTrue();
+
+        var acceptedLaunch = (await gate.ReadScopeRewindPermitsAsync(replacement, scope))
+            .Single(value => value.Acknowledged && value.Mutation == RecoveryMutation.WorkerLaunch);
+        await Assert.That(acceptedLaunch.OperationId).IsEqualTo(request.LaunchId);
+
+        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var omitted = await gate.ReconcileScopeAsync(replacement, scope, new EffectReconciliationAuthority(new(
+            replacement, scope, "omitted-provider", point, restore, through, [],
+            [new("ingress", restore, through, true), new("workload", restore, through, true)], [], [])));
+        await Assert.That(omitted.Cleared).IsFalse();
+        await Assert.That(omitted.Reasons).Contains("An independently recorded worker launch permit has no exact provider proof.");
     }
 
     private sealed class RunnerDeployments : IWorkerIsolationDeployments

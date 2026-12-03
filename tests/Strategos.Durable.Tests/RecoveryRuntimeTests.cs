@@ -86,6 +86,66 @@ public sealed class RecoveryRuntimeTests
     }
 
     [Test]
+    public async Task AcknowledgedLaunchAndCallbackRequireSeparateExactProofs()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var before = await gate.InitializeAsync($"provider-census-{Guid.NewGuid():N}");
+        var scope = new RecoveryScope("tenant", "provider");
+        var unrelated = scope with { Scope = "different" };
+        var operation = Guid.NewGuid();
+
+        await RecordAsync(scope, RecoveryMutation.WorkerLaunch, Guid.NewGuid());
+        var restore = await TimeAsync(control);
+        await RecordAsync(scope, RecoveryMutation.WorkerLaunch, operation);
+        await RecordAsync(scope, RecoveryMutation.Callback, operation);
+        await RecordAsync(unrelated, RecoveryMutation.Callback, operation);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.ReadScopeRewindPermitsAsync(before, scope));
+
+        await gate.PauseClaimsAsync(before);
+        var recovered = await gate.FenceAsync(new(before, "observed-fence", RestorePointId, restore));
+        var permits = await gate.ReadScopeRewindPermitsAsync(recovered, scope);
+        await Assert.That(permits.Count).IsEqualTo(2);
+        await Assert.That(permits.All(value => value.Epoch == before && value.Scope == scope && value.OperationId == operation &&
+            value.Acknowledged && !value.RequiresWorkloadReceipt && value.StartedAt >= restore)).IsTrue();
+        await Assert.That(await gate.ReadUnsettledScopeAsync(recovered, scope)).IsEmpty();
+
+        var missing = await ReconcileAsync("missing");
+        await Assert.That(missing.Cleared).IsFalse();
+        await Assert.That(missing.Reasons).Contains("An independently recorded worker launch permit has no exact provider proof.");
+        await Assert.That(missing.Reasons).Contains("An independently recorded callback permit has no exact provider proof.");
+
+        var launch = Applied(permits.Single(value => value.Mutation == RecoveryMutation.WorkerLaunch));
+        var callback = Applied(permits.Single(value => value.Mutation == RecoveryMutation.Callback));
+        await Assert.That((await ReconcileAsync("launch-only", launch)).Cleared).IsFalse();
+        await Assert.That((await ReconcileAsync("wrong-kind", launch, callback with { Mutation = RecoveryMutation.WorkerLaunch })).Cleared)
+            .IsFalse();
+        await Assert.That((await ReconcileAsync("claimed-excluded", launch,
+            callback with { Disposition = RecoveryEvidenceDisposition.Excluded })).Cleared).IsFalse();
+        await Assert.That((await ReconcileAsync("matched", launch, callback)).Cleared).IsTrue();
+
+        async Task RecordAsync(RecoveryScope target, RecoveryMutation mutation, Guid id)
+        {
+            await using var permit = await gate.EnterAsync(before, target, mutation, id);
+            await permit.RecordCommittedAsync();
+        }
+
+        async Task<RecoveryScopeReconciliation> ReconcileAsync(string id, params RecoveryMutationEvidence[] proofs)
+        {
+            var through = await TimeAsync(control);
+            return await gate.ReconcileScopeAsync(recovered, scope, new ReconciliationAuthority
+            {
+                Evidence = new(recovered, scope, id, RestorePointId, restore, through, [], Enumerations(restore, through), proofs, []),
+            });
+        }
+
+        static RecoveryMutationEvidence Applied(RecoveryRewindPermit permit) =>
+            new(permit.OperationId, $"provider-receipt:{permit.PermitId:N}", RecoveryEvidenceDisposition.Applied,
+                true, permit.PermitId, permit.Mutation);
+    }
+
+    [Test]
     [ControllerRecoveryFenceTests.ShellRequired]
     public async Task RuntimeFenceRequiresTheExactControllerReceiptBeforeAdvancingTheEpoch()
     {

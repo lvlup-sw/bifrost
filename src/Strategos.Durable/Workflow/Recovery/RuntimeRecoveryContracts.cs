@@ -49,6 +49,11 @@ public sealed record RecoveryRuntimeStatus(RecoveryEpoch Epoch, RecoveryRuntimeP
 public sealed record RecoveryUnsettledMutation(RecoveryEpoch Epoch, Guid PermitId, Guid OperationId, RecoveryMutation Mutation,
     DateTimeOffset StartedAt);
 
+/// <summary>An independently recorded permit that must be accounted for after rewind.</summary>
+/// <remarks>A null scope means the original permit did not identify which scope it affected.</remarks>
+public sealed record RecoveryRewindPermit(RecoveryEpoch Epoch, Guid PermitId, Guid OperationId, RecoveryScope? Scope,
+    RecoveryMutation Mutation, bool Acknowledged, bool RequiresWorkloadReceipt, DateTimeOffset StartedAt);
+
 /// <summary>Independent assertion that a former writer and its credentials have been fenced.</summary>
 public sealed record RecoveryFenceEvidence(RecoveryEpoch Epoch, string EvidenceId, string RestorePointId, DateTimeOffset RestorePoint);
 

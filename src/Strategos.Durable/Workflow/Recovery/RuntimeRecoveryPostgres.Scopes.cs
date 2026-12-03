@@ -35,6 +35,53 @@ public sealed partial class PostgresRecoveryRuntimeGate
         return unsettled;
     }
 
+    /// <summary>Enumerate the acknowledged and uncertain pre-fence permits for an exact recovery scope.</summary>
+    /// <remarks>Uses the restore cutoff persisted by the independent fence. Unscoped permits are included in every affected scope.</remarks>
+    public async Task<IReadOnlyList<RecoveryRewindPermit>> ReadScopeRewindPermitsAsync(RecoveryEpoch epoch, RecoveryScope scope,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateEpoch(epoch);
+        ArgumentNullException.ThrowIfNull(scope);
+        ValidateScope(scope);
+        await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken).ConfigureAwait(false)
+            != RecoveryRuntimePhase.Recovering)
+        {
+            throw new RecoveryGateException("Rewind permit enumeration requires an externally fenced recovery epoch.");
+        }
+
+        return await ReadRewindPermitsAsync(transaction, epoch, scope, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<IReadOnlyList<RecoveryRewindPermit>> ReadRewindPermitsAsync(
+        NpgsqlTransaction transaction, RecoveryEpoch epoch, RecoveryScope scope, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT p.epoch, p.id, p.operation_id, p.tenant, p.scope, p.mutation,
+                   p.disposition = 1, p.mutation = 0 OR p.workload_receipt, p.started_at
+            FROM strategos_recovery_control.permit p
+            JOIN strategos_recovery_control.fence f ON f.installation = p.installation AND f.epoch = $2 - 1
+            WHERE p.installation = $1 AND p.epoch < $2 AND p.disposition IN (0,1,3)
+              AND (p.tenant IS NULL OR (p.tenant = $3 AND p.scope = $4))
+              AND (p.disposition IN (0,3) OR p.started_at >= f.restored_through OR p.resolved_at >= f.restored_through)
+            ORDER BY p.started_at, p.id
+            """, transaction.Connection, transaction);
+        ScopeParameters(command, epoch, scope);
+        var permits = new List<RecoveryRewindPermit>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var recordedScope = await reader.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false)
+                ? null : new RecoveryScope(reader.GetString(3), reader.GetString(4));
+            permits.Add(new(new(epoch.Installation, reader.GetInt64(0)), reader.GetGuid(1), reader.GetGuid(2), recordedScope,
+                (RecoveryMutation)reader.GetInt16(5), reader.GetBoolean(6), reader.GetBoolean(7),
+                await reader.GetFieldValueAsync<DateTimeOffset>(8, cancellationToken).ConfigureAwait(false)));
+        }
+
+        return permits;
+    }
+
     /// <summary>Record reconciliation or quarantine for one exact scope in a recovering installation.</summary>
     public async Task<RecoveryScopeReconciliation> ReconcileScopeAsync(RecoveryEpoch epoch, RecoveryScope scope,
         IRecoveryReconciliationAuthority reconciliation, CancellationToken cancellationToken = default)
@@ -77,11 +124,12 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using var restored = await this.workload.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var snapshot = await restored.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
             .ConfigureAwait(false);
-        var workloadEvidence = await RestoredWorkloadCensus.CompareAsync(transaction, snapshot, evidence, cancellationToken).ConfigureAwait(false);
-        var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, workloadEvidence.Evidence, cancellationToken).ConfigureAwait(false);
+        var permits = await ReadRewindPermitsAsync(transaction, epoch, scope, cancellationToken).ConfigureAwait(false);
+        var mutations = await RestoredMutationCensus.CompareAsync(snapshot, evidence, permits, cancellationToken).ConfigureAwait(false);
+        var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, mutations.Evidence, cancellationToken).ConfigureAwait(false);
         evidence = effects.Evidence;
         var reasons = RuntimeRewindReconciliation.Assess(evidence).ToList();
-        reasons.AddRange(workloadEvidence.Reasons);
+        reasons.AddRange(mutations.Reasons);
         reasons.AddRange(effects.Reasons);
 
         if (!reachesFence)
@@ -110,7 +158,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
             await ResolveReconciledPermitsAsync(connection, transaction, epoch, scope, evidence, cancellationToken).ConfigureAwait(false);
             await using var unsettled = new NpgsqlCommand("""
                 SELECT EXISTS (SELECT 1 FROM strategos_recovery_control.permit
-                    WHERE installation = $1 AND epoch < $2 AND tenant = $3 AND scope = $4 AND disposition = 3)
+                    WHERE installation = $1 AND epoch < $2 AND tenant = $3 AND scope = $4 AND disposition IN (0,3))
                 """, connection, transaction);
             ScopeParameters(unsettled, epoch, scope);
             if (await unsettled.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)

@@ -61,14 +61,11 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         CREATE INDEX IF NOT EXISTS ix_strategos_recovery_unsettled
             ON strategos_recovery_control.permit (installation, epoch, disposition)
             WHERE disposition IN (0,3);
-        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_ingress
-            ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
-            WHERE mutation = 0 AND disposition IN (0,1,3);
         ALTER TABLE strategos_recovery_control.permit
             ADD COLUMN IF NOT EXISTS workload_receipt boolean NOT NULL DEFAULT false;
-        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_workload
+        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_rewind
             ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
-            WHERE mutation IN (1,2) AND disposition IN (0,1,3);
+            WHERE disposition IN (0,1,3);
         CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
             installation text NOT NULL REFERENCES strategos_recovery_control.installation,
             epoch bigint NOT NULL,
@@ -122,7 +119,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
                 SELECT 1 FROM pg_catalog.pg_attribute
                 WHERE attrelid = to_regclass('strategos_recovery_control.permit')
                   AND attname = 'workload_receipt' AND NOT attisdropped
-            )
+            ) AND to_regclass('strategos_recovery_control.ix_strategos_recovery_rewind') IS NOT NULL
             """, connection, transaction))
         {
             if (await current.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)

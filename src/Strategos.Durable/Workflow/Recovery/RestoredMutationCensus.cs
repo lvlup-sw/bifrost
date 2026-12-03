@@ -2,12 +2,12 @@ using Npgsql;
 
 namespace Strategos.Durable.Workflow.Recovery;
 
-internal static class RestoredWorkloadCensus
+internal static class RestoredMutationCensus
 {
     internal static async Task<(RecoveryScopeEvidence Evidence, IReadOnlyList<string> Reasons)> CompareAsync(
-        NpgsqlTransaction control, NpgsqlTransaction restored, RecoveryScopeEvidence independent, CancellationToken cancellationToken)
+        NpgsqlTransaction restored, RecoveryScopeEvidence independent, IReadOnlyList<RecoveryRewindPermit> permits,
+        CancellationToken cancellationToken)
     {
-        var permits = await ReadPermitsAsync(control, independent, cancellationToken).ConfigureAwait(false);
         if (permits.Count == 0)
         {
             return (independent, []);
@@ -23,36 +23,45 @@ internal static class RestoredWorkloadCensus
         foreach (var permit in permits)
         {
             bool ingress = permit.Mutation == RecoveryMutation.Ingress;
-            string boundary = ingress ? "ingress" : "workload mutation";
-            if (permit.Unscoped)
+            bool provider = permit.Mutation is RecoveryMutation.WorkerLaunch or RecoveryMutation.Callback;
+            string boundary = permit.Mutation switch
+            {
+                RecoveryMutation.Ingress => "ingress",
+                RecoveryMutation.WorkerLaunch => "worker launch",
+                RecoveryMutation.Callback => "callback",
+                _ => "workload mutation",
+            };
+            if (permit.Scope is null)
             {
                 reasons.Add($"The rewind interval includes protected {boundary} with no recorded recovery scope.");
                 continue;
             }
 
-            var reported = supplied[permit.Id].ToArray();
+            var reported = supplied[permit.PermitId].ToArray();
             if (reported.Length > 1 || (reported.Length == 1 &&
-                (reported[0].OperationId != permit.Operation || reported[0].Mutation != permit.Mutation)))
+                (reported[0].OperationId != permit.OperationId || reported[0].Mutation != permit.Mutation)))
             {
                 reasons.Add($"An independent {boundary} permit has an ambiguous operation or mutation proof.");
                 continue;
             }
 
             var proof = reported.SingleOrDefault();
-            if (!permit.ReceiptRequired)
+            if (!permit.RequiresWorkloadReceipt)
             {
-                if (proof is not { MatchedInRestoredState: true } ||
-                    (permit.Committed && proof.Disposition != RecoveryEvidenceDisposition.Applied))
+                if ((!provider || permit.Acknowledged) && (proof is not { MatchedInRestoredState: true } ||
+                    (permit.Acknowledged && proof.Disposition != RecoveryEvidenceDisposition.Applied)))
                 {
-                    reasons.Add("A protected workload mutation without a native receipt has no exact independent proof.");
+                    reasons.Add(provider
+                        ? $"An independently recorded {boundary} permit has no exact provider proof."
+                        : "A protected workload mutation without a native receipt has no exact independent proof.");
                 }
 
                 continue;
             }
 
-            if (local.TryGetValue(permit.Id, out var receipt))
+            if (local.TryGetValue(permit.PermitId, out var receipt))
             {
-                if (!receipt.ScopeMatches || (receipt.Epoch, receipt.Operation, receipt.Mutation) != (permit.Epoch, permit.Operation, permit.Mutation))
+                if (!receipt.ScopeMatches || (receipt.Epoch, receipt.Operation, receipt.Mutation) != (permit.Epoch.Value, permit.OperationId, permit.Mutation))
                 {
                     reasons.Add($"The restored {boundary} receipt differs from its independent permit.");
                 }
@@ -63,11 +72,11 @@ internal static class RestoredWorkloadCensus
                 else
                 {
                     string prefix = ingress ? "strategos-ingress" : "strategos-workload";
-                    observed.Add(permit.Id, new(permit.Operation, $"{prefix}:{permit.Id:N}", RecoveryEvidenceDisposition.Applied,
-                        true, permit.Id, permit.Mutation));
+                    observed.Add(permit.PermitId, new(permit.OperationId, $"{prefix}:{permit.PermitId:N}", RecoveryEvidenceDisposition.Applied,
+                        true, permit.PermitId, permit.Mutation));
                 }
             }
-            else if (permit.Committed)
+            else if (permit.Acknowledged)
             {
                 reasons.Add($"An acknowledged {boundary} permit has no exact receipt in the restored workload.");
             }
@@ -82,38 +91,11 @@ internal static class RestoredWorkloadCensus
         return (independent with { Mutations = mutations }, reasons.ToArray());
     }
 
-    private static async Task<List<WorkloadPermit>> ReadPermitsAsync(
-        NpgsqlTransaction control, RecoveryScopeEvidence evidence, CancellationToken cancellationToken)
-    {
-        await using var command = new NpgsqlCommand("""
-            SELECT id, operation_id, epoch, disposition = 1, tenant IS NULL, mutation, mutation = 0 OR workload_receipt
-            FROM strategos_recovery_control.permit
-            WHERE installation = $1 AND epoch < $2 AND mutation IN (0,1,2) AND disposition IN (0,1,3)
-              AND (tenant IS NULL OR (tenant = $3 AND scope = $4))
-              AND (disposition IN (0,3) OR started_at >= $5 OR resolved_at >= $5)
-            ORDER BY started_at, id
-            """, control.Connection, control);
-        command.Parameters.AddWithValue(evidence.Epoch.Installation);
-        command.Parameters.AddWithValue(evidence.Epoch.Value);
-        command.Parameters.AddWithValue(evidence.Scope.Tenant);
-        command.Parameters.AddWithValue(evidence.Scope.Scope);
-        command.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var permits = new List<WorkloadPermit>();
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-        {
-            permits.Add(new(reader.GetGuid(0), reader.GetGuid(1), reader.GetInt64(2), reader.GetBoolean(3), reader.GetBoolean(4),
-                (RecoveryMutation)reader.GetInt16(5), reader.GetBoolean(6)));
-        }
-
-        return permits;
-    }
-
     private static async Task ReadReceiptsAsync(NpgsqlTransaction restored, RecoveryScopeEvidence evidence,
-        IReadOnlyCollection<WorkloadPermit> permits, Dictionary<Guid, RestoredReceipt> receipts, bool ingress, CancellationToken cancellationToken)
+        IReadOnlyCollection<RecoveryRewindPermit> permits, Dictionary<Guid, RestoredReceipt> receipts, bool ingress, CancellationToken cancellationToken)
     {
-        Guid[] ids = permits.Where(permit => permit.ReceiptRequired && (permit.Mutation == RecoveryMutation.Ingress) == ingress)
-            .Select(permit => permit.Id).ToArray();
+        Guid[] ids = permits.Where(permit => permit.RequiresWorkloadReceipt && (permit.Mutation == RecoveryMutation.Ingress) == ingress)
+            .Select(permit => permit.PermitId).ToArray();
         if (ids.Length == 0)
         {
             return;
@@ -145,9 +127,6 @@ internal static class RestoredWorkloadCensus
             receipts.Add(reader.GetGuid(0), new(reader.GetInt64(1), reader.GetGuid(2), reader.GetBoolean(3), (RecoveryMutation)reader.GetInt16(4)));
         }
     }
-
-    private sealed record WorkloadPermit(Guid Id, Guid Operation, long Epoch, bool Committed, bool Unscoped,
-        RecoveryMutation Mutation, bool ReceiptRequired);
 
     private sealed record RestoredReceipt(long Epoch, Guid Operation, bool ScopeMatches, RecoveryMutation Mutation);
 }
