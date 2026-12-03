@@ -6,6 +6,7 @@ using Npgsql;
 using Quartz;
 
 using Strategos.Durable.Workflow.Scheduling;
+using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Scheduling;
 using Strategos.Testing;
@@ -74,6 +75,16 @@ public sealed class QuartzWakeTests
         await Assert.That((await secondJournal.ReadDueAsync(scope.Service, clock.GetUtcNow(), 1, time.Token)).Count).IsEqualTo(0);
         await Assert.That(await secondJournal.ClaimAsync(scope.Service, clock.GetUtcNow(), TimeSpan.FromSeconds(1), time.Token)).IsNull();
         await second.StopAsync(time.Token);
+    }
+
+    [Test]
+    public async Task ClusteredStartupRejectsAnInMemoryScheduleJournal()
+    {
+        var options = new QuartzWakeOptions("local-only", "Host=127.0.0.1;Database=unused");
+        var host = CreateHost(new InMemoryWorkflowScheduleJournal(), options);
+        await using var owner = (IAsyncDisposable)host;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
+        await Assert.That(error!.Message.Contains("PostgreSQL schedule journal", StringComparison.Ordinal)).IsTrue();
     }
 
     private static IHost CreateHost(IWorkflowScheduleJournal journal, QuartzWakeOptions options)

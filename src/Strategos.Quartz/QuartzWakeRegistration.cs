@@ -8,6 +8,7 @@ using Npgsql;
 using Quartz;
 using Quartz.Configuration;
 
+using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Scheduling;
@@ -137,10 +138,16 @@ public static class QuartzWakeRegistration
             _ = await clock.Runner.WakeDueAsync(options.Service, options.WakeLimit, cancellationToken).ConfigureAwait(false);
     }
 
-    private sealed class WorkflowQuartzPollRegistration(ISchedulerFactory factory, QuartzWakeOptions options) : IHostedService
+    private sealed class WorkflowQuartzPollRegistration(
+        ISchedulerFactory factory, QuartzWakeOptions options, IWorkflowScheduleJournal journal) : IHostedService
     {
         public async Task StartAsync(CancellationToken cancellationToken)
         {
+            if (journal is not PostgresWorkflowScheduleJournal)
+            {
+                throw new InvalidOperationException("Clustered Quartz wakeups require the shared PostgreSQL schedule journal.");
+            }
+
             var scheduler = await factory.GetScheduler(cancellationToken).ConfigureAwait(false);
             var jobKey = new JobKey("reconcile", "strategos-workflow-wake");
             var job = JobBuilder.Create<WorkflowQuartzWakeJob>().WithIdentity(jobKey).StoreDurably().Build();
