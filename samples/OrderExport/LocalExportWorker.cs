@@ -148,7 +148,7 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
                 byte[] existing = await File.ReadAllBytesAsync(path, cancellationToken);
                 if (!existing.AsSpan().SequenceEqual(bytes))
                 {
-                    throw new InvalidOperationException("The immutable destination has different bytes for the same identity.");
+                    throw new ExportDestinationConflictException();
                 }
 
                 return false;
@@ -173,3 +173,6 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
 
     private sealed record Launch(IsolatedWorkerRequest? Request, IsolatedWorkerObservation Observation, ExportResult? Candidate);
 }
+
+internal sealed class ExportDestinationConflictException()
+    : InvalidOperationException("The immutable destination has different bytes for the same identity.");
