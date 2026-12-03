@@ -49,7 +49,7 @@ public sealed partial class DurableCoordinator
             return Task.FromResult(DurablePendingRecovery.Unavailable);
         }
 
-        return transactions.ExecuteScopedAsync<DurablePendingRecovery>(ExecutionTransaction.Request, address.InvocationId, null,
+        return transactions.ExecuteScopedAsync<DurablePendingRecovery>(ExecutionTransaction.Resume, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
             {
                 var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct)
