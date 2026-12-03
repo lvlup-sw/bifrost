@@ -13,6 +13,9 @@ public enum JobHttpOperation
 
     /// <summary>Look up retained work without admitting new work.</summary>
     Lookup,
+
+    /// <summary>Read the current state of a retained job without changing work.</summary>
+    Status,
 }
 
 /// <summary>The admission or lookup decision made by the host's chosen store.</summary>

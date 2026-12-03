@@ -96,6 +96,38 @@ public sealed class TransportTests
         }
     }
 
+    [Test]
+    public async Task StatusWithoutARegisteredReaderDoesNotSubmitOrLookUpReceipts()
+    {
+        var store = new ReceiptStore(Now);
+        await using var app = await StartAsync(store);
+        using var http = Http(app, "tenant-a");
+        var request = Create("tenant-a", "export:status");
+        await Assert.That(await new BifrostClient(http).FindStatusAsync(request)).IsNull();
+        await Assert.That(store.SubmitAttempts).IsEqualTo(0);
+        await Assert.That(store.LookupAttempts).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task StatusClientRefusesDifferentAdmissionAndInvalidOutcomeRevision()
+    {
+        var request = Create("tenant-a", "export:status");
+        var receipt = new ReceiptV1(1, request.Job, request.TenantId, request.InvocationId, request.OperationKey,
+            "work", request.Generation, Now, request.AdmissionDeadline);
+        JobStatusV1[] incompatible =
+        [
+            new(1, receipt with { InvocationId = "foreign-visit" }, JobStateV1.Succeeded, 1),
+            new(1, receipt, JobStateV1.Running, 1),
+            new(1, receipt, JobStateV1.Succeeded, 0),
+        ];
+        foreach (var status in incompatible)
+        {
+            using var handler = new StatusResponseHandler(status);
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+            await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(http).FindStatusAsync(request));
+        }
+    }
+
     /// <summary>Recovers a dropped committed response without another admission attempt.</summary>
     /// <returns>A task representing the test.</returns>
     [Test]
@@ -436,6 +468,16 @@ public sealed class TransportTests
         {
             this.Calls++;
             var response = new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new ByteArrayContent(body) };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class StatusResponseHandler(JobStatusV1 status) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(WireJson.Serialize(status)) };
             response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             return Task.FromResult(response);
         }

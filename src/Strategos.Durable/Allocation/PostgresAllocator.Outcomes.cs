@@ -1,6 +1,7 @@
 using Npgsql;
 
 using Strategos.Execution;
+using Strategos.Execution.Continuation;
 
 namespace Strategos.Durable.Allocation;
 
@@ -167,6 +168,28 @@ public sealed partial class PostgresAllocator
         var generation = reader.GetInt64(5);
         Guid? workId = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(6);
         return new AllocationVisitSnapshot(activeGeneration.Value, generation, workId, outcome);
+    }
+
+    internal async Task<AllocationStatusSnapshot?> FindStatusAsync(
+        NpgsqlTransaction transaction, DispatchIntent intent, string pool, CancellationToken cancellationToken)
+    {
+        await using var command = Command(transaction, """
+            SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
+                   COALESCE(lease_expires_at > statement_timestamp(), false)
+            FROM strategos_allocation.intent
+            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
+              AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
+            """, intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, pool, intent.OperationKey);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var outcome = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
+            ? (AllocationOutcomeKind?)null
+            : (AllocationOutcomeKind)reader.GetInt16(4);
+        return new(ReadReceipt(reader), reader.GetInt64(3), outcome, reader.GetBoolean(5));
     }
 
     private async Task<OutcomeResult> WriteOutcomeAsync(

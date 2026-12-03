@@ -71,6 +71,24 @@ model ReceiptV1 {
   admissionDeadline: UtcInstant;
 }
 
+enum JobStateV1 {
+  pending,
+  running,
+  succeeded,
+  failed,
+  cancelled,
+  superseded,
+  reviewRequired,
+}
+
+@doc("The current state of an exact retained admission. Revision is zero until an outcome commits.")
+model JobStatusV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  state: JobStateV1;
+  revision: NonnegativeInteger;
+}
+
 @doc("Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.")
 model ArtifactRefV1 {
   schemaVersion: 1;

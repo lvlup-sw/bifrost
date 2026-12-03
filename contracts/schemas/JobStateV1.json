@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
+  "type": "string",
+  "enum": [
+    "pending",
+    "running",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "superseded",
+    "reviewRequired"
+  ]
+}

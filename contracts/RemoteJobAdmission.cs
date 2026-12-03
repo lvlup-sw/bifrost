@@ -51,3 +51,11 @@ public interface IRemoteJobAdmission
     ValueTask<RemoteJobAdmission> FindReceiptAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Reads an authorized exact job status independently of its carrier.</summary>
+public interface IRemoteJobStatus
+{
+    /// <summary>Reads the status of an exact retained admission without admitting or changing work.</summary>
+    ValueTask<JobStatusV1?> FindStatusAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default);
+}

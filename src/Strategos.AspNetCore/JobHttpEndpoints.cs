@@ -6,10 +6,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Strategos.Execution;
 
 namespace Bifrost.AspNetCore;
 
-/// <summary>Maps the authorized Bifrost submission and retained receipt routes.</summary>
+/// <summary>Maps the authorized Bifrost submission, receipt and status routes.</summary>
 public static class JobHttpEndpoints
 {
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
@@ -25,6 +26,12 @@ public static class JobHttpEndpoints
             HandleAsync(context, JobHttpOperation.Submit, maxBodyBytes));
         group.MapPost(JobHttpProtocol.ReceiptLookup, (HttpContext context) =>
             HandleAsync(context, JobHttpOperation.Lookup, maxBodyBytes));
+        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobStatus)) == true)
+        {
+            group.MapPost(JobHttpProtocol.StatusLookup, (HttpContext context) =>
+                HandleAsync(context, JobHttpOperation.Status, maxBodyBytes));
+        }
+
         return group;
     }
 
@@ -95,11 +102,37 @@ public static class JobHttpEndpoints
             return;
         }
 
+        if (operation == JobHttpOperation.Status)
+        {
+            await ReadStatusAsync(context, principal, request).ConfigureAwait(false);
+            return;
+        }
+
         var store = services.GetRequiredService<IJobAdmissionStore>();
         var decision = operation == JobHttpOperation.Submit
             ? await store.SubmitAsync(principal, request, context.RequestAborted).ConfigureAwait(false)
             : await store.FindReceiptAsync(principal, request, context.RequestAborted).ConfigureAwait(false);
         await RespondAsync(response, operation, request, decision, context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task ReadStatusAsync(HttpContext context, JobHttpPrincipal principal, JobRequestV1 request)
+    {
+        var reader = context.RequestServices.GetService<IRemoteJobStatus>();
+        var status = reader is null ? null : await reader.FindStatusAsync(new(principal.TenantId, principal.ActorId),
+            request, context.RequestAborted).ConfigureAwait(false);
+        if (status is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!JobHttpProtocol.Matches(request, status))
+        {
+            throw new InvalidOperationException("The job store returned status outside the requested admission scope.");
+        }
+
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted)
+            .ConfigureAwait(false);
     }
 
     private static async Task RespondAsync(
@@ -114,11 +147,8 @@ public static class JobHttpEndpoints
                 throw new InvalidOperationException("The job store returned a receipt outside the requested admission scope.");
             }
 
-            var body = WireJson.Serialize(receipt);
-            response.StatusCode = operation == JobHttpOperation.Submit ? StatusCodes.Status202Accepted : StatusCodes.Status200OK;
-            response.ContentType = "application/json";
-            response.Headers.CacheControl = "no-store";
-            await response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            var code = operation == JobHttpOperation.Submit ? StatusCodes.Status202Accepted : StatusCodes.Status200OK;
+            await WriteJsonAsync(response, code, WireJson.Serialize(receipt), cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -129,11 +159,8 @@ public static class JobHttpEndpoints
 
         if (decision.Disposition == JobHttpAdmissionDisposition.OperationKeyCollision)
         {
-            var body = WireJson.Serialize(JobHttpProtocol.OperationKeyCollision(request));
-            response.StatusCode = StatusCodes.Status409Conflict;
-            response.ContentType = "application/json";
-            response.Headers.CacheControl = "no-store";
-            await response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            await WriteJsonAsync(response, StatusCodes.Status409Conflict,
+                WireJson.Serialize(JobHttpProtocol.OperationKeyCollision(request)), cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -147,6 +174,14 @@ public static class JobHttpEndpoints
             JobHttpAdmissionDisposition.InvalidPayload => StatusCodes.Status400BadRequest,
             _ => throw new InvalidOperationException("The job store returned an unknown admission decision."),
         };
+    }
+
+    private static async Task WriteJsonAsync(HttpResponse response, int status, byte[] body, CancellationToken cancellationToken)
+    {
+        response.StatusCode = status;
+        response.ContentType = "application/json";
+        response.Headers.CacheControl = "no-store";
+        await response.Body.WriteAsync(body, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<byte[]?> ReadRequestAsync(HttpRequest request, int maxBytes, CancellationToken cancellationToken)

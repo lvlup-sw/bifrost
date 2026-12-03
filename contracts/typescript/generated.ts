@@ -59,6 +59,15 @@ export interface JobResultV1 {
   readonly attemptId?: Identifier;
 }
 
+export type JobStateV1 = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired";
+
+export interface JobStatusV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly state: JobStateV1;
+  readonly revision: NonnegativeInteger;
+}
+
 export type MediaType = string;
 
 export type NonnegativeInteger = number;
@@ -99,6 +108,8 @@ export interface WireTypes {
   readonly JobKeyV1: JobKeyV1;
   readonly JobRequestV1: JobRequestV1;
   readonly JobResultV1: JobResultV1;
+  readonly JobStateV1: JobStateV1;
+  readonly JobStatusV1: JobStatusV1;
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
@@ -111,6 +122,8 @@ export const schemaIds = {
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
   JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
+  JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
+  JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
@@ -347,6 +360,48 @@ export const schemaDocuments = {
         "result"
       ]
     },
+    "additionalProperties": false
+  },
+  "JobStateV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
+    "type": "string",
+    "enum": [
+      "pending",
+      "running",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "superseded",
+      "reviewRequired"
+    ]
+  },
+  "JobStatusV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "state",
+      "revision"
+    ],
+    "description": "The current state of an exact retained admission. Revision is zero until an outcome commits.",
     "additionalProperties": false
   },
   "MediaType": {

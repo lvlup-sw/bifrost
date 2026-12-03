@@ -7,7 +7,7 @@ using Bifrost.Transport;
 
 namespace Bifrost.Client;
 
-/// <summary>Submits typed jobs and retrieves retained receipts using an authenticated HTTP transport.</summary>
+/// <summary>Submits typed jobs and reads retained receipts or status using an authenticated HTTP transport.</summary>
 public sealed class BifrostClient
 {
     private const int MaxReceiptBytes = 16 * 1024;
@@ -86,6 +86,33 @@ public sealed class BifrostClient
         return this.SendAsync(request, WireJson.Serialize(request), lookup: true, cancellationToken);
     }
 
+    /// <summary>Reads the current status of the admission for the exact immutable request.</summary>
+    /// <returns>The verified status, or null when the authorized request has no retained admission.</returns>
+    public async Task<JobStatusV1?> FindStatusAsync(JobRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        using var response = await this.SendRequestAsync(JobHttpProtocol.StatusLookup, request, WireJson.Serialize(request),
+            cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode != HttpStatusCode.OK || !HasJsonContent(response.Content))
+        {
+            throw new HttpRequestException("The server did not return the expected Bifrost status response.");
+        }
+
+        var status = WireJson.Deserialize<JobStatusV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
+        if (!JobHttpProtocol.Matches(request, status))
+        {
+            throw new HttpRequestException("The server returned status for a different or invalid admission.");
+        }
+
+        return status;
+    }
+
     private static bool IsAmbiguous(Exception exception, CancellationToken cancellationToken) =>
         !cancellationToken.IsCancellationRequested && exception switch
         {
@@ -101,15 +128,8 @@ public sealed class BifrostClient
     private async Task<ReceiptV1?> SendAsync(
         JobRequestV1 job, byte[] body, bool lookup, CancellationToken cancellationToken)
     {
-        string path = JobHttpProtocol.Prefix.TrimStart('/') + (lookup ? JobHttpProtocol.ReceiptLookup : JobHttpProtocol.Jobs);
-        using var request = new HttpRequestMessage(HttpMethod.Post, path)
-        {
-            Content = new ByteArrayContent(body),
-        };
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        request.Headers.Add(JobHttpProtocol.OperationHeader, job.OperationKey);
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await this.SendRequestAsync(lookup ? JobHttpProtocol.ReceiptLookup : JobHttpProtocol.Jobs,
+            job, body, cancellationToken).ConfigureAwait(false);
         if (lookup && response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -123,14 +143,12 @@ public sealed class BifrostClient
 
         response.EnsureSuccessStatusCode();
         if (response.StatusCode != (lookup ? HttpStatusCode.OK : HttpStatusCode.Accepted)
-            || !string.Equals(response.Content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+            || !HasJsonContent(response.Content))
         {
             throw new HttpRequestException("The server did not return the expected Bifrost receipt response.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-        var receipt = WireJson.Deserialize<ReceiptV1>(bytes);
+        var receipt = WireJson.Deserialize<ReceiptV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
         if (!JobHttpProtocol.Matches(job, receipt))
         {
             throw new HttpRequestException("The server returned a receipt for a different admission.");
@@ -139,19 +157,39 @@ public sealed class BifrostClient
         return receipt;
     }
 
+    private async Task<HttpResponseMessage> SendRequestAsync(
+        string route, JobRequestV1 job, byte[] body, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + route)
+        {
+            Content = new ByteArrayContent(body),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Headers.Add(JobHttpProtocol.OperationHeader, job.OperationKey);
+        return await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static bool HasJsonContent(HttpContent content) =>
+        string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
+
+    private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken)
+    {
+        await content.LoadIntoBufferAsync(MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task<DispatchConflictV2?> ReadCollisionAsync(
         HttpContent content, JobRequestV1 request, CancellationToken cancellationToken)
     {
-        if (!string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase))
+        if (!HasJsonContent(content))
         {
             return null;
         }
 
         try
         {
-            await content.LoadIntoBufferAsync(MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
-            var bytes = await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
-            var collision = WireJson.Deserialize<DispatchConflictV2>(bytes);
+            var collision = WireJson.Deserialize<DispatchConflictV2>(
+                await ReadResponseAsync(content, cancellationToken).ConfigureAwait(false));
             return JobHttpProtocol.Matches(request, collision) ? collision : null;
         }
         catch (Exception error) when (IsLookupError(error, cancellationToken))

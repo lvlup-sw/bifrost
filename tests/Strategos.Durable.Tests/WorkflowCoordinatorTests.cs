@@ -453,6 +453,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAdmission Remote => scope.ServiceProvider.GetRequiredService<IRemoteJobAdmission>();
 
+        public IRemoteJobStatus RemoteStatus => scope.ServiceProvider.GetRequiredService<IRemoteJobStatus>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -569,7 +571,8 @@ public sealed partial class WorkflowCoordinatorTests
             RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
-            Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null)
+            Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
+            IRemoteWorkflowVisitAccess? remoteAccess = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -617,7 +620,7 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Services.AddStrategosDurableInference<FixtureInferenceAuthority>();
                 }
 
-                options.Services.AddSingleton<IRemoteWorkflowVisitAccess, RemoteVisitAccess>();
+                options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(remoteAccess ?? new RemoteVisitAccess());
                 options.Services.AddStrategosDurableRemoteJobAdmission();
                 if (effects)
                 {

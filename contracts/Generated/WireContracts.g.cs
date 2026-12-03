@@ -72,6 +72,39 @@ public sealed record JobResultV1(
     string? EffectId = null,
     string? AttemptId = null);
 
+/// <summary>Allowed JobStateV1 wire values.</summary>
+public enum JobStateV1
+{
+    /// <summary>Wire value pending.</summary>
+    [JsonStringEnumMemberName("pending")]
+    Pending,
+    /// <summary>Wire value running.</summary>
+    [JsonStringEnumMemberName("running")]
+    Running,
+    /// <summary>Wire value succeeded.</summary>
+    [JsonStringEnumMemberName("succeeded")]
+    Succeeded,
+    /// <summary>Wire value failed.</summary>
+    [JsonStringEnumMemberName("failed")]
+    Failed,
+    /// <summary>Wire value cancelled.</summary>
+    [JsonStringEnumMemberName("cancelled")]
+    Cancelled,
+    /// <summary>Wire value superseded.</summary>
+    [JsonStringEnumMemberName("superseded")]
+    Superseded,
+    /// <summary>Wire value reviewRequired.</summary>
+    [JsonStringEnumMemberName("reviewRequired")]
+    ReviewRequired,
+}
+
+/// <summary>The current state of an exact retained admission. Revision is zero until an outcome commits.</summary>
+public sealed record JobStatusV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobStateV1 State,
+    long Revision);
+
 /// <summary>Allowed OutcomeKindV1 wire values.</summary>
 public enum OutcomeKindV1
 {
@@ -124,6 +157,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobRequestV1))]
 [JsonSerializable(typeof(JobResultV1))]
+[JsonSerializable(typeof(JobStateV1))]
+[JsonSerializable(typeof(JobStatusV1))]
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]

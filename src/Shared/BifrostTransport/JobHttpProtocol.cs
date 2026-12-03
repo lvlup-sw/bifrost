@@ -7,6 +7,7 @@ internal static class JobHttpProtocol
     internal const string Prefix = "/bifrost/v1";
     internal const string Jobs = "/jobs";
     internal const string ReceiptLookup = "/receipts/lookup";
+    internal const string StatusLookup = "/jobs/status";
     internal const string OperationHeader = "Idempotency-Key";
 
     private const string CollisionKind = "operationKeyCollision";
@@ -16,6 +17,10 @@ internal static class JobHttpProtocol
 
     internal static bool Matches(JobRequestV1 request, DispatchConflictV2 collision) =>
         collision == OperationKeyCollision(request);
+
+    internal static bool Matches(JobRequestV1 request, JobStatusV1 status) =>
+        status.Receipt is { } receipt && Matches(request, receipt)
+        && (status.Revision == 0) == (status.State is JobStateV1.Pending or JobStateV1.Running);
 
     internal static bool Matches(JobRequestV1 request, ReceiptV1 receipt) =>
         receipt.Job == request.Job

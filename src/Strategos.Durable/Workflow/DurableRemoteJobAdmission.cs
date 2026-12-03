@@ -27,22 +27,24 @@ public interface IRemoteWorkflowVisitAccess
 /// <summary>Registers remote dispatch for requests issued by the same durable workflow store.</summary>
 public static class DurableRemoteJobRegistration
 {
-    /// <summary>Connects the carrier-independent admission port to the existing dispatcher and receipts.</summary>
+    /// <summary>Connects the carrier-independent ports to the dispatcher, retained receipts and work status.</summary>
     /// <remarks>The dispatcher host must also register its <see cref="IRemoteWorkflowVisitAccess"/> policy.</remarks>
     public static IServiceCollection AddStrategosDurableRemoteJobAdmission(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.TryAddScoped<IRemoteJobAdmission>(provider => new DurableRemoteJobAdmission(
+        services.TryAddScoped(provider => new DurableRemoteJobAdmission(
             provider.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>()));
+        services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 }
 
 internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access)
-    : IRemoteJobAdmission
+    : IRemoteJobAdmission, IRemoteJobStatus
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -52,30 +54,47 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
         this.HandleAsync(principal, request, submit: false, cancellationToken);
 
+    public async ValueTask<JobStatusV1?> FindStatusAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default)
+    {
+        var visit = await this.ResolveVisitAsync(principal, request, submit: false, cancellationToken).ConfigureAwait(false);
+        if (visit is null || !Matches(visit.Visit.Intent, request))
+        {
+            return null;
+        }
+
+        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        var status = await allocator.FindStatusAsync(transaction, visit.Visit.Intent, visit.Route.Pool, cancellationToken).ConfigureAwait(false);
+        if (status is null)
+        {
+            return null;
+        }
+
+        var state = status.Outcome switch
+        {
+            AllocationOutcomeKind.Succeeded => JobStateV1.Succeeded,
+            AllocationOutcomeKind.Failed => JobStateV1.Failed,
+            AllocationOutcomeKind.Cancelled => JobStateV1.Cancelled,
+            AllocationOutcomeKind.ReviewRequired => JobStateV1.ReviewRequired,
+            AllocationOutcomeKind.Superseded => JobStateV1.Superseded,
+            null => status.HasLiveLease ? JobStateV1.Running : JobStateV1.Pending,
+            _ => throw new InvalidOperationException("The allocator returned an unknown outcome."),
+        };
+        return new(1, Receipt(request, status.Receipt), state, status.Revision);
+    }
+
     private async ValueTask<RemoteJobAdmission> HandleAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(principal);
-        ArgumentNullException.ThrowIfNull(request);
-        if (request.SchemaVersion != 1 || principal.TenantId != request.TenantId || request.Job.Service != activations.Current.Manifest.Service ||
-            !Guid.TryParseExact(request.InvocationId, "N", out Guid invocationId) || invocationId == Guid.Empty)
+        var visit = await this.ResolveVisitAsync(principal, request, submit, ct).ConfigureAwait(false);
+        if (visit is null)
         {
             return new(RemoteJobAdmissionDisposition.NotFound);
         }
 
-        await using var session = documents.QuerySession();
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocationId, ct).ConfigureAwait(false);
-        if (visit is null || visit.Visit.Intent is not { } intent || intent.Run.Tenant != principal.TenantId ||
-            !await access.AllowsAsync(principal, intent, submit, ct).ConfigureAwait(false))
-        {
-            return new(RemoteJobAdmissionDisposition.NotFound);
-        }
-
-        if (intent.Job.Name != request.Job.Job || intent.Job.Version != request.Job.Version ||
-            intent.Run.Generation != request.Generation || intent.OperationKey != request.OperationKey ||
-            intent.InputSchema != request.InputSchema || intent.AdmissionDeadline != request.AdmissionDeadline ||
-            request.Input.ValueKind == JsonValueKind.Undefined ||
-            !intent.InputBytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(request.Input.GetRawText())))
+        var intent = visit.Visit.Intent;
+        if (!Matches(intent, request))
         {
             return new(RemoteJobAdmissionDisposition.Conflict);
         }
@@ -109,6 +128,30 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
         };
     }
 
+    private async Task<WorkflowVisitDocument?> ResolveVisitAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, bool submit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(request);
+        if (request.SchemaVersion != 1 || principal.TenantId != request.TenantId || request.Job.Service != activations.Current.Manifest.Service ||
+            !Guid.TryParseExact(request.InvocationId, "N", out Guid invocationId) || invocationId == Guid.Empty)
+        {
+            return null;
+        }
+
+        await using var session = documents.QuerySession();
+        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocationId, ct).ConfigureAwait(false);
+        return visit?.Visit.Intent is { } intent && intent.Run.Tenant == principal.TenantId &&
+            await access.AllowsAsync(principal, intent, submit, ct).ConfigureAwait(false) ? visit : null;
+    }
+
+    private static bool Matches(DispatchIntent intent, JobRequestV1 request) =>
+        intent.Job.Name == request.Job.Job && intent.Job.Version == request.Job.Version &&
+        intent.Run.Generation == request.Generation && intent.OperationKey == request.OperationKey &&
+        intent.InputSchema == request.InputSchema && intent.AdmissionDeadline == request.AdmissionDeadline &&
+        request.Input.ValueKind != JsonValueKind.Undefined &&
+        intent.InputBytes.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(request.Input.GetRawText()));
+
     private async Task<(AllocationReceipt? Receipt, bool Eligible)> ReadAsync(WorkflowVisitDocument visit, CancellationToken ct)
     {
         var intent = visit.Visit.Intent;
@@ -133,6 +176,9 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
     }
 
     private static RemoteJobAdmission Result(RemoteJobAdmissionDisposition disposition, JobRequestV1 request, AllocationReceipt receipt) =>
-        new(disposition, new ReceiptV1(1, request.Job, request.TenantId, request.InvocationId, request.OperationKey,
-            receipt.WorkId.ToString("N"), request.Generation, receipt.AdmittedAt, request.AdmissionDeadline));
+        new(disposition, Receipt(request, receipt));
+
+    private static ReceiptV1 Receipt(JobRequestV1 request, AllocationReceipt receipt) =>
+        new(1, request.Job, request.TenantId, request.InvocationId, request.OperationKey,
+            receipt.WorkId.ToString("N"), request.Generation, receipt.AdmittedAt, request.AdmissionDeadline);
 }

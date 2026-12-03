@@ -31,7 +31,7 @@ public static class JobHttpRegistration
         return services;
     }
 
-    /// <summary>Exposes a versioned job with typed input and explicit submit and lookup policy.</summary>
+    /// <summary>Exposes a versioned job with typed input and explicit authorization for each exposed operation.</summary>
     /// <typeparam name="T">The registered application input type.</typeparam>
     /// <param name="services">The host service collection.</param>
     /// <param name="job">The portable job key.</param>

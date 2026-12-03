@@ -91,6 +91,9 @@ public enum AdmissionStatus
 /// <param name="AdmittedAt">Database time of the admission decision.</param>
 public sealed record AllocationReceipt(Guid InvocationId, Guid WorkId, DateTimeOffset AdmittedAt);
 
+internal sealed record AllocationStatusSnapshot(
+    AllocationReceipt Receipt, long Revision, AllocationOutcomeKind? Outcome, bool HasLiveLease);
+
 /// <summary>The result and optional receipt for an admission attempt.</summary>
 /// <param name="Status">How the attempt was resolved.</param>
 /// <param name="Receipt">The allocated or retained receipt.</param>

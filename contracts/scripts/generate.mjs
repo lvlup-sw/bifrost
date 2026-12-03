@@ -25,7 +25,7 @@ const schemas = new Map(
 
 const declaredSchemaNames = [
   'ArtifactLocation', 'ArtifactRefV1', 'DispatchConflictV2', 'HostRoleV1', 'Identifier', 'JobKeyV1',
-  'JobRequestV1', 'JobResultV1', 'MediaType', 'NonnegativeInteger',
+  'JobRequestV1', 'JobResultV1', 'JobStateV1', 'JobStatusV1', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',
   'UtcInstant',
 ];
