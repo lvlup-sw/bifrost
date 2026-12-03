@@ -62,11 +62,11 @@ public sealed class PostgresScheduleBindings
         this.GraphDigest = graphDigest;
         var byHandler = projections.ToFrozenDictionary(projection => projection.Id, StringComparer.Ordinal);
         var byJob = manifest.Jobs.ToFrozenDictionary(job => job.Key);
-        var byRoute = routes.ToFrozenDictionary(route => route.Job);
+        var byRoute = new DurableDispatchRoutes([manifest], routes);
         this.bindings = manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
         {
             if (!byJob.TryGetValue(schedule.Job, out var job) ||
-                !byRoute.TryGetValue(schedule.Job, out var route) || route.GraphDigest != graphDigest ||
+                byRoute.Find(graphDigest, schedule.Job) is not { } route ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } contract ||
                 !byHandler.TryGetValue(contract.Id, out var projection) || projection.Output != job.InputSchema ||
                 contract.OutputSchema != projection.Output)
@@ -74,9 +74,6 @@ public sealed class PostgresScheduleBindings
                 throw new ArgumentException("A scheduled job lacks its exact compiled projection or allocation route.", nameof(projections));
             }
 
-            _ = new OperationKey(route.Pool);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
-            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
             return new Binding(schedule, projection, route);
         }, StringComparer.Ordinal);
     }

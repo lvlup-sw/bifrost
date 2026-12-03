@@ -1,0 +1,82 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+using Strategos.Builders;
+using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Scheduling;
+using Strategos.Execution.Scheduling;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Durable.Tests;
+
+public sealed class DurableDispatchRoutesTests
+{
+    [Test]
+    [Arguments(0)]
+    [Arguments(30)]
+    [Arguments(60)]
+    public async Task WorkflowAndScheduleAcceptRoutesThatMeetTheVersionedJobMinimum(int retentionSeconds)
+    {
+        var service = Compile(TimeSpan.FromSeconds(30));
+        var route = Route(service, retentionSeconds == 0 ? null : TimeSpan.FromSeconds(retentionSeconds));
+
+        var workflow = new DurableDispatchRoutes([service.Dispatcher], [route]);
+        var scheduled = Scheduled(service, route);
+
+        await Assert.That(workflow).IsNotNull();
+        await Assert.That(scheduled.GraphDigest).IsEqualTo(service.Digest);
+    }
+
+    [Test]
+    [Arguments(10_000_000L, 9_999_990L)]
+    [Arguments(11L, 11L)]
+    public async Task WorkflowAndScheduleRejectRoutesWithLessStoredRetention(long minimumTicks, long configuredTicks)
+    {
+        var service = Compile(TimeSpan.FromTicks(minimumTicks));
+        var route = Route(service, TimeSpan.FromTicks(configuredTicks));
+
+        var workflow = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([service.Dispatcher], [route]));
+        var scheduled = Assert.Throws<ArgumentException>(() => Scheduled(service, route));
+
+        await Assert.That(workflow!.Message).Contains("must meet the compiled job minimum");
+        await Assert.That(scheduled!.Message).IsEqualTo(workflow.Message);
+    }
+
+    [Test]
+    public async Task WorkflowRejectsAnUnknownGraphOrJobVersion()
+    {
+        var service = Compile(TimeSpan.FromSeconds(30));
+        var route = Route(service, TimeSpan.FromSeconds(30));
+
+        var graph = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([service.Dispatcher],
+            [route with { GraphDigest = new('f', 64) }]));
+        var job = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([service.Dispatcher],
+            [route with { Job = new VersionedKey(route.Job.Name, route.Job.Version + 1) }]));
+
+        await Assert.That(graph!.Message).Contains("versioned job from a registered dispatcher manifest");
+        await Assert.That(job!.Message).IsEqualTo(graph.Message);
+    }
+
+    private static CompiledService Compile(TimeSpan minimum)
+    {
+        var service = Service.Create("retention-test");
+        var payload = new Schema<string>("retention.payload");
+        var pool = service.Pool("reports");
+        var job = service.Job("report", 1, payload, payload).In(pool).KeepReceiptsFor(minimum).Handler("report.worker");
+        service.Schedule("daily", 1, job, CadenceDefinition.Once(DateTimeOffset.UnixEpoch)).Input("report.request", Project);
+        return ServiceCompiler.Compile(service.Build()).Service!;
+    }
+
+    private static DurableJobRoute Route(CompiledService service, TimeSpan? retention) =>
+        new(service.Digest, service.Dispatcher.Jobs.Single().Key, "deployment-pool", new(1, 1) { ReceiptRetention = retention });
+
+    private static PostgresScheduleBindings Scheduled(CompiledService service, DurableJobRoute route) =>
+        new(service.Dispatcher, service.Digest,
+            [ScheduleProjection.Create("report.request", new Schema<string>("retention.payload"),
+                (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string)), Project)],
+            [route]);
+
+    private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
+}

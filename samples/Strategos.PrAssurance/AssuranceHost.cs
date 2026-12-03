@@ -61,6 +61,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 options.Services.AddSingleton(catalog);
                 options.Services.AddSingleton(controls);
                 options.Services.AddSingleton(new DurableDispatchRoutes(
+                    [service.Dispatcher],
                     [
                         new(service.Digest, service.Worker.Jobs.Single().Key, AssuranceDefinition.Pool, new(poolCapacity, 1))
                         {

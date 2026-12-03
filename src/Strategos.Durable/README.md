@@ -14,6 +14,8 @@ For deterministic fault injection, supply an `ITransactionObserver` from Strateg
 
 Call `UseStrategosDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddStrategosHostProfile`.
 
+Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
+
 Call `MigrateStrategosWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
 
 ### Inference completion

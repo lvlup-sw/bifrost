@@ -4,6 +4,7 @@ using System.Text;
 using Strategos.Durable.Allocation;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
+using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow;
 
@@ -22,10 +23,23 @@ public sealed class DurableDispatchRoutes
 {
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableJobRoute> routes;
 
-    /// <summary>Registers the routes for active and retained graphs.</summary>
-    public DurableDispatchRoutes(IEnumerable<DurableJobRoute> routes)
+    /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
+    public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
     {
+        ArgumentNullException.ThrowIfNull(manifests);
         ArgumentNullException.ThrowIfNull(routes);
+        var jobs = manifests.ToFrozenDictionary(manifest =>
+        {
+            ArgumentNullException.ThrowIfNull(manifest);
+            var digest = manifest.Header.GraphDigest;
+            if (RoleArtifacts.CheckCompatibility(manifest.Header, ServiceRole.Dispatcher, ServiceCompiler.FormatVersion, digest) is { } mismatch)
+            {
+                throw new ArgumentException(mismatch.Message, nameof(manifests));
+            }
+
+            return digest;
+        }, manifest => manifest.Jobs.ToFrozenDictionary(job => job.Key), StringComparer.Ordinal);
+
         this.routes = routes.ToFrozenDictionary(route =>
         {
             ArgumentNullException.ThrowIfNull(route);
@@ -35,11 +49,27 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route needs a valid graph digest.", nameof(routes));
             }
 
+            if (!jobs.TryGetValue(route.GraphDigest, out var graph) || !graph.TryGetValue(route.Job, out var job))
+            {
+                throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
+            }
+
             _ = new OperationKey(route.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
+            if (route.Limits.ReceiptRetention is { } retention)
+            {
+                ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
+                // PostgreSQL stores intervals with microsecond precision.
+                long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
+                if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
+                {
+                    throw new ArgumentException("A route's receipt retention must meet the compiled job minimum.", nameof(routes));
+                }
+            }
+
             return (route.GraphDigest, route.Job);
         });
     }
@@ -48,9 +78,10 @@ public sealed class DurableDispatchRoutes
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
     internal DurableJobRoute Require(DispatchIntent intent) =>
-        this.routes.TryGetValue((intent.Run.GraphDigest, intent.Job), out var route)
-            ? route
-            : throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+        this.Find(intent.Run.GraphDigest, intent.Job)
+        ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+
+    internal DurableJobRoute? Find(string graphDigest, VersionedKey job) => this.routes.GetValueOrDefault((graphDigest, job));
 
     internal static AllocationRequest Request(DispatchIntent intent, DurableJobRoute route) =>
         new(intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId,

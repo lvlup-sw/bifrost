@@ -619,6 +619,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
+                    [compiled.Dispatcher],
                     [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16) }]));
                 if (supervisedRunner is not null)
                 {

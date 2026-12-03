@@ -58,7 +58,7 @@ internal static class ExportVerification
         {
             options.Services.AddSingleton(catalog);
             options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
-            options.Services.AddSingleton(new DurableDispatchRoutes([new(graph.Digest, worker.Key, pool, new(1, 1))]));
+            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, worker.Key, pool, new(1, 1))]));
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(runner);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(runner);
             options.Services.AddSingleton<IWorkerEffectReconciler>(runner);
