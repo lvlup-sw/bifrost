@@ -1,0 +1,66 @@
+name: Durable source verification
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  durable-source-test:
+    name: Durable roles and pilots (PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      workload:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 15
+      recovery:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          dotnet-quality: 'preview'
+      - name: Build Strategos
+        run: dotnet build strategos.slnx --configuration Release
+      - name: Verify durable source with PostgreSQL and controlled providers
+        env:
+          STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_RECOVERY_CONTROL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.recovery.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_PG_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_BEHAVIORAL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_SAMPLE_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres \
+            -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
+          for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
+            parallel=()
+            if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
+            dotnet "tests/Strategos.$suite.Tests/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
+          done
+          dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
+          dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
