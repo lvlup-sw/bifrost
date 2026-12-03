@@ -25,6 +25,18 @@ export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
 
 export type Identifier = string;
 
+export interface JobActionAuditV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly decisionId: Identifier;
+  readonly actor: string;
+  readonly decisionReason?: string;
+  readonly expectedRevision: NonnegativeInteger;
+  readonly committedRevision: SequenceNumber;
+  readonly outcome: OutcomeKindV1;
+  readonly recordedAt: UtcInstant;
+}
+
 export type JobAttemptEventKindV1 = "claimed" | "expired";
 
 export type JobAttemptEventKindV2 = "claimed" | "expired" | "finished";
@@ -172,6 +184,7 @@ export interface WireTypes {
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
   readonly HostRoleV1: HostRoleV1;
+  readonly JobActionAuditV1: JobActionAuditV1;
   readonly JobAttemptEventKindV1: JobAttemptEventKindV1;
   readonly JobAttemptEventKindV2: JobAttemptEventKindV2;
   readonly JobAttemptEventV1: JobAttemptEventV1;
@@ -196,6 +209,7 @@ export const schemaIds = {
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
+  JobActionAuditV1: "https://schemas.lvlup.software/bifrost/v1/JobActionAuditV1.json",
   JobAttemptEventKindV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json",
   JobAttemptEventKindV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV2.json",
   JobAttemptEventV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV1.json",
@@ -314,6 +328,57 @@ export const schemaDocuments = {
     "type": "string",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
     "description": "Logical identifier. Opaque and case-sensitive."
+  },
+  "JobActionAuditV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobActionAuditV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "decisionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "actor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "decisionReason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "expectedRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "committedRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "outcome": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "decisionId",
+      "actor",
+      "expectedRevision",
+      "committedRevision",
+      "outcome",
+      "recordedAt"
+    ],
+    "description": "One committed operator decision for an authorized retained job admission.",
+    "additionalProperties": false
   },
   "JobAttemptEventKindV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

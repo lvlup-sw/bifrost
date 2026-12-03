@@ -120,6 +120,23 @@ model JobScopeSearchPageV1 {
   cursor?: WorkSearchCursor;
 }
 
+@doc("One committed operator decision for an authorized retained job admission.")
+model JobActionAuditV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  decisionId: Identifier;
+  @minLength(1)
+  @maxLength(512)
+  actor: string;
+  @minLength(1)
+  @maxLength(1024)
+  decisionReason?: string;
+  expectedRevision: NonnegativeInteger;
+  committedRevision: SequenceNumber;
+  outcome: OutcomeKindV1;
+  recordedAt: UtcInstant;
+}
+
 enum JobAttemptEventKindV1 {
   claimed,
   expired,

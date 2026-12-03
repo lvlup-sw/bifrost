@@ -28,6 +28,7 @@ public sealed class WireConformanceTests
                     nameof(JobKeyV1) => RoundTrip<JobKeyV1>(bytes),
                     nameof(JobScopeSearchV1) => RoundTrip<JobScopeSearchV1>(bytes),
                     nameof(JobScopeSearchPageV1) => RoundTrip<JobScopeSearchPageV1>(bytes),
+                    nameof(JobActionAuditV1) => RoundTrip<JobActionAuditV1>(bytes),
                     nameof(JobAttemptHistoryV1) => RoundTrip<JobAttemptHistoryV1>(bytes),
                     nameof(JobAttemptHistoryV2) => RoundTrip<JobAttemptHistoryV2>(bytes),
                     nameof(JobOutcomeHistoryV1) => RoundTrip<JobOutcomeHistoryV1>(bytes),

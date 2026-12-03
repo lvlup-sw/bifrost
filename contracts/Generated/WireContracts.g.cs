@@ -38,6 +38,18 @@ public enum HostRoleV1
     Worker,
 }
 
+/// <summary>One committed operator decision for an authorized retained job admission.</summary>
+public sealed record JobActionAuditV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    string DecisionId,
+    string Actor,
+    long ExpectedRevision,
+    long CommittedRevision,
+    OutcomeKindV1 Outcome,
+    DateTimeOffset RecordedAt,
+    string? DecisionReason = null);
+
 /// <summary>Allowed JobAttemptEventKindV1 wire values.</summary>
 public enum JobAttemptEventKindV1
 {
@@ -240,6 +252,7 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(ArtifactRefV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(HostRoleV1))]
+[JsonSerializable(typeof(JobActionAuditV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV2))]
 [JsonSerializable(typeof(JobAttemptEventV1))]

@@ -436,5 +436,29 @@
     "contract": "JobAttemptHistoryV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "exact work action audit",
+    "contract": "JobActionAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}"
+  },
+  {
+    "name": "work action audit can omit the reason",
+    "contract": "JobActionAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}"
+  },
+  {
+    "name": "work action audit excludes internal decision evidence",
+    "contract": "JobActionAuditV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\",\"evidence\":\"internal artifact key\"}"
+  },
+  {
+    "name": "work action audit excludes lease credentials",
+    "contract": "JobActionAuditV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\",\"leaseId\":\"hidden-fence\"}"
   }
 ]
