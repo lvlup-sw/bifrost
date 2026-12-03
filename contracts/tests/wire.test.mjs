@@ -38,3 +38,11 @@ test("Invalid JavaScript values do not get projected to JSON silently", () => {
     assert.equal(isWire("JobRequestV1", { ...request, input }), false);
   }
 });
+
+test("Outcome history bounds the number of wire entries", () => {
+  const page = JSON.parse(cases.find(({ name }) => name === "committed outcome history page").json);
+  const entries = Array.from({ length: 201 }, (_, index) => ({ ...page.entries[0], revision: index + 1 }));
+  delete page.nextAfter;
+  assert.equal(isWire("JobOutcomeHistoryV1", { ...page, entries: entries.slice(0, 200) }), true);
+  assert.equal(isWire("JobOutcomeHistoryV1", { ...page, entries }), false);
+});

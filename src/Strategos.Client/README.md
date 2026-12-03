@@ -5,3 +5,5 @@ Create `BifrostClient` with an authenticated `HttpClient`. Preserve the original
 Use `FindStatusAsync(originalRequest)` to read state for a retained admission from a host that authorizes status. The response pairs the original receipt with the current state and outcome revision. Pending and running work have revision zero. The call does not admit work.
 
 Use `FindStatusByWorkIdAsync(job, workId)` when an application retains the allocated ID and exact versioned job key. This sends a read-only authenticated request. The host uses the current caller's tenant and permission to inspect the original visit. Missing, pruned, and inaccessible work return null.
+
+Use `FindOutcomeHistoryByWorkIdAsync(job, workId, after, limit)` to read a page of committed outcomes for retained work. Start with `after = 0`. If the response has `NextAfter`, pass it as the exclusive cursor for the next page. The default page size is 50 and the maximum is 200. Each entry contains the revision, outcome kind, and committed timestamp.

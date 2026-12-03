@@ -31,6 +31,19 @@ export interface JobKeyV1 {
   readonly version: SequenceNumber;
 }
 
+export interface JobOutcomeHistoryEntryV1 {
+  readonly revision: SequenceNumber;
+  readonly outcome: OutcomeKindV1;
+  readonly recordedAt: UtcInstant;
+}
+
+export interface JobOutcomeHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly entries: ReadonlyArray<JobOutcomeHistoryEntryV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
 export interface JobRequestV1 {
   readonly schemaVersion: 1;
   readonly job: JobKeyV1;
@@ -106,6 +119,8 @@ export interface WireTypes {
   readonly DispatchConflictV2: DispatchConflictV2;
   readonly HostRoleV1: HostRoleV1;
   readonly JobKeyV1: JobKeyV1;
+  readonly JobOutcomeHistoryEntryV1: JobOutcomeHistoryEntryV1;
+  readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
   readonly JobRequestV1: JobRequestV1;
   readonly JobResultV1: JobResultV1;
   readonly JobStateV1: JobStateV1;
@@ -120,6 +135,8 @@ export const schemaIds = {
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
+  JobOutcomeHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
+  JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
   JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
@@ -249,6 +266,60 @@ export const schemaDocuments = {
       "version"
     ],
     "description": "Names a job independently of CLR and TypeScript type names.",
+    "additionalProperties": false
+  },
+  "JobOutcomeHistoryEntryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
+    "type": "object",
+    "properties": {
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "outcome": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "revision",
+      "outcome",
+      "recordedAt"
+    ],
+    "description": "The externally visible facts of a committed outcome revision.",
+    "additionalProperties": false
+  },
+  "JobOutcomeHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "entries"
+    ],
+    "description": "A bounded page of committed outcome revisions for one retained admission.",
     "additionalProperties": false
   },
   "JobRequestV1": {

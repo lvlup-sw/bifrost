@@ -153,6 +153,33 @@ public sealed class TransportTests
         }
     }
 
+    [Test]
+    public async Task WorkHistoryClientRejectsOutOfOrderEntriesAndWrongScope()
+    {
+        var request = Create("tenant-a", "export:history");
+        var work = Guid.NewGuid();
+        var receipt = new ReceiptV1(1, request.Job, request.TenantId, request.InvocationId, request.OperationKey,
+            work.ToString("N"), request.Generation, Now, request.AdmissionDeadline);
+        var reviewed = new JobOutcomeHistoryEntryV1(1, OutcomeKindV1.ReviewRequired, Now);
+        var approved = new JobOutcomeHistoryEntryV1(2, OutcomeKindV1.Succeeded, Now);
+        JobOutcomeHistoryV1[] incompatible =
+        [
+            new(1, receipt, [approved, reviewed]),
+            new(1, receipt, [reviewed, reviewed]),
+            new(1, receipt, [reviewed, approved], NextAfter: 1),
+            new(1, receipt with { WorkId = Guid.NewGuid().ToString("N") }, [approved]),
+        ];
+        foreach (var page in incompatible)
+        {
+            using var handler = new HistoryResponseHandler(page);
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+            await Assert.ThrowsAsync<HttpRequestException>(() =>
+                new BifrostClient(http).FindOutcomeHistoryByWorkIdAsync(request.Job, work, limit: 2));
+            await Assert.That(handler.RequestUri?.Query).IsEqualTo("?after=0&limit=2");
+            await Assert.That(handler.Method).IsEqualTo(HttpMethod.Get);
+        }
+    }
+
     /// <summary>Recovers a dropped committed response without another admission attempt.</summary>
     /// <returns>A task representing the test.</returns>
     [Test]
@@ -509,6 +536,22 @@ public sealed class TransportTests
             this.Method = message.Method;
             this.HadContent = message.Content is not null;
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(WireJson.Serialize(status)) };
+            response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class HistoryResponseHandler(JobOutcomeHistoryV1 page) : HttpMessageHandler
+    {
+        public Uri? RequestUri { get; private set; }
+
+        public HttpMethod? Method { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
+        {
+            this.RequestUri = message.RequestUri;
+            this.Method = message.Method;
+            var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(WireJson.Serialize(page)) };
             response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             return Task.FromResult(response);
         }

@@ -25,6 +25,7 @@ public sealed class WireConformanceTests
                     nameof(DispatchConflictV2) => RoundTrip<DispatchConflictV2>(bytes),
                     nameof(HostRoleV1) => RoundTrip<HostRoleV1>(bytes),
                     nameof(JobKeyV1) => RoundTrip<JobKeyV1>(bytes),
+                    nameof(JobOutcomeHistoryV1) => RoundTrip<JobOutcomeHistoryV1>(bytes),
                     nameof(JobRequestV1) => RoundTrip<JobRequestV1>(bytes),
                     nameof(JobResultV1) => RoundTrip<JobResultV1>(bytes),
                     nameof(JobStatusV1) => RoundTrip<JobStatusV1>(bytes),
@@ -82,6 +83,19 @@ public sealed class WireConformanceTests
         ExpectJsonException(
             () => WireJson.Deserialize<JobKeyV1>("""{"service":"orders","job":"send","job":"other","version":1}"""u8.ToArray()),
             "duplicate JSON property names on read");
+    }
+
+    [Test]
+    public void OutcomeHistoryCannotExceedThePublicPageLimit()
+    {
+        var now = new DateTimeOffset(2028, 2, 29, 12, 0, 0, TimeSpan.Zero);
+        var receipt = new ReceiptV1(1, new("exports", "send", 1), "tenant", "visit", "operation", "work", 1, now, now.AddMinutes(5));
+        JobOutcomeHistoryEntryV1[] overLimit =
+            [.. Enumerable.Range(1, JobOutcomeHistoryPaging.MaximumLimit + 1).Select(index =>
+                new JobOutcomeHistoryEntryV1(index, OutcomeKindV1.Succeeded, now))];
+        var page = new JobOutcomeHistoryV1(1, receipt, overLimit);
+        _ = WireJson.Serialize(page with { Entries = overLimit[..JobOutcomeHistoryPaging.MaximumLimit] });
+        ExpectJsonException(() => WireJson.Serialize(page), "an oversized outcome history page");
     }
 
     private static byte[] RoundTrip<T>(byte[] bytes)

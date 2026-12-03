@@ -10,8 +10,10 @@ internal static class JobHttpProtocol
     internal const string Jobs = "/jobs";
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string StatusLookup = "/jobs/status";
-    internal const string WorkStatus = "/jobs/by-work";
-    internal const string WorkStatusPattern = WorkStatus + "/{service}/{job}/{version:long:min(1)}/{workId:guid}/status";
+    private const string WorkResource = "/jobs/by-work";
+    private const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
+    internal const string WorkStatusPattern = WorkPattern + "/status";
+    internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string OperationHeader = "Idempotency-Key";
 
     private const string CollisionKind = "operationKeyCollision";
@@ -22,15 +24,44 @@ internal static class JobHttpProtocol
     internal static bool Matches(JobRequestV1 request, DispatchConflictV2 collision) =>
         collision == OperationKeyCollision(request);
 
-    internal static string WorkStatusPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
-        $"{WorkStatus}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}/status");
+    internal static string WorkStatusPath(JobKeyV1 job, Guid workId) => WorkPath(job, workId) + "/status";
+
+    internal static string WorkHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/history?after={after}&limit={limit}");
+
+    private static string WorkPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
+        $"{WorkResource}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}");
 
     internal static bool Matches(JobRequestV1 request, JobStatusV1 status) =>
         status.Receipt is { } receipt && Matches(request, receipt) && HasMatchingRevision(status);
 
     internal static bool Matches(JobKeyV1 job, Guid workId, JobStatusV1 status) =>
-        status.Receipt is { } receipt && receipt.Job == job && receipt.WorkId == workId.ToString("N")
-        && receipt.AcceptedAt < receipt.AdmissionDeadline && HasMatchingRevision(status);
+        Matches(job, workId, status.Receipt) && HasMatchingRevision(status);
+
+    internal static bool Matches(JobKeyV1 job, Guid workId, long after, int limit, JobOutcomeHistoryV1 page)
+    {
+        if (!Matches(job, workId, page.Receipt) || page.Entries is null || page.Entries.Length > limit)
+        {
+            return false;
+        }
+
+        long previous = after;
+        foreach (var item in page.Entries)
+        {
+            if (item is null || item.Revision <= previous)
+            {
+                return false;
+            }
+
+            previous = item.Revision;
+        }
+
+        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    private static bool Matches(JobKeyV1 job, Guid workId, ReceiptV1? receipt) =>
+        receipt is not null && receipt.Job == job && receipt.WorkId == workId.ToString("N")
+        && receipt.AcceptedAt < receipt.AdmissionDeadline;
 
     private static bool HasMatchingRevision(JobStatusV1 status) =>
         (status.Revision == 0) == (status.State is JobStateV1.Pending or JobStateV1.Running);

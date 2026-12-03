@@ -89,6 +89,22 @@ model JobStatusV1 {
   revision: NonnegativeInteger;
 }
 
+@doc("The externally visible facts of a committed outcome revision.")
+model JobOutcomeHistoryEntryV1 {
+  revision: SequenceNumber;
+  outcome: OutcomeKindV1;
+  recordedAt: UtcInstant;
+}
+
+@doc("A bounded page of committed outcome revisions for one retained admission.")
+model JobOutcomeHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  @maxItems(200)
+  entries: JobOutcomeHistoryEntryV1[];
+  nextAfter?: SequenceNumber;
+}
+
 @doc("Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.")
 model ArtifactRefV1 {
   schemaVersion: 1;

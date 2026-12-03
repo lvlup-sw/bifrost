@@ -44,6 +44,19 @@ public sealed record JobKeyV1(
     string Job,
     long Version);
 
+/// <summary>The externally visible facts of a committed outcome revision.</summary>
+public sealed record JobOutcomeHistoryEntryV1(
+    long Revision,
+    OutcomeKindV1 Outcome,
+    DateTimeOffset RecordedAt);
+
+/// <summary>A bounded page of committed outcome revisions for one retained admission.</summary>
+public sealed record JobOutcomeHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobOutcomeHistoryEntryV1[] Entries,
+    long? NextAfter = null);
+
 /// <summary>A portable job submission. Input is validated by the declared application schema.</summary>
 public sealed record JobRequestV1(
     long SchemaVersion,
@@ -155,6 +168,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(HostRoleV1))]
 [JsonSerializable(typeof(JobKeyV1))]
+[JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
+[JsonSerializable(typeof(JobOutcomeHistoryV1))]
 [JsonSerializable(typeof(JobRequestV1))]
 [JsonSerializable(typeof(JobResultV1))]
 [JsonSerializable(typeof(JobStateV1))]

@@ -67,3 +67,11 @@ public interface IRemoteJobStatusByWorkId
     ValueTask<JobStatusV1?> FindStatusByWorkIdAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Reads a bounded page of committed outcome revisions from an authorized retained work item.</summary>
+public interface IRemoteJobOutcomeHistory
+{
+    /// <summary>Reads the outcomes after the exclusive revision cursor.</summary>
+    ValueTask<JobOutcomeHistoryV1?> FindOutcomeHistoryAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default);
+}

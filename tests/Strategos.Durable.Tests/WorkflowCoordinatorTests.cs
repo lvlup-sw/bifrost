@@ -462,6 +462,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobStatusByWorkId RemoteStatusByWorkId => scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();
 
+        public IRemoteJobOutcomeHistory RemoteOutcomeHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobOutcomeHistory>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>

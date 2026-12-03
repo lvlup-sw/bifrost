@@ -25,7 +25,8 @@ const schemas = new Map(
 
 const declaredSchemaNames = [
   'ArtifactLocation', 'ArtifactRefV1', 'DispatchConflictV2', 'HostRoleV1', 'Identifier', 'JobKeyV1',
-  'JobRequestV1', 'JobResultV1', 'JobStateV1', 'JobStatusV1', 'MediaType', 'NonnegativeInteger',
+  'JobOutcomeHistoryEntryV1', 'JobOutcomeHistoryV1', 'JobRequestV1', 'JobResultV1', 'JobStateV1',
+  'JobStatusV1', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',
   'UtcInstant',
 ];
@@ -37,7 +38,7 @@ if (JSON.stringify([...schemas.keys()]) !== JSON.stringify(declaredSchemaNames))
 const keywords = new Set([
   '$schema', '$id', '$ref', 'type', 'properties', 'required', 'additionalProperties',
   'description', 'pattern', 'format', 'minLength', 'maxLength', 'minimum',
-  'maximum', 'const', 'enum', 'dependentRequired',
+  'maximum', 'const', 'enum', 'dependentRequired', 'items', 'maxItems',
 ]);
 
 function schemaReference(reference) {
@@ -62,6 +63,10 @@ function rewriteReferences(shape, onReference) {
 
   if (shape.$ref) {
     return { $ref: onReference(schemaReference(shape.$ref)) };
+  }
+
+  if (shape.items) {
+    return { ...shape, items: rewriteReferences(shape.items, onReference) };
   }
 
   if (shape.properties) {
@@ -117,6 +122,10 @@ function csharpType(shape) {
     return 'string';
   }
 
+  if (shape.type === 'array') {
+    return `${csharpType(shape.items)}[]`;
+  }
+
   if (Object.keys(shape).length === 0) {
     return 'JsonElement';
   }
@@ -169,6 +178,10 @@ function typescriptType(shape) {
 
   if (shape.type === 'integer') {
     return 'number';
+  }
+
+  if (shape.type === 'array') {
+    return `ReadonlyArray<${typescriptType(shape.items)}>`;
   }
 
   if (Object.keys(shape).length === 0) {

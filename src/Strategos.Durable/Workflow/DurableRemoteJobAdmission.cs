@@ -39,13 +39,14 @@ public static class DurableRemoteJobRegistration
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IRemoteJobOutcomeHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 }
 
 internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access)
-    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId
+    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -71,6 +72,42 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
     public async ValueTask<JobStatusV1?> FindStatusByWorkIdAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
     {
+        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
+        if (visit is null)
+        {
+            return null;
+        }
+
+        var status = await this.ReadStatusAsync(visit, cancellationToken).ConfigureAwait(false);
+        return status?.Receipt.WorkId == workId ? Status(status, Receipt(job, visit.Visit.Intent, status.Receipt)) : null;
+    }
+
+    public async ValueTask<JobOutcomeHistoryV1?> FindOutcomeHistoryAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
+    {
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "The outcome history requires a bounded page and a valid revision cursor.");
+        }
+
+        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
+        if (visit is null)
+        {
+            return null;
+        }
+
+        var intent = visit.Visit.Intent;
+        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        var page = await PostgresAllocator.FindOutcomeHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit, cancellationToken)
+            .ConfigureAwait(false);
+        return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
+            [.. page.Entries.Select(item => new JobOutcomeHistoryEntryV1(item.Revision, ToWireOutcome(item.Kind), item.RecordedAt))],
+            page.NextAfter);
+    }
+
+    private async Task<WorkflowVisitDocument?> ResolveWorkAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken ct)
+    {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
         if (workId == Guid.Empty || job.Service != activations.Current.Manifest.Service)
@@ -78,26 +115,32 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             return null;
         }
 
-        var invocation = await this.FindInvocationAsync(principal.TenantId, workId, cancellationToken).ConfigureAwait(false);
+        var invocation = await this.FindInvocationAsync(principal.TenantId, workId, ct).ConfigureAwait(false);
         if (invocation is not { } id)
         {
             return null;
         }
 
-        var visit = await this.LoadVisitAsync(id, cancellationToken).ConfigureAwait(false);
-        if (visit is not { Visit: { WorkId: var linked, Intent: var intent } } || linked != workId ||
-            intent.Job.Name != job.Job || intent.Job.Version != job.Version ||
-            !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken).ConfigureAwait(false))
-        {
-            return null;
-        }
-
-        var status = await this.ReadStatusAsync(visit, cancellationToken).ConfigureAwait(false);
-        return status?.Receipt.WorkId == workId
-            ? Status(status, new(1, job, intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey,
-                workId.ToString("N"), intent.Run.Generation, status.Receipt.AdmittedAt, intent.AdmissionDeadline))
-            : null;
+        var visit = await this.LoadVisitAsync(id, ct).ConfigureAwait(false);
+        return visit is { Visit: { WorkId: var linked, Intent: var intent } } && linked == workId &&
+            intent.Job.Name == job.Job && intent.Job.Version == job.Version &&
+            await this.AllowsVisitAsync(principal, intent, submit: false, ct).ConfigureAwait(false)
+            ? visit : null;
     }
+
+    private static OutcomeKindV1 ToWireOutcome(AllocationOutcomeKind outcome) => outcome switch
+    {
+        AllocationOutcomeKind.Succeeded => OutcomeKindV1.Succeeded,
+        AllocationOutcomeKind.Failed => OutcomeKindV1.Failed,
+        AllocationOutcomeKind.Cancelled => OutcomeKindV1.Cancelled,
+        AllocationOutcomeKind.ReviewRequired => OutcomeKindV1.ReviewRequired,
+        AllocationOutcomeKind.Superseded => OutcomeKindV1.Superseded,
+        _ => throw new InvalidOperationException("The allocator returned an unknown outcome."),
+    };
+
+    private static ReceiptV1 Receipt(JobKeyV1 job, DispatchIntent intent, AllocationReceipt receipt) =>
+        new(1, job, intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey,
+            receipt.WorkId.ToString("N"), intent.Run.Generation, receipt.AdmittedAt, intent.AdmissionDeadline);
 
     private static JobStatusV1 Status(AllocationStatusSnapshot status, ReceiptV1 receipt)
     {

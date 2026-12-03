@@ -79,6 +79,9 @@ public static class WireJson
             case "object":
                 ValidateObject(value, rule, schema, path);
                 break;
+            case "array":
+                ValidateArray(value, rule, schema, path);
+                break;
             case "string":
                 ValidateString(value, rule, path);
                 break;
@@ -88,6 +91,26 @@ public static class WireJson
                 break;
             default:
                 throw new InvalidOperationException($"Unsupported generated schema type '{type.GetString()}'.");
+        }
+    }
+
+    private static void ValidateArray(JsonElement value, JsonElement rule, JsonElement schema, string path)
+    {
+        if (value.ValueKind != JsonValueKind.Array)
+        {
+            throw Invalid(path, "must be an array");
+        }
+
+        if (rule.TryGetProperty("maxItems", out var maximum) && value.GetArrayLength() > maximum.GetInt32())
+        {
+            throw Invalid(path, "exceeds the declared item limit");
+        }
+
+        var itemRule = rule.GetProperty("items");
+        int index = 0;
+        foreach (var item in value.EnumerateArray())
+        {
+            ValidateValue(item, itemRule, schema, $"{path}[{index++}]");
         }
     }
 

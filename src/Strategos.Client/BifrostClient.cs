@@ -11,6 +11,7 @@ namespace Bifrost.Client;
 public sealed class BifrostClient
 {
     private const int MaxReceiptBytes = 16 * 1024;
+    private const int MaxHistoryBytes = 64 * 1024;
     private readonly HttpClient httpClient;
 
     /// <summary>Initializes a client with the host's transport and credentials.</summary>
@@ -92,7 +93,7 @@ public sealed class BifrostClient
         ArgumentNullException.ThrowIfNull(request);
         using var response = await this.SendRequestAsync(JobHttpProtocol.StatusLookup, request, WireJson.Serialize(request),
             cancellationToken).ConfigureAwait(false);
-        var status = await ReadStatusResponseAsync(response, cancellationToken).ConfigureAwait(false);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
         return status is null || JobHttpProtocol.Matches(request, status)
             ? status
             : throw new HttpRequestException("The server returned status for a different or invalid admission.");
@@ -101,24 +102,49 @@ public sealed class BifrostClient
     /// <summary>Reads retained status for a versioned job and allocated work ID using the current authenticated caller.</summary>
     public async Task<JobStatusV1?> FindStatusByWorkIdAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
     {
+        ValidateWorkId(job, workId);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkStatusPath(job, workId));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        return status is null || JobHttpProtocol.Matches(job, workId, status)
+            ? status
+            : throw new HttpRequestException("The server returned status for a different or invalid admission.");
+    }
+
+    /// <summary>Reads the committed outcomes after the exclusive revision cursor for retained, authorized work.</summary>
+    public async Task<JobOutcomeHistoryV1?> FindOutcomeHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
+        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
+    {
+        ValidateWorkId(job, workId);
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "The outcome history requires a bounded page and a valid revision cursor.");
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkHistoryPath(job, workId, after, limit));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobOutcomeHistoryV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
+            ? page
+            : throw new HttpRequestException("The server returned outcomes for a different or invalid admission.");
+    }
+
+    private static void ValidateWorkId(JobKeyV1 job, Guid workId)
+    {
         ArgumentNullException.ThrowIfNull(job);
         _ = WireJson.Serialize(job);
         if (workId == Guid.Empty)
         {
             throw new ArgumentException("A nonempty allocated work ID is required.", nameof(workId));
         }
-
-        using var request = new HttpRequestMessage(HttpMethod.Get,
-            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkStatusPath(job, workId));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var status = await ReadStatusResponseAsync(response, cancellationToken).ConfigureAwait(false);
-        return status is null || JobHttpProtocol.Matches(job, workId, status)
-            ? status
-            : throw new HttpRequestException("The server returned status for a different or invalid admission.");
     }
 
-    private static async Task<JobStatusV1?> ReadStatusResponseAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<T?> ReadJobResponseAsync<T>(HttpResponseMessage response, int maxBytes, CancellationToken cancellationToken)
+        where T : class
     {
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
@@ -128,10 +154,10 @@ public sealed class BifrostClient
         response.EnsureSuccessStatusCode();
         if (response.StatusCode != HttpStatusCode.OK || !HasJsonContent(response.Content))
         {
-            throw new HttpRequestException("The server did not return the expected Bifrost status response.");
+            throw new HttpRequestException("The server did not return the expected Bifrost job response.");
         }
 
-        return WireJson.Deserialize<JobStatusV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
+        return WireJson.Deserialize<T>(await ReadResponseAsync(response.Content, cancellationToken, maxBytes).ConfigureAwait(false));
     }
 
     private static bool IsAmbiguous(Exception exception, CancellationToken cancellationToken) =>
@@ -193,9 +219,9 @@ public sealed class BifrostClient
     private static bool HasJsonContent(HttpContent content) =>
         string.Equals(content.Headers.ContentType?.MediaType, "application/json", StringComparison.OrdinalIgnoreCase);
 
-    private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken)
+    private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes)
     {
-        await content.LoadIntoBufferAsync(MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        await content.LoadIntoBufferAsync(maxBytes, cancellationToken).ConfigureAwait(false);
         return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
