@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 30
     services:
       workload:
-        image: pgvector/pgvector:pg16
+        image: docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -25,7 +25,7 @@ jobs:
           --health-cmd pg_isready --health-interval 5s
           --health-timeout 3s --health-retries 15
       recovery:
-        image: postgres:16-alpine
+        image: docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -48,15 +48,19 @@ jobs:
         run: dotnet build strategos.slnx --configuration Release
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
-          STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
           STRATEGOS_RECOVERY_CONTROL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.recovery.ports['5432'] }};Database=postgres;Username=postgres
-          STRATEGOS_PG_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
-          STRATEGOS_BEHAVIORAL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
-          STRATEGOS_SAMPLE_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=postgres;Username=postgres
+          STRATEGOS_PG_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=ontology;Username=postgres
+          STRATEGOS_BEHAVIORAL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=legacy;Username=postgres
+          STRATEGOS_SAMPLE_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=order_export;Username=postgres
+          STRATEGOS_ASSURANCE_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=pr_assurance;Username=postgres
           SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
         run: |
           set -euo pipefail
-          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres \
+          for database in allocation ontology legacy order_export pr_assurance; do
+            docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
+          done
+          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
             -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
           for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
             parallel=()
@@ -64,7 +68,8 @@ jobs:
             dotnet "tests/Strategos.$suite.Tests/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
           done
           dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
-          dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+          STRATEGOS_ALLOCATION_TEST_CONN="$STRATEGOS_ASSURANCE_TEST_CONN" \
+            dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
 
   native-runtime-test:
     name: Installed dispatch and scheduling (NativeAOT)
