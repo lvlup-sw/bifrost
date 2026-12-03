@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 using Bifrost.Contracts;
 
@@ -10,6 +11,7 @@ internal static class JobHttpProtocol
     internal const string Jobs = "/jobs";
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string StatusLookup = "/jobs/status";
+    internal const string ScopeSearch = "/jobs/search";
     private const string WorkResource = "/jobs/by-work";
     private const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
     internal const string WorkStatusPattern = WorkPattern + "/status";
@@ -84,6 +86,38 @@ internal static class JobHttpProtocol
         }
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    internal static bool IsValid(JobScopeSearchV1 query) =>
+        !string.IsNullOrWhiteSpace(query.Scope) && !query.Scope.Contains('\0') &&
+        Encoding.UTF8.GetByteCount(query.Scope) <= 512 && query.AdmittedFrom < query.AdmittedBefore &&
+        query.AdmittedBefore - query.AdmittedFrom <= TimeSpan.FromDays(1);
+
+    internal static bool Matches(JobScopeSearchV1 query, JobScopeSearchPageV1 page)
+    {
+        if (page.Items is null || page.Items.Length > query.Limit || (page.Cursor is not null && page.Items.Length != query.Limit))
+        {
+            return false;
+        }
+
+        ReceiptV1? previous = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in page.Items)
+        {
+            if (item?.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
+                workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+                receipt.Generation != query.Generation || receipt.AcceptedAt < query.AdmittedFrom ||
+                receipt.AcceptedAt >= query.AdmittedBefore || (query.State is { } state && item.State != state) ||
+                !seen.Add(receipt.WorkId) || (previous is not null && (receipt.AcceptedAt < previous.AcceptedAt ||
+                    (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) <= 0))))
+            {
+                return false;
+            }
+
+            previous = receipt;
+        }
+
+        return true;
     }
 
     private static bool Matches(JobKeyV1 job, Guid workId, ReceiptV1? receipt) =>

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json",
+  "type": "string",
+  "maxLength": 512,
+  "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+  "description": "An opaque continuation protected by the current host."
+}

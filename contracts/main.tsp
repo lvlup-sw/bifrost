@@ -89,6 +89,37 @@ model JobStatusV1 {
   revision: NonnegativeInteger;
 }
 
+@doc("An opaque continuation protected by the current host.")
+@maxLength(512)
+@pattern("^[A-Za-z0-9_-]+(?![\\s\\S])")
+scalar WorkSearchCursor extends string;
+
+@doc("Find retained work for a single exact workflow scope and generation.")
+model JobScopeSearchV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  @minLength(1)
+  @maxLength(512)
+  scope: string;
+  generation: SequenceNumber;
+  admittedFrom: UtcInstant;
+  admittedBefore: UtcInstant;
+  @minValue(1)
+  @maxValue(100)
+  limit: integer;
+  state?: JobStateV1;
+  cursor?: WorkSearchCursor;
+}
+
+@doc("A page of currently visible work from the requested exact scope.")
+model JobScopeSearchPageV1 {
+  schemaVersion: 1;
+  @maxItems(100)
+  items: JobStatusV1[];
+  cursor?: WorkSearchCursor;
+}
+
 enum JobAttemptEventKindV1 {
   claimed,
   expired,

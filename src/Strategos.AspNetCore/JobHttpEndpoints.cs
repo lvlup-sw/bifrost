@@ -7,12 +7,13 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
+using Strategos.Durable.Workflow;
 using Strategos.Execution;
 
 namespace Bifrost.AspNetCore;
 
 /// <summary>Maps the authorized Bifrost submission, receipt and status routes.</summary>
-public static class JobHttpEndpoints
+public static partial class JobHttpEndpoints
 {
     /// <summary>Maps the versioned job protocol beneath a host-selected path prefix.</summary>
     /// <param name="endpoints">The host route builder.</param>
@@ -52,6 +53,14 @@ public static class JobHttpEndpoints
             group.MapGet(JobHttpProtocol.AttemptHistoryPattern,
                 (HttpContext context, string service, string job, long version, Guid workId) =>
                     ReadAttemptHistoryAsync(context, new(service, job, version), workId));
+        }
+
+        var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
+        if (registered?.IsService(typeof(ScopeSearchHttpRegistration)) == true &&
+            registered.IsService(typeof(IRemoteWorkflowWorkSearch)))
+        {
+            group.MapPost(JobHttpProtocol.ScopeSearch,
+                (HttpContext context) => SearchScopeAsync(context, Math.Min(maxBodyBytes, 4096)));
         }
 
         return group;

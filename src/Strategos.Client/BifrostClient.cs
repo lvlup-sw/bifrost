@@ -12,6 +12,7 @@ public sealed class BifrostClient
 {
     private const int MaxReceiptBytes = 16 * 1024;
     private const int MaxHistoryBytes = 64 * 1024;
+    private const int MaxSearchPageBytes = 384 * 1024;
     private readonly HttpClient httpClient;
 
     /// <summary>Initializes a client with the host's transport and credentials.</summary>
@@ -151,6 +152,29 @@ public sealed class BifrostClient
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
             ? page
             : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
+    }
+
+    /// <summary>Finds authorized retained work from one exact scope and generation.</summary>
+    /// <remarks>Use the returned cursor with the same query and credentials to read the next page.</remarks>
+    public async Task<JobScopeSearchPageV1?> SearchScopeAsync(JobScopeSearchV1 query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (!JobHttpProtocol.IsValid(query))
+        {
+            throw new ArgumentException("Scope search requires a bounded admission window of at most one day.", nameof(query));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ScopeSearch)
+        {
+            Content = new ByteArrayContent(WireJson.Serialize(query)),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobScopeSearchPageV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(query, page)
+            ? page
+            : throw new HttpRequestException("The server returned invalid scoped work search results.");
     }
 
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)

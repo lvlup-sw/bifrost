@@ -114,6 +114,14 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
+        if (fixture.RemoteWorkSearch is { } workSearch)
+        {
+            builder.Services.AddSingleton(workSearch);
+            builder.Services.AddSingleton<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(
+                new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+            builder.Services.UseBifrostScopedWorkSearch();
+        }
+
         var app = builder.Build();
         if (beforeAdmission is not null)
         {

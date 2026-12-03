@@ -25,6 +25,8 @@ public sealed class WireConformanceTests
                     nameof(DispatchConflictV2) => RoundTrip<DispatchConflictV2>(bytes),
                     nameof(HostRoleV1) => RoundTrip<HostRoleV1>(bytes),
                     nameof(JobKeyV1) => RoundTrip<JobKeyV1>(bytes),
+                    nameof(JobScopeSearchV1) => RoundTrip<JobScopeSearchV1>(bytes),
+                    nameof(JobScopeSearchPageV1) => RoundTrip<JobScopeSearchPageV1>(bytes),
                     nameof(JobAttemptHistoryV1) => RoundTrip<JobAttemptHistoryV1>(bytes),
                     nameof(JobOutcomeHistoryV1) => RoundTrip<JobOutcomeHistoryV1>(bytes),
                     nameof(JobRequestV1) => RoundTrip<JobRequestV1>(bytes),

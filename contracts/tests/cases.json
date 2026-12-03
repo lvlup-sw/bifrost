@@ -376,5 +376,41 @@
     "contract": "JobAttemptHistoryV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\",\"leaseId\":\"private\"}]}"
+  },
+  {
+    "name": "exact scope search",
+    "contract": "JobScopeSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "scope search requires a scope",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "scope search rejects nonportable continuation",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AA==\"}"
+  },
+  {
+    "name": "scope search rejects oversized page limit",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":101,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "empty scope search results",
+    "contract": "JobScopeSearchPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"items\":[]}"
+  },
+  {
+    "name": "scope search results conceal nonportable anchors",
+    "contract": "JobScopeSearchPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
   }
 ]

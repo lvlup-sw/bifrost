@@ -1,5 +1,6 @@
 using Bifrost.Contracts;
 using Strategos.Execution;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -17,7 +18,19 @@ public static class RemoteJobHttpRegistration
         services.TryAddScoped<IJobAdmissionStore, RemoteJobHttpStore>();
         return services;
     }
+
+    /// <summary>Opts into the exact workflow scope search endpoint when a discovery port is registered.</summary>
+    /// <remarks>Hosts spanning processes should configure a shared ASP.NET Data Protection key ring and application discriminator.</remarks>
+    public static IServiceCollection UseBifrostScopedWorkSearch(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddDataProtection();
+        services.TryAddSingleton(new ScopeSearchHttpRegistration());
+        return services;
+    }
 }
+
+internal sealed class ScopeSearchHttpRegistration;
 
 internal sealed class RemoteJobHttpStore(IRemoteJobAdmission admission) : IJobAdmissionStore
 {

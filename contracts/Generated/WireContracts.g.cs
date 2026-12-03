@@ -110,6 +110,25 @@ public sealed record JobResultV1(
     string? EffectId = null,
     string? AttemptId = null);
 
+/// <summary>A page of currently visible work from the requested exact scope.</summary>
+public sealed record JobScopeSearchPageV1(
+    long SchemaVersion,
+    JobStatusV1[] Items,
+    string? Cursor = null);
+
+/// <summary>Find retained work for a single exact workflow scope and generation.</summary>
+public sealed record JobScopeSearchV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string TenantId,
+    string Scope,
+    long Generation,
+    DateTimeOffset AdmittedFrom,
+    DateTimeOffset AdmittedBefore,
+    long Limit,
+    JobStateV1? State = null,
+    string? Cursor = null);
+
 /// <summary>Allowed JobStateV1 wire values.</summary>
 public enum JobStateV1
 {
@@ -200,6 +219,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]
 [JsonSerializable(typeof(JobRequestV1))]
 [JsonSerializable(typeof(JobResultV1))]
+[JsonSerializable(typeof(JobScopeSearchPageV1))]
+[JsonSerializable(typeof(JobScopeSearchV1))]
 [JsonSerializable(typeof(JobStateV1))]
 [JsonSerializable(typeof(JobStatusV1))]
 [JsonSerializable(typeof(OutcomeKindV1))]

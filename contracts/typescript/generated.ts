@@ -88,6 +88,25 @@ export interface JobResultV1 {
   readonly attemptId?: Identifier;
 }
 
+export interface JobScopeSearchPageV1 {
+  readonly schemaVersion: 1;
+  readonly items: ReadonlyArray<JobStatusV1>;
+  readonly cursor?: WorkSearchCursor;
+}
+
+export interface JobScopeSearchV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly scope: string;
+  readonly generation: SequenceNumber;
+  readonly admittedFrom: UtcInstant;
+  readonly admittedBefore: UtcInstant;
+  readonly limit: number;
+  readonly state?: JobStateV1;
+  readonly cursor?: WorkSearchCursor;
+}
+
 export type JobStateV1 = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired";
 
 export interface JobStatusV1 {
@@ -130,6 +149,8 @@ export type Sha256 = string;
 
 export type UtcInstant = string;
 
+export type WorkSearchCursor = string;
+
 export interface WireTypes {
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
@@ -142,6 +163,8 @@ export interface WireTypes {
   readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
   readonly JobRequestV1: JobRequestV1;
   readonly JobResultV1: JobResultV1;
+  readonly JobScopeSearchPageV1: JobScopeSearchPageV1;
+  readonly JobScopeSearchV1: JobScopeSearchV1;
   readonly JobStateV1: JobStateV1;
   readonly JobStatusV1: JobStatusV1;
   readonly OutcomeKindV1: OutcomeKindV1;
@@ -161,6 +184,8 @@ export const schemaIds = {
   JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
   JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
+  JobScopeSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchPageV1.json",
+  JobScopeSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
   JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
@@ -522,6 +547,87 @@ export const schemaDocuments = {
     },
     "additionalProperties": false
   },
+  "JobScopeSearchPageV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchPageV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json"
+        },
+        "maxItems": 100
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "items"
+    ],
+    "description": "A page of currently visible work from the requested exact scope.",
+    "additionalProperties": false
+  },
+  "JobScopeSearchV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "scope": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "admittedFrom": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "admittedBefore": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json"
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "scope",
+      "generation",
+      "admittedFrom",
+      "admittedBefore",
+      "limit"
+    ],
+    "description": "Find retained work for a single exact workflow scope and generation.",
+    "additionalProperties": false
+  },
   "JobStateV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
@@ -697,5 +803,13 @@ export const schemaDocuments = {
     "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
     "format": "date-time",
     "description": "An absolute UTC instant with zero to seven fractional-second digits."
+  },
+  "WorkSearchCursor": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json",
+    "type": "string",
+    "maxLength": 512,
+    "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+    "description": "An opaque continuation protected by the current host."
   }
 };

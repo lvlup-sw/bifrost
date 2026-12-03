@@ -1,3 +1,8 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+
+using Bifrost.Client;
 using Bifrost.Contracts;
 
 using Marten;
@@ -15,7 +20,8 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task AuthorizedWorkSearchPagesOnlyCurrentVisibleRetainedVisits()
     {
         var access = new FixtureWorkAccess();
-        await using var fixture = await Fixture.StartAsync(fork: true, remoteAccess: access, searchAccess: access,
+        var compiled = Compile(fork: true);
+        await using var fixture = await Fixture.StartAsync(service: compiled, remoteAccess: access, searchAccess: access,
             allocationLimits: new AllocationLimits(12, 12) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var run = fixture.NewRun();
         var other = fixture.NewRun();
@@ -80,6 +86,35 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await search.SearchAsync(principal with { TenantId = "foreign" }, query)).IsNull();
         await Assert.That(await search.SearchAsync(principal with { ActorId = "unknown" }, query)).IsNull();
 
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, CancellationToken.None);
+        var address = new Uri(app.Urls.Single());
+        using var producer = Authenticated("producer-fixture");
+        using var anotherActor = Authenticated("other-actor-fixture");
+        using var foreign = Authenticated("other-tenant-fixture");
+        var client = new BifrostClient(producer);
+        var wireQuery = new JobScopeSearchV1(1, query.Job, run.Tenant, query.Scope, query.Generation, query.AdmittedFrom,
+            query.AdmittedBefore, query.Limit);
+        var wirePage = (await client.SearchScopeAsync(wireQuery))!;
+        await Assert.That(wirePage.Items.Single()).IsEqualTo(first.Items.Single());
+        await Assert.That(wirePage.Cursor).IsNotNull();
+        await Assert.That(wirePage.Cursor!.Contains(receipts[0].WorkId.ToString("N"), StringComparison.Ordinal)).IsFalse();
+        var nextWire = wireQuery with { Cursor = wirePage.Cursor };
+        await Assert.That((await client.SearchScopeAsync(nextWire))!.Items.Single()).IsEqualTo(second.Items.Single());
+        await Assert.That((await client.SearchScopeAsync(wireQuery with { State = JobStateV1.Succeeded }))!.Cursor).IsNull();
+        await Assert.That((await new BifrostClient(anotherActor).SearchScopeAsync(wireQuery))!.Items.Single()).IsEqualTo(first.Items.Single());
+
+        await RefusedAsync(anotherActor, nextWire, HttpStatusCode.BadRequest);
+        await RefusedAsync(foreign, nextWire with { TenantId = "tenant-other" }, HttpStatusCode.BadRequest);
+        await RefusedAsync(foreign, wireQuery, HttpStatusCode.NotFound);
+        await RefusedAsync(producer, nextWire with { Scope = other.Scope }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, nextWire with { Generation = run.Generation + 1 }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, nextWire with { State = JobStateV1.Succeeded }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, nextWire with { AdmittedFrom = wireQuery.AdmittedFrom.AddSeconds(1) }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, nextWire with { Limit = 2 }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, nextWire with { Cursor = "corrupted" }, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, wireQuery with { Scope = other.Scope }, HttpStatusCode.NotFound);
+        await RefusedAsync(producer, wireQuery with { Job = wireQuery.Job with { Version = wireQuery.Job.Version + 1 } }, HttpStatusCode.NotFound);
+
         access.HiddenInvocation = receipts[0].InvocationId;
         await Assert.That(await search.SearchAsync(principal, query with { AfterWorkId = first.NextAfterWorkId })).IsNull();
         access.HiddenInvocation = receipts[1].InvocationId;
@@ -87,7 +122,24 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await search.SearchAsync(principal, query with { AfterWorkId = first.NextAfterWorkId })).IsNull();
         await Assert.That((await search.SearchAsync(principal, query))!.Items.Single().Receipt.WorkId)
             .IsEqualTo(receipts[2].WorkId.ToString("N"));
+        await Assert.That(await client.SearchScopeAsync(nextWire)).IsNull();
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(3L);
+
+        HttpClient Authenticated(string token)
+        {
+            var http = new HttpClient { BaseAddress = address };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return http;
+        }
+
+        static async Task RefusedAsync(HttpClient http, JobScopeSearchV1 query, HttpStatusCode status)
+        {
+            using var body = new StringContent(Encoding.UTF8.GetString(WireJson.Serialize(query)), Encoding.UTF8, "application/json");
+            using var response = await http.PostAsync("bifrost/v1/jobs/search", body);
+            await Assert.That(response.StatusCode).IsEqualTo(status);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(await response.Content.ReadAsStringAsync()).IsEmpty();
+        }
     }
 
     [Test]
@@ -104,12 +156,14 @@ public sealed partial class WorkflowCoordinatorTests
         public Guid? HiddenInvocation { get; set; }
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(principal.TenantId == intent.Run.Tenant && principal.ActorId == "producer" &&
+            ValueTask.FromResult(principal.TenantId == intent.Run.Tenant && IsAllowedActor(principal.ActorId) &&
                 (submit || intent.InvocationId != this.HiddenInvocation));
 
         public ValueTask<bool> AllowsAsync(
             RemoteJobPrincipal principal, JobKeyV1 job, string scope, long generation, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(principal.TenantId == "tenant-test" && principal.ActorId == "producer" &&
+            ValueTask.FromResult(principal.TenantId == "tenant-test" && IsAllowedActor(principal.ActorId) &&
                 scope == this.AllowedScope && generation == 1 && job == new JobKeyV1("durable-proof", "execute", 1));
+
+        private static bool IsAllowedActor(string actor) => actor is "producer" or "different-actor";
     }
 }

@@ -9,3 +9,5 @@ Use `FindStatusByWorkIdAsync(job, workId)` when an application retains the alloc
 Use `FindOutcomeHistoryByWorkIdAsync(job, workId, after, limit)` to read a page of committed outcomes for retained work. Start with `after = 0`. If the response has `NextAfter`, pass it as the exclusive cursor for the next page. The default page size is 50 and the maximum is 200. Each entry contains the revision, outcome kind, and committed timestamp.
 
 Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked claim activity for retained work. Attempt history has its own exclusive cursor, starting at zero. An expiration is recorded when a later successful claim observes that a tracked lease expired. Use outcome history for committed results.
+
+Use `SearchScopeAsync(query)` to discover retained work in one exact workflow scope and generation on an opted-in host. Pass the same versioned job, tenant, scope, generation, admission window, limit and optional state for the next page, along with the returned cursor. Use the same authenticated actor on each request. A host uses its current scope and visit policies on every page.

@@ -8,18 +8,19 @@ fi
 
 archives=$(realpath -- "$1")
 runtime_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-native-smoke/Program.cs")
+client_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-client-smoke/Program.cs")
 dependency_versions=$(realpath -- "$(dirname "$0")/../Directory.Packages.props")
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 
-python3 - "$archives" "$probe" "$runtime_probe" "$dependency_versions" <<'PY'
+python3 - "$archives" "$probe" "$runtime_probe" "$client_probe" "$dependency_versions" <<'PY'
 import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-archives, probe, runtime_probe, dependency_versions = map(Path, sys.argv[1:])
+archives, probe, runtime_probe, client_probe, dependency_versions = map(Path, sys.argv[1:])
 container = 'Microsoft.Extensions.DependencyInjection'
 container_version = ET.parse(dependency_versions).find(f".//PackageVersion[@Include='{container}']").attrib['Version']
 packages = {}
@@ -32,7 +33,7 @@ for path in sorted(archives.glob('*.nupkg')):
             raise ValueError(f'Multiple archives for {package}')
         packages[package] = metadata.findtext('{*}version')
 
-roles = {'Bifrost': runtime_probe.read_text(), 'Bifrost.Client': '_ = typeof(Bifrost.Client.BifrostClient);',
+roles = {'Bifrost': runtime_probe.read_text(), 'Bifrost.Client': client_probe.read_text(),
          'Bifrost.Agents': '_ = typeof(Strategos.Agents.Workers.AgentAuthority);'}
 for role, source in roles.items():
     folder = probe / role
