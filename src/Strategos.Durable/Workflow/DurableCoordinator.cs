@@ -126,6 +126,7 @@ public sealed partial class DurableCoordinator(
             entry.CursorId, entry.Cursor.Iterations)
         {
             IngressActor = ingressActor,
+            TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         });
         await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);
 

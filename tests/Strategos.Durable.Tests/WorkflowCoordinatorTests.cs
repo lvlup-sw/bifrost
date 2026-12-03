@@ -775,6 +775,8 @@ public sealed partial class WorkflowCoordinatorTests
                 "durable.reduce" => args[1],
                 "durable.failure" => Json(-2),
                 "durable.compensate" => Json(-args[0].GetInt32()),
+                "durable.fork.z" => Json(ForkZ(args[0].GetInt32())),
+                "durable.fork.a" => Json(ForkA(args[0].GetInt32())),
                 "durable.merge" => Json(Merge(args[0].GetInt32(),
                     args[1].Deserialize<ImmutableArray<JoinedWorkflowArm<int>>>(JsonSerializerOptions.Web))),
                 "durable.deadline" => context.Facts,

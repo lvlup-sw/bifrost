@@ -180,7 +180,7 @@ public sealed partial class DurableCoordinator
             CursorId = entry.CursorId,
             CurrentInvocation = entry.SingleIntent?.InvocationId,
             LoopIterations = entry.Cursor.Iterations,
-            TerminalOutcome = run.ParentCallId.HasValue && entry.Cursor.Node is null ? EdgeKind.Success : null,
+            TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
