@@ -131,8 +131,7 @@ internal sealed class TemporalExcludeHarness : IAsyncDisposable
         await ExecuteAsync(
             $"INSERT INTO \"{_schema}\".\"{AssocTable}\" "
             + "(data, \"employee_id\", \"employer_id\", valid_from, valid_to) "
-            + "SELECT @data::jsonb, p.id, c.id, @validFrom::timestamptz, "
-            + "  CASE WHEN @validTo IS NULL THEN NULL ELSE @validTo::timestamptz END "
+            + "SELECT @data::jsonb, p.id, c.id, @validFrom::timestamptz, @validTo::timestamptz "
             + $"FROM \"{_schema}\".\"person\" p, \"{_schema}\".\"company\" c "
             + "WHERE p.data->>'Id' = @personId AND c.data->>'Id' = @companyId;",
             ("data", json),

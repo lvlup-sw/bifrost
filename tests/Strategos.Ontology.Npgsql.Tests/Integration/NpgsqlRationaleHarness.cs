@@ -48,7 +48,7 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 /// </summary>
 internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
 {
-    private const string Schema = "public";
+    private readonly string _schema = $"rationale_{Guid.NewGuid():N}";
 
     private readonly NpgsqlDataSource _dataSource;
     private readonly OntologyGraph _graph;
@@ -68,7 +68,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     /// assertion. It runs the corpus's traversals against the live store and maps
     /// <c>data jsonb</c> back into <see cref="RationaleNode"/> carriers — the SAME
     /// shape the in-memory evaluator yields.</summary>
-    public IRationaleEvaluator Evaluator => new NpgsqlRationaleEvaluator(_dataSource, _graph, Schema);
+    public IRationaleEvaluator Evaluator => new NpgsqlRationaleEvaluator(_dataSource, _graph, _schema);
 
     /// <summary>
     /// Opens a data source against <paramref name="connectionString"/> and
@@ -81,8 +81,16 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
     {
         var dataSource = NpgsqlDataSource.Create(connectionString);
         var harness = new NpgsqlRationaleHarness(dataSource, graph);
-        await harness.CreateSchemaAsync();
-        return harness;
+        try
+        {
+            await harness.CreateSchemaAsync();
+            return harness;
+        }
+        catch
+        {
+            await harness.DisposeAsync();
+            throw;
+        }
     }
 
     /// <summary>
@@ -113,7 +121,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             {
                 var json = ToJson(descriptorName, node);
                 await ExecuteAsync(
-                    $"INSERT INTO \"{Schema}\".\"{table}\" (data) VALUES (@data::jsonb);",
+                    $"INSERT INTO \"{_schema}\".\"{table}\" (data) VALUES (@data::jsonb);",
                     ("data", json));
             }
         }
@@ -141,20 +149,21 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync() =>
-        await _dataSource.DisposeAsync();
+    public async ValueTask DisposeAsync()
+    {
+        try
+        {
+            await ExecuteAsync($"DROP SCHEMA IF EXISTS \"{_schema}\" CASCADE;");
+        }
+        finally
+        {
+            await _dataSource.DisposeAsync();
+        }
+    }
 
     private async Task CreateSchemaAsync()
     {
-        // Drop + recreate every rationale table so each run starts clean (the
-        // parity assertion compares exact result sets, so residue would corrupt
-        // it). Object tables for nodes AND associations; junction tables for the
-        // plain links; association-object tables for the reified associations.
-        foreach (var descriptor in _graph.ObjectTypes)
-        {
-            var table = TypeMapper.ToSnakeCase(descriptor.Name);
-            await ExecuteAsync($"DROP TABLE IF EXISTS \"{Schema}\".\"{table}\" CASCADE;");
-        }
+        await ExecuteAsync($"CREATE SCHEMA \"{_schema}\";");
 
         // NODE object tables get a minimal (id + data jsonb) table. ASSOCIATION
         // descriptors are NOT plain object tables — they lower to association-OBJECT
@@ -165,7 +174,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         {
             var table = TypeMapper.ToSnakeCase(descriptor.Name);
             await ExecuteAsync(
-                $"CREATE TABLE \"{Schema}\".\"{table}\" "
+                $"CREATE TABLE \"{_schema}\".\"{table}\" "
                 + "(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), data jsonb NOT NULL);");
         }
 
@@ -174,7 +183,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         // must be created AFTER the node tables above.
         foreach (var association in _graph.ObjectTypes.Where(d => d.Kind == ObjectKind.Association))
         {
-            var ddl = SqlGenerator.BuildAssociationObjectTableDdl(Schema, association);
+            var ddl = SqlGenerator.BuildAssociationObjectTableDdl(_schema, association);
             await ExecuteAsync(ddl);
         }
 
@@ -183,7 +192,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         foreach (var (sourceDescriptor, link, targetDescriptor) in PlainLinks())
         {
             var ddl = SqlGenerator.BuildJunctionTableDdl(
-                Schema,
+                _schema,
                 TypeMapper.ToSnakeCase(sourceDescriptor),
                 link,
                 TypeMapper.ToSnakeCase(targetDescriptor));
@@ -209,7 +218,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             _graph, row.SourceDescriptor, row.LinkName, targetDescriptorOverride: null);
 
         var sql = SqlGenerator.BuildRelateInsertSql(
-            Schema,
+            _schema,
             hop.JunctionTable,
             hop.SourceTable,
             hop.SourceKeyProperty,
@@ -232,7 +241,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
             _graph, association.Name, sourceEndpoint.DescriptorName, targetEndpoint.DescriptorName);
 
         var sql = SqlGenerator.BuildAssociationRelateInsertSql(
-            Schema,
+            _schema,
             plan.AssociationTable,
             plan.SourceColumn,
             plan.SourceTable,
@@ -267,7 +276,7 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         // For a self-association pick a far row distinct from the source; otherwise
         // any far-endpoint row.
         var sql =
-            $"SELECT data->>'{farKey}' FROM \"{Schema}\".\"{farTable}\" "
+            $"SELECT data->>'{farKey}' FROM \"{_schema}\".\"{farTable}\" "
             + (selfAssociation ? $"WHERE data->>'{farKey}' <> @srcId " : string.Empty)
             + "LIMIT 1;";
 
