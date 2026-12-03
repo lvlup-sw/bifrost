@@ -219,7 +219,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             """
-            SELECT tenant, schedule_key, generation, next_at FROM strategos_schedule.schedule
+            SELECT tenant, schedule_key, generation, next_at, COALESCE((body->>'Revision')::bigint, 0)
+            FROM strategos_schedule.schedule
             WHERE service = $1 AND next_at <= $2
               AND ($3 IS NULL OR (next_at, tenant, schedule_key) > ($3, $4, $5))
             ORDER BY next_at, tenant, schedule_key LIMIT $6
@@ -234,7 +235,10 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         var result = new List<ScheduleWake>();
         while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            result.Add(new(new(service, row.GetString(0), row.GetString(1)), row.GetInt64(2), ReadUtc(row, 3)));
+            result.Add(new(new(service, row.GetString(0), row.GetString(1)), row.GetInt64(2), ReadUtc(row, 3))
+            {
+                Revision = row.GetInt64(4),
+            });
         }
 
         return result;
@@ -271,6 +275,12 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         }
 
         var state = JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowScheduleState)!;
+        if (state.Wake != wake)
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return 0;
+        }
+
         var plan = ScheduleOccurrenceCalculator.Reconcile(state, now);
         int records = await RecordOccurrencesAsync(connection, transaction, plan.Occurrences, now, false, cancellationToken).ConfigureAwait(false);
         if (records > 0)
@@ -280,15 +290,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        await using var update = new NpgsqlCommand(
-            """
-            UPDATE strategos_schedule.schedule SET body = $4, next_at = $5
-            WHERE service = $1 AND tenant = $2 AND schedule_key = $3
-            """, connection, transaction);
-        BindScope(update, wake.Scope);
-        Json(update, JsonSerializer.Serialize(plan.State, ScheduleJsonContext.Default.WorkflowScheduleState));
-        Timestamp(update, plan.State.NextAt);
-        await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await UpdateScheduleStateAsync(connection, transaction, plan.State, cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return records;
     }

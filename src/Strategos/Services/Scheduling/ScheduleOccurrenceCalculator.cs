@@ -74,7 +74,7 @@ public static class ScheduleOccurrenceCalculator
     {
         PortablePlatform.ThrowIfNull(state, nameof(state));
         now = CanonicalUtc(now);
-        if (state.NextAt is not { } cursor || cursor > now)
+        if (state.Wake is not { DueAt: var cursor } || cursor > now)
         {
             return new WorkflowSchedulePlan(state, []);
         }
@@ -166,10 +166,50 @@ public static class ScheduleOccurrenceCalculator
     }
 
     /// <summary>Builds a manual occurrence from the installed deployment settings.</summary>
-    public static WorkflowOccurrence ManualOccurrence(WorkflowSchedule schedule, string requestId, DateTimeOffset now)
+    public static WorkflowOccurrence ManualOccurrence(WorkflowScheduleState state, string requestId, DateTimeOffset now)
     {
         now = CanonicalUtc(now);
-        return Occurrence(schedule, now, now, ManualOccurrenceId(schedule.Scope, requestId));
+        return Occurrence(state.Schedule, now, now, ManualOccurrenceId(state.Schedule.Scope, requestId)) with
+        {
+            ScheduleRevision = state.Revision,
+        };
+    }
+
+    /// <summary>Evaluates one lifecycle request under the journal's existing mutation boundary.</summary>
+    public static ScheduleControlResult ChangeLifecycle(WorkflowScheduleState? current, ScheduleVersion expected, ScheduleControl control)
+    {
+        ValidateVersion(expected);
+        var next = control switch
+        {
+            ScheduleControl.Pause => ScheduleLifecycle.Paused,
+            ScheduleControl.Resume => ScheduleLifecycle.Active,
+            ScheduleControl.Remove => ScheduleLifecycle.Removed,
+            _ => throw new ArgumentOutOfRangeException(nameof(control)),
+        };
+        if (current is null || current.Lifecycle == ScheduleLifecycle.Removed)
+        {
+            return new(ScheduleControlOutcome.Missing);
+        }
+
+        if (current.Schedule.Definition.Generation != expected.Generation || current.Revision != expected.Revision)
+        {
+            return new(ScheduleControlOutcome.Conflict, current);
+        }
+
+        if (current.Lifecycle == next || (control == ScheduleControl.Pause && current.NextAt is null))
+        {
+            return new(ScheduleControlOutcome.Unchanged, current);
+        }
+
+        return new(ScheduleControlOutcome.Updated, current with { Lifecycle = next, Revision = checked(current.Revision + 1) });
+    }
+
+    /// <summary>Requires a valid installed generation and control revision.</summary>
+    public static void ValidateVersion(ScheduleVersion version)
+    {
+        PortablePlatform.ThrowIfLessThan(version.Generation, 1, nameof(version));
+        PortablePlatform.ThrowIfGreaterThan(version.Generation, MaxGeneration, nameof(version));
+        PortablePlatform.ThrowIfLessThan(version.Revision, 0, nameof(version));
     }
 
     /// <summary>Encodes the exact installed generation settings for same-generation conflict detection.</summary>

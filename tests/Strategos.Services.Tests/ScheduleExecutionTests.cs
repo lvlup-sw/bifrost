@@ -184,10 +184,10 @@ public sealed class ScheduleExecutionTests
         await Assert.That(ReferenceEquals(journal, operations)).IsTrue();
         await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, now,
             TimeSpan.Zero, TimeSpan.FromMinutes(1)) { RejectOnFull = true });
-        var triggered = await operations.TriggerAsync(scope, 1, "request", now);
+        var triggered = await operations.TriggerAsync(scope, new(1, 0), "request", now);
         await Assert.That(triggered.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
         var id = triggered.OccurrenceId!;
-        await Assert.That(await operations.TriggerAsync(scope, 1, "request", now.AddMinutes(1)))
+        await Assert.That(await operations.TriggerAsync(scope, new(1, 0), "request", now.AddMinutes(1)))
             .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id));
         await Assert.That((await operations.ReadScheduleAsync(scope))!.NextAt).IsEqualTo(due);
         await Assert.That(await operations.ReadOccurrenceAsync(scope with { Tenant = "other" }, id)).IsNull();
@@ -202,7 +202,7 @@ public sealed class ScheduleExecutionTests
             var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
             var filler = dispatcher.TryDispatch(typedJob, new(scope.Tenant, Guid.NewGuid(), new("filler"), due, "queued"));
             await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-            var second = await operations.TriggerAsync(scope, 1, "while-full", now);
+            var second = await operations.TriggerAsync(scope, new(1, 0), "while-full", now);
             var delivery = host.Services.GetRequiredService<LocalScheduleDelivery>();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (true)
@@ -224,6 +224,31 @@ public sealed class ScheduleExecutionTests
             resume.TrySetResult();
             await host.StopAsync();
         }
+    }
+
+    [Test]
+    public async Task PausedLocalCalendarKeepsItsCursorAndFencesStaleWakesAfterResume()
+    {
+        var now = DateTimeOffset.UnixEpoch.AddSeconds(1);
+        var spec = Spec(DateTimeOffset.UnixEpoch, CadenceDefinition.Once(now));
+        var journal = new InMemoryWorkflowScheduleJournal();
+        await journal.RegisterAsync(spec);
+        var initial = (await journal.ReadSchedulesAsync(spec.Scope.Service, spec.Scope.Tenant)).Single();
+        var pause = await journal.ChangeLifecycleAsync(spec.Scope, new(1, 0), ScheduleControl.Pause);
+        await Assert.That(pause.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
+        await Assert.That(pause.State!.NextAt).IsEqualTo(now);
+        await Assert.That(pause.State!.Wake).IsNull();
+        var manual = await journal.TriggerAsync(spec.Scope, new(1, pause.State!.Revision), "paused", now);
+        await Assert.That(manual.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
+        var resume = await journal.ChangeLifecycleAsync(spec.Scope, new(1, pause.State!.Revision), ScheduleControl.Resume);
+        await Assert.That(resume.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
+        await Assert.That(await journal.ReconcileAsync(initial.Wake!, now)).IsEqualTo(0);
+        await Assert.That(await journal.ReconcileAsync(resume.State!.Wake!, now)).IsEqualTo(1);
+        await Assert.That((await journal.ChangeLifecycleAsync(spec.Scope, new(1, resume.State!.Revision), ScheduleControl.Remove)).Outcome)
+            .IsEqualTo(ScheduleControlOutcome.Updated);
+        await Assert.That(await journal.ReadScheduleAsync(spec.Scope)).IsNull();
+        await Assert.That((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId!))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Pending);
     }
 
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;

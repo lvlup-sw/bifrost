@@ -1,3 +1,4 @@
+using Strategos.Services;
 using Strategos.Services.Scheduling;
 
 namespace Strategos.Execution.Scheduling;
@@ -180,32 +181,68 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            return ValueTask.FromResult(this.schedules.TryGetValue(scope, out var current) ? current.State : null);
+            return ValueTask.FromResult(this.schedules.TryGetValue(scope, out var current) &&
+                current.State.Lifecycle != ScheduleLifecycle.Removed ? current.State : null);
         }
     }
 
     /// <inheritdoc />
-    public ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, long expectedGeneration, string requestId,
+    public ValueTask<IReadOnlyList<WorkflowScheduleState>> ReadSchedulesAsync(string service, string tenant,
+        string? afterKey = null, int limit = 100, CancellationToken cancellationToken = default)
+    {
+        ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            return ValueTask.FromResult<IReadOnlyList<WorkflowScheduleState>>(this.schedules.Values.Select(entry => entry.State)
+                .Where(state => state.Schedule.Scope.Service == service && state.Schedule.Scope.Tenant == tenant &&
+                    state.Lifecycle != ScheduleLifecycle.Removed && string.CompareOrdinal(state.Schedule.Scope.Key, afterKey) > 0)
+                .OrderBy(state => state.Schedule.Scope.Key, StringComparer.Ordinal).Take(limit).ToArray());
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<ScheduleControlResult> ChangeLifecycleAsync(ScheduleScope scope, ScheduleVersion expected,
+        ScheduleControl control, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            var found = this.schedules.TryGetValue(scope, out var current);
+            var result = ScheduleOccurrenceCalculator.ChangeLifecycle(found ? current.State : null, expected, control);
+            if (result.Outcome == ScheduleControlOutcome.Updated)
+            {
+                this.schedules[scope] = (result.State!, current.Fingerprint);
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, ScheduleVersion expected, string requestId,
         DateTimeOffset now, CancellationToken cancellationToken = default)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedGeneration);
+        ScheduleOccurrenceCalculator.ValidateVersion(expected);
         cancellationToken.ThrowIfCancellationRequested();
         var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, requestId);
         lock (this.gate)
         {
             if (this.deliveries.TryGetValue(id, out var prior))
             {
-                return ValueTask.FromResult(prior.Occurrence.Generation == expectedGeneration
+                return ValueTask.FromResult(prior.Occurrence.Generation == expected.Generation &&
+                    prior.Occurrence.ScheduleRevision == expected.Revision
                     ? new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id)
                     : new ManualScheduleResult(ManualScheduleOutcome.Conflict));
             }
 
-            if (!this.schedules.TryGetValue(scope, out var current))
+            if (!this.schedules.TryGetValue(scope, out var current) || current.State.Lifecycle == ScheduleLifecycle.Removed)
             {
                 return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Missing));
             }
 
-            if (current.State.Schedule.Definition.Generation != expectedGeneration)
+            if (current.State.Schedule.Definition.Generation != expected.Generation || current.State.Revision != expected.Revision)
             {
                 return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Conflict));
             }
@@ -216,7 +253,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Capacity));
             }
 
-            var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.State.Schedule, requestId, now);
+            var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.State, requestId, now);
             this.deliveries.Add(id, new Delivery(occurrence, occurrence.NominalAt) { IsManual = true });
             return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Accepted, id));
         }
@@ -292,6 +329,20 @@ public static class ScheduleDeliveryRules
 {
     /// <summary>The maximum pending manual occurrences admitted for one service.</summary>
     public const int ManualSlotsPerService = 4;
+
+    /// <summary>Validates tenant-specific registry page bounds and the exclusive schedule key.</summary>
+    public static void ValidateSchedulePage(string service, string tenant, string? afterKey, int limit)
+    {
+        _ = new OperationKey(service);
+        _ = new OperationKey(tenant);
+        if (afterKey is not null)
+        {
+            _ = new OperationKey(afterKey);
+        }
+
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
+    }
 
     /// <summary>Requires a positive lease representable in both journals.</summary>
     public static void ValidateLease(TimeSpan lease) =>

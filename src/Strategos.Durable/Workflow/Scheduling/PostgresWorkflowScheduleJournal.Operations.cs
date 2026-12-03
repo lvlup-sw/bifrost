@@ -1,6 +1,9 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 using Npgsql;
+using NpgsqlTypes;
 
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
@@ -17,14 +20,67 @@ public sealed partial class PostgresWorkflowScheduleJournal
     {
         ArgumentNullException.ThrowIfNull(scope);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await ReadScheduleAsync(connection, null, scope, cancellationToken).ConfigureAwait(false);
+        var state = await ReadScheduleAsync(connection, null, scope, cancellationToken).ConfigureAwait(false);
+        return state?.Lifecycle == ScheduleLifecycle.Removed ? null : state;
     }
 
     /// <inheritdoc />
-    public async ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, long expectedGeneration, string requestId,
+    public async ValueTask<IReadOnlyList<WorkflowScheduleState>> ReadSchedulesAsync(string service, string tenant,
+        string? afterKey = null, int limit = 100, CancellationToken cancellationToken = default)
+    {
+        ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("""
+            SELECT body FROM strategos_schedule.schedule
+            WHERE service = $1 AND tenant = $2 AND ($3 IS NULL OR schedule_key > $3)
+              AND COALESCE((body->>'Lifecycle')::integer, 0) <> $4
+            ORDER BY schedule_key LIMIT $5
+            """, connection);
+        command.Parameters.AddWithValue(service);
+        command.Parameters.AddWithValue(tenant);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, afterKey is null ? DBNull.Value : afterKey);
+        command.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
+        command.Parameters.AddWithValue(limit);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var result = new List<WorkflowScheduleState>();
+        while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            result.Add(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowScheduleState)!);
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<ScheduleControlResult> ChangeLifecycleAsync(ScheduleScope scope, ScheduleVersion expected,
+        ScheduleControl control, CancellationToken cancellationToken = default)
+    {
+        ScheduleOccurrenceCalculator.ValidateVersion(expected);
+        var recoveryScope = GetRecoveryScope(scope);
+        var identity = FormattableString.Invariant($"schedule-control-v1\0{recoveryScope.Scope}\0{expected.Generation}\0{expected.Revision}\0{(int)control}");
+        var operation = new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+        await using var permit = await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.Ingress, operation, cancellationToken)
+            .ConfigureAwait(false);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        var result = ScheduleOccurrenceCalculator.ChangeLifecycle(current, expected, control);
+        if (result.Outcome != ScheduleControlOutcome.Updated)
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return result;
+        }
+
+        await UpdateScheduleStateAsync(connection, transaction, result.State!, cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, ScheduleVersion expected, string requestId,
         DateTimeOffset now, CancellationToken cancellationToken = default)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedGeneration);
+        ScheduleOccurrenceCalculator.ValidateVersion(expected);
         var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, requestId);
         await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(scope), RecoveryMutation.Ingress,
             OperationId(id), cancellationToken).ConfigureAwait(false);
@@ -36,15 +92,17 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
         var prior = await ReadOccurrenceAsync(connection, transaction, scope, id, cancellationToken).ConfigureAwait(false);
-        if (prior is not null || current?.Schedule.Definition.Generation != expectedGeneration)
+        if (prior is not null || current is null || current.Lifecycle == ScheduleLifecycle.Removed ||
+            current.Schedule.Definition.Generation != expected.Generation || current.Revision != expected.Revision)
         {
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
-            if (prior?.Occurrence.Generation == expectedGeneration)
+            if (prior?.Occurrence.Generation == expected.Generation && prior.Occurrence.ScheduleRevision == expected.Revision)
             {
                 return new(ManualScheduleOutcome.Duplicate, id);
             }
 
-            return new(prior is null && current is null ? ManualScheduleOutcome.Missing : ManualScheduleOutcome.Conflict);
+            return new(prior is null && (current is null || current.Lifecycle == ScheduleLifecycle.Removed)
+                ? ManualScheduleOutcome.Missing : ManualScheduleOutcome.Conflict);
         }
 
         await using var slots = new NpgsqlCommand("""
@@ -61,7 +119,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return new(ManualScheduleOutcome.Capacity);
         }
 
-        var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.Schedule, requestId, now);
+        var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current, requestId, now);
         if (await RecordOccurrencesAsync(connection, transaction, [occurrence], occurrence.NominalAt, true,
                 cancellationToken).ConfigureAwait(false) != 1)
         {
@@ -94,6 +152,19 @@ public sealed partial class PostgresWorkflowScheduleJournal
         BindScope(command, scope);
         return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string body
             ? JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowScheduleState) : null;
+    }
+
+    private static async Task UpdateScheduleStateAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        WorkflowScheduleState state, CancellationToken cancellationToken)
+    {
+        await using var update = new NpgsqlCommand("""
+            UPDATE strategos_schedule.schedule SET body = $4, next_at = $5
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3
+            """, connection, transaction);
+        BindScope(update, state.Schedule.Scope);
+        Json(update, JsonSerializer.Serialize(state, ScheduleJsonContext.Default.WorkflowScheduleState));
+        Timestamp(update, state.Wake?.DueAt);
+        await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,

@@ -38,7 +38,11 @@ public sealed record WorkflowSchedule(
 }
 
 /// <summary>A provider-neutral wake hint for one persisted cursor.</summary>
-public sealed record ScheduleWake(ScheduleScope Scope, long Generation, DateTimeOffset DueAt);
+public sealed record ScheduleWake(ScheduleScope Scope, long Generation, DateTimeOffset DueAt)
+{
+    /// <summary>The calendar control revision that issued this hint.</summary>
+    public long Revision { get; init; }
+}
 
 /// <summary>Progress through one bounded observation window.</summary>
 public sealed record ScheduleSweepWindow(
@@ -48,9 +52,18 @@ public sealed record ScheduleSweepWindow(
 /// <summary>The durable or in-memory state needed to resume the exact calendar.</summary>
 public sealed record WorkflowScheduleState(WorkflowSchedule Schedule, DateTimeOffset? NextAt, ScheduleSweepWindow? Window = null)
 {
-    /// <summary>The current wake token, if the schedule has another occurrence.</summary>
-    public ScheduleWake? Wake => NextAt is { } next
-        ? new ScheduleWake(Schedule.Scope, Schedule.Definition.Generation, next)
+    /// <summary>The current lifecycle of the calendar.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public ScheduleLifecycle Lifecycle { get; init; }
+
+    /// <summary>The optimistic calendar control revision within this generation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long Revision { get; init; }
+
+    /// <summary>The current wake token, if an active schedule has another occurrence.</summary>
+    [JsonIgnore]
+    public ScheduleWake? Wake => this.Lifecycle == ScheduleLifecycle.Active && NextAt is { } next
+        ? new ScheduleWake(Schedule.Scope, Schedule.Definition.Generation, next) { Revision = this.Revision }
         : null;
 }
 
@@ -62,6 +75,10 @@ public sealed record WorkflowOccurrence(
     /// <summary>The delivery policy captured from the installed generation.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RejectOnFull { get; init; }
+
+    /// <summary>The control revision that authorized the manual occurrence.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public long ScheduleRevision { get; init; }
 
     /// <summary>The input to the compiled occurrence projection.</summary>
     public ScheduleOccurrence Projection => new(Scope.Key, Generation, NominalAt);
@@ -127,6 +144,54 @@ public interface IWorkflowScheduleJournal
         DateTimeOffset now, DateTimeOffset? retryAt = null, CancellationToken cancellationToken = default);
 }
 
+/// <summary>The optimistic version of an installed schedule.</summary>
+public readonly record struct ScheduleVersion(long Generation, long Revision);
+
+/// <summary>The current calendar control state.</summary>
+public enum ScheduleLifecycle
+{
+    /// <summary>The calendar may advance if it has another due instant.</summary>
+    Active,
+
+    /// <summary>The current calendar cursor is retained until resume.</summary>
+    Paused,
+
+    /// <summary>New triggers and automatic wakes are disabled. Previously recorded obligations remain readable.</summary>
+    Removed,
+}
+
+/// <summary>A caller's requested calendar lifecycle change.</summary>
+public enum ScheduleControl
+{
+    /// <summary>Pause the automatic calendar.</summary>
+    Pause,
+
+    /// <summary>Resume the calendar from its stored cursor.</summary>
+    Resume,
+
+    /// <summary>Close the current generation to new triggers and wakes.</summary>
+    Remove,
+}
+
+/// <summary>The status of a calendar control request.</summary>
+public enum ScheduleControlOutcome
+{
+    /// <summary>The new lifecycle and revision committed.</summary>
+    Updated,
+
+    /// <summary>The calendar already matched the requested state.</summary>
+    Unchanged,
+
+    /// <summary>The caller's supplied version did not match.</summary>
+    Conflict,
+
+    /// <summary>There is no installed calendar at this scope.</summary>
+    Missing,
+}
+
+/// <summary>The disposition and state observed at the guarded transition.</summary>
+public sealed record ScheduleControlResult(ScheduleControlOutcome Outcome, WorkflowScheduleState? State = null);
+
 /// <summary>The outcome of recording a caller-identified manual occurrence.</summary>
 public enum ManualScheduleOutcome
 {
@@ -178,8 +243,16 @@ public interface IWorkflowScheduleOperations
     /// <summary>Reads the installed generation and calendar cursor at the trusted scope.</summary>
     ValueTask<WorkflowScheduleState?> ReadScheduleAsync(ScheduleScope scope, CancellationToken cancellationToken = default);
 
+    /// <summary>Lists installed calendars within one trusted tenant, after an optional exclusive key.</summary>
+    ValueTask<IReadOnlyList<WorkflowScheduleState>> ReadSchedulesAsync(string service, string tenant,
+        string? afterKey = null, int limit = 100, CancellationToken cancellationToken = default);
+
+    /// <summary>Changes the current generation lifecycle using its exact optimistic version.</summary>
+    ValueTask<ScheduleControlResult> ChangeLifecycleAsync(ScheduleScope scope, ScheduleVersion expected,
+        ScheduleControl control, CancellationToken cancellationToken = default);
+
     /// <summary>Records one occurrence for a request without advancing the calendar cursor.</summary>
-    ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, long expectedGeneration, string requestId,
+    ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, ScheduleVersion expected, string requestId,
         DateTimeOffset now, CancellationToken cancellationToken = default);
 
     /// <summary>Reads the original occurrence and its delivery state at the trusted scope.</summary>
