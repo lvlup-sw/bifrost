@@ -5,7 +5,7 @@ using TUnit.Core;
 namespace Strategos.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-public sealed class PostgresAllocatorTests
+public sealed partial class PostgresAllocatorTests
 {
     private const string DatabaseVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
     private static readonly AllocationLimits Limits = new(10, 2);

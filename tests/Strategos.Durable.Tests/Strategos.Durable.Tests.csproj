@@ -5,5 +5,6 @@
   <ItemGroup>
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\Strategos.Durable\Strategos.Durable.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Testing\Strategos.Testing.csproj" />
   </ItemGroup>
 </Project>

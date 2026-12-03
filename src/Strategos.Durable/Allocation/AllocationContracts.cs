@@ -16,7 +16,11 @@ public sealed record AllocationRequest(
 /// <summary>Concurrent admission limits for a pool.</summary>
 /// <param name="Pool">Total active allocations in the pool.</param>
 /// <param name="PerTenant">Active allocations per tenant in the pool.</param>
-public readonly record struct AllocationLimits(int Pool, int PerTenant);
+public readonly record struct AllocationLimits(int Pool, int PerTenant)
+{
+    /// <summary>Gets the receipt and payload replay period after admission. Omit to retain them indefinitely.</summary>
+    public TimeSpan? ReceiptRetention { get; init; }
+}
 
 /// <summary>How the request to record an intent was resolved.</summary>
 public enum IntentStatus
@@ -60,6 +64,9 @@ public enum AdmissionStatus
 
     /// <summary>The transaction allocated work and recorded its receipt.</summary>
     Accepted,
+
+    /// <summary>The original receipt was pruned. Its operation identity still prevents another allocation.</summary>
+    Pruned,
 }
 
 /// <summary>An immutable, retained reference to an allocation.</summary>
@@ -94,6 +101,9 @@ public enum AllocationOutcomeKind : short
 
     /// <summary>The work needs an operator decision.</summary>
     ReviewRequired,
+
+    /// <summary>A newer generation replaced the unfinished allocation.</summary>
+    Superseded,
 }
 
 /// <summary>Data required to settle an allocation.</summary>
@@ -140,3 +150,14 @@ public enum OutcomeStatus
 /// <param name="Status">How the attempt was resolved.</param>
 /// <param name="Receipt">The newly recorded or previously retained outcome.</param>
 public readonly record struct OutcomeResult(OutcomeStatus Status, AllocationOutcomeReceipt? Receipt = null);
+
+/// <summary>An allocation retired when its generation was superseded.</summary>
+/// <param name="InvocationId">Visit that owned the work.</param>
+/// <param name="WorkId">Allocated work identifier.</param>
+/// <param name="Revision">Outcome revision to publish when the transaction commits.</param>
+public sealed record SupersededAllocation(Guid InvocationId, Guid WorkId, long Revision);
+
+/// <summary>The generation decision and any allocations retired by the staged write.</summary>
+/// <param name="Active">Whether the requested generation is active.</param>
+/// <param name="Superseded">The retired allocations and revisions.</param>
+public sealed record GenerationAdvanceResult(bool Active, IReadOnlyList<SupersededAllocation> Superseded);

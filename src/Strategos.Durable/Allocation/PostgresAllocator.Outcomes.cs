@@ -1,5 +1,7 @@
 using Npgsql;
 
+using Strategos.Execution;
+
 namespace Strategos.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
@@ -16,8 +18,8 @@ public sealed partial class PostgresAllocator
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
-        var generation = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
-        if (generation is null)
+        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
+        if (scope is null)
         {
             return null;
         }
@@ -33,11 +35,21 @@ public sealed partial class PostgresAllocator
                 AND (lease_expires_at IS NULL OR lease_expires_at <= timing.now)
             RETURNING lease_expires_at, payload
             """,
-            tenant, workId, leaseId, duration, generation.Value);
-        await using var reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
-            ? new(workId, leaseId, AsUtc(reader.GetDateTime(0)), reader.GetString(1))
-            : null;
+            tenant, workId, leaseId, duration, scope.Generation);
+        AllocationLease result;
+        await using (var reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            result = new(workId, leaseId, AsUtc(reader.GetDateTime(0)), reader.GetString(1));
+        }
+
+        await this.ObserveWriteAsync(ExecutionTransaction.Admit, scope.InvocationId.ToString("N"), "lease", cancellationToken)
+            .ConfigureAwait(false);
+        return result;
     }
 
     /// <summary>Stages an outcome from the active unexpired worker lease.</summary>
@@ -54,12 +66,12 @@ public sealed partial class PostgresAllocator
     {
         ValidateId(leaseId, nameof(leaseId));
         ValidateOutcome(outcome);
-        if (outcome.Kind == AllocationOutcomeKind.Cancelled)
+        if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)
         {
-            throw new ArgumentException("Cancellation requires an authorized decision.", nameof(outcome));
+            throw new ArgumentException("Worker leases cannot record cancellation or supersession.", nameof(outcome));
         }
 
-        return WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
+        return this.WriteOutcomeAsync(transaction, tenant, workId, leaseId, outcome, null, cancellationToken);
     }
 
     /// <summary>Records a revision-checked cancellation or resolves work under review.</summary>
@@ -79,12 +91,12 @@ public sealed partial class PostgresAllocator
         ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
         ArgumentOutOfRangeException.ThrowIfNegative(decision.ExpectedRevision);
         ValidateOutcome(decision.Outcome);
-        if (decision.Outcome.Kind == AllocationOutcomeKind.ReviewRequired)
+        if (decision.Outcome.Kind is AllocationOutcomeKind.ReviewRequired or AllocationOutcomeKind.Superseded)
         {
             throw new ArgumentException("The decision must resolve the allocation.", nameof(decision));
         }
 
-        return WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken);
+        return this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, cancellationToken);
     }
 
     /// <summary>Reads a specific committed or staged outcome revision for continuation.</summary>
@@ -112,12 +124,12 @@ public sealed partial class PostgresAllocator
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadOutcome(reader) : null;
     }
 
-    private static async Task<OutcomeResult> WriteOutcomeAsync(
+    private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         AllocationDecision? decision, CancellationToken cancellationToken)
     {
-        var generation = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
-        if (generation is null)
+        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
+        if (scope is null)
         {
             return new(OutcomeStatus.UnknownWork);
         }
@@ -170,27 +182,85 @@ public sealed partial class PostgresAllocator
             """,
             tenant, workId, (short)outcome.Kind, outcome.ResultReference ?? string.Empty, outcome.Reason ?? string.Empty,
             leaseId, decisionId, decision?.ExpectedRevision ?? -1, decision?.Actor ?? string.Empty,
-            decision?.Reason ?? string.Empty, generation.Value);
-        await using var written = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await written.ReadAsync(cancellationToken).ConfigureAwait(false)
-            ? new(OutcomeStatus.Applied, ReadOutcome(written))
-            : new(OutcomeStatus.Stale);
+            decision?.Reason ?? string.Empty, scope.Generation);
+        AllocationOutcomeReceipt receipt;
+        await using (var reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return new(OutcomeStatus.Stale);
+            }
+
+            receipt = ReadOutcome(reader);
+        }
+
+        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId.ToString("N"), "outcome", cancellationToken)
+            .ConfigureAwait(false);
+        return new(OutcomeStatus.Applied, receipt);
     }
 
-    private static async Task<long?> LockWorkScopeAsync(
+    /// <summary>Prunes an expired closed receipt and its payload while retaining its deduplication identity.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="tenant">Authorized tenant.</param>
+    /// <param name="workId">The allocated work to prune.</param>
+    /// <param name="cancellationToken">Cancellation for the pruning operation.</param>
+    /// <returns>Whether the caller staged a prune operation.</returns>
+    public async Task<bool> PruneReceiptAsync(
+        NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken = default)
+    {
+        var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
+        if (scope is null)
+        {
+            return false;
+        }
+
+        await using var prune = Command(
+            transaction,
+            """
+            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
+            UPDATE strategos_allocation.intent i SET payload = NULL, pruned_at = timing.now
+            FROM timing
+            WHERE i.tenant = $1 AND i.work_id = $2 AND i.outcome_kind IN (1, 2, 3, 5)
+                AND i.pruned_at IS NULL AND i.receipt_replay_until <= timing.now
+            """,
+            tenant, workId);
+        if (await prune.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+        {
+            return false;
+        }
+
+        await this.ObserveWriteAsync(ExecutionTransaction.Outcome, scope.InvocationId.ToString("N"), "pruned-receipt", cancellationToken)
+            .ConfigureAwait(false);
+        return true;
+    }
+
+    private static async Task<WorkScope?> LockWorkScopeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken)
     {
         ValidateKey(tenant, nameof(tenant));
         ValidateId(workId, nameof(workId));
         await using var scope = Command(
             transaction,
-            "SELECT scope FROM strategos_allocation.intent WHERE tenant = $1 AND work_id = $2",
+            "SELECT scope, invocation_id FROM strategos_allocation.intent WHERE tenant = $1 AND work_id = $2",
             tenant, workId);
-        var name = await scope.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
-        return name is null
-            ? null
-            : await LockGenerationAsync(transaction, tenant, name, cancellationToken).ConfigureAwait(false);
+        string name;
+        Guid invocationId;
+        await using (var reader = await scope.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return null;
+            }
+
+            name = reader.GetString(0);
+            invocationId = reader.GetGuid(1);
+        }
+
+        var generation = await LockGenerationAsync(transaction, tenant, name, cancellationToken).ConfigureAwait(false);
+        return generation is { } active ? new(active, invocationId) : null;
     }
+
+    private sealed record WorkScope(long Generation, Guid InvocationId);
 
     private static void ValidateOutcome(AllocationOutcome outcome)
     {
