@@ -8,6 +8,7 @@ using NpgsqlTypes;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
+using Strategos.Execution.Scheduling;
 using Strategos.Services.Scheduling;
 
 namespace Strategos.Durable.Workflow.Scheduling;
@@ -20,7 +21,7 @@ namespace Strategos.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal(
     NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null,
     RecoveryRuntimeSession? recovery = null)
-    : IWorkflowScheduleJournal
+    : IBatchedWorkflowScheduleJournal
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS strategos_schedule.schedule (
@@ -181,15 +182,25 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(service);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        return await this.ReadDuePageAsync(service, now, null, limit, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<List<ScheduleWake>> ReadDuePageAsync(
+        string service, DateTimeOffset now, ScheduleWake? after, int limit, CancellationToken cancellationToken)
+    {
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand(
             """
             SELECT tenant, schedule_key, generation, next_at FROM strategos_schedule.schedule
             WHERE service = $1 AND next_at <= $2
-            ORDER BY next_at, tenant, schedule_key LIMIT $3
+              AND ($3 IS NULL OR (next_at, tenant, schedule_key) > ($3, $4, $5))
+            ORDER BY next_at, tenant, schedule_key LIMIT $6
             """, connection);
         command.Parameters.AddWithValue(service);
         Timestamp(command, now);
+        Timestamp(command, after?.DueAt);
+        command.Parameters.AddWithValue(after?.Scope.Tenant ?? string.Empty);
+        command.Parameters.AddWithValue(after?.Scope.Key ?? string.Empty);
         command.Parameters.AddWithValue(limit);
         await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var result = new List<ScheduleWake>();

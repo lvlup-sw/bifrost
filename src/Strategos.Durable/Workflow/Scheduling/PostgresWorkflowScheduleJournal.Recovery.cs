@@ -14,6 +14,55 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private const int DiscoveryPageSize = 64;
     private const int ExpirationLimit = 100;
 
+    /// <inheritdoc />
+    public async ValueTask<int> ReconcileDueAsync(
+        string service, DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        ScheduleWake? after = null;
+        var reconciled = new HashSet<ScheduleScope>();
+        int occurrences = 0;
+        int remaining = limit;
+        while (remaining > 0)
+        {
+            int pageSize = this.RecoveryEnabled ? DiscoveryPageSize : Math.Min(DiscoveryPageSize, remaining);
+            var page = await this.ReadDuePageAsync(service, now, after, pageSize, cancellationToken).ConfigureAwait(false);
+            foreach (var wake in page)
+            {
+                if (reconciled.Contains(wake.Scope))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    occurrences += await this.ReconcileAsync(wake, now, cancellationToken).ConfigureAwait(false);
+                }
+                catch (RecoveryGateException error) when (error.ScopeQuarantined)
+                {
+                    continue;
+                }
+
+                reconciled.Add(wake.Scope);
+                if (--remaining == 0)
+                {
+                    return occurrences;
+                }
+            }
+
+            if (page.Count < pageSize)
+            {
+                break;
+            }
+
+            after = page[^1];
+        }
+
+        return occurrences;
+    }
+
     private async Task<ScheduleDeliveryClaim?> ClaimProtectedAsync(string service, string[]? graphs, DateTimeOffset now,
         DateTimeOffset expiresAt, Guid token, CancellationToken cancellationToken)
     {

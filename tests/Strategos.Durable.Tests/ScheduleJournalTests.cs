@@ -7,6 +7,7 @@ using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
+using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Scheduling;
 using Strategos.Testing;
@@ -322,6 +323,68 @@ public sealed class ScheduleJournalTests
         permit.Parameters.AddWithValue(original);
         permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
         await Assert.That((long)(await permit.ExecuteScalarAsync())!).IsEqualTo(1L);
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedWakeBatchContinuesPastAnEntireQuarantinedPage()
+    {
+        await using var source = DataSource();
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
+        var original = await gate.InitializeAsync($"scope-waker-{Guid.NewGuid():N}");
+        var first = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
+        await first.InitializeAsync();
+
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var seed = ScheduleAt(now);
+        var blocked = Enumerable.Range(0, 66).Select(index => Fixture($"blocked-{index:D3}")).ToArray();
+        var cleared = new[] { Fixture("cleared-first"), Fixture("cleared-second") };
+        foreach (var schedule in blocked.Concat(cleared))
+        {
+            await Assert.That(await first.RegisterAsync(schedule)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        }
+
+        await gate.PauseClaimsAsync(original);
+        var restore = now.AddMinutes(-1);
+        const string restorePoint = "waker-fixture-point";
+        var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
+        await using var clock = control.CreateCommand("SELECT clock_timestamp()");
+        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        foreach (var schedule in cleared)
+        {
+            var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(schedule.Scope);
+            var complete = new ScheduleReconciliation(new(current, scope, schedule.Scope.Key, restorePoint, restore, through,
+                [], [new("ingress", restore, through, true), new("workload", restore, through, true)], [], []));
+            await Assert.That((await gate.ReconcileScopeAsync(current, scope, complete)).Cleared).IsTrue();
+        }
+
+        var replacement = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, current));
+        var runner = new WorkflowScheduleRunner(replacement, new ExecutionHarness(now).Clock);
+        var oldRunner = new WorkflowScheduleRunner(first, new ExecutionHarness(now).Clock);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => oldRunner.WakeDueAsync(seed.Scope.Service, 1).AsTask());
+        await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(1);
+        var firstClaim = (await replacement.ClaimAsync(seed.Scope.Service, now, Lease))!;
+        await Assert.That(firstClaim.Occurrence.Scope).IsEqualTo(cleared[0].Scope);
+        await Assert.That(await replacement.SettleAsync(firstClaim, ScheduleSettlement.Delivered, now)).IsTrue();
+        await Assert.That(await replacement.ClaimAsync(seed.Scope.Service, now, Lease)).IsNull();
+
+        await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(1);
+        var secondClaim = (await replacement.ClaimAsync(seed.Scope.Service, now, Lease))!;
+        await Assert.That(secondClaim.Occurrence.Scope).IsEqualTo(cleared[1].Scope);
+        await Assert.That(await runner.WakeDueAsync(seed.Scope.Service, 1)).IsEqualTo(0);
+        var untouched = await replacement.ReadDueAsync(seed.Scope.Service, now, 100);
+        await Assert.That(untouched.Select(wake => wake.Scope)).IsEquivalentTo(blocked.Select(schedule => schedule.Scope));
+        await Assert.That(await ReadScalarAsync(source, """
+            SELECT count(*) FROM strategos_schedule.occurrence
+            WHERE service = $1 AND schedule_key LIKE 'blocked-%'
+            """, seed.Scope.Service)).IsEqualTo(0L);
+
+        WorkflowSchedule Fixture(string key) => seed with
+        {
+            Scope = seed.Scope with { Key = key },
+            Definition = seed.Definition with { Key = key },
+        };
     }
 
     [Test]

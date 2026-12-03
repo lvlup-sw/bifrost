@@ -2,6 +2,13 @@ using Strategos.Services.Scheduling;
 
 namespace Strategos.Execution.Scheduling;
 
+/// <summary>Lets a journal reconcile a batch with its own eligibility and paging rules.</summary>
+public interface IBatchedWorkflowScheduleJournal : IWorkflowScheduleJournal
+{
+    /// <summary>Reconciles up to the requested number of eligible due cursors and returns new obligations.</summary>
+    ValueTask<int> ReconcileDueAsync(string service, DateTimeOffset now, int limit, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Consumes schedule wake hints through the host's registered journal.</summary>
 /// <param name="journal">The active schedule journal.</param>
 /// <param name="clock">The calendar clock.</param>
@@ -18,6 +25,11 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
     public async ValueTask<int> WakeDueAsync(string service, int limit, CancellationToken cancellationToken = default)
     {
         var now = this.clock.GetUtcNow();
+        if (this.journal is IBatchedWorkflowScheduleJournal batched)
+        {
+            return await batched.ReconcileDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
+        }
+
         var due = await this.journal.ReadDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
         int occurrences = 0;
         foreach (var wake in due)
