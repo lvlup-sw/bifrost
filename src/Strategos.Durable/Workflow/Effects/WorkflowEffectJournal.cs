@@ -438,10 +438,8 @@ public sealed partial class WorkflowEffectJournal(
     private static void Validate(WorkflowEffectIntent intent)
     {
         ArgumentNullException.ThrowIfNull(intent);
-        ArgumentNullException.ThrowIfNull(intent.Key);
+        Validate(intent.Key);
         ArgumentNullException.ThrowIfNull(intent.Destination);
-        ArgumentOutOfRangeException.ThrowIfEqual(intent.Key.OccurrenceId, Guid.Empty);
-        CheckText(intent.Key.ItemKey, 256);
         CheckText(intent.Destination.Name, 128);
         CheckText(intent.Destination.Account, 256);
         CheckText(intent.Destination.AdapterVersion, 128);
@@ -451,6 +449,13 @@ public sealed partial class WorkflowEffectJournal(
         {
             throw new ArgumentException("The effect requires a lowercase SHA-256 digest and a supported replay window.", nameof(intent));
         }
+    }
+
+    private static void Validate(WorkflowEffectKey key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentOutOfRangeException.ThrowIfEqual(key.OccurrenceId, Guid.Empty);
+        CheckText(key.ItemKey, 256);
     }
 
     private static void Validate(WorkflowEffectClaim claim)

@@ -16,6 +16,7 @@ public sealed partial class WorkflowCoordinatorTests
         var original = await FinishPublicationSourceAsync(fixture, run);
         var intent = NewEffect("publish-original") with { ReplayWindow = TimeSpan.Zero };
         var forged = original with { WorkflowRevision = original.WorkflowRevision + 1 };
+        await Assert.That(await fixture.Effects.ReadPublicationCaseAsync(original, intent.Key)).IsNull();
         await Assert.That((await fixture.Effects.AuthorizePublicationAsync(forged, intent)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);
 
@@ -28,6 +29,10 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(concurrent.Count(item => item.Disposition == WorkflowEffectDisposition.Existing)).IsEqualTo(3);
         await Assert.That(concurrent.All(item => item.Case?.Id == accepted.Id)).IsTrue();
         await Assert.That(accepted.WorkId).IsEqualTo(original.Outcome.WorkId);
+        var recovered = await fixture.Effects.ReadPublicationCaseAsync(original, intent.Key);
+        await Assert.That(recovered?.Id).IsEqualTo(accepted.Id);
+        await Assert.That(recovered?.Revision).IsEqualTo(accepted.Revision);
+        await Assert.That(await fixture.Effects.ReadPublicationCaseAsync(forged, intent.Key)).IsNull();
         await Assert.That((await fixture.Effects.ObservePublicationAsync(original, accepted.Id, accepted.Revision,
             new WorkflowEffectObservation.ProvenNotApplied("empty lookup", accepted.LastSendRevision!.Value))).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Ineligible);

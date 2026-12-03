@@ -36,6 +36,21 @@ public sealed partial class WorkflowEffectJournal
         return await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Looks up an existing exact publication without granting a send.</summary>
+    public async Task<WorkflowEffectCase?> ReadPublicationCaseAsync(WorkflowPublicationAnchor anchor, WorkflowEffectKey key,
+        CancellationToken cancellationToken = default)
+    {
+        var address = ValidateAnchor(anchor);
+        Validate(key);
+        var caseId = Identity(address, key);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        var existing = await ReadAsync(connection, null, address, caseId, false, cancellationToken).ConfigureAwait(false);
+        return existing?.Kind == Publication && existing.Case.Intent?.Key == key &&
+            await ReadSavedPublicationAsync(connection, null, address, caseId, cancellationToken).ConfigureAwait(false) == anchor
+            ? existing.Case
+            : null;
+    }
+
     /// <summary>Commits one authorization to publish under the active generation.</summary>
     /// <remarks>Only SendAuthorized permits a send. Enforce the recovery epoch at provider acceptance.</remarks>
     public async Task<WorkflowEffectResult> AuthorizePublicationAsync(WorkflowPublicationAnchor anchor, WorkflowEffectIntent intent,
