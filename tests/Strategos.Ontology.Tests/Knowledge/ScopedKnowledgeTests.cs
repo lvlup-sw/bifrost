@@ -1,0 +1,190 @@
+using System.Linq.Expressions;
+using Microsoft.Extensions.DependencyInjection;
+using Strategos.Ontology.Actions;
+using Strategos.Ontology.Builder;
+using Strategos.Ontology.Chunking;
+using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Embeddings;
+using Strategos.Ontology.Ingestion;
+using Strategos.Ontology.Knowledge;
+using Strategos.Ontology.ObjectSets;
+
+namespace Strategos.Ontology.Tests.Knowledge;
+
+public sealed class ScopedKnowledgeTests
+{
+    [Test]
+    public async Task QueryOnlyHostAppliesVisibilityWithoutActionDispatcherOrPgVector()
+    {
+        var graph = ScopedKnowledgeFixture.Graph();
+        var provider = new InMemoryObjectSetProvider(graph, new ScopedKnowledgeFixture.Embedding());
+        await ScopedKnowledgeFixture.SeedAsync(provider);
+
+        var services = new ServiceCollection();
+        services.AddSingleton(graph);
+        services.AddSingleton<IObjectSetProvider>(provider);
+        services.AddKnowledgeQueries<ScopedKnowledgeFixture.Visibility>();
+        using var host = services.BuildServiceProvider();
+        using var serviceScope = host.CreateScope();
+        var query = serviceScope.ServiceProvider.GetRequiredService<KnowledgeQuery>();
+
+        await ScopedKnowledgeFixture.VerifyAsync(query);
+        await Assert.That(host.GetService<IActionDispatcher>()).IsNull();
+    }
+
+    [Test]
+    public async Task MissingAccessPolicyForScopeDeniesBeforeStorage()
+    {
+        var graph = ScopedKnowledgeFixture.Graph();
+        var provider = Substitute.For<IObjectSetProvider>();
+        var query = new KnowledgeQuery(graph, provider, new ScopedKnowledgeFixture.Visibility());
+        var scope = new KnowledgeScope("tenant-a", new ActionPrincipal("User", "no-grant"));
+
+        await Assert.That(() => query.For<ScopedKnowledgeFixture.Document>(scope, ScopedKnowledgeFixture.Subject))
+            .Throws<UnauthorizedAccessException>();
+        await Assert.That(provider.ReceivedCalls()).IsEmpty();
+    }
+
+    [Test]
+    public async Task OnlyAuthorizedActionIngestsIntoTheCallerScope()
+    {
+        var graph = ScopedKnowledgeFixture.Graph();
+        var embedding = new ScopedKnowledgeFixture.Embedding();
+        var provider = new InMemoryObjectSetProvider(graph, embedding);
+        var scope = ScopedKnowledgeFixture.GrantedScope();
+        var query = new KnowledgeQuery(graph, provider, new ScopedKnowledgeFixture.Visibility());
+        var subject = ScopedKnowledgeFixture.Subject;
+        var inner = new IngestionAction(scope.TenantId, provider, embedding);
+        var dispatcher = new AuthorityAuthorizationActionDispatcher(inner, graph);
+        var context = new ActionContext(scope.Actor, subject.DomainName, subject.ObjectTypeName, "incoming", "ingest");
+
+        var denied = await dispatcher.DispatchAsync(context, "alpha");
+        await Assert.That(denied.IsSuccess).IsFalse();
+        await Assert.That((await query.For<ScopedKnowledgeFixture.Document>(scope, subject).ReadAsync(1)).Items).IsEmpty();
+
+        var writer = scope.Actor with { GrantedAuthorities = ["knowledge.write"] };
+        var accepted = await dispatcher.DispatchAsync(context with { Principal = writer }, "alpha");
+        await Assert.That(accepted.IsSuccess).IsTrue();
+        var visible = await query.For<ScopedKnowledgeFixture.Document>(scope, subject).ReadAsync(1);
+        await Assert.That(visible.Items.Select(item => item.Id)).IsEquivalentTo(new[] { "incoming" });
+        var otherTenant = new KnowledgeScope("tenant-b", scope.Actor);
+        await Assert.That((await query.For<ScopedKnowledgeFixture.Document>(otherTenant, subject).ReadAsync(1)).Items).IsEmpty();
+    }
+
+    private sealed class IngestionAction(string tenantId, IObjectSetWriter writer, IEmbeddingProvider embedding) : IActionDispatcher
+    {
+        public async Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default)
+        {
+            var pipeline = IngestionPipeline<ScopedKnowledgeFixture.Document>.Create()
+                .Chunk(new FixedSizeChunker())
+                .Embed(embedding)
+                .Map((chunk, vector) => new(context.ObjectId, tenantId, context.Principal.PrincipalId, chunk.Content, vector))
+                .WriteTo(writer, context.ObjectType)
+                .Build();
+            await pipeline.ExecuteAsync([(string)request], ct);
+            return new(true);
+        }
+    }
+}
+
+public static class ScopedKnowledgeFixture
+{
+    public static ActionSubject Subject { get; } = new("test-knowledge", nameof(Document));
+
+    public static OntologyGraph Graph() =>
+        new OntologyGraphBuilder().AddDomain<DocumentOntology>().Build();
+
+    private sealed class DocumentOntology : DomainOntology
+    {
+        public override string DomainName => Subject.DomainName;
+
+        protected override void Define(IOntologyBuilder builder)
+        {
+            builder.AuthorityAxis("access", "read", "write");
+            builder.Authority("knowledge.read").At("access", "read");
+            builder.Authority("knowledge.write").At("access", "write").Implies("knowledge.read");
+            builder.Object<Document>(document =>
+            {
+                document.Key(item => item.Id);
+                document.HasMany<Document>("related");
+                document.Action("read").RequiresAuthority("knowledge.read");
+                document.Action("ingest").RequiresAuthority("knowledge.write");
+            });
+        }
+    }
+
+    public static KnowledgeScope GrantedScope() =>
+        new("tenant-a", new ActionPrincipal("User", "alice") { GrantedAuthorities = ["knowledge.read"] });
+
+    public static async Task SeedAsync(IObjectSetWriter writer)
+    {
+        await writer.StoreAsync(nameof(Document), new Document("allowed", "tenant-a", "alice", "alpha public", [0.8f, 0.6f, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("other-actor", "tenant-a", "bob", "alpha alpha alpha", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("other-tenant", "tenant-b", "alice", "alpha alpha alpha", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("source", "tenant-a", "alice", "root", [0, 1, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("hidden-source-child", "tenant-a", "alice", "hidden", [0, 1, 0]));
+        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "allowed");
+        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "other-tenant");
+        await writer.RelateAsync(nameof(Document), "source", "related", nameof(Document), "other-actor");
+        await writer.RelateAsync(nameof(Document), "other-actor", "related", nameof(Document), "hidden-source-child");
+    }
+
+    public static async Task VerifyAsync(KnowledgeQuery query)
+    {
+        var root = query.For<Document>(GrantedScope(), Subject);
+        var profile = new KnowledgeRetrievalProfile("default-v1", "index-v5", "test-model-v2");
+        var original = await root.ReadAsync(10);
+        await Assert.That(original.Items.Select(item => item.Id).Order()).IsEquivalentTo(new[] { "allowed", "hidden-source-child", "source" });
+
+        var restricted = root.Where(item => item.Id == "other-actor");
+        await Assert.That((await restricted.ReadAsync(10)).Items).IsEmpty();
+        await Assert.That((await root.ReadAsync(10)).Items.Count).IsEqualTo(3);
+
+        var traverse = root.TraverseLink<Document>("related");
+        await Assert.That((await traverse.ReadAsync(10)).Items.Select(item => item.Id)).IsEquivalentTo(new[] { "allowed" });
+
+        foreach (var mode in Enum.GetValues<KnowledgeSearchMode>())
+        {
+            var search = await root.SearchAsync(profile, mode, "alpha", 1, item => item.Text);
+            await Assert.That(search.Hits.Select(hit => hit.ObjectId)).IsEquivalentTo(new[] { "allowed" });
+            await Assert.That(search.Subject).IsEqualTo(Subject);
+            await Assert.That(search.Profile).IsEqualTo(profile);
+            await Assert.That(search.Abstained).IsFalse();
+
+            var scopedTraversal = await traverse.SearchAsync(profile, mode, "alpha", 1, item => item.Text);
+            await Assert.That(scopedTraversal.Hits.Select(hit => hit.ObjectId)).IsEquivalentTo(new[] { "allowed" });
+
+            var inaccessible = await restricted.SearchAsync(profile, mode, "alpha", 1, item => item.Text);
+            await Assert.That(inaccessible.Hits).IsEmpty();
+            await Assert.That(inaccessible.Abstained).IsTrue();
+        }
+    }
+
+    public sealed record Document(string Id, string TenantId, string ActorId, string Text, float[] Embedding) : ISearchable;
+
+    public sealed class Visibility : IKnowledgeAccessPolicy
+    {
+        public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
+        {
+            if (subject != Subject || typeof(T) != typeof(Document) || !scope.Actor.GrantedAuthorities.Contains("knowledge.read"))
+            {
+                return null;
+            }
+
+            Expression<Func<Document, bool>> visible =
+                document => document.TenantId == scope.TenantId && document.ActorId == scope.Actor.PrincipalId;
+            return (Expression<Func<T, bool>>)(object)visible;
+        }
+    }
+
+    public sealed class Embedding : IEmbeddingProvider
+    {
+        public int Dimensions => 3;
+
+        public Task<float[]> EmbedAsync(string text, CancellationToken ct = default) =>
+            Task.FromResult(new float[] { 1, 0, 0 });
+
+        public Task<IReadOnlyList<float[]>> EmbedBatchAsync(IReadOnlyList<string> texts, CancellationToken ct = default) =>
+            Task.FromResult<IReadOnlyList<float[]>>(texts.Select(_ => new float[] { 1, 0, 0 }).ToArray());
+    }
+}

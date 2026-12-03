@@ -79,11 +79,9 @@ public class IterativeScanOptionTests
     }
 
     [Test]
-    public async Task ComposedQuery_WithFilter_AppliesWhereInOuterQuery()
+    public async Task ComposedQuery_WithFilter_AppliesWhereBeforeLimit()
     {
-        // A filter must be applied in the OUTER query (post-CTE), not inside the
-        // ANN CTE — keeping the CTE a pure index-ordered top-K scan while the
-        // iterative scan supplies enough rows for the outer filter to satisfy topK.
+        // Rows outside the filter cannot consume the visible set's top-K slots.
         var options = new IterativeScanOptions { Mode = IterativeScanMode.RelaxedOrder };
 
         var sql = SqlGenerator.BuildIterativeScanSimilarityQuery(
@@ -91,7 +89,7 @@ public class IterativeScanOptionTests
             whereClause: "data->>'category' = @category");
 
         await Assert.That(sql).Contains("WITH ann AS (");
-        await Assert.That(sql).Contains("WHERE data->>'category' = @category");
+        await Assert.That(sql).Contains("WHERE data->>'category' = @category ORDER BY distance LIMIT @topK)");
     }
 
     [Test]

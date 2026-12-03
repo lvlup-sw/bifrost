@@ -78,10 +78,9 @@ internal static class SqlGenerator
     /// Builds a similarity query with pgvector ITERATIVE-SCAN knobs (DR-13/R8): the
     /// supplied <see cref="IterativeScanOptions"/> are emitted as transaction-scoped
     /// <c>SET LOCAL</c> statements, and the vector search is shaped as an
-    /// index-ordered top-K CTE (<c>WITH ann AS (...)</c>) the outer query then
-    /// projects from. A filter is applied in the OUTER query (post-CTE), so the CTE
-    /// stays a pure index scan and the iterative scan supplies enough candidate rows
-    /// for the outer filter to still satisfy <c>topK</c>.
+    /// index-ordered top-K CTE (<c>WITH ann AS (...)</c>). Apply the filter inside
+    /// the CTE so ineligible rows cannot occupy the top-K slots. The outer query
+    /// reorders results after a relaxed-order iterative scan.
     /// </summary>
     /// <param name="schema">The Postgres schema (e.g. <c>"public"</c>).</param>
     /// <param name="tableName">The vertex object table (snake_cased).</param>
@@ -128,10 +127,6 @@ internal static class SqlGenerator
                 nameof(options), ef, "hnsw.ef_search must be positive.");
         }
 
-        var op = GetDistanceOperator(metric);
-        var qSchema = QuoteIdentifier(schema);
-        var qTable = QuoteIdentifier(tableName);
-
         var sb = new StringBuilder();
 
         // 1. Transaction-scoped GUCs. The mode is always emitted; the numeric knobs
@@ -147,24 +142,39 @@ internal static class SqlGenerator
             sb.Append($"SET LOCAL hnsw.ef_search = {efSearch}; ");
         }
 
-        // 2. The ANN CTE: an index-ordered top-K scan over the vector column. Kept a
-        //    pure scan (no filter) so the planner uses the HNSW index for the
-        //    ordered limit; the iterative scan over-fetches as needed.
+        // Apply scope and content filters before the top-K limit.
         sb.Append("WITH ann AS (");
-        sb.Append($"SELECT id, data, (embedding {op} @query) AS distance FROM {qSchema}.{qTable} ");
-        sb.Append("ORDER BY distance LIMIT @topK) ");
-
-        // 3. The outer query: project from the CTE, applying the filter post-scan.
-        sb.Append("SELECT id, data, distance FROM ann");
-        if (!string.IsNullOrEmpty(whereClause))
-        {
-            sb.Append($" WHERE {whereClause}");
-        }
-
-        sb.Append(" ORDER BY distance");
+        sb.Append(BuildSimilarityQuery(schema, tableName, metric, whereClause));
+        sb.Append(") SELECT id, data, distance FROM ann ORDER BY distance");
 
         return sb.ToString();
     }
+
+    internal static string BuildLexicalQuery(string filteredSource) =>
+        $"""
+        WITH visible AS MATERIALIZED ({filteredSource}),
+             terms AS (SELECT plainto_tsquery('simple', @keywords) AS query),
+             indexed AS (SELECT id, data, to_tsvector('simple', coalesce(data ->> @lexicalField, '')) AS document FROM visible)
+        SELECT id, data, ts_rank_cd(document, query)::double precision AS score
+          FROM indexed CROSS JOIN terms
+         WHERE document @@ query
+         ORDER BY score DESC, id
+         LIMIT @topK
+        """;
+
+    internal static string BuildScopedSimilarityQuery(
+        string filteredSource, string schema, string tableName, DistanceMetric metric) =>
+        $"""
+        WITH visible AS ({filteredSource}),
+             eligible AS MATERIALIZED (
+                 SELECT visible.id, visible.data, target.embedding
+                   FROM visible JOIN {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} target ON visible.id = target.id
+                  WHERE target.embedding IS NOT NULL)
+        SELECT id, data, (embedding {GetDistanceOperator(metric)} @query) AS distance
+          FROM eligible
+         ORDER BY distance, id
+         LIMIT @topK
+        """;
 
     /// <summary>
     /// Maps an <see cref="IterativeScanMode"/> to its pgvector
@@ -953,6 +963,11 @@ internal static class SqlGenerator
         // join-chain budget into the recursive-CTE tier even when depth is within
         // budget; likewise a chain deeper than the budget.
         var useRecursiveCte = plan.HasPolymorphicStep || plan.Depth > JoinChainDepthBudget;
+        if (useRecursiveCte && plan.ScopedFilters is not null)
+        {
+            throw new NotSupportedException($"Scoped traversal supports up to {JoinChainDepthBudget} monomorphic hops.");
+        }
+
         return useRecursiveCte
             ? BuildRecursiveCteTraversalSql(schema, plan)
             : BuildJoinChainTraversalSql(schema, plan);
@@ -980,8 +995,11 @@ internal static class SqlGenerator
         var lastStepIndex = plan.Steps.Count - 1;
         var targetAlias = $"t{lastStepIndex}";
 
-        sb.Append($"SELECT {targetAlias}.id, {targetAlias}.data ");
-        sb.Append($"FROM {qSchema}.{qSource} s");
+        var scoped = plan.ScopedFilters;
+        var source = scoped is null ? $"{qSchema}.{qSource}" : FilteredVertex(qSchema, qSource, scoped[0]);
+        var distinct = scoped is null ? string.Empty : "DISTINCT ";
+        sb.Append($"SELECT {distinct}{targetAlias}.id, {targetAlias}.data ");
+        sb.Append($"FROM {source} s");
 
         var previousVertexAlias = "s";
         for (var i = 0; i < plan.Steps.Count; i++)
@@ -995,12 +1013,20 @@ internal static class SqlGenerator
             var qTarget = QuoteIdentifier(hop.TargetTable);
 
             sb.Append($" JOIN {qSchema}.{qJunction} {junctionAlias} ON {junctionAlias}.source_id = {previousVertexAlias}.id");
-            sb.Append($" JOIN {qSchema}.{qTarget} {vertexAlias} ON {vertexAlias}.id = {junctionAlias}.target_id");
+            var target = scoped is null ? $"{qSchema}.{qTarget}" : FilteredVertex(qSchema, qTarget, scoped[i + 1]);
+            sb.Append($" JOIN {target} {vertexAlias} ON {vertexAlias}.id = {junctionAlias}.target_id");
             previousVertexAlias = vertexAlias;
         }
 
-        sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
+        if (scoped is null)
+        {
+            sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
+        }
+
         return sb.ToString();
+
+        static string FilteredVertex(string schemaName, string tableName, string filter) =>
+            $"(SELECT id, data FROM {schemaName}.{tableName} WHERE {filter})";
     }
 
     /// <summary>

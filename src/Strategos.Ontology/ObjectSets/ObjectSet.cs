@@ -15,8 +15,8 @@ namespace Strategos.Ontology.ObjectSets;
 public sealed class ObjectSet<T> where T : class
 {
     private readonly IObjectSetProvider _provider;
-    private readonly IActionDispatcher _actionDispatcher;
-    private readonly IEventStreamProvider _eventStreamProvider;
+    private readonly IActionDispatcher? _actionDispatcher;
+    private readonly IEventStreamProvider? _eventStreamProvider;
     private readonly ActionSubject _actionSubject;
     private readonly OntologyGraph? _graph;
     private readonly ObjectTypeDescriptor? _objectTypeDescriptor;
@@ -55,8 +55,8 @@ public sealed class ObjectSet<T> where T : class
         OntologyGraph graph,
         ObjectTypeDescriptor objectTypeDescriptor,
         IObjectSetProvider provider,
-        IActionDispatcher actionDispatcher,
-        IEventStreamProvider eventStreamProvider)
+        IActionDispatcher? actionDispatcher,
+        IEventStreamProvider? eventStreamProvider)
         : this(
             new RootExpression(
                 typeof(T),
@@ -75,8 +75,8 @@ public sealed class ObjectSet<T> where T : class
     private ObjectSet(
         ObjectSetExpression expression,
         IObjectSetProvider provider,
-        IActionDispatcher actionDispatcher,
-        IEventStreamProvider eventStreamProvider,
+        IActionDispatcher? actionDispatcher,
+        IEventStreamProvider? eventStreamProvider,
         ActionSubject actionSubject,
         OntologyGraph? graph,
         ObjectTypeDescriptor? objectTypeDescriptor,
@@ -102,6 +102,8 @@ public sealed class ObjectSet<T> where T : class
     /// The expression tree representing this query.
     /// </summary>
     public ObjectSetExpression Expression { get; }
+
+    internal ActionSubject Subject => _actionSubject;
 
     /// <summary>
     /// Filters the object set by the given predicate. Returns a new immutable ObjectSet.
@@ -299,6 +301,8 @@ public sealed class ObjectSet<T> where T : class
     {
         ArgumentNullException.ThrowIfNull(principal);
 
+        var dispatcher = _actionDispatcher
+            ?? throw new InvalidOperationException("This object set has no action dispatcher.");
         var result = await _provider.ExecuteAsync<T>(Expression, ct);
         var results = new List<ActionResult>(result.Items.Count);
 
@@ -312,14 +316,14 @@ public sealed class ObjectSet<T> where T : class
                 objectId,
                 actionName,
                 options);
-            var actionResult = await _actionDispatcher.DispatchAsync(context, request, ct);
+            var actionResult = await dispatcher.DispatchAsync(context, request, ct);
             results.Add(actionResult);
         }
 
         return results;
     }
 
-    private string ProjectObjectId(T item)
+    internal string ProjectObjectId(T item)
     {
         if (_objectTypeDescriptor is not null)
         {
@@ -543,6 +547,7 @@ public sealed class ObjectSet<T> where T : class
             _actionSubject.ObjectTypeName,
             Since: sinceTimestamp,
             EventTypes: eventTypes);
-        return _eventStreamProvider.QueryEventsAsync(query);
+        return (_eventStreamProvider
+            ?? throw new InvalidOperationException("This object set has no event provider.")).QueryEventsAsync(query);
     }
 }

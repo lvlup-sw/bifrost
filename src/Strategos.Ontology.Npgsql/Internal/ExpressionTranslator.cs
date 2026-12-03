@@ -63,6 +63,18 @@ internal static class ExpressionTranslator
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
+    internal static string? TranslateFilters(
+        IReadOnlyList<LambdaExpression> filters, List<SqlParameter> parameters)
+    {
+        if (filters.Count == 0)
+        {
+            return null;
+        }
+
+        return string.Join(" AND ", filters.Select(filter => $"({TranslateLambda(filter, parameters)})"));
+    }
+
+    [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static TranslationResult TranslateFilter(FilterExpression filter)
     {
         // Translate the source first so we know the parameter offset.

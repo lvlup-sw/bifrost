@@ -1,0 +1,115 @@
+using System.Collections.Immutable;
+using System.Linq.Expressions;
+using Strategos.Ontology.ObjectSets;
+using Strategos.Ontology.Retrieval;
+
+namespace Strategos.Ontology.Knowledge;
+
+/// <summary>An immutable query whose root and each link traversal retain the caller's visibility restrictions.</summary>
+/// <typeparam name="T">Object type in the selected descriptor.</typeparam>
+public sealed class KnowledgeObjectSet<T> where T : class
+{
+    private readonly KnowledgeQuery _query;
+    private readonly KnowledgeScope _scope;
+    private readonly ObjectSet<T> _source;
+    private readonly IKnowledgeSearchProvider _provider;
+
+    internal KnowledgeObjectSet(
+        KnowledgeQuery query, KnowledgeScope scope, ObjectSet<T> source, IKnowledgeSearchProvider provider)
+    {
+        _query = query;
+        _scope = scope;
+        _source = source;
+        _provider = provider;
+    }
+
+    /// <summary>Adds a predicate while retaining the visibility restrictions.</summary>
+    public KnowledgeObjectSet<T> Where(Expression<Func<T, bool>> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        return new(_query, _scope, _source.Where(predicate), _provider);
+    }
+
+    /// <summary>Traverses a registered link and authorizes access to the target descriptor.</summary>
+    public KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string name) where TLinked : class
+        => _query.Scope(_scope, _source.TraverseLink<TLinked>(name));
+
+    /// <summary>Materializes a bounded page of visible objects.</summary>
+    public Task<ObjectSetResult<T>> ReadAsync(int limit, int offset = 0, CancellationToken ct = default)
+        => _provider.ReadScopedAsync<T>(new PageExpression(_source.Expression, offset, limit), ct);
+
+    /// <summary>Searches the visible set and records the host's retrieval profile with the result.</summary>
+    public async Task<KnowledgeSearchResult<T>> SearchAsync(
+        KnowledgeRetrievalProfile profile,
+        KnowledgeSearchMode mode,
+        string query,
+        int topK,
+        Expression<Func<T, string>>? lexicalField = null,
+        double minimumVectorRelevance = 0.7,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentOutOfRangeException.ThrowIfLessThan(topK, 1);
+        if (!Enum.IsDefined(mode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(mode));
+        }
+
+        if (mode != KnowledgeSearchMode.Lexical)
+        {
+            if (profile.EmbeddingModel is null)
+            {
+                throw new ArgumentException("Vector retrieval requires an embedding model identity.", nameof(profile));
+            }
+
+            if (!double.IsFinite(minimumVectorRelevance) || minimumVectorRelevance is < 0 or > 1)
+            {
+                throw new ArgumentOutOfRangeException(nameof(minimumVectorRelevance));
+            }
+        }
+
+        if (mode != KnowledgeSearchMode.Vector)
+        {
+            ArgumentNullException.ThrowIfNull(lexicalField);
+        }
+
+        ImmutableArray<KnowledgeHit<T>> lexical = [];
+        ImmutableArray<KnowledgeHit<T>> vector = [];
+        if (mode != KnowledgeSearchMode.Vector)
+        {
+            lexical = ToHits(await _provider.SearchLexicalAsync<T>(_source.Expression, lexicalField!, query, topK, ct));
+        }
+
+        if (mode != KnowledgeSearchMode.Lexical)
+        {
+            var expression = new SimilarityExpression(_source.Expression, query, topK, minimumVectorRelevance);
+            vector = ToHits(await _provider.SearchVectorAsync<T>(expression, ct));
+        }
+
+        var hits = mode switch
+        {
+            KnowledgeSearchMode.Hybrid => Fuse(lexical, vector, topK),
+            KnowledgeSearchMode.Lexical => lexical,
+            _ => vector,
+        };
+
+        return new(_source.Subject, profile, mode, hits);
+    }
+
+    private ImmutableArray<KnowledgeHit<T>> ToHits(ScoredObjectSetResult<T> results) =>
+        [.. results.Items.Zip(results.Scores, (item, score) => new KnowledgeHit<T>(_source.ProjectObjectId(item), item, score))];
+
+    private static ImmutableArray<KnowledgeHit<T>> Fuse(
+        ImmutableArray<KnowledgeHit<T>> lexical, ImmutableArray<KnowledgeHit<T>> vector, int topK)
+    {
+        var objects = lexical.Concat(vector)
+            .GroupBy(hit => hit.ObjectId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.First().Item, StringComparer.Ordinal);
+        var fused = RankFusion.Reciprocal([Ranks(lexical), Ranks(vector)], topK: topK);
+        return [.. fused.Select(result => new KnowledgeHit<T>(result.DocumentId, objects[result.DocumentId], result.FusedScore))];
+
+        static RankedCandidate[] Ranks(ImmutableArray<KnowledgeHit<T>> hits) =>
+            [.. hits.Select((hit, index) => new RankedCandidate(hit.ObjectId, index + 1))];
+    }
+}

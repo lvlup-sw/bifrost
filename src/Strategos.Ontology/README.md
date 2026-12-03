@@ -9,6 +9,16 @@ dotnet add package LevelUp.Strategos.Ontology
 dotnet add package LevelUp.Strategos.Ontology.Generators
 ```
 
+## Scoped Knowledge queries
+
+Register `AddKnowledgeQueries<TPolicy>()` with a visibility policy that limits rows by tenant and actor. Construct `KnowledgeScope` from authenticated identity in the host. Use `KnowledgeQuery.For<T>` to open an immutable object set. The provider applies the visibility policy to the root and each link target before it ranks results.
+
+Knowledge supports lexical search over a selected text field, vector search, and hybrid rank fusion. Ranked results include object IDs, the host's retrieval profile, index version, embedding model, and abstention. Pass the active profile from the host when it opens a search.
+
+The base package can use the graph-backed in-memory provider. Choose pgvector explicitly with `UsePgVector`. PostgreSQL applies scoped vector ranking to the visible set. Its lexical search uses PostgreSQL's `simple` text configuration and accepts a direct text property. PostgreSQL supports up to three concrete link hops in scoped queries.
+
+For ingestion or other writes, use the authorized action dispatcher. The action handler can reuse `IngestionPipeline<T>` with a mapper that stamps tenant and actor from the action's authenticated host context.
+
 ## Quick Start
 
 ```csharp

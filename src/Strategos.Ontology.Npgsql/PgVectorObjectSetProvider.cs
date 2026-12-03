@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -6,6 +7,7 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using Pgvector;
 using Strategos.Ontology.Embeddings;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.Npgsql.Internal;
 using Strategos.Ontology.Npgsql.Schema;
 using Strategos.Ontology.ObjectSets;
@@ -18,7 +20,7 @@ namespace Strategos.Ontology.Npgsql;
 /// </summary>
 [RequiresDynamicCode("JSON serialization of generic types requires dynamic code.")]
 [RequiresUnreferencedCode("JSON serialization of generic types requires unreferenced code.")]
-public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWriter
+public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly IEmbeddingProvider _embeddingProvider;
@@ -174,9 +176,64 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return SqlGenerator.ObjectTableName(typeof(T).Name);
     }
 
+    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken ct)
+        => ExecuteReadAsync<T>(expression, exactScope: true, ct);
+
+    Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchVectorAsync<T>(
+        SimilarityExpression expression, CancellationToken ct) => ExecuteSimilarityCoreAsync<T>(expression, exactScope: true, ct);
+
+    async Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchLexicalAsync<T>(
+        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken ct)
+    {
+        if (field.Body is not MemberExpression property || property.Expression != field.Parameters[0])
+        {
+            throw new ArgumentException("PostgreSQL lexical search needs one direct text property.", nameof(field));
+        }
+
+        var (selection, parameters) = LowerScopedSelection(source);
+        await using var cmd = _dataSource.CreateCommand(SqlGenerator.BuildLexicalQuery(selection));
+        AddTranslatedParameters(cmd, parameters);
+        cmd.Parameters.AddWithValue("lexicalField", property.Member.Name);
+        cmd.Parameters.AddWithValue("keywords", query);
+        cmd.Parameters.AddWithValue("topK", topK);
+
+        var items = new List<T>();
+        var scores = new List<double>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            if (JsonSerializer.Deserialize<T>(reader.GetString(1)) is { } item)
+            {
+                items.Add(item);
+                scores.Add(reader.GetDouble(2));
+            }
+        }
+
+        return new(items, items.Count, ObjectSetInclusion.Properties, scores);
+    }
+
+    private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerScopedSelection(
+        ObjectSetExpression source)
+    {
+        if (ExpressionTranslator.IsTraversal(source))
+        {
+            return LowerTraversal(source, exactScope: true);
+        }
+
+        var table = ResolveTableName(source, _graph);
+        var translation = ExpressionTranslator.Translate(source);
+        var from = $"SELECT id, data FROM {SqlGenerator.QuoteIdentifier(_options.Schema)}.{SqlGenerator.QuoteIdentifier(table)}";
+        var sql = translation.WhereClause is { } condition ? $"{from} WHERE {condition}" : from;
+        return (sql, translation.Parameters);
+    }
+
     /// <inheritdoc />
     public async Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
         SimilarityExpression expression, CancellationToken ct = default) where T : class
+        => await ExecuteSimilarityCoreAsync<T>(expression, exactScope: false, ct);
+
+    private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
+        SimilarityExpression expression, bool exactScope, CancellationToken ct) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
@@ -191,6 +248,18 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             ?? await _embeddingProvider.EmbedAsync(expression.QueryText, ct);
 
         ValidateEmbedding<T>(queryVector);
+
+        if (exactScope)
+        {
+            var (selection, parameters) = LowerScopedSelection(expression.Source);
+            var scopedSql = SqlGenerator.BuildScopedSimilarityQuery(selection, _options.Schema, tableName, expression.Metric);
+            await using var scopedCmd = _dataSource.CreateCommand(scopedSql);
+            BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, parameters);
+            var scopedItems = new List<T>();
+            var scopedScores = new List<double>();
+            await ReadSimilarityRowsAsync(scopedCmd, expression, scopedItems, scopedScores, ct);
+            return new(scopedItems, scopedItems.Count, ObjectSetInclusion.Properties, scopedScores);
+        }
 
         // 3. Translate Source expression (handles Filter, Include, Root transparently)
         var sourceTranslation = ExpressionTranslator.Translate(expression.Source);
@@ -298,12 +367,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     }
 
     /// <inheritdoc />
-    public async Task<ObjectSetResult<T>> ExecuteAsync<T>(
+    public Task<ObjectSetResult<T>> ExecuteAsync<T>(
         ObjectSetExpression expression, CancellationToken ct = default) where T : class
+        => ExecuteReadAsync<T>(expression, exactScope: false, ct);
+
+    private async Task<ObjectSetResult<T>> ExecuteReadAsync<T>(
+        ObjectSetExpression expression, bool exactScope, CancellationToken ct) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        var (sql, parameters, defaultLimit) = LowerRead(expression);
+        var (sql, parameters, defaultLimit) = LowerRead(expression, exactScope);
 
         var items = new List<T>();
 
@@ -340,7 +413,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// </summary>
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters, int? DefaultLimit) LowerRead(
-        ObjectSetExpression expression)
+        ObjectSetExpression expression, bool exactScope = false)
     {
         if (expression is PageExpression page)
         {
@@ -349,7 +422,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             // WHERE-over-one-table select — route it through the traversal seam.
             if (ExpressionTranslator.IsTraversal(page.Source))
             {
-                var (traversalSql, traversalParameters) = LowerTraversal(page.Source);
+                var (traversalSql, traversalParameters) = LowerTraversal(page.Source, exactScope);
                 return (SqlGenerator.BuildPagedQuery(traversalSql, page.Limit, page.Offset), traversalParameters, null);
             }
 
@@ -359,7 +432,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         if (ExpressionTranslator.IsTraversal(expression))
         {
-            var (traversalSql, traversalParameters) = LowerTraversal(expression);
+            var (traversalSql, traversalParameters) = LowerTraversal(expression, exactScope);
             return (traversalSql, traversalParameters, null);
         }
 
@@ -409,9 +482,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// </summary>
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerTraversal(
-        ObjectSetExpression expression)
+        ObjectSetExpression expression, bool exactScope)
     {
-        var lowering = LowerTraversalExpression(_graph, expression, _options.Schema);
+        var lowering = LowerTraversalExpression(_graph, expression, _options.Schema, exactScope);
         return (lowering.Sql, lowering.Parameters);
     }
 
@@ -1982,13 +2055,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         public required string SourceKeyProperty { get; init; }
 
         /// <summary>
-        /// The anchor instance's business id, bound via <c>@srcId</c> (never
-        /// interpolated). Always present: the depth-tiered lowering requires a key
-        /// anchor (<c>WHERE s.data->>'key' = @srcId</c>), so <see cref="ResolveAnchor"/>
-        /// resolves it from the source chain's key-equality predicate and refuses a
-        /// source that does not bind one (no structural-only fallback exists).
+        /// The anchor's business ID for an instance-anchored plan. Scoped plans
+        /// bind the root through <see cref="ScopedFilters"/> instead.
         /// </summary>
-        public required string SourceId { get; init; }
+        public required string? SourceId { get; init; }
+
+        /// <summary>Provider-translated predicates for the source and every reached descriptor.</summary>
+        public IReadOnlyList<string>? ScopedFilters { get; init; }
+
+        /// <summary>Parameters shared across the scoped predicates.</summary>
+        public IReadOnlyList<ExpressionTranslator.SqlParameter> ScopedParameters { get; init; } = [];
 
         /// <summary>The ordered depth steps, anchor-outward.</summary>
         public required IReadOnlyList<TraversalStep> Steps { get; init; }
@@ -2035,6 +2111,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// </param>
     /// <param name="expression">The traversal expression (outermost node a hop).</param>
     /// <param name="schema">The Postgres schema (e.g. <c>"public"</c>).</param>
+    /// <param name="exactScope">Whether to apply visibility predicates at every vertex.</param>
     /// <remarks>
     /// DR-12 tiering: a plan within the join-collapse depth budget
     /// (<see cref="SqlGenerator.JoinChainDepthBudget"/>) with no polymorphic step
@@ -2047,20 +2124,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     internal static TraversalLowering LowerTraversalExpression(
         OntologyGraph? graph,
         ObjectSets.ObjectSetExpression expression,
-        string schema)
+        string schema,
+        bool exactScope = false)
     {
         ArgumentNullException.ThrowIfNull(expression);
         ArgumentException.ThrowIfNullOrWhiteSpace(schema);
 
-        var plan = BuildTraversalPlan(graph, expression);
-
-        // The plan's key anchor is always present (ResolveAnchor refuses a source
-        // without one), and the lowered SQL unconditionally requires @srcId, so the
-        // anchor parameter is bound unconditionally — never an unbound @srcId.
-        var parameters = new List<ExpressionTranslator.SqlParameter>
-        {
-            new("@srcId", plan.SourceId),
-        };
+        var plan = BuildTraversalPlan(graph, expression, exactScope);
+        IReadOnlyList<ExpressionTranslator.SqlParameter> parameters = exactScope
+            ? plan.ScopedParameters
+            : [new("@srcId", plan.SourceId!)];
 
         var sql = SqlGenerator.BuildDepthTieredTraversalSql(schema, plan);
         return new TraversalLowering(sql, parameters);
@@ -2086,13 +2159,15 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     internal static TraversalPlan BuildTraversalPlan(
         OntologyGraph? graph,
-        ObjectSets.ObjectSetExpression expression)
+        ObjectSets.ObjectSetExpression expression,
+        bool exactScope = false)
     {
         ArgumentNullException.ThrowIfNull(expression);
 
         // Collect the traversal nodes anchor-outward (the expression nests
         // outermost-first, so reverse the walk).
         var hopsOuterFirst = new List<ObjectSets.TraverseLinkExpression>();
+        var vertexFilters = new List<List<LambdaExpression>> { new() };
         var cursor = expression;
         while (true)
         {
@@ -2100,9 +2175,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             {
                 case ObjectSets.TraverseLinkExpression traverse:
                     hopsOuterFirst.Add(traverse);
+                    vertexFilters.Add([]);
                     cursor = traverse.Source;
                     continue;
                 case ObjectSets.FilterExpression filter:
+                    vertexFilters[^1].Add(filter.Predicate);
                     cursor = filter.Source;
                     continue;
                 case ObjectSets.IncludeExpression include:
@@ -2130,7 +2207,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // FIRST hop's own source chain (walk to the root, translating any filter).
         var firstHop = hopsAnchorFirst[0];
         var anchorSourceDescriptor = ResolveImmediateSourceDescriptorName(firstHop.Source);
-        var (sourceTable, sourceKeyProperty, sourceId) = ResolveAnchor(graph, anchorSourceDescriptor, firstHop.Source);
+        var (sourceTable, sourceKeyProperty, sourceId) = exactScope
+            ? ResolveScopedAnchor(graph, anchorSourceDescriptor)
+            : ResolveAnchor(graph, anchorSourceDescriptor, firstHop.Source);
+
+        vertexFilters.Reverse();
+        var parameters = new List<ExpressionTranslator.SqlParameter>();
+        var scopedFilters = exactScope
+            ? vertexFilters.Select(filters => ExpressionTranslator.TranslateFilters(filters, parameters)
+                ?? throw new InvalidOperationException("A scoped traversal requires a filter for each descriptor.")).ToArray()
+            : null;
 
         var steps = new List<TraversalStep>(hopsAnchorFirst.Count);
         var currentSourceDescriptor = anchorSourceDescriptor;
@@ -2165,7 +2251,16 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             SourceKeyProperty = sourceKeyProperty,
             SourceId = sourceId,
             Steps = steps,
+            ScopedFilters = scopedFilters,
+            ScopedParameters = parameters,
         };
+    }
+
+    private static (string SourceTable, string SourceKeyProperty, string? SourceId) ResolveScopedAnchor(
+        OntologyGraph? graph, string sourceDescriptor)
+    {
+        var endpoint = ResolveRelateEndpoint(graph, sourceDescriptor);
+        return (endpoint.TableName, endpoint.KeyProperty, null);
     }
 
     /// <summary>

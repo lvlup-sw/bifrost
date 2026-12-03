@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
+using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Identity;
+using Strategos.Ontology.Knowledge;
 
 namespace Strategos.Ontology.ObjectSets;
 
@@ -22,7 +24,7 @@ namespace Strategos.Ontology.ObjectSets;
 /// When an <see cref="IEmbeddingProvider"/> is supplied, <see cref="ExecuteSimilarityAsync{T}"/>
 /// uses real cosine similarity against stored embeddings instead of keyword scoring.
 /// </remarks>
-public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWriter
+public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider
 {
     // Partitioned by ontology descriptor name (string), NOT by CLR type. A
     // single CLR type may be registered under multiple descriptors (e.g.
@@ -679,8 +681,55 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
     public async Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(
         SimilarityExpression expression,
         CancellationToken ct = default) where T : class
+        => await ExecuteSimilarityCoreAsync<T>(expression, requireVectors: false, ct);
+
+    Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken ct)
+    {
+        RequireKnowledgeGraph();
+        return ExecuteAsync<T>(expression, ct);
+    }
+
+    Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchVectorAsync<T>(
+        SimilarityExpression expression, CancellationToken ct)
+    {
+        RequireKnowledgeGraph();
+        return ExecuteSimilarityCoreAsync<T>(expression, requireVectors: true, ct);
+    }
+
+    async Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchLexicalAsync<T>(
+        ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken ct)
+    {
+        RequireKnowledgeGraph();
+        var read = await ExecuteAsync<T>(source, ct);
+        var selectText = field.Compile(preferInterpretation: true);
+        var descriptor = _descriptorIndex![source.RootObjectTypeName];
+        var hits = read.Items
+            .Select(item => (Item: item, Score: CalculateKeywordScore(query, selectText(item))))
+            .Where(hit => hit.Score > 0)
+            .OrderByDescending(hit => hit.Score)
+            .ThenBy(hit => _idProjector.ProjectId(descriptor, hit.Item), StringComparer.Ordinal)
+            .Take(topK)
+            .ToArray();
+        return new([.. hits.Select(hit => hit.Item)], hits.Length, read.Inclusion, [.. hits.Select(hit => hit.Score)]);
+    }
+
+    private void RequireKnowledgeGraph()
+    {
+        if (_evaluator is null)
+        {
+            throw new InvalidOperationException("Scoped Knowledge requires a graph-backed object-set provider.");
+        }
+    }
+
+    private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
+        SimilarityExpression expression, bool requireVectors, CancellationToken ct)
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
+        if (requireVectors && _embeddingProvider is null)
+        {
+            throw new InvalidOperationException("Knowledge vector search requires an embedding provider.");
+        }
 
         // Partition lookups route through the expression's declared descriptor
         // name so queries honor the same dispatch as ExecuteAsync / StreamAsync
@@ -708,7 +757,12 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, ct);
         }
 
-        // Fall back to keyword scoring
+        if (requireVectors)
+        {
+            return new([], 0, ObjectSetInclusion.Properties, []);
+        }
+
+        // Fall back to keyword scoring for the legacy similarity API.
         return ExecuteKeywordSimilarity(items, partitionKey, expression);
     }
 
