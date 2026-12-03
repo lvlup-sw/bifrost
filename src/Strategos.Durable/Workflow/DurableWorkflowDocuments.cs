@@ -1,0 +1,92 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Marten;
+
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>The immutable activation facts and current cursor of one workflow generation.</summary>
+public sealed record WorkflowRunDocument(
+    Guid Id,
+    WorkflowRunIdentity Run,
+    WorkflowActivationInputs Inputs,
+    string ActivationManifest,
+    string InitialState,
+    JsonElement State,
+    long Revision,
+    Guid? FirstInvocation,
+    Guid? CurrentInvocation,
+    string? NextNode,
+    Guid? CursorId,
+    ImmutableDictionary<string, int> LoopIterations)
+{
+    internal static Guid Key(WorkflowRunIdentity run)
+    {
+        var key = FormattableString.Invariant(
+            $"strategos-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+    }
+}
+
+/// <summary>The original request and admission policy for one durable visit.</summary>
+public sealed record WorkflowVisitDocument(
+    Guid Id,
+    DispatchVisit Visit,
+    DurableJobRoute Route,
+    DateTimeOffset? WakeAt = null);
+
+/// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
+public sealed record WorkflowResultDocument(
+    string Id,
+    DispatchAddress Address,
+    string ActivationId,
+    string Schema,
+    string Digest,
+    string Json)
+{
+    internal static string Key(Guid workId, long revision) =>
+        string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
+}
+
+/// <summary>A visit or outcome revision requiring reconciliation.</summary>
+public sealed record WorkflowReconciliationDocument(
+    string Id,
+    DispatchAddress Address,
+    long Revision,
+    string Reason,
+    DateTimeOffset OpenedAt)
+{
+    internal static string Key(Guid invocation, long revision) =>
+        string.Create(CultureInfo.InvariantCulture, $"{invocation:N}:{revision}");
+}
+
+/// <summary>Registers the documents that share the workflow transaction boundary.</summary>
+public static class DurableWorkflowDocuments
+{
+    /// <summary>Adds the run, visit, result and reconciliation document mappings.</summary>
+    public static void Configure(StoreOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowVisitDocument>();
+        options.Schema.For<WorkflowResultDocument>();
+        options.Schema.For<WorkflowReconciliationDocument>();
+    }
+
+    internal static async Task OpenCaseAsync(
+        WorkflowTransactionContext context, DispatchAddress address, long revision, string reason,
+        DateTimeOffset openedAt, CancellationToken cancellationToken)
+    {
+        string id = WorkflowReconciliationDocument.Key(address.InvocationId, revision);
+        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken).ConfigureAwait(false) is null)
+        {
+            context.Documents.Insert(new WorkflowReconciliationDocument(id, address, revision, reason, openedAt));
+            await context.ObserveWriteAsync("reconciliation", cancellationToken).ConfigureAwait(false);
+        }
+    }
+}

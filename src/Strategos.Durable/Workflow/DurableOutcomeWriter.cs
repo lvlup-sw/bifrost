@@ -1,0 +1,122 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>Checks a result with the schema reader pinned by an activation.</summary>
+public interface IDurableResultReader
+{
+    /// <summary>Checks the JSON result against the exact registered schema and reader digest.</summary>
+    /// <remarks>This check is deterministic and must not perform external I/O.</remarks>
+    bool Accepts(string schema, string readerDigest, JsonElement result);
+}
+
+/// <summary>Application data to commit as a successful job result.</summary>
+public sealed record DurableTypedResult(string Schema, JsonElement Value);
+
+/// <summary>Commits a lease or operator outcome and its revision notification together.</summary>
+public sealed class DurableOutcomeWriter(
+    WorkflowTransactions transactions,
+    PostgresAllocator allocator,
+    IDurableResultReader readers)
+{
+    /// <summary>Records an outcome from the active worker lease.</summary>
+    public Task<OutcomeResult> CompleteAsync(
+        DispatchAddress address, Guid workId, Guid leaseId, AllocationOutcome outcome, DurableTypedResult? result = null,
+        CancellationToken cancellationToken = default) =>
+        this.WriteAsync(address, workId, outcome, result,
+            (context, staged, ct) => allocator.CompleteAsync(context.Transaction, address.Tenant, workId, leaseId, staged, ct),
+            cancellationToken);
+
+    /// <summary>Records a revision-checked decision from an authorized operator.</summary>
+    public Task<OutcomeResult> DecideAsync(
+        DispatchAddress address, Guid workId, AllocationDecision decision, DurableTypedResult? result = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        return this.WriteAsync(address, workId, decision.Outcome, result,
+            (context, staged, ct) => allocator.DecideAsync(context.Transaction, address.Tenant, workId, decision with { Outcome = staged }, ct),
+            cancellationToken);
+    }
+
+    internal static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+
+    private Task<OutcomeResult> WriteAsync(
+        DispatchAddress address, Guid workId, AllocationOutcome outcome, DurableTypedResult? result,
+        Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentNullException.ThrowIfNull(outcome);
+        ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
+
+        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, address.InvocationId, null, async (context, ct) =>
+        {
+            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
+                .ConfigureAwait(false);
+            if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
+            {
+                return new OutcomeResult(OutcomeStatus.UnknownWork);
+            }
+
+            var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+            if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
+            {
+                return new OutcomeResult(OutcomeStatus.UnknownWork);
+            }
+
+            var intent = document.Visit.Intent;
+            string? resultJson = this.ValidateResult(intent, outcome, result);
+            var committed = await write(context, outcome with { ResultReference = resultJson is null ? null : Digest(resultJson) }, ct)
+                .ConfigureAwait(false);
+            if (committed.Receipt is not { } receipt || committed.Status != OutcomeStatus.Applied)
+            {
+                return committed;
+            }
+
+            if (resultJson is not null)
+            {
+                context.Documents.Insert(new WorkflowResultDocument(
+                    WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
+                    intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
+                await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
+            }
+
+            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
+            await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
+            return committed;
+        }, cancellationToken);
+    }
+
+    private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result)
+    {
+        if (outcome.Kind != AllocationOutcomeKind.Succeeded)
+        {
+            return result is not null || outcome.ResultReference is not null
+                ? throw new ArgumentException("Only success can carry a typed result.", nameof(result))
+                : null;
+        }
+
+        if (result is null || result.Value.ValueKind == JsonValueKind.Undefined ||
+            result.Schema != intent.ResultSchema || intent.Run.ActivationId is null ||
+            intent.Executable is not { } executable)
+        {
+            throw new ArgumentException("Success requires the activation's typed result.", nameof(result));
+        }
+
+        string json = result.Value.GetRawText();
+        using var checkedJson = JsonDocument.Parse(json, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        if (!readers.Accepts(result.Schema, executable.ResultReaderDigest, checkedJson.RootElement) ||
+            (outcome.ResultReference is not null && outcome.ResultReference != Digest(json)))
+        {
+            throw new ArgumentException("The result does not match the activation's pinned result contract.", nameof(result));
+        }
+
+        return json;
+    }
+}
