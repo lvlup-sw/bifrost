@@ -212,12 +212,14 @@ public sealed partial class ProviderBoundDispatchTests
     }
 
     [Test]
-    public async Task ScopedCatalog_AppliesTenantAndActorPolicyBeforeReadsAndBeforeBothActionShapes()
+    [Arguments(KnowledgeSearchMode.Lexical)]
+    [Arguments(KnowledgeSearchMode.Hybrid)]
+    public async Task ScopedCatalog_AppliesTenantAndActorPolicyBeforeReadsAndBeforeBothActionShapes(KnowledgeSearchMode searchMode)
     {
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
-        var rows = new InMemoryObjectSetProvider(graph);
+        var rows = new InMemoryObjectSetProvider(graph, new FixtureEmbedding());
         await SeedScopedRowsAsync(rows);
-        await VerifyScopedCatalogAsync(graph, rows);
+        await VerifyScopedCatalogAsync(graph, rows, searchMode);
     }
 
     private static async Task SeedScopedRowsAsync(IObjectSetWriter rows)
@@ -326,6 +328,33 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(ranked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
             await Assert.That(ranked.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
             await Assert.That(ranked.GetProperty("scores").GetArrayLength()).IsEqualTo(1);
+            if (searchMode == KnowledgeSearchMode.Hybrid)
+            {
+                var hybrid = ranked.GetProperty("_meta").GetProperty("hybrid");
+                await Assert.That(hybrid.GetProperty("hybrid").GetBoolean()).IsTrue();
+                await Assert.That(hybrid.GetProperty("fusionMethod").GetString()).IsEqualTo("reciprocal");
+                await Assert.That(hybrid.GetProperty("denseTopScore").GetDouble()).IsEqualTo(1d);
+                await Assert.That(hybrid.GetProperty("sparseTopScore").GetDouble()).IsEqualTo(2d);
+                await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
+
+                var fallback = await client.CallToolAsync("ontology_query",
+                    new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH" });
+                var dense = fallback.StructuredContent!.Value;
+                await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+                await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+                await Assert.That(dense.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d);
+
+                var degradation = dense.GetProperty("_meta").GetProperty("hybrid");
+                await Assert.That(degradation.EnumerateObject().Select(property => property.Name))
+                    .IsEquivalentTo(new[] { "hybrid", "degraded" });
+                await Assert.That(degradation.GetProperty("hybrid").GetBoolean()).IsFalse();
+                await Assert.That(degradation.GetProperty("degraded").GetString()).IsEqualTo("sparse-empty");
+            }
+            else
+            {
+                await Assert.That(ranked.GetProperty("_meta").TryGetProperty("hybrid", out _)).IsFalse();
+            }
+
             await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
                 new Dictionary<string, object?> { ["objectType"] = "TestOrder", ["semanticQuery"] = "anything" }).AsTask());
             await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",

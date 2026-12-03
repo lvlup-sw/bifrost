@@ -48,7 +48,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
 
     /// <summary>Searches the visible set and records the host's retrieval profile with the result.</summary>
     /// <remarks>Lexical scores count occurrences of any complete query term, ignoring case and punctuation.</remarks>
-    public Task<KnowledgeSearchResult<T>> SearchAsync(
+    public async Task<KnowledgeSearchResult<T>> SearchAsync(
         KnowledgeRetrievalProfile profile,
         KnowledgeSearchMode mode,
         string query,
@@ -56,6 +56,16 @@ public sealed class KnowledgeObjectSet<T> where T : class
         Expression<Func<T, string>>? lexicalField = null,
         double minimumVectorRelevance = 0.7,
         CancellationToken ct = default) =>
+        (await SearchWithLegsAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, ct)).Result;
+
+    internal Task<KnowledgeSearchExecution<T>> SearchWithLegsAsync(
+        KnowledgeRetrievalProfile profile,
+        KnowledgeSearchMode mode,
+        string query,
+        int topK,
+        Expression<Func<T, string>>? lexicalField,
+        double minimumVectorRelevance,
+        CancellationToken ct) =>
         SearchCoreAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, queryVector: null, ct);
 
     /// <summary>Ranks visible objects using a supplied embedding for the selected model.</summary>
@@ -89,11 +99,11 @@ public sealed class KnowledgeObjectSet<T> where T : class
         }
 
         var mode = lexicalQuery is null ? KnowledgeSearchMode.Vector : KnowledgeSearchMode.Hybrid;
-        return await SearchCoreAsync(profile, mode, lexicalQuery ?? string.Empty, topK, lexicalField,
-            minimumVectorRelevance, vector, ct);
+        return (await SearchCoreAsync(profile, mode, lexicalQuery ?? string.Empty, topK, lexicalField,
+            minimumVectorRelevance, vector, ct)).Result;
     }
 
-    private async Task<KnowledgeSearchResult<T>> SearchCoreAsync(
+    private async Task<KnowledgeSearchExecution<T>> SearchCoreAsync(
         KnowledgeRetrievalProfile profile,
         KnowledgeSearchMode mode,
         string query,
@@ -154,7 +164,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
             _ => vector,
         };
 
-        return new(_source.Subject, profile, mode, hits);
+        return new(new(_source.Subject, profile, mode, hits), lexical, vector);
     }
 
     private ImmutableArray<KnowledgeHit<T>> ToHits(ScoredObjectSetResult<T> results) =>
@@ -173,3 +183,8 @@ public sealed class KnowledgeObjectSet<T> where T : class
             [.. hits.Select((hit, index) => new RankedCandidate(hit.ObjectId, index + 1))];
     }
 }
+
+internal readonly record struct KnowledgeSearchExecution<T>(
+    KnowledgeSearchResult<T> Result,
+    ImmutableArray<KnowledgeHit<T>> Lexical,
+    ImmutableArray<KnowledgeHit<T>> Vector);

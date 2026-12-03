@@ -44,13 +44,29 @@ public static class ScopedOntologySearchRegistration
 
         return services.AddKeyedSingleton(subject, new ScopedOntologySearch(typeof(T), async (graph, knowledge, scope, query, ct) =>
         {
-            var result = await knowledge.For<T>(scope, subject).SearchAsync(
+            var search = await knowledge.For<T>(scope, subject).SearchWithLegsAsync(
                 profile, mode, query, topK, lexicalField, minimumVectorRelevance, ct);
+            var hits = search.Result.Hits;
+            HybridMeta? hybridMeta = null;
+            if (mode == KnowledgeSearchMode.Hybrid)
+            {
+                if (search.Lexical.IsEmpty)
+                {
+                    hits = search.Vector;
+                    hybridMeta = new(Hybrid: false, Degraded: "sparse-empty");
+                }
+                else
+                {
+                    hybridMeta = new(Hybrid: true, FusionMethod: "reciprocal",
+                        DenseTopScore: search.Vector.FirstOrDefault()?.Score, SparseTopScore: search.Lexical[0].Score);
+                }
+            }
+
             var request = new SemanticQueryRequest(
                 subject.ObjectTypeName, query, topK, minimumVectorRelevance, null, null, null, null, null);
             return SemanticQueryResult.FromRequest(
-                request, [.. result.Hits.Select(hit => hit.Item)], [.. result.Hits.Select(hit => hit.Score)],
-                hybridMeta: null, ResponseMeta.ForGraph(graph));
+                request, [.. hits.Select(hit => hit.Item)], [.. hits.Select(hit => hit.Score)],
+                hybridMeta, ResponseMeta.ForGraph(graph));
         }));
     }
 }

@@ -95,3 +95,6 @@ domain-qualified descriptor. The binding pins the retrieval profile, ranking
 mode, result limit, and lexical field where required. A caller supplies the
 search text in `ontology_query.semanticQuery`. Knowledge applies the current
 tenant and actor visibility before ranking, including in hybrid mode.
+A hybrid query reports reciprocal fusion and the available leg scores in
+`_meta.hybrid`. If the lexical leg returns no visible matches, it reports
+`sparse-empty` and returns the visible vector hits with their original scores.
