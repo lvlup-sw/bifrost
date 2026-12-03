@@ -478,17 +478,17 @@ public sealed partial class ProviderBoundDispatchTests
     private static async Task SeedScopedRowsAsync(IObjectSetWriter rows)
     {
         await rows.StoreAsync("TestPosition", new TestPosition
-            { Id = "P-1", Symbol = "NORTH-REVIEWER", Tenant = "north", Owner = "reviewer" });
+            { Id = "P-1", Symbol = "NORTH-REVIEWER", Quantity = 10.25m, Tenant = "north", Owner = "reviewer" });
         await rows.StoreAsync("TestPosition", new TestPosition
-            { Id = "P-2", Symbol = "NORTH-SECOND", Tenant = "north", Owner = "second" });
+            { Id = "P-2", Symbol = "NORTH-SECOND", Quantity = 100m, Tenant = "north", Owner = "second" });
         await rows.StoreAsync("TestPosition", new TestPosition
-            { Id = "P-3", Symbol = "SOUTH-REVIEWER", Tenant = "south", Owner = "reviewer" });
+            { Id = "P-3", Symbol = "SOUTH-REVIEWER", Quantity = 100m, Tenant = "south", Owner = "reviewer" });
         await rows.StoreAsync("TestPosition", new TestPosition
-            { Id = "P-4", Symbol = "NORTH-BLOCKED-MUTATION", Tenant = "north", Owner = "reviewer" });
+            { Id = "P-4", Symbol = "NORTH-BLOCKED-MUTATION", Quantity = 12m, Tenant = "north", Owner = "reviewer" });
         await rows.StoreAsync("TestOrder", new TestOrder
-            { OrderId = "ORDER-ALLOWED", Tenant = "north", Owner = "reviewer" });
+            { OrderId = "ORDER-ALLOWED", Amount = 3.5m, Tenant = "north", Owner = "reviewer" });
         await rows.StoreAsync("TestOrder", new TestOrder
-            { OrderId = "ORDER-WRONG-ACTOR", Tenant = "north", Owner = "second" });
+            { OrderId = "ORDER-WRONG-ACTOR", Amount = 100m, Tenant = "north", Owner = "second" });
         await rows.StoreAsync("TestOrder", new TestOrder
             { OrderId = "ORDER-WRONG-ROOT", Tenant = "north", Owner = "reviewer" });
         await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-ACTOR");
@@ -496,7 +496,7 @@ public sealed partial class ProviderBoundDispatchTests
         await rows.RelateAsync("TestPosition", "P-3", "Orders", "TestOrder", "ORDER-WRONG-ROOT");
 
         await rows.StoreAsync("TestOrder", new TestOrder
-            { OrderId = "ORDER-WRONG-TENANT", Tenant = "south", Owner = "reviewer" });
+            { OrderId = "ORDER-WRONG-TENANT", Amount = 100m, Tenant = "south", Owner = "reviewer" });
         await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-TENANT");
         for (int index = 0; index < 11; index++)
         {
@@ -556,7 +556,7 @@ public sealed partial class ProviderBoundDispatchTests
             string[] expected = associations ? ["ontology_query", "ontology_action", "ontology_traverse"] : ["ontology_query", "ontology_action"];
             await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(expected);
             var queryTool = tools.Single(tool => tool.Name == "ontology_query");
-            await Assert.That(queryTool.Description).Contains("Symbol == 'AAPL'");
+            await Assert.That(queryTool.Description).Contains("Symbol == 'AAPL'").And.Contains("Amount > 0");
             await Assert.That(queryTool.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsTrue();
             if (associations)
             {
@@ -597,6 +597,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
 
             await VerifyScopedQueryOptionsAsync(client, args);
+            await VerifyScopedDecimalFiltersAsync(client, args);
             await VerifyScopedInterfaceAsync(client, args, visibility);
             await VerifyScopedLinkedInclusionAsync(client, args, visibility, currentGrants);
             await VerifyScopedTopKAsync(client, args, searchMode);
@@ -931,6 +932,54 @@ public sealed partial class ProviderBoundDispatchTests
 
         await Assert.ThrowsAsync<McpProtocolException>(() =>
             client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["include"] = "Full" }).AsTask());
+    }
+
+    private static async Task VerifyScopedDecimalFiltersAsync(McpClient client, Dictionary<string, object?> args)
+    {
+        var order = await Query(new(args) { ["objectType"] = "TestOrder", ["filter"] = "Amount > 0" });
+        await Assert.That(order.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(order[0].GetRawText()).Contains("ORDER-ALLOWED");
+
+        var options = new Dictionary<string, object?>(args) { ["filter"] = "Quantity > 10.25" };
+        var structural = await Query(options);
+        await Assert.That(structural.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(structural[0].GetRawText()).Contains("NORTH-BLOCKED-MUTATION");
+        var ranked = await Query(new(options) { ["semanticQuery"] = "NORTH", ["topK"] = 1 });
+        await Assert.That(ranked.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(ranked[0].GetRawText()).Contains("NORTH-BLOCKED-MUTATION");
+
+        var inclusive = await Query(new(options) { ["filter"] = "Quantity >= 10.25" });
+        await Assert.That(inclusive.GetArrayLength()).IsEqualTo(2);
+        var equals = await Query(new(options) { ["filter"] = "Quantity == 10.25" });
+        await Assert.That(equals.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(equals[0].GetRawText()).Contains("NORTH-REVIEWER");
+        var smaller = await Query(new(options) { ["filter"] = "Quantity < 10.25" });
+        await Assert.That(smaller.GetArrayLength()).IsEqualTo(0);
+        var atMost = await Query(new(options) { ["filter"] = "Quantity <= 10.25" });
+        await Assert.That(atMost.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(atMost[0].GetRawText()).Contains("NORTH-REVIEWER");
+
+        var linked = await Query(new(options) { ["filter"] = "Quantity == 10.25", ["traverseLink"] = "Orders" });
+        await Assert.That(linked.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(linked[0].GetRawText()).Contains("ORDER-ALLOWED");
+
+        string[] invalidFilters =
+        [
+            "Quantity > 10,25",
+            "Quantity > 1e1",
+            "Quantity > 0.00000000000000000000000000001",
+            "Quantity > 10.25 && Quantity < 100",
+            "Symbol > 0",
+            "Quantity =",
+        ];
+        foreach (string invalid in invalidFilters)
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() =>
+                client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["filter"] = invalid }).AsTask());
+        }
+
+        async Task<JsonElement> Query(Dictionary<string, object?> query) =>
+            (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value.GetProperty("items");
     }
 
     [Test]

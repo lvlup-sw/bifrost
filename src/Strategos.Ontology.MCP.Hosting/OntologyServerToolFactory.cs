@@ -95,8 +95,9 @@ public static class OntologyServerToolFactory
             var tool = scoped && descriptor.Name == "ontology_query"
                 ? descriptor with
                 {
-                    Description = "Query visible objects by type and domain. The optional filter is one declared string property "
-                        + "equality such as Symbol == 'AAPL'. Use Properties for ordinary results. Use LinkedObjects with one "
+                    Description = "Query visible objects by type and domain. The optional filter compares one declared stored property. "
+                        + "Use string equality such as Symbol == 'AAPL' or a decimal comparison such as Amount > 0. "
+                        + "Use Properties for ordinary results. Use LinkedObjects with one "
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
                         + "Pass nextCursor as cursor with the same structural query and caller. For a host-enabled semanticQuery, optional topK "

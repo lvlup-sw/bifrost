@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Linq.Expressions;
 
 using ModelContextProtocol;
@@ -19,52 +20,89 @@ internal static class ScopedOntologyFilter
             return null;
         }
 
-        var (name, value) = ReadEquality(filter);
-        if (!descriptor.Properties.Any(property => property.Name == name && property.PropertyType == typeof(string)
-                && property.Kind == PropertyKind.Scalar && !property.IsComputed)
+        var (name, comparison, literal) = ReadComparison(filter);
+        var declared = descriptor.Properties.FirstOrDefault(candidate =>
+            candidate.Name == name && candidate.Kind == PropertyKind.Scalar && !candidate.IsComputed);
+        if (declared is null
             || descriptor.ClrType is not { } type
             || type.GetProperty(name) is not { PropertyType: var propertyType, GetMethod: { IsStatic: false } } property
-            || propertyType != typeof(string) || property.GetIndexParameters().Length != 0)
+            || propertyType != declared.PropertyType || property.GetIndexParameters().Length != 0)
         {
             throw Unsupported();
         }
 
+        var value = propertyType switch
+        {
+            _ when propertyType == typeof(string) && comparison == ExpressionType.Equal => Expression.Constant(ReadString(literal)),
+            _ when propertyType == typeof(decimal) => Expression.Constant(ReadDecimal(literal)),
+            _ => throw Unsupported(),
+        };
         var row = Expression.Parameter(type, "row");
-        return Expression.Lambda(Expression.Equal(Expression.Property(row, property), Expression.Constant(value)), row);
+        return Expression.Lambda(Expression.MakeBinary(comparison, Expression.Property(row, property), value), row);
     }
 
     internal static string RequireSourceId(ObjectTypeDescriptor descriptor, string? filter)
     {
         if (filter is not null)
         {
-            var (name, value) = ReadEquality(filter);
-            if (descriptor.KeyProperty is { PropertyType: var type } key && type == typeof(string) && key.Name == name)
+            var (name, comparison, literal) = ReadComparison(filter);
+            if (comparison == ExpressionType.Equal
+                && descriptor.KeyProperty is { PropertyType: var type } key && type == typeof(string) && key.Name == name)
             {
-                return value;
+                return ReadString(literal);
             }
         }
 
         throw new McpProtocolException("LinkedObjects requires equality on the source's declared string key.", McpErrorCode.InvalidParams);
     }
 
-    private static (string Name, string Value) ReadEquality(string filter)
+    private static (string Name, ExpressionType Comparison, string Literal) ReadComparison(string filter)
     {
-        int separator = filter.IndexOf("==", StringComparison.Ordinal);
-        if (filter.Length > 4096 || separator < 1 || filter.Contains('\0'))
+        if (filter.Length > 4096 || filter.Contains('\0'))
         {
             throw Unsupported();
         }
 
-        string name = filter[..separator].Trim();
-        string literal = filter[(separator + 2)..].Trim();
+        int separator = filter.AsSpan().IndexOfAny('=', '<', '>');
+        if (separator < 1 || separator == filter.Length - 1)
+        {
+            throw Unsupported();
+        }
+
+        bool hasEquals = filter[separator + 1] == '=';
+        var comparison = (filter[separator], hasEquals) switch
+        {
+            ('=', true) => ExpressionType.Equal,
+            ('<', false) => ExpressionType.LessThan,
+            ('<', true) => ExpressionType.LessThanOrEqual,
+            ('>', false) => ExpressionType.GreaterThan,
+            ('>', true) => ExpressionType.GreaterThanOrEqual,
+            _ => throw Unsupported(),
+        };
+        return (filter[..separator].Trim(), comparison, filter[(separator + (hasEquals ? 2 : 1))..].Trim());
+    }
+
+    private static string ReadString(string literal)
+    {
         if (literal.Length < 2 || literal[0] != '\'' || literal[^1] != '\'' || literal.AsSpan(1, literal.Length - 2).Contains('\''))
         {
             throw Unsupported();
         }
 
-        return (name, literal[1..^1]);
+        return literal[1..^1];
+    }
+
+    private static decimal ReadDecimal(string literal)
+    {
+        const NumberStyles styles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+        if (literal.Count(char.IsAsciiDigit) > 28 || !decimal.TryParse(literal, styles, CultureInfo.InvariantCulture, out var value))
+        {
+            throw Unsupported();
+        }
+
+        return value;
     }
 
     private static McpProtocolException Unsupported() =>
-        new("A scoped filter requires one declared string property and a single-quoted equality value.", McpErrorCode.InvalidParams);
+        new("A scoped filter requires one declared stored property with string equality or a decimal comparison.", McpErrorCode.InvalidParams);
 }

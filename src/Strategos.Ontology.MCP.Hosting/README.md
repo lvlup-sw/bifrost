@@ -104,8 +104,11 @@ rules again on each page. Existing scoped traversal cursors from earlier hosts
 require a fresh first page. A provider without scoped association reads keeps
 the tool unavailable.
 
-An `ontology_query` filter can match one declared, stored string property
-using single-quoted equality, such as `Symbol == 'AAPL'`. Structural reads
+An `ontology_query` filter can match one declared, stored property. Use
+single-quoted equality for strings, such as `Symbol == 'AAPL'`. For decimal
+properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted literal
+of up to 28 digits and a period as the decimal separator, such as `Amount > 0`.
+Structural reads
 apply it to the root before traversing any link. Semantic reads apply it
 before either ranking leg. Use `include: "Properties"` to request the default
 property shape explicitly. Use `interfaceName` with the exact published
