@@ -83,3 +83,11 @@ public interface IRemoteJobAttemptHistory
     ValueTask<JobAttemptHistoryV1?> FindAttemptHistoryAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Reads tracked lease activity and committed outcome correlations for one authorized retained work item.</summary>
+public interface IRemoteJobAttemptHistoryV2
+{
+    /// <summary>Reads a bounded page after the exclusive attempt-event sequence.</summary>
+    ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryV2Async(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default);
+}

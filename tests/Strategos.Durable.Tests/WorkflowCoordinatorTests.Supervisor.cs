@@ -125,18 +125,27 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
+        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        var job = ToWire(visit).Job;
         var original = await supervisor.AdvanceAsync(claim);
         runner.Fail(original.LaunchId!.Value);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
         await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
+        var retryPending = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25))!;
+        await Assert.That(retryPending.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
         var next = await supervisor.AdvanceAsync(claim);
         await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
         await Assert.That(runner.EffectIdFor(next.LaunchId!.Value)).IsEqualTo(runner.EffectIdFor(original.LaunchId.Value));
         runner.Fail(next.LaunchId.Value);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(runner.StartCount).IsEqualTo(2);
-        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
-            .IsEqualTo(AllocationOutcomeKind.Failed);
+        var failed = (await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!;
+        await Assert.That(failed.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Failed);
+        var history = (await fixture.RemoteAttemptHistoryV2.FindAttemptHistoryV2Async(principal, job, claim.WorkId, 0, 25))!;
+        await Assert.That(history.Entries.Length).IsEqualTo(2);
+        await Assert.That(history.Entries[^1]).IsEqualTo(new JobAttemptEventV2(
+            2, 1, JobAttemptEventKindV2.Finished, failed.RecordedAt, failed.Revision));
     }
 
     [Test]

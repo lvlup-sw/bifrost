@@ -277,15 +277,25 @@ public sealed partial class PostgresAllocator
                         AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))
                 )
                 RETURNING i.tenant, i.work_id, i.revision, timing.now
+            ), written AS (
+                INSERT INTO strategos_allocation.outcome (
+                    tenant, work_id, revision, outcome_kind, result_reference, reason,
+                    lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
+                SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
+                    NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
+                    NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
+                    NULLIF($9, ''), NULLIF($10, ''), revised.now FROM revised
+                RETURNING tenant, work_id, revision, outcome_kind, result_reference, reason, lease_id, recorded_at
+            ), finished AS (
+                INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, outcome_revision)
+                SELECT w.tenant, w.work_id, a.sequence + 1, a.attempt, 3, w.recorded_at, w.revision
+                FROM written w CROSS JOIN LATERAL (
+                    SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
+                    WHERE tenant = w.tenant AND work_id = w.work_id ORDER BY sequence DESC LIMIT 1
+                ) a
+                WHERE a.lease_fingerprint = sha256(uuid_send(w.lease_id))
             )
-            INSERT INTO strategos_allocation.outcome (
-                tenant, work_id, revision, outcome_kind, result_reference, reason,
-                lease_id, decision_id, expected_revision, actor, decision_reason, recorded_at)
-            SELECT revised.tenant, revised.work_id, revised.revision, $3, NULLIF($4, ''), NULLIF($5, ''),
-                NULLIF($6, '00000000-0000-0000-0000-000000000000'::uuid),
-                NULLIF($7, '00000000-0000-0000-0000-000000000000'::uuid), NULLIF($8, -1),
-                NULLIF($9, ''), NULLIF($10, ''), revised.now FROM revised
-            RETURNING revision, outcome_kind, result_reference, reason, recorded_at
+            SELECT revision, outcome_kind, result_reference, reason, recorded_at FROM written
             """,
             tenant, workId, (short)outcome.Kind, outcome.ResultReference ?? string.Empty, outcome.Reason ?? string.Empty,
             leaseId, decisionId, decision?.ExpectedRevision ?? -1, decision?.Actor ?? string.Empty,

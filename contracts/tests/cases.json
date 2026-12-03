@@ -412,5 +412,29 @@
     "contract": "JobScopeSearchPageV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
+  },
+  {
+    "name": "attempt completion correlates its committed outcome",
+    "contract": "JobAttemptHistoryV2",
+    "valid": true,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "attempt completion excludes lease tokens",
+    "contract": "JobAttemptHistoryV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\",\"leaseToken\":\"not-public\"}]}"
+  },
+  {
+    "name": "attempt completion requires a positive outcome revision",
+    "contract": "JobAttemptHistoryV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":0,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "old attempt contract excludes completion entries",
+    "contract": "JobAttemptHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
   }
 ]

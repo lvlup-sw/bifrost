@@ -11,3 +11,5 @@ Use `FindOutcomeHistoryByWorkIdAsync(job, workId, after, limit)` to read a page 
 Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked claim activity for retained work. Attempt history has its own exclusive cursor, starting at zero. An expiration is recorded when a later successful claim observes that a tracked lease expired. Use outcome history for committed results.
 
 Use `SearchScopeAsync(query)` to discover retained work in one exact workflow scope and generation on an opted-in host. Pass the same versioned job, tenant, scope, generation, admission window, limit and optional state for the next page, along with the returned cursor. Use the same authenticated actor on each request. A host uses its current scope and visit policies on every page.
+
+Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.

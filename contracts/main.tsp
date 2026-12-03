@@ -142,6 +142,30 @@ model JobAttemptHistoryV1 {
   nextAfter?: SequenceNumber;
 }
 
+enum JobAttemptEventKindV2 {
+  claimed,
+  expired,
+  finished,
+}
+
+@doc("A committed lease event. A finished event refers to its committed outcome revision.")
+model JobAttemptEventV2 {
+  sequence: SequenceNumber;
+  attempt: SequenceNumber;
+  kind: JobAttemptEventKindV2;
+  recordedAt: UtcInstant;
+  outcomeRevision?: SequenceNumber;
+}
+
+@doc("A bounded page of tracked lease activity and completion correlations for one retained admission.")
+model JobAttemptHistoryV2 {
+  schemaVersion: 2;
+  receipt: ReceiptV1;
+  @maxItems(200)
+  entries: JobAttemptEventV2[];
+  nextAfter?: SequenceNumber;
+}
+
 @doc("The externally visible facts of a committed outcome revision.")
 model JobOutcomeHistoryEntryV1 {
   revision: SequenceNumber;

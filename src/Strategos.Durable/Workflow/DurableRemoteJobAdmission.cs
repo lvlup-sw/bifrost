@@ -42,6 +42,7 @@ public static class DurableRemoteJobRegistration
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobOutcomeHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobAttemptHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IRemoteJobAttemptHistoryV2>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 
@@ -61,7 +62,7 @@ public static class DurableRemoteJobRegistration
 internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
     IRemoteWorkflowSearchAccess? searchAccess) : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
-    IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteWorkflowWorkSearch
+    IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -124,6 +125,32 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
     public async ValueTask<JobAttemptHistoryV1?> FindAttemptHistoryAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
     {
+        var history = await this.ReadAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished: false, cancellationToken)
+            .ConfigureAwait(false);
+        return history is not { } found ? null : new(1, found.Receipt,
+            [.. found.Page.Entries.Select(item => new JobAttemptEventV1(item.Sequence, item.Attempt,
+                item.Kind == 1 ? JobAttemptEventKindV1.Claimed : JobAttemptEventKindV1.Expired, item.RecordedAt))],
+            found.Page.NextAfter);
+    }
+
+    public async ValueTask<JobAttemptHistoryV2?> FindAttemptHistoryV2Async(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
+    {
+        var history = await this.ReadAttemptHistoryAsync(principal, job, workId, after, limit, includeFinished: true, cancellationToken)
+            .ConfigureAwait(false);
+        return history is not { } found ? null : new(2, found.Receipt,
+            [.. found.Page.Entries.Select(item => new JobAttemptEventV2(item.Sequence, item.Attempt, item.Kind switch
+            {
+                1 => JobAttemptEventKindV2.Claimed,
+                2 => JobAttemptEventKindV2.Expired,
+                3 => JobAttemptEventKindV2.Finished,
+                _ => throw new InvalidOperationException("The allocator returned an unknown attempt event."),
+            }, item.RecordedAt, item.OutcomeRevision))], found.Page.NextAfter);
+    }
+
+    private async Task<(ReceiptV1 Receipt, AllocationAttemptHistory Page)?> ReadAttemptHistoryAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished, CancellationToken cancellationToken)
+    {
         if (!JobOutcomeHistoryPaging.IsValid(after, limit))
         {
             throw new ArgumentOutOfRangeException(nameof(limit), "Attempt history requires a bounded page and sequence cursor.");
@@ -132,18 +159,15 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
         if (visit is null)
         {
-            return null;
+            return default;
         }
 
         var intent = visit.Visit.Intent;
         await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit, cancellationToken)
-            .ConfigureAwait(false);
-        return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
-            [.. page.Entries.Select(item => new JobAttemptEventV1(item.Sequence, item.Attempt,
-                item.Kind == 1 ? JobAttemptEventKindV1.Claimed : JobAttemptEventKindV1.Expired, item.RecordedAt))],
-            page.NextAfter);
+        var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit,
+            includeFinished, cancellationToken).ConfigureAwait(false);
+        return page is null ? null : (Receipt(job, intent, page.Receipt), page);
     }
 
     private async Task<WorkflowVisitDocument?> ResolveWorkAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken ct)

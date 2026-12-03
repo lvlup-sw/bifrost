@@ -467,6 +467,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
+        public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
+
         public IRemoteWorkflowWorkSearch? RemoteWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowWorkSearch>();
 
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();

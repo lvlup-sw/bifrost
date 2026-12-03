@@ -53,6 +53,10 @@ public sealed partial class WorkflowCoordinatorTests
         var second = (await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, first.NextAfter!.Value, 1, ct))!;
         await Assert.That(second.Entries.Single()).IsEqualTo(new JobOutcomeHistoryEntryV1(2, OutcomeKindV1.Succeeded, completed.Receipt!.RecordedAt));
         await Assert.That(second.NextAfter).IsNull();
+        var attempts = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, cancellationToken: ct))!;
+        await Assert.That(attempts.Entries.Length).IsEqualTo(2);
+        await Assert.That(attempts.Entries[^1]).IsEqualTo(new JobAttemptEventV2(
+            2, 1, JobAttemptEventKindV2.Finished, review.Receipt.RecordedAt, review.Receipt.Revision));
         var last = (await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, 2, cancellationToken: ct))!;
         await Assert.That(last.Entries).IsEmpty();
         await Assert.That(last.Receipt).IsEqualTo(receipt);

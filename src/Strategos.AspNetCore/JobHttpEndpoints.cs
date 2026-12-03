@@ -55,6 +55,13 @@ public static partial class JobHttpEndpoints
                     ReadAttemptHistoryAsync(context, new(service, job, version), workId));
         }
 
+        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobAttemptHistoryV2)) == true)
+        {
+            group.MapGet(JobHttpProtocol.AttemptHistoryV2Pattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadAttemptHistoryV2Async(context, new(service, job, version), workId));
+        }
+
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
         if (registered?.IsService(typeof(ScopeSearchHttpRegistration)) == true &&
             registered.IsService(typeof(IRemoteWorkflowWorkSearch)))
@@ -241,6 +248,37 @@ public static partial class JobHttpEndpoints
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistory>();
         var page = await reader.FindAttemptHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (page is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!JobHttpProtocol.Matches(job, workId, after, limit, page) || page.Receipt.TenantId != principal.TenantId)
+        {
+            throw new InvalidOperationException("The job store returned attempt history outside the requested admission scope.");
+        }
+
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted)
+            .ConfigureAwait(false);
+    }
+
+    private static async Task ReadAttemptHistoryV2Async(HttpContext context, JobKeyV1 job, Guid workId)
+    {
+        if (AuthorizeWorkRead(context, job, workId) is not { } principal)
+        {
+            return;
+        }
+
+        if (!TryReadHistoryPage(context.Request, out long after, out int limit))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var reader = context.RequestServices.GetRequiredService<IRemoteJobAttemptHistoryV2>();
+        var page = await reader.FindAttemptHistoryV2Async(new(principal.TenantId, principal.ActorId), job, workId, after, limit, context.RequestAborted)
             .ConfigureAwait(false);
         if (page is null)
         {

@@ -6,6 +6,8 @@ using Bifrost.Client;
 using Bifrost.Contracts;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
 
 namespace Strategos.Durable.Tests;
 
@@ -65,12 +67,50 @@ public sealed partial class WorkflowCoordinatorTests
         await Refused(otherActor, work);
         await Refused(otherTenant, work);
         await Refused(producer, Guid.NewGuid());
-        var outcome = await fixture.Writer.CompleteAsync(visit.Address, work, replacement.LeaseId,
-            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(22)), ct);
+        var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded);
+        var result = new DurableTypedResult(Schema, Json(22));
+        await Assert.That((await fixture.Writer.CompleteAsync(visit.Address, work, oldLease.LeaseId, success, result, ct)).Status)
+            .IsEqualTo(OutcomeStatus.Stale);
+
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome");
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.CompleteAsync(visit.Address, work, replacement.LeaseId, success, result, ct));
+        var rolledBack = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, cancellationToken: ct))!;
+        await Assert.That(rolledBack.Entries.Select(item => item.Kind))
+            .IsEquivalentTo([JobAttemptEventKindV2.Claimed, JobAttemptEventKindV2.Expired, JobAttemptEventKindV2.Claimed]);
+        await Assert.That(rolledBack.Entries.All(item => item.OutcomeRevision is null)).IsTrue();
+        await Assert.That((await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!.Entries).IsEmpty();
+
+        var outcome = await fixture.Writer.CompleteAsync(visit.Address, work, replacement.LeaseId, success, result, ct);
         await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That((await fixture.Writer.CompleteAsync(visit.Address, work, replacement.LeaseId, success, result, ct)).Status)
+            .IsEqualTo(OutcomeStatus.Duplicate);
+        var claimAndCursor = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, 2, 1, ct))!;
+        await Assert.That(claimAndCursor.NextAfter).IsEqualTo(3L);
+        await Assert.That(claimAndCursor.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV2.Claimed);
+        var finished = (await client.FindAttemptHistoryV2ByWorkIdAsync(request.Job, work, claimAndCursor.NextAfter!.Value, 1, ct))!;
+        var committedOutcome = (await client.FindOutcomeHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!.Entries.Single();
+        await Assert.That(finished.Receipt).IsEqualTo(receipt);
+        await Assert.That(finished.Entries.Single()).IsEqualTo(new JobAttemptEventV2(
+            4, 2, JobAttemptEventKindV2.Finished, committedOutcome.RecordedAt, committedOutcome.Revision));
+        await Assert.That(finished.NextAfter).IsNull();
+        await Assert.That((await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!.Entries.Length).IsEqualTo(3);
+
+        using (var response = await producer.GetAsync(PathFor(work, v2: true) + "?after=3", ct))
+        {
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            await Assert.That(json.RootElement.GetProperty("entries").EnumerateArray().Single().EnumerateObject()
+                .Select(property => property.Name).Order(StringComparer.Ordinal)
+                .SequenceEqual(["attempt", "kind", "outcomeRevision", "recordedAt", "sequence"])).IsTrue();
+        }
+
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+        await Refused(otherActor, work, v2: true);
+        await Refused(otherTenant, work, v2: true);
+        await Refused(producer, Guid.NewGuid(), v2: true);
         await Assert.That(await fixture.PruneReceiptAsync(run.Tenant, work)).IsTrue();
         await Refused(producer, work);
+        await Refused(producer, work, v2: true);
 
         HttpClient Auth(string token)
         {
@@ -79,11 +119,12 @@ public sealed partial class WorkflowCoordinatorTests
             return http;
         }
 
-        string PathFor(Guid id) => $"bifrost/v1/jobs/by-work/{request.Job.Service}/{request.Job.Job}/{request.Job.Version}/{id:N}/attempts";
+        string PathFor(Guid id, bool v2 = false) =>
+            $"bifrost/v1/jobs/by-work/{request.Job.Service}/{request.Job.Job}/{request.Job.Version}/{id:N}/attempts{(v2 ? "/v2" : "")}";
 
-        async Task Refused(HttpClient http, Guid id)
+        async Task Refused(HttpClient http, Guid id, bool v2 = false)
         {
-            using var response = await http.GetAsync(PathFor(id), ct);
+            using var response = await http.GetAsync(PathFor(id, v2), ct);
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
             await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
             await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);

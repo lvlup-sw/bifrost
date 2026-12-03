@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV2.json",
+  "type": "string",
+  "enum": [
+    "claimed",
+    "expired",
+    "finished"
+  ]
+}

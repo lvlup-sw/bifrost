@@ -49,6 +49,20 @@ public enum JobAttemptEventKindV1
     Expired,
 }
 
+/// <summary>Allowed JobAttemptEventKindV2 wire values.</summary>
+public enum JobAttemptEventKindV2
+{
+    /// <summary>Wire value claimed.</summary>
+    [JsonStringEnumMemberName("claimed")]
+    Claimed,
+    /// <summary>Wire value expired.</summary>
+    [JsonStringEnumMemberName("expired")]
+    Expired,
+    /// <summary>Wire value finished.</summary>
+    [JsonStringEnumMemberName("finished")]
+    Finished,
+}
+
 /// <summary>A recorded lease grant or the expiration observed when a worker replaces it.</summary>
 public sealed record JobAttemptEventV1(
     long Sequence,
@@ -56,11 +70,26 @@ public sealed record JobAttemptEventV1(
     JobAttemptEventKindV1 Kind,
     DateTimeOffset RecordedAt);
 
+/// <summary>A committed lease event. A finished event refers to its committed outcome revision.</summary>
+public sealed record JobAttemptEventV2(
+    long Sequence,
+    long Attempt,
+    JobAttemptEventKindV2 Kind,
+    DateTimeOffset RecordedAt,
+    long? OutcomeRevision = null);
+
 /// <summary>A bounded page of tracked attempt activity for one retained admission.</summary>
 public sealed record JobAttemptHistoryV1(
     long SchemaVersion,
     ReceiptV1 Receipt,
     JobAttemptEventV1[] Entries,
+    long? NextAfter = null);
+
+/// <summary>A bounded page of tracked lease activity and completion correlations for one retained admission.</summary>
+public sealed record JobAttemptHistoryV2(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobAttemptEventV2[] Entries,
     long? NextAfter = null);
 
 /// <summary>Names a job independently of CLR and TypeScript type names.</summary>
@@ -212,8 +241,11 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(HostRoleV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV1))]
+[JsonSerializable(typeof(JobAttemptEventKindV2))]
 [JsonSerializable(typeof(JobAttemptEventV1))]
+[JsonSerializable(typeof(JobAttemptEventV2))]
 [JsonSerializable(typeof(JobAttemptHistoryV1))]
+[JsonSerializable(typeof(JobAttemptHistoryV2))]
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]
