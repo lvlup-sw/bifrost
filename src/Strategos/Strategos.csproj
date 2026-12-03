@@ -71,7 +71,6 @@
       (Strategos.Contracts 0.2.0, #50)
     -->
     <ProjectReference Include="..\Strategos.Contracts\Strategos.Contracts.csproj" />
-    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
   </ItemGroup>
 
 </Project>
