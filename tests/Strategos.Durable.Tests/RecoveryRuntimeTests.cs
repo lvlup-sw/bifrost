@@ -12,6 +12,31 @@ public sealed class RecoveryRuntimeTests
     private const string ControlVariable = "STRATEGOS_RECOVERY_CONTROL_TEST_CONN";
     private const string RestorePointId = "approved-recovery-point";
 
+    [Test]
+    [ControllerRecoveryFenceTests.ShellRequired]
+    public async Task RuntimeFenceRequiresTheExactControllerReceiptBeforeAdvancingTheEpoch()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        using var fixture = new ControllerFenceFixture();
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, fixture.Authority());
+        var prior = await gate.InitializeAsync($"controller-{Guid.NewGuid():N}");
+        var cutoff = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.AddMinutes(-2).ToUnixTimeMilliseconds());
+        var evidence = new RecoveryFenceEvidence(prior, "immutable-provider-proof", RestorePointId, cutoff);
+        await gate.PauseClaimsAsync(prior);
+        var observation = ControllerFenceFixture.Observation(evidence);
+        observation["old_callback_credentials_revoked"] = false;
+        fixture.Write(observation);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.FenceAsync(evidence));
+        await Assert.That((await gate.ReadStatusAsync(prior)).Phase).IsEqualTo(RecoveryRuntimePhase.Paused);
+
+        fixture.Write(ControllerFenceFixture.Observation(evidence));
+        var next = await gate.FenceAsync(evidence);
+        await Assert.That(next.Value).IsEqualTo(prior.Value + 1);
+        await Assert.That(await gate.FenceAsync(evidence)).IsEqualTo(next);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifyHostAsync(prior));
+    }
+
     /// <summary>Checks revocation, unsettled permits and quarantine through a replacement epoch.</summary>
     [Test]
     public async Task FencesStaleCallbacksAndAllowsOnlyReconciledScopes()

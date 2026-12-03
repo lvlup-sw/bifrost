@@ -47,6 +47,7 @@ Every write request carries `installation`, `operation`, `expected_epoch`, `form
 | `open` | At the same protected epoch atomically route application traffic, credentials and new connections only to the sole healthy protected writer. Repeat the relevant protection and fence checks at the transition. Return `sole_writer`, `route` and `former_fenced: true`. |
 | `observe-restore` | Echo the requested installation, restore instance, backup ID/digest, certified child history digest and exact cluster/timeline/LSN/name. Independently verify `writer_route_closed`, `source_denied` and `independent_read_only_media`. Return all three as true and attach the source-denial/evidence record. |
 | `observe-catalog` | Read the requested system and timeline from the independent catalog. Return `installation`, `system_identifier`, `backup_id`, `timeline`, `lsn`, UTC `recorded_at` and `retained_through`, with `independent`, `archive_continuous` and `inventory_verified` true for a certified point. Compute retention from the earliest expiry of its dependencies. |
+| `observe-runtime-fence` | Read immutable evidence for the exact old runtime epoch and restore point. Verify that the former writer route, sessions and all old workload credential paths were revoked. |
 
 A provider adapter must verify promotion and route uniqueness despite a service restart and loss of the former site's networks. If a controller call times out, inspect its durable operation record before retrying. Reissue only the exact operation with its authoritative epoch. `reconnect` continues a verified closed handover after promotion if repair was interrupted. Keep producer, scheduler, worker, outbox and callback credentials gated separately until application reconciliation passes.
 
@@ -112,6 +113,16 @@ The PITR fixture requires Python `cryptography` and stores disposable keys in th
 ## Workflow rewind controls
 
 Provision `PostgresRecoveryRuntimeGate` with the workload data source, an operator-administered control cluster, and an `IRecoveryFenceAuthority` backed by the deployed routing and credential authority. The catalog and runtime controls may use the same independent infrastructure if it meets the installation's failure and retention policy. `InitializeAsync` rejects separate logical databases within the workload PostgreSQL system. Give the ordinary runtime control credential scope and epoch reads, permit insertion, and resolution of its permits. Reserve installation, fencing and scope reconciliation writes for the operator credential. Revoke old database, worker and callback credentials independently of the workload database. Epoch values are part of an issued host or worker credential and must never be refreshed opportunistically by a stale process.
+
+Use `ControllerRecoveryFenceAuthority` with the absolute path and fixed arguments of the installed provider controller. Pass it to `AddStrategosRecoveryRuntime` and to the operator's recovery gate. The adapter calls only `observe-runtime-fence` and sends one JSON request on standard input. It closes input before reading the response. A failed or incomplete observation keeps the local runtime epoch closed.
+
+The request carries `contract` (`strategos-runtime-fence/v1`), `installation`, `previous_epoch`, `evidence_id`, `restore_point_id`, and UTC `restore_point`. The response repeats every field and returns `fenced_epoch` as the next epoch. Return each of these fields as `true` only after checking independent provider and restore evidence.
+
+- `writer_route_closed`, `former_writer_fenced`, `old_database_sessions_revoked`, and `old_database_credentials_revoked`
+- `old_ingress_credentials_revoked`, `old_scheduler_credentials_revoked`, `old_worker_credentials_revoked`, `old_callback_credentials_revoked`, and `old_publisher_credentials_revoked`
+- `restore_point_verified`
+
+Look up the exact immutable evidence when the operator retries a fence. Verify the recorded closure at that epoch and restore point. Keep the observer read-only. Mutating controller operations remain with the authorized operator.
 
 Use `AddStrategosRecoveryRuntime` with the issued epoch on each workflow host. It validates cluster independence and the issued epoch before listeners start. The workflow transaction boundary registers scoped starter, admission, continuation and outcome permits. Unscoped transactions remain paused during scoped recovery. Issue and enforce the same credential epoch at the provider start and effect-acceptance boundary. Validate incoming credential epochs through `RecoveryRuntimeSession.EnterCallbackAsync`. Apply the external fence to raw allocator callers, job adapters, Quartz, worker launches and callbacks before opening candidate ingress.
 
