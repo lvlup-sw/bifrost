@@ -107,10 +107,10 @@ jobs:
         # Contracts 0.4.0 and survived only as a duplicate). Drop it so this
         # workflow ships the MinVer-versioned packages only. The core package's
         # nuspec depends on the pinned Contracts version, so the `contracts-v*`
-        # tag is published before the `v*` tag. Bifrost Contracts require
+        # tag is published before the `v*` tag. Bifrost packages require
         # the paired archive certification in the unified release workflow.
         run: |
-          rm -f ./packages/LevelUp.Strategos.Contracts.* ./packages/LevelUp.Bifrost.Contracts.*
+          rm -f ./packages/LevelUp.Strategos.Contracts.* ./packages/LevelUp.Bifrost.*
           ls -la ./packages/
 
       - name: NuGet login (OIDC)

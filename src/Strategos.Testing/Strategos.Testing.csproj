@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <PackageId>LevelUp.Strategos.Testing</PackageId>
+    <PackageId>LevelUp.Bifrost.Testing</PackageId>
     <Description>Deterministic time, transaction barriers, and controlled redelivery for testing Strategos workflows.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
