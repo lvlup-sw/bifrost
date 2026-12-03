@@ -1,6 +1,7 @@
 using System.Diagnostics.Metrics;
 
 using Strategos.Durable.Allocation;
+using Strategos.Services.Scheduling;
 
 namespace Strategos.Durable.Workflow;
 
@@ -12,6 +13,32 @@ internal static class DurableExecutionTelemetry
     private static readonly Counter<long> Waits = Meter.CreateCounter<long>("bifrost.dispatch.admission_waits", "{attempt}");
     private static readonly Counter<long> Outcomes = Meter.CreateCounter<long>("bifrost.dispatch.outcomes", "{revision}");
     private static readonly Counter<long> Failures = Meter.CreateCounter<long>("bifrost.dispatch.failures", "{revision}");
+
+    private static readonly Counter<long> ScheduleSettlements =
+        Meter.CreateCounter<long>("bifrost.scheduling.settlements", "{occurrence}");
+    private static readonly Histogram<double> ScheduleDeliveryLag =
+        Meter.CreateHistogram<double>("bifrost.scheduling.nominal_to_delivery", "s");
+
+    internal static void RecordScheduleSettlement(WorkflowOccurrenceStatus status, int count, TimeSpan? deliveryLag = null)
+    {
+        if (count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            ScheduleSettlements.Add(count, new KeyValuePair<string, object?>("outcome", status.ToString()));
+            if (deliveryLag is { } lag)
+            {
+                ScheduleDeliveryLag.Record(Math.Max(0, lag.TotalSeconds));
+            }
+        }
+        catch (Exception)
+        {
+            // Measurement listeners cannot change a committed schedule disposition.
+        }
+    }
 
     internal static async Task<AdmissionResult> ObserveAdmissionAsync(Func<Task<AdmissionResult>> work)
     {

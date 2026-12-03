@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 
 using Npgsql;
@@ -419,6 +421,7 @@ public sealed partial class ScheduleJournalTests
     }
 
     [Test]
+    [NotInParallel]
     public async Task FullPoolAndInterruptedSettlementKeepTheOriginalScheduledReceiptIdentity()
     {
         await using var source = DataSource();
@@ -426,6 +429,22 @@ public sealed partial class ScheduleJournalTests
         var harness = new ExecutionHarness(now);
         var allocator = new PostgresAllocator();
         var journal = new PostgresWorkflowScheduleJournal(source, allocator, harness);
+        var settlements = new ConcurrentQueue<(long Count, KeyValuePair<string, object?>[] Tags)>();
+        var latencies = new ConcurrentQueue<double>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" && instrument.Name is
+                    "bifrost.scheduling.settlements" or "bifrost.scheduling.nominal_to_delivery")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, count, tags, _) => settlements.Enqueue((count, tags.ToArray())));
+        listener.SetMeasurementEventCallback<double>((_, seconds, _, _) => latencies.Enqueue(seconds));
+        listener.Start();
         await journal.InitializeAsync();
         var spec = ScheduleAt(now);
         await journal.RegisterAsync(spec);
@@ -485,6 +504,9 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await ReadScalarAsync(source,
             "SELECT work_id FROM strategos_schedule.occurrence WHERE id = $1", id)).IsNull();
 
+        await Assert.That(settlements.Sum(item => item.Count)).IsEqualTo(2L);
+        await Assert.That(latencies).IsEmpty();
+
         var accepted = await replacement.AdmitAsync(retry, route, payload, now + Lease, Lease);
         await Assert.That(accepted?.Status).IsEqualTo(AdmissionStatus.Accepted);
         await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_schedule.occurrence WHERE id = $1", id))
@@ -493,6 +515,13 @@ public sealed partial class ScheduleJournalTests
             "SELECT operation_key FROM strategos_allocation.intent WHERE work_id = $1", accepted.Value.Receipt.WorkId)).IsEqualTo(id);
         await Assert.That(await replacement.AdmitAsync(retry, route, payload, now + Lease, Lease)).IsNull();
         await Assert.That(await replacement.ClaimAsync(spec.Scope.Service, now + Lease, Lease)).IsNull();
+
+        await Assert.That(settlements.Sum(item => item.Count)).IsEqualTo(3L);
+        await Assert.That(settlements.SelectMany(item => item.Tags).Select(tag => tag.Key)).IsEquivalentTo(
+            new[] { "outcome", "outcome", "outcome" });
+        await Assert.That(settlements.SelectMany(item => item.Tags).Select(tag => tag.Value?.ToString() ?? string.Empty)).IsEquivalentTo(
+            new[] { "Rejected", "Pending", "Delivered" });
+        await Assert.That(latencies.ToArray()).IsEquivalentTo(new[] { Lease.TotalSeconds });
     }
 
     [Test]

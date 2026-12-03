@@ -206,6 +206,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        if (expire)
+        {
+            DurableExecutionTelemetry.RecordScheduleSettlement(WorkflowOccurrenceStatus.NeedsReview, 1);
+        }
+
         return body;
     }
 

@@ -173,17 +173,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        var status = row.GetInt16(1) switch
-        {
-            0 => WorkflowOccurrenceStatus.Pending,
-            1 => WorkflowOccurrenceStatus.Delivered,
-            2 => WorkflowOccurrenceStatus.NeedsReview,
-            3 => WorkflowOccurrenceStatus.Superseded,
-            4 => WorkflowOccurrenceStatus.Rejected,
-            5 => WorkflowOccurrenceStatus.Throttled,
-            _ => throw new InvalidOperationException("Unrecognized schedule occurrence disposition."),
-        };
         return new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,
-            status, await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2));
+            ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2));
     }
+
+    private static WorkflowOccurrenceStatus ReadDisposition(short value) => value switch
+    {
+        0 => WorkflowOccurrenceStatus.Pending,
+        1 => WorkflowOccurrenceStatus.Delivered,
+        2 => WorkflowOccurrenceStatus.NeedsReview,
+        3 => WorkflowOccurrenceStatus.Superseded,
+        4 => WorkflowOccurrenceStatus.Rejected,
+        5 => WorkflowOccurrenceStatus.Throttled,
+        _ => throw new InvalidOperationException("Unrecognized schedule occurrence disposition."),
+    };
 }

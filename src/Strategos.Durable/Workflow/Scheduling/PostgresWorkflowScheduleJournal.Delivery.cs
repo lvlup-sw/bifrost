@@ -90,6 +90,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        DurableExecutionTelemetry.RecordScheduleSettlement(WorkflowOccurrenceStatus.NeedsReview, expired.Count);
         return result is string body
             ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt)
             : null;
@@ -119,8 +120,10 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 .ConfigureAwait(false);
         }
 
-        await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken).ConfigureAwait(false);
+        var status = await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken)
+            .ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        ObserveSettlement(status, claim.Occurrence, now);
         return true;
     }
 
@@ -189,10 +192,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 .ConfigureAwait(false);
         }
 
-        await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
+        var status = await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
             .ConfigureAwait(false);
         await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        ObserveSettlement(status, occurrence, now);
         return admission;
     }
 
@@ -275,7 +279,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
             JsonSerializer.SerializeToElement(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
     }
 
-    private static async Task SettleRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+    private static void ObserveSettlement(WorkflowOccurrenceStatus status, WorkflowOccurrence occurrence, DateTimeOffset now) =>
+        DurableExecutionTelemetry.RecordScheduleSettlement(status, 1,
+            status == WorkflowOccurrenceStatus.Delivered ? now - occurrence.NominalAt : null);
+
+    private static async Task<WorkflowOccurrenceStatus> SettleRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
         ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset? retryAt, Guid? workId,
         CancellationToken cancellationToken)
     {
@@ -287,16 +295,16 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 lease_token = NULL, lease_expires_at = NULL, work_id = $10
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
                 AND disposition = 0 AND lease_token = $6 AND lease_expires_at = $7
+            RETURNING disposition
             """, connection, transaction);
         BindLease(write, claim);
         Timestamp(write, retryAt);
         write.Parameters.AddWithValue(settlement == ScheduleSettlement.Delivered);
         write.Parameters.AddWithValue(NpgsqlDbType.Uuid, workId is { } id ? id : DBNull.Value);
         write.Parameters.AddWithValue(settlement == ScheduleSettlement.Rejected);
-        if (await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
-        {
-            throw new InvalidOperationException("The locked schedule delivery did not settle.");
-        }
+        return await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is short status
+            ? ReadDisposition(status)
+            : throw new InvalidOperationException("The locked schedule delivery did not settle.");
     }
 
     private static void BindGraphs(NpgsqlCommand command, string[]? graphDigests) =>
