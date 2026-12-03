@@ -113,10 +113,34 @@ internal static class AssuranceVerification
             "A paused admission allocated after capacity became available.");
         controls.AdmissionsPaused = false;
 
-        var latestClaim = await ClaimAsync(newest.Intent, "original newer admission after the pause").ConfigureAwait(false);
-        Require((await supervisor.AdvanceAsync(latestClaim, ct).ConfigureAwait(false)).Disposition == SupervisorDisposition.Committed,
-            "The shared durable path did not commit the latest attempt.");
-        var latestEvidence = await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct).ConfigureAwait(false);
+        Bifrost.Contracts.ArtifactRefV1 latestEvidence;
+        using (var stopPolling = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            var polling = host.PollAsync(stopPolling.Token);
+            try
+            {
+                var read = WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct);
+                if (await Task.WhenAny(read, polling).ConfigureAwait(false) == polling)
+                {
+                    await polling.ConfigureAwait(false);
+                    throw new InvalidOperationException("The dispatcher stopped before the admitted review completed.");
+                }
+
+                latestEvidence = await read.ConfigureAwait(false);
+            }
+            finally
+            {
+                await stopPolling.CancelAsync().ConfigureAwait(false);
+                try
+                {
+                    await polling.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (stopPolling.IsCancellationRequested)
+                {
+                }
+            }
+        }
+
         Require(latestEvidence.Location == "sha256:" + latestEvidence.Sha256 && runner.Starts == 3, "The eligible result had no immutable artifact.");
 
         async Task<SupervisedClaim> ClaimAsync(DispatchIntent intent, string subject)
