@@ -99,8 +99,7 @@ jobs:
           cp ./product-archives/*.nupkg "$probe/"
           dotnet pack src/Strategos.Contracts/Strategos.Contracts.csproj -c Release --no-build --output "$probe"
           bash scripts/verify-generator-consumer-build.sh "$probe"
-          bash scripts/pack-to-local-feed.sh ./local-feed
-          bash scripts/verify-basileus-smoke.sh ./local-feed
+          bash scripts/verify-basileus-smoke.sh "$probe"
 
       - name: Select the existing Strategos publishing scope
         # The unified release controller owns publication of Bifrost packages.
