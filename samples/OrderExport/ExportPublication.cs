@@ -48,7 +48,7 @@ internal sealed class ExportPublication(NpgsqlDataSource source, IDocumentStore 
             await using var session = documents.QuerySession();
             var work = await session.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), token);
             if (work is null || work.Run with { ActivationId = run.ActivationId } != run
-                || work.State.Deserialize(ExportJson.Default.ExportState) is not { Result: { } output })
+                || work.State.Deserialize(ExportJson.Default.ExportState) is not { Result: { } output } state)
             {
                 return new PublicationResult(PublicationDisposition.Waiting);
             }
@@ -56,6 +56,12 @@ internal sealed class ExportPublication(NpgsqlDataSource source, IDocumentStore 
             if (paused)
             {
                 return new PublicationResult(PublicationDisposition.Paused);
+            }
+
+            if (output.Source != state.Source || output.Rows != state.Rows.Length ||
+                !ExportSourceSnapshot.Matches(state.Source, state.Rows))
+            {
+                throw new InvalidOperationException("The committed export does not identify the pinned source snapshot.");
             }
 
             var artifact = output.Artifact;

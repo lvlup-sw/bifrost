@@ -44,6 +44,11 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         }
 
         var input = request.Input.Deserialize(ExportJson.Default.ExportRequest) ?? throw new JsonException("Missing export input.");
+        if (!ExportSourceSnapshot.Matches(input.Source, input.Rows))
+        {
+            throw new InvalidOperationException("Order rows must match the pinned source snapshot.");
+        }
+
         var csv = new StringBuilder("order,quantity\n");
         foreach (var order in input.Rows.OrderBy(row => row.Order, StringComparer.Ordinal))
         {
@@ -56,7 +61,7 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         await StoreImmutableAsync(FilePath(artifacts, location), bytes, cancellationToken);
         var artifact = new ArtifactRefV1(1, location, Digest(bytes), "text/csv", bytes.LongLength);
         var running = new IsolatedWorkerObservation(IsolatedWorkerState.Running);
-        this.launches.Add(request.LaunchId, new(request, running, new(artifact, request.EffectId, input.Rows.Length)));
+        this.launches.Add(request.LaunchId, new(request, running, new(artifact, request.EffectId, input.Rows.Length, input.Source)));
         this.Starts++;
         if (this.DropNextStart)
         {
@@ -80,6 +85,8 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     {
         if (result.Deserialize(ExportJson.Default.ExportResult) is not { } output || output.Artifact != artifact.Reference ||
             output.EffectId != request.EffectId || artifact.ObjectVersion != request.LaunchId.ToString("N") ||
+            request.Input.Deserialize(ExportJson.Default.ExportRequest) is not { } pinned || output.Source != pinned.Source ||
+            output.Rows != pinned.Rows.Length || !ExportSourceSnapshot.Matches(pinned.Source, pinned.Rows) ||
             artifact.Reference.Location != Location(request) || artifact.Reference.MediaType != "text/csv")
         {
             return false;

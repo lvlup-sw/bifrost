@@ -14,22 +14,22 @@ internal static partial class OrderExportDefinition
 {
     internal const string Service = "order-export";
     internal const string Pool = "exports";
-    internal const string StateSchema = "orders.export.state.v1";
-    internal const string InputSchema = "orders.export.request.v1";
-    internal const string ResultSchema = "orders.export.result.v1";
-    internal static readonly VersionedKey Job = new("write-csv", 1);
-    internal static readonly VersionedKey Workflow = new("export-batch", 1);
+    internal const string StateSchema = "orders.export.state.v2";
+    internal const string InputSchema = "orders.export.request.v2";
+    internal const string ResultSchema = "orders.export.result.v2";
+    internal static readonly VersionedKey Job = new("write-csv", 2);
+    internal static readonly VersionedKey Workflow = new("export-batch", 2);
 
     public static void Define(ServiceBuilder service)
     {
         var pool = service.Pool("exports").PerTenantConcurrency(1).PendingCapacity(8, 1, 64);
-        var state = new Schema<ExportState>("orders.export.state.v1");
-        var input = new Schema<ExportRequest>("orders.export.request.v1");
-        var result = new Schema<ExportResult>("orders.export.result.v1");
-        var write = service.Job("write-csv", 1, input, result).In(pool).Handler("orders.export.write")
+        var state = new Schema<ExportState>("orders.export.state.v2");
+        var input = new Schema<ExportRequest>("orders.export.request.v2");
+        var result = new Schema<ExportResult>("orders.export.result.v2");
+        var write = service.Job("write-csv", 2, input, result).In(pool).Handler("orders.export.write")
             .Recovery(JobRecovery.Idempotent).KeepReceiptsFor(TimeSpan.FromDays(1));
 
-        service.Workflow("export-batch", 1, state)
+        service.Workflow("export-batch", 2, state)
             .Dispatch("write-file", write, dispatch => dispatch
                 .Request("orders.export.request", Request)
                 .Operation("orders.export.operation", Operation)
@@ -70,10 +70,27 @@ internal static partial class OrderExportDefinition
         return portable;
     }
 
-    internal static ExportRequest Request(ExportState state) => new(state.Batch, state.Rows);
+    internal static ExportRequest Request(ExportState state)
+    {
+        if (!ExportSourceSnapshot.Matches(state.Source, state.Rows))
+        {
+            throw new InvalidOperationException("Order rows must match the pinned source snapshot.");
+        }
+
+        return new(state.Batch, state.Source, state.Rows);
+    }
+
     internal static OperationKey Operation(ExportState state) => new($"export:{state.Batch}:{state.Generation}");
     internal static DateTimeOffset Deadline(ExportState state) => state.AdmissionDeadline;
-    internal static ExportState Record(ExportState state, ExportResult result) => state with { Result = result };
+    internal static ExportState Record(ExportState state, ExportResult result)
+    {
+        if (result.Source != state.Source || result.Rows != state.Rows.Length)
+        {
+            throw new InvalidOperationException("The export result does not identify the pinned source snapshot.");
+        }
+
+        return state with { Result = result };
+    }
 
     private static CompiledService Require(ServiceCompilation result) => result.Service ??
         throw new InvalidOperationException(string.Join(Environment.NewLine, result.Diagnostics));
@@ -113,16 +130,18 @@ internal sealed class ExportBindings(RoleRequirements requirements, string artif
 
 internal sealed record OrderRow(string Order, int Quantity);
 
-internal sealed record ExportRequest(string Batch, OrderRow[] Rows);
+internal sealed record ExportRequest(string Batch, ExportSourceVersion Source, ImmutableArray<OrderRow> Rows);
 
-internal sealed record ExportResult(ArtifactRefV1 Artifact, Guid EffectId, int Rows);
+internal sealed record ExportResult(ArtifactRefV1 Artifact, Guid EffectId, int Rows, ExportSourceVersion Source);
 
 internal sealed record ExportState(
-    string Batch, long Generation, DateTimeOffset AdmissionDeadline, OrderRow[] Rows, ExportResult? Result = null);
+    string Batch, long Generation, DateTimeOffset AdmissionDeadline, ExportSourceVersion Source, ImmutableArray<OrderRow> Rows,
+    ExportResult? Result = null);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault)]
+[JsonSerializable(typeof(ImmutableArray<OrderRow>), TypeInfoPropertyName = "OrderedRows")]
 [JsonSerializable(typeof(ExportState))]
 [JsonSerializable(typeof(ExportRequest))]
 [JsonSerializable(typeof(ExportResult))]

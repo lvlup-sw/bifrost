@@ -1,3 +1,5 @@
+using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 
 using Marten;
@@ -80,7 +82,8 @@ internal static class ExportVerification
             runner.Supervisor = supervisor;
             await using var source = NpgsqlDataSource.Create(connection);
             var publisher = new ExportPublication(source, documents, candidates, destination);
-            await VerifyFlowAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents, host.Services, destination, ct);
+            await VerifyFlowAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
+                host.Services, Path.Combine(scratch, "source.json"), destination, ct);
         }
         finally
         {
@@ -90,15 +93,17 @@ internal static class ExportVerification
 
     private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix, DurableCoordinator coordinator,
         AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
-        IServiceProvider services, string destination, CancellationToken ct)
+        IServiceProvider services, string sourcePath, string destination, CancellationToken ct)
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix, 1, OrderExportDefinition.Workflow, graph.Digest);
         var newRun = oldRun with { Generation = 2 };
         var captured = DateTimeOffset.UtcNow;
         var deadline = captured.AddMinutes(2);
         var activationInputs = new WorkflowActivationInputs(captured, "{}");
-        var original = await publisher.StartAsync(coordinator, oldRun, new("batch-a", 1, deadline, [new("order-old", 1)]),
-            activationInputs, ct) ?? throw new InvalidOperationException("Original order export did not dispatch.");
+        var oldSource = await CaptureSourceAsync(sourcePath, "snapshot/v1", [new("order-old", 1)], ct);
+        var original = await publisher.StartAsync(coordinator, oldRun,
+            new("batch-a", oldRun.Generation, deadline, oldSource.Identity, oldSource.Rows), activationInputs, ct)
+            ?? throw new InvalidOperationException("Original order export did not dispatch.");
         var originalWork = await WaitForWorkAsync(documents, original.InvocationId, ct);
         var oldClaim = await supervisor.ClaimAsync(original.Address, originalWork, ct)
             ?? throw new InvalidOperationException("Original receipt was not claimed.");
@@ -106,22 +111,30 @@ internal static class ExportVerification
         Require(oldLaunch is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting } && runner.Starts == 1,
             "Original worker was not active under the only CPU slot.");
 
-        var state = new ExportState("batch-a", 2, deadline, [new("order-z", 5), new("order-a", 2)]);
+        var newSource = await CaptureSourceAsync(sourcePath, "snapshot/v2", [new("order-z", 5), new("order-a", 2)], ct);
+        Require(!ExportSourceSnapshot.Matches(newSource.Identity, newSource.Rows.Reverse().ToImmutableArray()),
+            "Reordering the same rows must change the ordered digest.");
+        await RequireSourceRefusedAsync(sourcePath, newSource.Identity with { Length = newSource.Identity.Length - 1 }, ct);
+        var state = new ExportState("batch-a", newRun.Generation, deadline, newSource.Identity, newSource.Rows);
         var current = await publisher.StartAsync(coordinator, newRun, state, activationInputs, ct)
             ?? throw new InvalidOperationException("New generation did not commit under saturation.");
         var replay = await publisher.StartAsync(coordinator, newRun, state, activationInputs, ct);
         Require(replay?.InvocationId == current.InvocationId && replay.OperationKey == current.OperationKey &&
                 replay.AdmissionDeadline == current.AdmissionDeadline && replay.InputBytes.SequenceEqual(current.InputBytes) && runner.Starts == 1,
             "Exact ingress replay changed the active request or launched more work.");
+        var relabelledSource = await CaptureSourceAsync(sourcePath, "snapshot/relabel", newSource.Rows, ct);
+        Require(relabelledSource.Identity.Sha256 == newSource.Identity.Sha256 &&
+            relabelledSource.Identity.RowsSha256 == newSource.Identity.RowsSha256 &&
+            relabelledSource.Identity.Length == newSource.Identity.Length,
+            "The source version replay fixture must retain the exact source bytes and row order.");
         try
         {
-            var changedSource = state with { Rows = [new("order-a", 200)] };
-            await publisher.StartAsync(coordinator, newRun, changedSource, activationInputs, ct);
-            throw new InvalidOperationException("Replaying the same export generation accepted a changed source snapshot.");
+            await publisher.StartAsync(coordinator, newRun, state with { Source = relabelledSource.Identity }, activationInputs, ct);
+            throw new InvalidOperationException("Replaying an existing export generation accepted a different source version.");
         }
         catch (InvalidOperationException error) when (error.Message == "This workflow generation already has different immutable input.")
         {
-            // The coordinator retained the first source snapshot. The exact original rows are verified at publication.
+            // Even equal bytes do not change the version pinned by the original generation.
         }
 
         runner.Complete(oldLaunch.LaunchId!.Value);
@@ -137,12 +150,20 @@ internal static class ExportVerification
         var uncertain = await supervisor.AdvanceAsync(claim, ct);
         Require(uncertain is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting } && runner.Starts == 2,
             "The controlled provider did not retain the lost launch response.");
+        var substituted = await CaptureSourceAsync(sourcePath, "snapshot/mutated", [new("order-z", 5), new("order-b", 2)], ct);
+        Require(substituted.Identity.Length == newSource.Identity.Length && substituted.Identity.Sha256 != newSource.Identity.Sha256,
+            "The changed source fixture must have different bytes of the same length.");
+        await RequireSourceRefusedAsync(sourcePath, newSource.Identity, ct);
+
         runner.Complete(uncertain.LaunchId!.Value);
         await using var replacement = services.CreateAsyncScope();
         var finished = await replacement.ServiceProvider.GetRequiredService<AttemptSupervisor>().AdvanceAsync(claim, ct);
         Require(finished.Disposition == SupervisorDisposition.Committed && finished.LaunchId == uncertain.LaunchId && runner.Starts == 2,
             "A replacement supervisor failed to recover the single launch.");
         var result = await WaitForResultAsync(documents, newRun, ct);
+        Require(result.Source == newSource.Identity && result.Source.Sha256 != result.Source.RowsSha256 &&
+            result.Rows == newSource.Rows.Length, "The recovered export did not echo its exact raw source and ordered rows.");
+        Console.WriteLine("Order export verified external source version, raw length and SHA-256, ordered rows and mutation refusal.");
         var paused = await publisher.PublishAsync(newRun, paused: true, advisory: false, ct);
         var advisory = await publisher.PublishAsync(newRun, paused: false, advisory: true, ct);
         Require(paused.Disposition == PublicationDisposition.Paused && advisory.Disposition == PublicationDisposition.Advisory &&
@@ -165,6 +186,29 @@ internal static class ExportVerification
         {
             Console.WriteLine("Order export verified supersession, launch recovery, pause, advisory, replay and immutable conflict.");
         }
+    }
+
+    private static async Task<ExportSourceSnapshot> CaptureSourceAsync(
+        string path, string version, ImmutableArray<OrderRow> rows, CancellationToken ct)
+    {
+        string json = JsonSerializer.Serialize(rows, ExportJson.Default.OrderedRows);
+        byte[] bytes = Encoding.UTF8.GetBytes(json + "\n");
+        await File.WriteAllBytesAsync(path, bytes, ct);
+        return await ExportSourceSnapshot.CaptureAsync(path, version, bytes.LongLength, LocalExportWorker.Digest(bytes), ct);
+    }
+
+    private static async Task RequireSourceRefusedAsync(string path, ExportSourceVersion expected, CancellationToken ct)
+    {
+        try
+        {
+            _ = await ExportSourceSnapshot.CaptureAsync(path, expected.Version, expected.Length, expected.Sha256, ct);
+        }
+        catch (InvalidOperationException error) when (error.Message == "The source bytes do not match the pinned length and SHA-256 for this version.")
+        {
+            return;
+        }
+
+        throw new InvalidOperationException("The source accepted data that differs from its pinned length or SHA-256.");
     }
 
     private static HostActivationCheck Check(RoleRequirements requirements) =>
@@ -214,6 +258,7 @@ internal static class ExportVerification
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
             schema == OrderExportDefinition.ResultSchema && readerDigest == artifactDigest &&
-            result.Deserialize(ExportJson.Default.ExportResult) is { EffectId: var effect } && effect != Guid.Empty;
+            result.Deserialize(ExportJson.Default.ExportResult) is { EffectId: var effect, Source: { } source } &&
+            effect != Guid.Empty && source.IsPinned();
     }
 }
