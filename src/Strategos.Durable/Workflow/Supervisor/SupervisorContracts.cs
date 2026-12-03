@@ -155,8 +155,10 @@ public enum WorkerEffectDecision
 /// <summary>Reads authoritative application-effect evidence before another launch is eligible.</summary>
 public interface IWorkerEffectReconciler
 {
-    /// <summary>Reconciles the stable effect identity after a confirmed worker termination.</summary>
-    ValueTask<WorkerEffectDecision> ReconcileAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken);
+    /// <summary>Reads authoritative stored evidence after confirmed termination and under the current generation and lease.</summary>
+    /// <remarks>Use the caller's database transaction. Do not call an external provider while deciding whether to retry.</remarks>
+    ValueTask<WorkerEffectDecision> ReconcileAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken);
 }
 
 /// <summary>The authoritative next action after a supervisor poll.</summary>

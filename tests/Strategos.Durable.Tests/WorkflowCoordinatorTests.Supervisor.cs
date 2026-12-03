@@ -4,6 +4,7 @@ using Bifrost.Contracts;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution.Continuation;
 
@@ -128,6 +129,56 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(AllocationOutcomeKind.Failed);
     }
 
+    [Test]
+    public async Task JournalBackedRetryRequiresAllExactEffectsToExcludeTheOriginalSend()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            allocationLimits: new(2, 2), supervisedRetry: true, effects: true, effectPlan: new SupervisorEffectPlan());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var incomplete = await StartSupervisedAsync(fixture);
+        var first = await supervisor.AdvanceAsync(incomplete);
+        await ExcludeSendAsync(incomplete, runner.EffectIdFor(first.LaunchId!.Value), "first");
+        runner.Fail(first.LaunchId.Value);
+        await Assert.That((await supervisor.AdvanceAsync(incomplete)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That((await fixture.FindOutcomeAsync(incomplete.Address.Tenant, incomplete.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+
+        var complete = await StartSupervisedAsync(fixture);
+        var second = await supervisor.AdvanceAsync(complete);
+        Guid occurrence = runner.EffectIdFor(second.LaunchId!.Value);
+        await ExcludeSendAsync(complete, occurrence, "first");
+        await ExcludeSendAsync(complete, occurrence, "second");
+        runner.Fail(second.LaunchId.Value);
+        await Assert.That((await supervisor.AdvanceAsync(complete)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        await Assert.That(await fixture.FindOutcomeAsync(complete.Address.Tenant, complete.WorkId, 1)).IsNull();
+
+        var retry = await supervisor.AdvanceAsync(complete);
+        await Assert.That(retry.LaunchId).IsNotEqualTo(second.LaunchId);
+        await Assert.That(runner.EffectIdFor(retry.LaunchId!.Value)).IsEqualTo(occurrence);
+
+        async Task ExcludeSendAsync(SupervisedClaim claim, Guid effectId, string item)
+        {
+            var authority = new WorkflowEffectClaim(claim.Address, claim.WorkId, claim.LeaseId);
+            var effect = SupervisorEffectPlan.Create(effectId, item);
+            var allowed = await fixture.Effects.AuthorizeExternalAsync(authority, effect);
+            await Assert.That(allowed.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
+            var excluded = await fixture.Effects.ObserveAsync(authority, allowed.Case!.Id, allowed.Case.Revision, Exclude(allowed.Case));
+            await Assert.That(excluded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
+        }
+    }
+
+    private sealed class SupervisorEffectPlan : IWorkerEffectPlan
+    {
+        public IReadOnlyCollection<WorkflowEffectIntent> Describe(IsolatedWorkerRequest request) =>
+            [Create(request.EffectId, "first"), Create(request.EffectId, "second")];
+
+        public static WorkflowEffectIntent Create(Guid effect, string item) =>
+            new(new WorkflowEffectKey(effect, item), EffectDestination, Digest(item), TimeSpan.FromMinutes(5));
+    }
+
     private static SupervisorLimits NewSupervisorLimits() =>
         new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
@@ -210,7 +261,8 @@ public sealed partial class WorkflowCoordinatorTests
                 artifact.Reference.Sha256 == Digest("fixture-object") && result.GetInt32() == 27);
         }
 
-        public ValueTask<WorkerEffectDecision> ReconcileAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken)
+        public ValueTask<WorkerEffectDecision> ReconcileAsync(
+            WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken)
         {
             this.Reconciled++;
             return ValueTask.FromResult(this.EffectDecision);

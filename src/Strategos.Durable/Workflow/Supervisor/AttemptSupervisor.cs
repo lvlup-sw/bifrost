@@ -190,7 +190,7 @@ public sealed class AttemptSupervisor
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired,
             verified ? null : "Isolated worker result evidence failed verification.",
-            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, false, cancellationToken).ConfigureAwait(false);
+            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken).ConfigureAwait(false);
         return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
     }
 
@@ -216,12 +216,9 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.Waiting, launch.Id);
         }
 
-        var decision = await this.effects.ReconcileAsync(launch.Request, cancellationToken).ConfigureAwait(false);
-        bool safe = decision == WorkerEffectDecision.SafeToRetry;
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
-            safe ? AllocationOutcomeKind.Failed : AllocationOutcomeKind.ReviewRequired,
-            safe ? "Isolated worker stopped before producing a successful result." : "Isolated worker effect requires reconciliation.",
-            null, null, safe, cancellationToken).ConfigureAwait(false);
+            AllocationOutcomeKind.ReviewRequired, "Isolated worker effect requires reconciliation.",
+            null, null, this.effects, cancellationToken).ConfigureAwait(false);
         return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
     }
 

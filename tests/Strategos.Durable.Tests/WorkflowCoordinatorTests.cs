@@ -522,7 +522,7 @@ public sealed partial class WorkflowCoordinatorTests
         public static async Task<Fixture> StartAsync(
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
-            bool effects = false, bool supervisedRetry = false)
+            bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -554,7 +554,16 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner);
                     options.Services.AddSingleton<IWorkerArtifactVerifier>(supervisedRunner);
-                    options.Services.AddSingleton<IWorkerEffectReconciler>(supervisedRunner);
+                    if (effectPlan is null)
+                    {
+                        options.Services.AddSingleton<IWorkerEffectReconciler>(supervisedRunner);
+                    }
+                    else
+                    {
+                        options.Services.AddSingleton(effectPlan);
+                        options.Services.AddStrategosJournalWorkerEffectReconciliation();
+                    }
+
                     options.Services.AddSingleton(supervisedLimits!);
                     options.UseStrategosDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),

@@ -54,9 +54,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var last = await context.Documents.Query<WorkflowSupervisorLaunch>()
                     .Where(entry => entry.WorkId == claim.WorkId).OrderByDescending(entry => entry.Number).FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
-                if (last is not null && last.Request.Address != claim.Address)
+                if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget))
                 {
-                    throw new InvalidOperationException("The launch belongs to another workflow visit.");
+                    throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
                 }
 
                 if (last is not null && (last.RetryAt is null || last.RetryAt > now))
@@ -173,7 +173,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
     internal Task<WorkflowSupervisorLaunch?> CloseAsync(
         SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
-        WorkerResultArtifact? artifact, string? resultJson, bool canRetry, CancellationToken cancellationToken) =>
+        WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken) =>
         transactions.ExecuteAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
@@ -188,7 +188,25 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return launch;
             }
 
+            bool canRetry = false;
+            if (stoppedEffects is not null)
+            {
+                var decision = await stoppedEffects.ReconcileAsync(context, claim, launch.Request, ct).ConfigureAwait(false);
+                canRetry = decision == WorkerEffectDecision.SafeToRetry;
+                if (canRetry)
+                {
+                    outcome = AllocationOutcomeKind.Failed;
+                    reason = "Isolated worker stopped before producing a successful result.";
+                }
+            }
+
             var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+            now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+            if (now is null)
+            {
+                return null;
+            }
+
             if (outcome == AllocationOutcomeKind.Succeeded && now >= launch.Request.ExecutionDeadline)
             {
                 outcome = AllocationOutcomeKind.ReviewRequired;
