@@ -108,7 +108,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker.RequireActivation(job, request.ActivationId, request.Executable);
         string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
-        return this.pools[dispatch.Pool].Admit(request, key, this.worker.Resolve(job), cancellationToken);
+        var admission = this.pools[dispatch.Pool].Admit(request, key, this.worker.Resolve(job), cancellationToken);
+        ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
+        return admission;
     }
 
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>

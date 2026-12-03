@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -15,6 +16,7 @@ public sealed class LocalFairnessTests
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
     [Test]
+    [NotInParallel]
     public async Task AFullKeyLeavesTheOtherWorkerFreeAndPreservesPerKeyOrder()
     {
         var (compiled, job, fairness) = Compile();
@@ -45,6 +47,20 @@ public sealed class LocalFairnessTests
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
         var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        long? blocked = null;
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Execution" && instrument.Name == "bifrost.orchestrator.queue.blocked")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, _, _) => blocked = value);
+        listener.Start();
+
         var completed = new List<LocalAdmission<int>>();
         try
         {
@@ -56,6 +72,8 @@ public sealed class LocalFairnessTests
             }
 
             await Assert.That(Submit("A", 5).Outcome).IsEqualTo(LocalAdmissionOutcome.FairnessKeyFull);
+            listener.RecordObservableInstruments();
+            await Assert.That(blocked).IsEqualTo(3L);
             await Assert.That(await Submit("B", 1).Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo(1);
             await Assert.That(await Submit("A", 9, tenant: "second-tenant").Ticket!.Completion.WaitAsync(Timeout)).IsEqualTo(9);
             await Assert.That(completed[0].Ticket!.Completion.IsCompleted).IsFalse();
@@ -76,6 +94,8 @@ public sealed class LocalFairnessTests
             }
 
             await Assert.That(sameKey.SequenceEqual(new[] { 1, 2, 3, 4 })).IsTrue();
+            listener.RecordObservableInstruments();
+            await Assert.That(blocked).IsEqualTo(0L);
         }
         finally
         {

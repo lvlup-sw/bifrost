@@ -58,13 +58,15 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 return new(LocalAdmissionOutcome.FairnessKeyFull);
             }
 
-            var elapsed = ((Int128)clock.GetTimestamp() - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
+            var timestamp = clock.GetTimestamp();
+            var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             var rank = DispatchRank.Create(admittedAt, checked(++this.admissionSequence), request.Class, limits.InteractiveBoost);
-            var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, cancellationToken);
+            var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
             key.Pending.Add(attempt);
             ++tenant.Pending;
             ++this.pending;
+            ExecutionTelemetry.ChangePending(1);
             this.UpdateTurn(tenant, key);
             attempt.Watch(() => this.CancelQueued(tenant, key, attempt), cancellationToken);
             this.SelectWork();
@@ -93,8 +95,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
             --this.pending;
             --tenant.Pending;
+            ExecutionTelemetry.ChangePending(-1);
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
+            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled);
             attempt.Cancel();
             this.SignalDrained();
         }
@@ -116,6 +120,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             ++this.active;
             ++tenant.Active;
             ++key.Active;
+            ExecutionTelemetry.ChangePending(-1);
+            ExecutionTelemetry.ChangeActive(1);
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
 
@@ -137,6 +143,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 --tenant.Active;
                 --key.Active;
                 --this.active;
+                ExecutionTelemetry.ChangeActive(-1);
                 this.UpdateTurn(tenant, key);
                 this.SelectWork();
                 this.SignalDrained();
@@ -146,10 +153,22 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     private void UpdateTurn(TenantQueue tenant, KeyQueue key)
     {
-        key.Turn = UpdateQueue(tenant.ReadyKeys, key, key.Turn,
-            key.Pending.Count > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency));
-        tenant.Turn = UpdateQueue(this.turns, tenant, tenant.Turn,
-            tenant.ReadyKeys.Count != 0 && tenant.Active < perTenantConcurrency);
+        bool keyEligible = key.Pending.Count > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency);
+        key.Turn = UpdateQueue(tenant.ReadyKeys, key, key.Turn, keyEligible);
+        bool tenantHasSlot = tenant.Active < perTenantConcurrency;
+        tenant.Turn = UpdateQueue(this.turns, tenant, tenant.Turn, tenant.ReadyKeys.Count != 0 && tenantHasSlot);
+
+        // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
+        var keyReady = keyEligible ? key.Pending.Count : 0;
+        tenant.ReadyPending += keyReady - key.ReadyPending;
+        key.ReadyPending = keyReady;
+        var blocked = tenantHasSlot ? tenant.Pending - tenant.ReadyPending : tenant.Pending;
+        if (blocked != tenant.Blocked)
+        {
+            ExecutionTelemetry.ChangeBlocked(blocked - tenant.Blocked);
+            tenant.Blocked = blocked;
+        }
+
         if (key.Active == 0 && key.Pending.Count == 0)
         {
             tenant.Keys.Remove(key.Name);
@@ -192,6 +211,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal int Pending { get; set; }
 
+        internal int ReadyPending { get; set; }
+
+        internal int Blocked { get; set; }
+
         internal LinkedListNode<TenantQueue>? Turn { get; set; }
 
         internal Dictionary<string, KeyQueue> Keys { get; } = new(StringComparer.Ordinal);
@@ -204,6 +227,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         internal string Name { get; } = name;
 
         internal int Active { get; set; }
+
+        internal int ReadyPending { get; set; }
 
         internal LinkedListNode<KeyQueue>? Turn { get; set; }
 
@@ -242,7 +267,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     }
 
     private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
-        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, TimeProvider clock, long queuedAt,
+        CancellationToken cancellationToken)
         : QueuedAttempt(rank)
     {
         private readonly TaskCompletionSource<TResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -254,6 +280,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal override async ValueTask RunAsync()
         {
+            long? started = null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -264,16 +291,23 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                     ActivationId = request.ActivationId,
                     Executable = request.Executable,
                 };
+                started = clock.GetTimestamp();
+                ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
                 var result = await handler(context, request.Input, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started.Value));
                 this.completion.TrySetResult(result);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled,
+                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
                 this.Cancel();
             }
             catch (Exception failure)
             {
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed,
+                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
                 this.completion.TrySetException(failure);
             }
         }

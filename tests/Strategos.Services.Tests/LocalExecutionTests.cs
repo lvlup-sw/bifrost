@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -152,6 +153,92 @@ public sealed class LocalExecutionTests
         aRelease.TrySetResult();
         await Assert.That(await Completion(activeA)).IsEqualTo("a-running");
         await Assert.That(observed.Contains("a-waiting")).IsFalse();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task NormalLocalQueueAndHandlerTelemetryUsesOnlyBoundedLabels()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, async (_, input, token) =>
+        {
+            if (input == "held-work")
+            {
+                started.TrySetResult();
+                await release.Task.WaitAsync(Timeout, token);
+                return input;
+            }
+
+            throw new InvalidOperationException(input);
+        });
+        var observed = new ConcurrentQueue<(string Name, double Value, KeyValuePair<string, object?>[] Tags)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Execution")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+            observed.Enqueue((instrument.Name, value, tags.ToArray())));
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
+            observed.Enqueue((instrument.Name, value, tags.ToArray())));
+        listener.Start();
+
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, Limits(4, 1, 1), clock);
+        using var cancellation = new CancellationTokenSource();
+        var running = local.TryDispatch(fixture.First, Request("tenant-private-marker", "held-work", clock));
+        await started.Task.WaitAsync(Timeout);
+        var waiting = local.TryDispatch(fixture.First, Request("tenant-private-marker", "never-runs", clock), cancellation.Token);
+        var rejected = local.TryDispatch(fixture.First, Request("tenant-private-marker", "never-queued", clock));
+        var failure = local.TryDispatch(fixture.First, Request("tenant-different-marker", "private-failure-text", clock));
+        await Assert.That(rejected.Outcome).IsEqualTo(LocalAdmissionOutcome.TenantFull);
+
+        listener.RecordObservableInstruments();
+        await Assert.That(Last("orchestrator.queue.pending")).IsEqualTo(2d);
+        await Assert.That(Last("bifrost.orchestrator.queue.ready")).IsEqualTo(1d);
+        await Assert.That(Last("bifrost.orchestrator.queue.blocked")).IsEqualTo(1d);
+        await Assert.That(Last("orchestrator.workers.active")).IsEqualTo(1d);
+        var cancelledBefore = LastOutcome("Canceled");
+        var failedBefore = LastOutcome("Failed");
+        var succeededBefore = LastOutcome("Succeeded");
+        var attemptsBefore = Last("bifrost.orchestrator.handler.attempts");
+
+        clock.Advance(TimeSpan.FromMilliseconds(7));
+        await cancellation.CancelAsync();
+        release.TrySetResult();
+        await AssertCancelledAsync(waiting);
+        await Assert.That(await Completion(running)).IsEqualTo("held-work");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => Completion(failure));
+        await local.DisposeAsync();
+
+        listener.RecordObservableInstruments();
+        await Assert.That(Last("orchestrator.queue.pending")).IsEqualTo(0d);
+        await Assert.That(Last("bifrost.orchestrator.queue.blocked")).IsEqualTo(0d);
+        await Assert.That(Last("orchestrator.workers.active")).IsEqualTo(0d);
+        await Assert.That(Last("bifrost.orchestrator.handler.attempts")).IsEqualTo(attemptsBefore + 1);
+        await Assert.That(LastOutcome("Canceled")).IsEqualTo(cancelledBefore + 1);
+        await Assert.That(LastOutcome("Failed")).IsEqualTo(failedBefore + 1);
+        await Assert.That(LastOutcome("Succeeded")).IsEqualTo(succeededBefore + 1);
+        await Assert.That(observed.Where(record => record.Name == "orchestrator.items.enqueued").Sum(record => record.Value)).IsEqualTo(3d);
+        await Assert.That(observed.Count(record => record.Name == "orchestrator.processing.duration")).IsEqualTo(2);
+        await Assert.That(Last("bifrost.orchestrator.queue_wait")).IsEqualTo(7d);
+        await Assert.That(observed.Single(record => record.Name == "bifrost.orchestrator.rejected").Tags
+            .Any(tag => tag.Key == "rejection.reason" && Equals(tag.Value, nameof(LocalAdmissionOutcome.TenantFull)))).IsTrue();
+        await Assert.That(observed.SelectMany(record => record.Tags).All(tag => tag.Key is "work.class" or "outcome" or "rejection.reason")).IsTrue();
+        await Assert.That(observed.SelectMany(record => record.Tags).All(tag =>
+            tag.Value is string label && !label.Contains("private", StringComparison.Ordinal))).IsTrue();
+
+        double Last(string name) => observed.Last(record => record.Name == name).Value;
+
+        double LastOutcome(string outcome) => observed.Last(record => record.Name == "bifrost.orchestrator.outcomes" &&
+            record.Tags.Any(tag => tag.Key == "outcome" && Equals(tag.Value, outcome))).Value;
     }
 
     [Test]
