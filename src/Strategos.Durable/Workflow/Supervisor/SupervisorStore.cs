@@ -16,31 +16,40 @@ namespace Strategos.Durable.Workflow.Supervisor;
 internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
     SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryEpoch? recoveryEpoch)
 {
-    internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
-        IReadOnlyCollection<HostActivationCheck>? roles = null) =>
-        transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, ct) =>
+    internal async Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
+        IReadOnlyCollection<HostActivationCheck>? roles = null)
+    {
+        var (claim, delay) = await transactions.ExecuteScopedAsync<(SupervisedClaim?, TimeSpan?)>(
+            ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, ct) =>
+            {
+                var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
+                    .ConfigureAwait(false);
+                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+                if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId ||
+                    visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
+                    visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
+                {
+                    return default;
+                }
+
+                var run = visit.Visit.Intent.Run;
+                if (roles is not null && !roles.Any(role => role.GraphDigest == run.GraphDigest &&
+                        (role.ActivationId is null || role.ActivationId == run.ActivationId)))
+                {
+                    return default;
+                }
+
+                var (lease, firstClaimDelay) = await allocator.ClaimWithTimingAsync(
+                    context.Transaction, address.Tenant, workId, limits.HeartbeatLease, ct).ConfigureAwait(false);
+                return lease is null ? default : (new SupervisedClaim(address, workId, lease.LeaseId), firstClaimDelay);
+            }, cancellationToken).ConfigureAwait(false);
+        if (delay is { } first)
         {
-            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
-                .ConfigureAwait(false);
-            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
-            if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId ||
-                visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
-                visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
-            {
-                return null;
-            }
+            DurableExecutionTelemetry.RecordFirstClaimDelay(first);
+        }
 
-            var run = visit.Visit.Intent.Run;
-            if (roles is not null && !roles.Any(role => role.GraphDigest == run.GraphDigest &&
-                    (role.ActivationId is null || role.ActivationId == run.ActivationId)))
-            {
-                return null;
-            }
-
-            var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, workId, limits.HeartbeatLease, ct)
-                .ConfigureAwait(false);
-            return lease is null ? null : new SupervisedClaim(address, workId, lease.LeaseId);
-        }, cancellationToken);
+        return claim;
+    }
 
     internal Task<(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch)> BeginAsync(
         SupervisedClaim claim, CancellationToken cancellationToken) =>

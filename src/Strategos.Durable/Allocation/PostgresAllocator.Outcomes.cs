@@ -16,13 +16,17 @@ public sealed partial class PostgresAllocator
     /// <returns>The new lease if this invocation can be claimed.</returns>
     public async Task<AllocationLease?> ClaimAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        (await this.ClaimWithTimingAsync(transaction, tenant, workId, duration, cancellationToken).ConfigureAwait(false)).Lease;
+
+    internal async Task<(AllocationLease? Lease, TimeSpan? FirstClaimDelay)> ClaimWithTimingAsync(
+        NpgsqlTransaction transaction, string tenant, Guid workId, TimeSpan duration, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(duration, TimeSpan.FromMicroseconds(1));
         var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
         if (scope is null)
         {
-            return null;
+            return default;
         }
 
         var leaseId = Guid.NewGuid();
@@ -39,7 +43,7 @@ public sealed partial class PostgresAllocator
                 UPDATE strategos_allocation.intent i SET lease_id = $3, lease_expires_at = eligible.now + $4
                 FROM eligible
                 WHERE i.tenant = $1 AND i.work_id = $2
-                RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now
+                RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at
             ), tracked AS (
                 SELECT c.now, a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(c.prior_lease)) AS observed_expiration,
                     coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt
@@ -55,23 +59,27 @@ public sealed partial class PostgresAllocator
                 SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
                 FROM tracked
             )
-            SELECT lease_expires_at, payload FROM claimed
+            SELECT c.lease_expires_at, c.payload,
+                CASE WHEN c.prior_lease IS NULL AND t.sequence = 0 THEN c.now - c.admitted_at END
+            FROM claimed c CROSS JOIN tracked t
             """,
             tenant, workId, leaseId, duration, scope.Generation);
         AllocationLease result;
+        TimeSpan? delay;
         await using (var reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                return null;
+                return default;
             }
 
             result = new(workId, leaseId, AsUtc(reader.GetDateTime(0)), reader.GetString(1));
+            delay = await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : reader.GetTimeSpan(2);
         }
 
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, scope.InvocationId.ToString("N"), "lease", cancellationToken)
             .ConfigureAwait(false);
-        return result;
+        return (result, delay);
     }
 
     /// <summary>Stages an outcome from the active unexpired worker lease.</summary>

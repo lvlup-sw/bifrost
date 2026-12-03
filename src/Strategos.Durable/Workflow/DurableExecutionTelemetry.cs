@@ -14,10 +14,26 @@ internal static class DurableExecutionTelemetry
     private static readonly Counter<long> Outcomes = Meter.CreateCounter<long>("bifrost.dispatch.outcomes", "{revision}");
     private static readonly Counter<long> Failures = Meter.CreateCounter<long>("bifrost.dispatch.failures", "{revision}");
 
+    private static readonly Histogram<double> FirstClaimDelay =
+        Meter.CreateHistogram<double>("bifrost.durable.first_start.duration", "s",
+            "Elapsed time from durable admission to the first committed supervisor claim.");
+
     private static readonly Counter<long> ScheduleSettlements =
         Meter.CreateCounter<long>("bifrost.scheduling.settlements", "{occurrence}");
     private static readonly Histogram<double> ScheduleDeliveryLag =
         Meter.CreateHistogram<double>("bifrost.scheduling.nominal_to_delivery", "s");
+
+    internal static void RecordFirstClaimDelay(TimeSpan delay)
+    {
+        try
+        {
+            FirstClaimDelay.Record(Math.Max(0, delay.TotalSeconds));
+        }
+        catch (Exception)
+        {
+            // A measurement listener cannot change the committed claim.
+        }
+    }
 
     internal static void RecordScheduleSettlement(WorkflowOccurrenceStatus status, int count, TimeSpan? deliveryLag = null)
     {

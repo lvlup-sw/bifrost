@@ -11,6 +11,46 @@ public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
     [NotInParallel]
+    public async Task FirstClaimTelemetryFollowsTheCommittedSupervisorLeaseOnlyOnce()
+    {
+        var runner = new SupervisorRunner();
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var work = await fixture.WaitForAsync("supervised visit admission",
+            async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+        var measurements = new ConcurrentQueue<(double Seconds, int TagCount)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Dispatch.PostgreSql" && instrument.Name == "bifrost.durable.first_start.duration")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<double>((_, time, tags, _) => measurements.Enqueue((time, tags.Length)));
+        listener.Start();
+
+        fixture.Fault.Cut(ExecutionTransaction.Admit);
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.ClaimAsync(intent.Address, work));
+        await Assert.That(measurements).IsEmpty();
+        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, work))!;
+        await Assert.That(measurements.Count).IsEqualTo(1);
+        await Assert.That(measurements.Single().Seconds).IsGreaterThanOrEqualTo(0d);
+        await Assert.That(measurements.Single().TagCount).IsEqualTo(0);
+        await Assert.That(await fixture.Supervisor.ClaimAsync(intent.Address, work)).IsNull();
+
+        await fixture.ExpireLeaseAsync(claim);
+        var replacement = fixture.NewSupervisor(runner, limits);
+        var takeover = (await replacement.ClaimAsync(intent.Address, work))!;
+        await Assert.That(takeover.LeaseId).IsNotEqualTo(claim.LeaseId);
+        await Assert.That(measurements.Count).IsEqualTo(1);
+    }
+
+    [Test]
+    [NotInParallel]
     public async Task DurableTelemetryCountsOnlyCommittedGrantsAndOutcomeRevisions()
     {
         await using var fixture = await Fixture.StartAsync();
