@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text.Json;
+
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.ObjectSets;
 
@@ -103,7 +106,63 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
         expression = new FilterExpression(expression, principalIdPredicate);
 
         var result = await provider.ExecuteAsync<object>(expression, ct);
-        return result.Items.Count > 0;
+        if (result.Items.Count == 0)
+        {
+            return false;
+        }
+
+        // The relation holds only when a returned principal IS the caller. A
+        // provider that loses the principal filter would otherwise turn "some
+        // principal is linked" into "the caller is linked".
+        var isCaller = principalIdPredicate.Compile();
+        return result.Items.Any(item => IsCaller(principalDescriptor, isCaller, context.Principal.PrincipalId, item));
+    }
+
+    private static bool IsCaller(
+        ObjectTypeDescriptor principalDescriptor,
+        Delegate isCaller,
+        string principalId,
+        object? item)
+    {
+        switch (item)
+        {
+            case null:
+                return false;
+            case JsonElement { ValueKind: JsonValueKind.Object } json:
+                return JsonKeyMatches(principalDescriptor, json, principalId);
+        }
+
+        if (principalDescriptor.ClrType is { } clrType && clrType.IsInstanceOfType(item))
+        {
+            return isCaller.DynamicInvoke(item) is true;
+        }
+
+        throw MissingMetadata(
+            $"The provider returned a '{item.GetType().Name}' row for principal descriptor " +
+            $"'{principalDescriptor.DomainName}.{principalDescriptor.Name}', so its identity cannot be checked.");
+    }
+
+    private static bool JsonKeyMatches(
+        ObjectTypeDescriptor principalDescriptor,
+        JsonElement json,
+        string principalId)
+    {
+        var keyName = principalDescriptor.KeyProperty?.Name
+            ?? throw MissingMetadata(
+                $"Principal descriptor '{principalDescriptor.DomainName}.{principalDescriptor.Name}' has no key property.");
+        if (!json.TryGetProperty(keyName, out var key))
+        {
+            return false;
+        }
+
+        return key.ValueKind switch
+        {
+            JsonValueKind.String => string.Equals(key.GetString(), principalId, StringComparison.Ordinal),
+            JsonValueKind.Number => key.TryGetDecimal(out var stored)
+                && decimal.TryParse(principalId, NumberStyles.Number, CultureInfo.InvariantCulture, out var expected)
+                && stored == expected,
+            _ => false,
+        };
     }
 
     private ObjectTypeDescriptor? ResolveDescriptor(string preferredDomain, string name)

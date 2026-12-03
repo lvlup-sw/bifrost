@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now defaults to `true`; set it to `false` to enforce only hard relation formulas.
   Denials for property predicates serialize: `PredicateLiteral` no longer exposes its
   kind-specific accessors to JSON serializers.
+- The PostgreSQL provider applies every filter on a link traversal to the hop it
+  follows, so a relation precondition matches only the calling principal. The relation
+  resolver also counts a returned row only when its id is the caller's. An interface
+  narrow over a hop is refused instead of ignored.
 
 ### Fixed
 
