@@ -111,7 +111,9 @@ jobs:
           docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres \
             -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
           for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral; do
-            dotnet "tests/Strategos.$suite.Tests/bin/Release/net10.0/Strategos.$suite.Tests.dll"
+            parallel=()
+            if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
+            dotnet "tests/Strategos.$suite.Tests/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
           done
           dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
           dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify

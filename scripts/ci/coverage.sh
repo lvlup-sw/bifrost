@@ -12,8 +12,9 @@
 # starts a throwaway PostgreSQL server on 127.0.0.1 for the duration of the run.
 # That needs either PostgreSQL server binaries in the image (initdb, pg_ctl,
 # createdb), or root with apt-get and package network access, in which case it
-# installs the distribution's postgresql package first. As root the server runs
-# as the postgres user, because PostgreSQL refuses to run as root.
+# installs the distribution's PostgreSQL package first. The local server also
+# supplies an allocation database for the Durable and Quartz suites. As root,
+# the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
 THRESHOLD=80
@@ -28,6 +29,8 @@ PROJECTS=(
   tests/Strategos.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
   tests/Strategos.Agents.Tests/Strategos.Agents.Tests.csproj
   tests/Strategos.Architecture.Tests/Strategos.Architecture.Tests.csproj
+  tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj
+  tests/Strategos.Durable.Tests/Strategos.Durable.Tests.csproj
   tests/Strategos.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
   tests/Strategos.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
   tests/Strategos.Generators.Tests/Strategos.Generators.Tests.csproj
@@ -39,7 +42,10 @@ PROJECTS=(
   tests/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
   tests/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
   tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj
+  tests/Strategos.Quartz.Tests/Strategos.Quartz.Tests.csproj
   tests/Strategos.Rag.Tests/Strategos.Rag.Tests.csproj
+  tests/Strategos.Services.Tests/Strategos.Services.Tests.csproj
+  tests/Strategos.Testing.Tests/Strategos.Testing.Tests.csproj
   tests/Strategos.Tests/Strategos.Tests.csproj
 )
 
@@ -108,6 +114,10 @@ start_postgres() {
   trap '"${PG_STOP[@]}" >/dev/null || true' EXIT
   PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_behavioral
   export STRATEGOS_BEHAVIORAL_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=4;Database=strategos_behavioral"
+  if [[ -z "${STRATEGOS_ALLOCATION_TEST_CONN:-}" ]]; then
+    PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_allocation
+    export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=8;Database=strategos_allocation"
+  fi
 }
 
 reportgenerator() {
@@ -138,16 +148,18 @@ main() {
 
   start_postgres
 
-  local index project output allow_empty
+  local index project output allow_empty parallel
   for index in "${!PROJECTS[@]}"; do
     project=${PROJECTS[$index]}
     output=$(printf '%s/project-%02d' "$results" "$index")
     mkdir "$output"
     echo "--- Testing $project"
+    parallel=()
+    [[ "$project" == */Strategos.Durable.Tests.csproj ]] && parallel=(--maximum-parallel-tests 8)
     dotnet run --project "$project" -c Release --no-build --no-restore -- \
       --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
       --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
-      --report-trx --report-trx-filename tests.trx --results-directory "$output"
+      --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}"
     # Architecture tests contain no shipping code, so their report may be empty.
     allow_empty=()
     [[ "$project" == */Strategos.Architecture.Tests.csproj ]] && allow_empty=(--allow-empty)
