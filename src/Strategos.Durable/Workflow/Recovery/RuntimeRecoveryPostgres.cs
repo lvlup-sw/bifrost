@@ -84,6 +84,12 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         string workloadSystem = await this.VerifyIndependentClustersAsync(cancellationToken).ConfigureAwait(false);
         await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using (var schemaLock = new NpgsqlCommand(
+            "SELECT pg_advisory_xact_lock(hashtextextended('strategos_recovery_control.schema', 0))", connection, transaction))
+        {
+            await schemaLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         await using (var migration = new NpgsqlCommand(Schema, connection, transaction))
         {
             await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);

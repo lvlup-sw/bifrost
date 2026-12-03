@@ -3,6 +3,8 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
+using Strategos.Durable.Workflow.Recovery;
+
 namespace Strategos.Durable.Workflow.Supervisor;
 
 /// <summary>Calls a private runner implementing the fenced idempotent launch contract.</summary>
@@ -12,7 +14,7 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     private readonly HttpClient client;
 
     /// <summary>Uses a private launcher endpoint whose fencing contract the deployment has verified.</summary>
-    public HttpIsolatedWorkerLauncher(HttpClient client, bool enforcesLaunchAuthority)
+    public HttpIsolatedWorkerLauncher(HttpClient client, bool enforcesLaunchAuthority, bool enforcesRecoveryEpoch = false)
     {
         ArgumentNullException.ThrowIfNull(client);
         if (client.BaseAddress is not { IsAbsoluteUri: true, Scheme: "https" } address ||
@@ -24,10 +26,14 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
 
         this.client = client;
         this.EnforcesLaunchAuthority = enforcesLaunchAuthority;
+        this.EnforcesRecoveryEpoch = enforcesRecoveryEpoch;
     }
 
     /// <inheritdoc/>
     public bool EnforcesLaunchAuthority { get; }
+
+    /// <inheritdoc/>
+    public bool EnforcesRecoveryEpoch { get; }
 
     /// <inheritdoc/>
     public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
@@ -65,6 +71,32 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
     {
         using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/retire");
+        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        ArgumentNullException.ThrowIfNull(epoch);
+        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/stop")
+        {
+            Content = JsonContent.Create(new WorkerStopCommand(authority, epoch), SupervisorWireContext.Default.WorkerStopCommand),
+        };
+        return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
+        Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(epoch);
+        using var call = new HttpRequestMessage(HttpMethod.Put, Path(launchId) + "/retire")
+        {
+            Content = JsonContent.Create(new WorkerRetireCommand(scope, epoch), SupervisorWireContext.Default.WorkerRetireCommand),
+        };
         return await this.SendAsync(call, lookup: false, cancellationToken).ConfigureAwait(false);
     }
 
@@ -111,10 +143,16 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
 
 internal sealed record WorkerLaunchCommand(IsolatedWorkerRequest Worker, SupervisedClaim Authority);
 
+internal sealed record WorkerStopCommand(SupervisedClaim Authority, RecoveryEpoch RecoveryEpoch);
+
+internal sealed record WorkerRetireCommand(RecoveryScope Scope, RecoveryEpoch RecoveryEpoch);
+
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(WorkerLaunchCommand))]
 [JsonSerializable(typeof(SupervisedClaim))]
+[JsonSerializable(typeof(WorkerStopCommand))]
+[JsonSerializable(typeof(WorkerRetireCommand))]
 [JsonSerializable(typeof(IsolatedWorkerObservation))]
 internal sealed partial class SupervisorWireContext : JsonSerializerContext;

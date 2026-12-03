@@ -3,6 +3,7 @@ using System.Text.Json.Serialization;
 
 using Bifrost.Contracts;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
@@ -72,7 +73,11 @@ public sealed record SupervisedClaim(DispatchAddress Address, Guid WorkId, Guid 
 public sealed record IsolatedWorkerRequest(
     Guid LaunchId, DispatchAddress Address, Guid EffectId, string ActivationId,
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
-    DateTimeOffset ExecutionDeadline, long SpendLimit);
+    DateTimeOffset ExecutionDeadline, long SpendLimit)
+{
+    /// <summary>The independent epoch the runner must verify at actual container or effect acceptance.</summary>
+    public RecoveryEpoch? RecoveryEpoch { get; init; }
+}
 
 /// <summary>The provider's authoritative state for the specified launch.</summary>
 public enum IsolatedWorkerState
@@ -105,13 +110,20 @@ public sealed record WorkerResultArtifact(ArtifactRefV1 Reference, string Object
 /// <summary>The runner's observations, including its independent provenance for terminal results.</summary>
 public sealed record IsolatedWorkerObservation(
     [property: JsonRequired] IsolatedWorkerState State, long? ActualSpend = null, WorkerResultArtifact? Artifact = null,
-    JsonElement Result = default, string? ActivationId = null, string? ExecutableDigest = null);
+    JsonElement Result = default, string? ActivationId = null, string? ExecutableDigest = null)
+{
+    /// <summary>The epoch independently verified by the runner.</summary>
+    public RecoveryEpoch? RecoveryEpoch { get; init; }
+}
 
 /// <summary>Controls isolated launches by durable caller-supplied id.</summary>
 public interface IIsolatedWorkerLauncher
 {
     /// <summary>Whether the runner enforces the activation, the current supervisor fence, deadline, and restricted identity at acceptance.</summary>
     bool EnforcesLaunchAuthority { get; }
+
+    /// <summary>Whether the runner checks the independently issued epoch at launch, effect and stop acceptance.</summary>
+    bool EnforcesRecoveryEpoch => false;
 
     /// <summary>Reads the existing launch. An ambiguous lookup returns Unknown.</summary>
     ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken);
@@ -126,6 +138,16 @@ public interface IIsolatedWorkerLauncher
 
     /// <summary>Stops an irreversibly fenced launch and confirms it cannot start later.</summary>
     ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken);
+
+    /// <summary>Stops a claimed launch after checking its current independent recovery epoch.</summary>
+    ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
+        throw new RecoveryGateException("The isolated runner cannot verify the issued recovery epoch at termination.");
+
+    /// <summary>Stops a retired launch using the current independent epoch rather than retired authority.</summary>
+    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
+        Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken) =>
+        throw new RecoveryGateException("The isolated runner cannot verify the issued recovery epoch at retirement.");
 }
 
 /// <summary>A runner response was lost after a launch or termination may have started.</summary>

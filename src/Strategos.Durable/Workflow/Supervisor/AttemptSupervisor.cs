@@ -2,7 +2,10 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Marten;
+
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
@@ -17,27 +20,29 @@ public sealed class AttemptSupervisor
     private readonly IWorkerArtifactVerifier artifacts;
     private readonly IDurableResultReader readers;
     private readonly IWorkerEffectReconciler effects;
+    private readonly RecoveryRuntimeSession? recovery;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
-    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher,
-        IWorkerArtifactVerifier artifacts, IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits)
-        : this(transactions, allocator, outcomes, launcher, artifacts, readers, effects, limits, effectPlan: null)
-    {
-    }
-
-    /// <summary>Composes a trusted supervisor with an optional activation-pinned effect plan for successful outcomes.</summary>
-    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher,
-        IWorkerArtifactVerifier artifacts, IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan)
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+        DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts, IDurableResultReader readers,
+        IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null, RecoveryRuntimeSession? recovery = null)
     {
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(limits);
+        ArgumentNullException.ThrowIfNull(documents);
         this.outcomes = outcomes ?? throw new ArgumentNullException(nameof(outcomes));
         this.launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
         this.artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
-        this.store = new SupervisorStore(transactions, allocator, limits, effectPlan);
+        this.recovery = recovery;
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch);
+        if (recovery is not null && !launcher.EnforcesRecoveryEpoch)
+        {
+            throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
+        }
+
         if (!launcher.EnforcesLaunchAuthority)
         {
             throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
@@ -87,24 +92,27 @@ public sealed class AttemptSupervisor
         int settled = 0;
         foreach (var launch in await this.store.ReadActiveAsync(cancellationToken).ConfigureAwait(false))
         {
-            if (!await this.VerifyRetirementAuthorityAsync(launch.Id, cancellationToken).ConfigureAwait(false))
-            {
-                continue;
-            }
-
             try
             {
-                var stopped = await this.launcher.StopRetiredAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+                if (!await this.store.IsRetiredAsync(launch, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                var stopped = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
+                        ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
+                        : this.launcher.StopRetiredAsync(launch.Id, ct),
+                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
                 if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
-                    await this.store.SettleRetiredAsync(launch.Id, spend, cancellationToken).ConfigureAwait(false) &&
+                    await this.store.SettleRetiredAsync(launch, spend, cancellationToken).ConfigureAwait(false) &&
                     ++settled == limit)
                 {
                     break;
                 }
             }
-            catch (WorkerLaunchUncertainException)
+            catch (Exception error) when (error is WorkerLaunchUncertainException or RecoveryGateException)
             {
-                // The durable reservation remains for a later observation.
+                // Unknown or quarantined scopes retain the durable reservation.
             }
         }
 
@@ -145,7 +153,7 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        if (now >= launch.Request.ExecutionDeadline || now >= launch.WaitUntil)
+        if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline || now >= launch.WaitUntil)
         {
             return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
         }
@@ -158,8 +166,10 @@ public sealed class AttemptSupervisor
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
-            // The runner verifies this fence at acceptance and persists the caller-supplied ID exactly once.
-            seen = await this.launcher.StartAsync(launch.Request, claim, cancellationToken).ConfigureAwait(false);
+            // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
+            seen = await this.CallRunnerAsync(launch, ct => this.launcher.StartAsync(launch.Request, claim, ct),
+                observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
+                cancellationToken).ConfigureAwait(false);
         }
 
         switch (seen.State)
@@ -196,14 +206,32 @@ public sealed class AttemptSupervisor
 
         var request = launch.Request;
         var artifact = seen.Artifact;
-        bool verified = seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
+        bool verified = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
+            seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
             artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
             await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken).ConfigureAwait(false);
+        await using var callback = verified && this.recovery is { } session
+            ? await session.EnterCallbackAsync(seen.RecoveryEpoch!, SupervisorStore.Scope(claim.Address), launch.Id, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired,
             verified ? null : "Isolated worker result evidence failed verification.",
             verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken).ConfigureAwait(false);
-        return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+        var result = await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+        if (callback is not null)
+        {
+            if (closed is not null)
+            {
+                await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await callback.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
+        return result;
     }
 
     private async Task<SupervisorResult> StopAsync(
@@ -214,7 +242,10 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        var seen = await this.launcher.StopAsync(launch.Id, claim, cancellationToken).ConfigureAwait(false);
+        var seen = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
+                ? this.launcher.StopAsync(launch.Id, claim, session.Epoch, ct)
+                : this.launcher.StopAsync(launch.Id, claim, ct),
+            observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
         return seen.State == IsolatedWorkerState.Stopped
             ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false)
             : new(SupervisorDisposition.Waiting, launch.Id);
@@ -246,8 +277,11 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.Waiting, launch.Id);
         }
 
-        var outcome = new AllocationOutcome(launch.Outcome!.Value, Reason: launch.Reason);
-        var result = launch.ResultJson is { } json
+        bool priorEpoch = launch.Outcome == AllocationOutcomeKind.Succeeded && launch.Request.RecoveryEpoch != this.recovery?.Epoch;
+        var outcome = priorEpoch ? new AllocationOutcome(AllocationOutcomeKind.ReviewRequired,
+            Reason: "The isolated result was accepted under a different recovery epoch.") :
+            new AllocationOutcome(launch.Outcome!.Value, Reason: launch.Reason);
+        var result = !priorEpoch && launch.ResultJson is { } json
             ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
             : null;
         var recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
@@ -257,6 +291,31 @@ public sealed class AttemptSupervisor
                 .ConfigureAwait(false);
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> CallRunnerAsync(WorkflowSupervisorLaunch launch,
+        Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> mutate, Func<IsolatedWorkerObservation, bool> acknowledged,
+        CancellationToken cancellationToken)
+    {
+        await using var permit = this.recovery is { } session
+            ? await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch, launch.Id, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
+        var seen = await mutate(cancellationToken).ConfigureAwait(false);
+        if (permit is not null)
+        {
+            if (seen.RecoveryEpoch != this.recovery!.Epoch)
+            {
+                return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (acknowledged(seen))
+            {
+                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
+        return seen;
     }
 
     private bool IsValidResult(IsolatedWorkerRequest request, JsonElement result)

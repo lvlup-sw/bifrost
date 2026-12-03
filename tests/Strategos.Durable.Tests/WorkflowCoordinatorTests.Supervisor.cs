@@ -2,9 +2,12 @@ using System.Collections.Concurrent;
 
 using Bifrost.Contracts;
 
+using Npgsql;
+
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution.Continuation;
 
@@ -198,6 +201,50 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
     }
 
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task AutomaticPollingRecordsScopedRunnerAndCallbackPermitsInTheIndependentEpoch()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"supervisor-{Guid.NewGuid():N}");
+        var session = new RecoveryRuntimeSession(gate, epoch);
+        var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
+        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            polling: polling, recovery: session);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var launch = await fixture.WaitForAsync("protected automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
+        runner.Succeed(launch, 27);
+        await fixture.WaitForAsync("scoped launch and callback permits", async () =>
+        {
+            await using var query = control.CreateCommand("""
+                SELECT count(*) = 2 FROM strategos_recovery_control.permit
+                WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
+                    AND operation_id = $5 AND mutation IN (3,4) AND disposition = 1
+                """);
+            query.Parameters.AddWithValue(epoch.Installation);
+            query.Parameters.AddWithValue(epoch.Value);
+            query.Parameters.AddWithValue(intent.Run.Tenant);
+            query.Parameters.AddWithValue(intent.Run.Scope);
+            query.Parameters.AddWithValue(launch);
+            return await query.ExecuteScalarAsync() is true ? launch : null;
+        });
+        await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
+
+        await gate.PauseClaimsAsync(epoch);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => fixture.Coordinator.StartAsync(
+            fixture.NewRun(), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))));
+    }
+
+    private sealed class SupervisorRevocationAuthority : IRecoveryFenceAuthority
+    {
+        public ValueTask<bool> VerifyRevocationAsync(RecoveryFenceEvidence evidence, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+    }
+
     private static SupervisorLimits NewSupervisorLimits() =>
         new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
@@ -215,6 +262,10 @@ public sealed partial class WorkflowCoordinatorTests
         private readonly ConcurrentDictionary<Guid, (IsolatedWorkerRequest Request, IsolatedWorkerObservation Observation)> launches = new();
 
         public bool EnforcesLaunchAuthority => true;
+
+        public bool EnforcesRecoveryEpoch => this.ExpectedRecoveryEpoch is not null;
+
+        public RecoveryEpoch? ExpectedRecoveryEpoch { get; init; }
 
         public bool LoseResponse { get; init; } = true;
 
@@ -234,12 +285,14 @@ public sealed partial class WorkflowCoordinatorTests
         public async ValueTask<IsolatedWorkerObservation> StartAsync(
             IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
         {
-            if (!await this.VerifyAuthority(authority, request.LaunchId, cancellationToken))
+            if (request.RecoveryEpoch != this.ExpectedRecoveryEpoch ||
+                !await this.VerifyAuthority(authority, request.LaunchId, cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
             }
 
-            bool created = this.launches.TryAdd(request.LaunchId, (request, new(IsolatedWorkerState.Running)));
+            bool created = this.launches.TryAdd(request.LaunchId, (request,
+                new IsolatedWorkerObservation(IsolatedWorkerState.Running) { RecoveryEpoch = request.RecoveryEpoch }));
             if (created && this.LoseResponse)
             {
                 throw new WorkerLaunchUncertainException("The start response was lost after the provider committed.");
@@ -273,8 +326,8 @@ public sealed partial class WorkflowCoordinatorTests
             var request = this.launches[launchId].Request;
             var artifact = new WorkerResultArtifact(new ArtifactRefV1(1, "immutable/response", Digest("fixture-object"),
                 "application/json", 2), "version-one");
-            this.Observe(launchId, new(IsolatedWorkerState.Succeeded, 1, artifact, Json(result), request.ActivationId,
-                request.Executable.ArtifactDigest));
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 1, artifact, Json(result), request.ActivationId,
+                request.Executable.ArtifactDigest) { RecoveryEpoch = request.RecoveryEpoch });
         }
 
         public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, System.Text.Json.JsonElement result,

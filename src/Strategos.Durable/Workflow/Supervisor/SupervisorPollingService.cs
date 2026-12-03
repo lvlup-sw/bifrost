@@ -7,6 +7,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -75,8 +76,15 @@ internal sealed partial class SupervisorPollingService(
         await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken).ConfigureAwait(false);
         foreach (var claim in this.claims.Values.ToArray())
         {
-            var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
-            if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost)
+            try
+            {
+                var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
+                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost)
+                {
+                    this.claims.Remove(claim.WorkId);
+                }
+            }
+            catch (RecoveryGateException)
             {
                 this.claims.Remove(claim.WorkId);
             }
@@ -103,14 +111,22 @@ internal sealed partial class SupervisorPollingService(
         foreach (var candidate in candidates)
         {
             this.after = candidate.WorkId;
-            var claim = await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken).ConfigureAwait(false);
-            if (claim is not null)
+            try
             {
+                if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken).ConfigureAwait(false) is not { } claim)
+                {
+                    continue;
+                }
+
                 this.claims[claim.WorkId] = claim;
                 if (this.claims.Count == policy.MaxOwned)
                 {
                     break;
                 }
+            }
+            catch (RecoveryGateException)
+            {
+                // The allocator row remains eligible when its independent recovery scope is cleared.
             }
         }
     }

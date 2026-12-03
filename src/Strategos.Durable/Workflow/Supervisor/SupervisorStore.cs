@@ -6,18 +6,19 @@ using Npgsql;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow.Supervisor;
 
-internal sealed class SupervisorStore(
-    WorkflowTransactions transactions, PostgresAllocator allocator, SupervisorLimits limits, IWorkerEffectPlan? effectPlan)
+internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+    SupervisorLimits limits, IWorkerEffectPlan? effectPlan, RecoveryEpoch? recoveryEpoch)
 {
     internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
         IReadOnlyCollection<HostActivationCheck>? roles = null) =>
-        transactions.ExecuteAsync<SupervisedClaim?>(ExecutionTransaction.Admit, address.InvocationId, null, async (context, ct) =>
+        transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, address.InvocationId, null, Scope(address), async (context, ct) =>
         {
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
                 .ConfigureAwait(false);
@@ -43,8 +44,8 @@ internal sealed class SupervisorStore(
 
     internal Task<(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch)> BeginAsync(
         SupervisedClaim claim, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync<(SupervisorDisposition, WorkflowSupervisorLaunch?)>(
-            ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+        transactions.ExecuteScopedAsync<(SupervisorDisposition, WorkflowSupervisorLaunch?)>(
+            ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
             {
                 var now = await RenewAsync(context, claim, limits.HeartbeatLease, ct).ConfigureAwait(false);
                 var visit = now is null ? null : await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct)
@@ -87,7 +88,7 @@ internal sealed class SupervisorStore(
                 var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout),
-                    limits.LaunchSpend);
+                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch };
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect);
@@ -117,43 +118,48 @@ internal sealed class SupervisorStore(
     }
 
     internal Task<bool> HasAuthorityAsync(SupervisedClaim claim, Guid launchId, bool starting, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
             return now is not null && launch?.Request.Address == claim.Address && launch.WorkId == claim.WorkId &&
                 launch.Phase != SupervisorLaunchPhase.Closed &&
-                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline));
+                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline &&
+                    launch.Request.RecoveryEpoch == recoveryEpoch));
         }, cancellationToken);
 
-    internal Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync<IReadOnlyList<WorkflowSupervisorLaunch>>(ExecutionTransaction.Outcome, Guid.NewGuid(), null,
-            async (context, ct) =>
-            {
-                var budget = limits.Budget;
-                return await context.Documents.Query<WorkflowSupervisorLaunch>()
-                    .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
-                    .Take(limits.ProviderPermits).ToListAsync(ct).ConfigureAwait(false);
-            }, cancellationToken);
+    internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken)
+    {
+        await using var read = documents.QuerySession();
+        var budget = limits.Budget;
+        return await read.Query<WorkflowSupervisorLaunch>()
+            .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
+            .Take(limits.ProviderPermits).ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
 
-    internal Task<bool> IsRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Outcome, launchId, null, async (context, ct) =>
-        {
-            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
-            return launch is not null && await this.IsRetiredAsync(context, launch, ct).ConfigureAwait(false);
-        }, cancellationToken);
+    internal async Task<bool> IsRetiredAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        await using var read = documents.QuerySession();
+        var launch = await read.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken).ConfigureAwait(false);
+        return launch is not null && await this.IsRetiredAsync(launch, cancellationToken).ConfigureAwait(false);
+    }
 
-    internal Task<bool> SettleRetiredAsync(Guid launchId, long actualSpend, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Outcome, launchId, null, async (context, ct) =>
+    internal Task<bool> IsRetiredAsync(WorkflowSupervisorLaunch launch, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, launch.Id, null, Scope(launch.Request.Address),
+            (context, ct) => this.IsRetiredAsync(context, launch, ct), cancellationToken);
+
+    internal Task<bool> SettleRetiredAsync(WorkflowSupervisorLaunch known, long actualSpend, CancellationToken cancellationToken) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, known.Id, null, Scope(known.Request.Address), async (context, ct) =>
         {
-            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
-            if (launch is null || !await this.IsRetiredAsync(context, launch, ct).ConfigureAwait(false))
+            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(known.Id, ct).ConfigureAwait(false);
+            if (launch is null || launch.Request.Address != known.Request.Address ||
+                !await this.IsRetiredAsync(context, launch, ct).ConfigureAwait(false))
             {
                 return false;
             }
 
             var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
-            launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(known.Id, ct).ConfigureAwait(false);
             if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
             {
                 return false;
@@ -170,11 +176,11 @@ internal sealed class SupervisorStore(
         }, cancellationToken);
 
     internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
             (context, ct) => RenewAsync(context, claim, null, ct), cancellationToken);
 
     internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+        transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
@@ -205,7 +211,8 @@ internal sealed class SupervisorStore(
     internal Task<WorkflowSupervisorLaunch?> CloseAsync(
         SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
         WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken) =>
-        transactions.ExecuteAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
+        transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            Scope(claim.Address), async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
@@ -309,6 +316,8 @@ internal sealed class SupervisorStore(
 
         return budget ?? new WorkflowSupervisorBudget(limits.Budget, limits);
     }
+
+    internal static RecoveryScope Scope(DispatchAddress address) => new(address.Tenant, address.Scope);
 
     private static Task<DateTimeOffset?> RenewAsync(
         WorkflowTransactionContext context, SupervisedClaim claim, TimeSpan? duration, CancellationToken cancellationToken) =>

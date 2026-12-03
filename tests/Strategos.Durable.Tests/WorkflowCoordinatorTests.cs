@@ -15,6 +15,7 @@ using Strategos.Builders;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -449,7 +450,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
             new(scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
-                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Writer, runner, runner,
+                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Documents, this.Writer, runner, runner,
                 scope.ServiceProvider.GetRequiredService<IDurableResultReader>(), runner, limits);
 
         public async Task ExpireLeaseAsync(SupervisedClaim claim)
@@ -539,7 +540,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
             bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
-            bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null)
+            bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
+            RecoveryRuntimeSession? recovery = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -563,6 +565,11 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 options.Services.AddSingleton(catalog);
+                if (recovery is not null)
+                {
+                    options.Services.AddSingleton(recovery);
+                }
+
                 if (workerInference.HasValue)
                 {
                     options.Services.AddStrategosDurableInference<FixtureInferenceAuthority>();
