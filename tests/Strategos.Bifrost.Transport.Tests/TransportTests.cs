@@ -9,6 +9,7 @@ using Bifrost.AspNetCore;
 using Strategos.Services;
 using Bifrost.Client;
 using Strategos.Builders;
+using Strategos.Execution;
 using Strategos.Services.Compilation;
 using Bifrost.Contracts;
 using Microsoft.AspNetCore.Authentication;
@@ -274,12 +275,12 @@ public sealed class TransportTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
 
         builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("fixture", _ => { });
-        builder.Services.AddSingleton<IJobAdmissionStore>(store);
+        builder.Services.AddSingleton<IRemoteJobAdmission>(store);
         var service = Service.Create(Job.Service);
         var job = service.Job(Job.Job, (int)Job.Version, new Schema<ExportInput>(InputSchema), new Schema<string>("exports.output.v1"))
             .In(service.Pool("exports")).Handler("exports.run");
         var dispatcher = ServiceCompiler.Compile(service.Build()).Service!.Dispatcher;
-        builder.Services.AddBifrostJobHttp()
+        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(dispatcher, job.Key, TransportTestJsonContext.Default.ExportInput,
                 (principal, operation) => principal.ActorId == "producer" || operation == JobHttpOperation.Lookup,
                 payload => !string.IsNullOrWhiteSpace(payload.Batch) && payload.Count > 0);
@@ -326,7 +327,7 @@ public sealed class TransportTests
         }
     }
 
-    private sealed class ReceiptStore(DateTimeOffset now, int capacity = int.MaxValue) : IJobAdmissionStore
+    private sealed class ReceiptStore(DateTimeOffset now, int capacity = int.MaxValue) : IRemoteJobAdmission
     {
         private readonly Lock gate = new();
         private readonly Dictionary<(string Tenant, string Actor, string Service, string Operation), (JobRequestV1 Request, ReceiptV1 Receipt)>
@@ -340,8 +341,8 @@ public sealed class TransportTests
 
         internal int LookupAttempts { get; private set; }
 
-        public ValueTask<JobHttpAdmission> SubmitAsync(
-            JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken)
+        public ValueTask<RemoteJobAdmission> SubmitAsync(
+            RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken)
         {
             lock (this.gate)
             {
@@ -353,37 +354,37 @@ public sealed class TransportTests
 
                 if (this.Clock >= request.AdmissionDeadline)
                 {
-                    return ValueTask.FromResult(new JobHttpAdmission(JobHttpAdmissionDisposition.DeadlineElapsed));
+                    return ValueTask.FromResult(new RemoteJobAdmission(RemoteJobAdmissionDisposition.DeadlineElapsed));
                 }
 
                 if (this.rows.Count >= capacity)
                 {
-                    return ValueTask.FromResult(new JobHttpAdmission(JobHttpAdmissionDisposition.Full));
+                    return ValueTask.FromResult(new RemoteJobAdmission(RemoteJobAdmissionDisposition.Full));
                 }
 
                 var receipt = new ReceiptV1(1, request.Job, principal.TenantId, request.InvocationId,
                     request.OperationKey, Guid.NewGuid().ToString("N"), request.Generation, this.Clock, request.AdmissionDeadline);
                 this.rows.Add(Key(principal, request), (request, receipt));
                 this.Admitted++;
-                return ValueTask.FromResult(new JobHttpAdmission(JobHttpAdmissionDisposition.Admitted, receipt));
+                return ValueTask.FromResult(new RemoteJobAdmission(RemoteJobAdmissionDisposition.Admitted, receipt));
             }
         }
 
-        public ValueTask<JobHttpAdmission> FindReceiptAsync(
-            JobHttpPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken)
+        public ValueTask<RemoteJobAdmission> FindReceiptAsync(
+            RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken)
         {
             lock (this.gate)
             {
                 this.LookupAttempts++;
                 return ValueTask.FromResult(this.Lookup(principal, request)
-                    ?? new JobHttpAdmission(JobHttpAdmissionDisposition.NotFound));
+                    ?? new RemoteJobAdmission(RemoteJobAdmissionDisposition.NotFound));
             }
         }
 
         private static (string Tenant, string Actor, string Service, string Operation) Key(JobHttpPrincipal caller, JobRequestV1 request) =>
             (caller.TenantId, caller.ActorId, request.Job.Service, request.OperationKey);
 
-        private JobHttpAdmission? Lookup(JobHttpPrincipal principal, JobRequestV1 request)
+        private RemoteJobAdmission? Lookup(RemoteJobPrincipal principal, JobRequestV1 request)
         {
             if (!this.rows.TryGetValue(Key(principal, request), out var prior))
             {
@@ -396,8 +397,8 @@ public sealed class TransportTests
                 && prior.Request.AdmissionDeadline == request.AdmissionDeadline
                 && prior.Request.InputSchema == request.InputSchema
                 && prior.Request.Input.GetRawText() == request.Input.GetRawText()
-                ? new JobHttpAdmission(JobHttpAdmissionDisposition.Existing, prior.Receipt)
-                : new JobHttpAdmission(JobHttpAdmissionDisposition.Conflict);
+                ? new RemoteJobAdmission(RemoteJobAdmissionDisposition.Existing, prior.Receipt)
+                : new RemoteJobAdmission(RemoteJobAdmissionDisposition.Conflict);
         }
     }
 
