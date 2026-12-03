@@ -92,6 +92,9 @@ public sealed partial class ScheduleJournalTests
         var competing = await fixture.StartAsync(journal, "replace");
         await Assert.That((await fixture.Bindings.DeliverAsync(journal, competing, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(await fixture.PendingAsync(source)).IsEqualTo(1L);
+        await Assert.That(await ReadScalarAsync(source, """
+            SELECT fairness_key FROM strategos_allocation.intent WHERE operation_key = $1
+            """, competing.Occurrence.Id)).IsEqualTo("schedule/α");
 
         var next = (await journal.ClaimCompatibleAsync(fixture.ServiceKey, [fixture.Route.GraphDigest], now + Lease, Lease))!;
         await Assert.That(next.Occurrence.Id).IsEqualTo(expiring.Occurrence.Id);

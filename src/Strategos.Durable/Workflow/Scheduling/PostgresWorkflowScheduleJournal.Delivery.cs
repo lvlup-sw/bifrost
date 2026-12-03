@@ -204,13 +204,22 @@ public sealed partial class PostgresWorkflowScheduleJournal
             ? await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false)
             : await this.allocator.RecordWorkflowIntentAsync(transaction, request, route.Pending, route.Priority, fairness,
                 cancellationToken, adoptExisting: true).ConfigureAwait(false);
+        if (intent == IntentStatus.PendingOverloaded)
+        {
+            // Keep the original payload and key even while the shared queue has no pending capacity.
+            intent = await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+            if (intent == IntentStatus.Recorded)
+            {
+                return new(AdmissionStatus.Full);
+            }
+        }
+
         return intent switch
         {
             IntentStatus.Recorded or IntentStatus.Duplicate when fairness is null =>
                 await this.allocator.AdmitAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
             IntentStatus.Recorded or IntentStatus.Duplicate =>
                 await this.allocator.AdmitWorkflowAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
-            IntentStatus.PendingOverloaded => new(AdmissionStatus.Full),
             IntentStatus.Conflict => new(AdmissionStatus.Conflict),
             IntentStatus.Superseded => new(AdmissionStatus.Superseded),
             _ => new(AdmissionStatus.UnknownInvocation),
