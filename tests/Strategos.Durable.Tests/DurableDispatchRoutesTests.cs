@@ -88,16 +88,28 @@ public sealed class DurableDispatchRoutesTests
     }
 
     [Test]
-    public async Task DurableWorkflowAndScheduleDoNotSubstituteExactOrderForDeclaredRelaxedPriority()
+    public async Task DurableWorkflowAndScheduleRequireMatchingRelaxedPriorityTopology()
     {
         var compiled = Compile(TimeSpan.FromSeconds(30), PoolOrdering.TenantRotationRelaxedPriority);
-        var route = Route(compiled, null);
+        var missing = Route(compiled, null);
+        var configured = missing with { Limits = missing.Limits with { RelaxedPriority = new(3, 16) } };
+        var ordinary = Compile(TimeSpan.FromSeconds(30));
+        var unexpected = Route(ordinary, null) with { Limits = configured.Limits };
 
-        var workflow = Assert.Throws<NotSupportedException>(() => new DurableDispatchRoutes([compiled.Dispatcher], [route]));
-        var schedule = Assert.Throws<NotSupportedException>(() => Scheduled(compiled, route));
+        var workflowError = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([compiled.Dispatcher], [missing]));
+        var scheduleError = Assert.Throws<ArgumentException>(() => Scheduled(compiled, missing));
+        var ordinaryError = Assert.Throws<ArgumentException>(() => Scheduled(ordinary, unexpected));
+        var mixed = Assert.Throws<ArgumentException>(() =>
+            new DurableDispatchRoutes([compiled.Dispatcher, ordinary.Dispatcher], [configured, Route(ordinary, null)]));
+        var workflow = new DurableDispatchRoutes([compiled.Dispatcher], [configured]);
+        var schedule = Scheduled(compiled, configured);
 
-        await Assert.That(workflow!.Message).Contains("does not yet support relaxed priority stripes");
-        await Assert.That(schedule!.Message).IsEqualTo(workflow.Message);
+        await Assert.That(workflowError!.Message).Contains("requires its deployment-wide stripe topology");
+        await Assert.That(scheduleError!.Message).IsEqualTo(workflowError.Message);
+        await Assert.That(ordinaryError!.Message).IsEqualTo(workflowError.Message);
+        await Assert.That(mixed!.Message).Contains("same physical pool");
+        await Assert.That(workflow.GetRelaxedTopology(configured.Pool)!.StripeCount).IsEqualTo(16);
+        await Assert.That(schedule.GraphDigest).IsEqualTo(compiled.Digest);
     }
 
     private static CompiledService Compile(TimeSpan minimum, PoolOrdering ordering = PoolOrdering.TenantRotation)

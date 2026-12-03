@@ -77,7 +77,7 @@ public sealed class DurableDispatcher(
             document.Visit.WorkId is null && observed.ActiveGeneration == address.Generation)
         {
             var adoption = await allocator.RecordWorkflowIntentAsync(context.Transaction, request, document.Route.Pending,
-                document.Route.Priority, document.Route.Limits.FairnessKey, cancellationToken, adoptExisting: true).ConfigureAwait(false);
+                document.Route.Priority, document.Route.Limits, cancellationToken, adoptExisting: true).ConfigureAwait(false);
             if (adoption == IntentStatus.PendingOverloaded)
             {
                 await this.DeferAsync(context, document, message, Deferral, cancellationToken).ConfigureAwait(false);

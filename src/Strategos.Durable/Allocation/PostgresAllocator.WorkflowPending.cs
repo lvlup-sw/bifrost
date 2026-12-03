@@ -13,7 +13,7 @@ public sealed partial class PostgresAllocator
 {
     internal async Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        DurableFairnessLimits? fairness, CancellationToken cancellationToken, bool adoptExisting = false)
+        AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
@@ -41,7 +41,34 @@ public sealed partial class PostgresAllocator
         }
 
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        var topology = limits.RelaxedPriority?.Bind();
+        var fairness = limits.FairnessKey;
+        if (topology is not null && fairness is not null)
+        {
+            throw new ArgumentException("Relaxed priority and arbitrary fairness keys are separate pool policies.", nameof(limits));
+        }
+
         await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
+        await using (var configure = Command(transaction, """
+            UPDATE strategos_allocation.pool
+            SET workflow_capacity = $2, workflow_tenant_capacity = $3,
+                relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7
+            WHERE pool = $1 AND (
+                (workflow_capacity IS NULL AND ($4 = 0 OR (fairness_pending IS NULL AND NOT EXISTS (
+                    SELECT 1 FROM strategos_allocation.intent AS i
+                    WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL))))
+                OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND
+                    (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
+            """, request.Pool, pending.Pool, pending.PerTenant, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0))
+        {
+            if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+            {
+                throw new InvalidOperationException("The workflow pool has different pending limits or topology, or needs to drain direct work first.");
+            }
+        }
+
+        await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, cancellationToken).ConfigureAwait(false);
         await using (var find = Command(transaction, """
             SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)
             """, request.Tenant, request.InvocationId))
@@ -50,18 +77,6 @@ public sealed partial class PostgresAllocator
             {
                 await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
                 return recorded;
-            }
-        }
-
-        await using (var configure = Command(transaction, """
-            UPDATE strategos_allocation.pool
-            SET workflow_capacity = $2, workflow_tenant_capacity = $3
-            WHERE pool = $1 AND (workflow_capacity IS NULL OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3))
-            """, request.Pool, pending.Pool, pending.PerTenant))
-        {
-            if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
-            {
-                throw new InvalidOperationException("The workflow pool already has different pending admission limits.");
             }
         }
 
@@ -89,11 +104,27 @@ public sealed partial class PostgresAllocator
         return recorded;
     }
 
+    private static async Task<long> CheckWorkflowTopologyAsync(
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, CancellationToken cancellationToken)
+    {
+        await using var check = Command(transaction, """
+            SELECT last_workflow_position
+            FROM strategos_allocation.pool
+            WHERE pool = $1 AND
+                (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($2, $3, $4, $5)
+            """, pool, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0);
+        return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long position
+            ? position
+            : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
+    }
+
     private static async Task<bool> IsNextWorkflowAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits,
+        RelaxedDispatchTopology? topology, long lastPosition, CancellationToken cancellationToken)
     {
         await using var select = Command(transaction, """
-            SELECT p.tenant, p.invocation_id
+            SELECT p.tenant, p.invocation_id, p.priority, p.position
             FROM strategos_allocation.workflow_pending AS p
             JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
             JOIN strategos_allocation.generation AS g
@@ -108,12 +139,34 @@ public sealed partial class PostgresAllocator
                     AND active.work_id IS NOT NULL AND active.outcome_kind IS NULL) < $3)
             ORDER BY CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END,
                 p.tenant, p.priority DESC, p.position
-            LIMIT 1
-            """, request.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0);
+            LIMIT (CASE WHEN $4 THEN NULL ELSE 1 END)
+            """, request.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0, topology is not null);
         await using var selected = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await selected.ReadAsync(cancellationToken).ConfigureAwait(false)
-            && selected.GetString(0) == request.Tenant && selected.GetGuid(1) == request.InvocationId;
+        if (!await selected.ReadAsync(cancellationToken).ConfigureAwait(false) || selected.GetString(0) != request.Tenant)
+        {
+            return false;
+        }
+
+        if (topology is null)
+        {
+            return selected.GetGuid(1) == request.InvocationId;
+        }
+
+        var heads = new PendingHead?[topology.StripeCount];
+        do
+        {
+            long position = selected.GetInt64(3);
+            int stripe = topology.GetStripe(position);
+            heads[stripe] ??= new(selected.GetGuid(1), new(-(long)selected.GetInt32(2), position));
+        }
+        while (await selected.ReadAsync(cancellationToken).ConfigureAwait(false) && selected.GetString(0) == request.Tenant);
+
+        // All dispatchers under the pool lock use the same samples until an admission advances the cursor.
+        var draw = new Random(unchecked((int)(lastPosition ^ (lastPosition >> 32))));
+        return topology.SelectEligible(stripe => heads[stripe], head => head.Rank, draw)?.InvocationId == request.InvocationId;
     }
+
+    private sealed record PendingHead(Guid InvocationId, DispatchRank Rank);
 
     internal async Task CloseWorkflowPendingAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken)
@@ -135,7 +188,7 @@ public sealed partial class PostgresAllocator
             DELETE FROM strategos_allocation.workflow_pending AS p
             USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
                 AS occurrence(tenant, scope, generation, invocation, operation)
-            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id AND i.fairness_key IS NOT NULL
+            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
                 AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
                 AND i.invocation_id = occurrence.invocation AND i.operation_key = occurrence.operation
             """, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
@@ -147,18 +200,16 @@ public sealed partial class PostgresAllocator
     private static async Task ReleaseWorkflowPendingAsync(
         NpgsqlTransaction transaction, AllocationRequest request, bool admitted, CancellationToken cancellationToken)
     {
-        await using (var delete = Command(transaction, """
-            DELETE FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2
-            """, request.Tenant, request.InvocationId))
-        {
-            await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await using var delete = Command(transaction, """
+            DELETE FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2 RETURNING position
+            """, request.Tenant, request.InvocationId);
+        var position = await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
 
-        if (admitted)
+        if (admitted && position is long admittedPosition)
         {
             await using var advance = Command(transaction, """
-                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2 WHERE pool = $1
-                """, request.Pool, request.Tenant);
+                UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1
+                """, request.Pool, request.Tenant, admittedPosition);
             await advance.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
     }

@@ -366,11 +366,16 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false)
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical");
+        if (relaxed)
+        {
+            pool.OrderBy(PoolOrdering.TenantRotationRelaxedPriority);
+        }
+
         if (keyed)
         {
             pool.FairnessKey("durable.conversation", number, ConversationKey);
@@ -577,7 +582,8 @@ public sealed partial class WorkflowCoordinatorTests
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst, keyed: fairnessKey is not null);
+            var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
+                keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,

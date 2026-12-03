@@ -2,6 +2,7 @@ using System.Collections.Frozen;
 using System.Text;
 
 using Strategos.Durable.Allocation;
+using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -67,10 +68,13 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
             }
 
-            if (pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority)
+            bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
+            if (relaxed != (route.Limits.RelaxedPriority is not null))
             {
-                throw new NotSupportedException("Durable allocation does not yet support relaxed priority stripes.");
+                throw new ArgumentException("A relaxed priority pool requires its deployment-wide stripe topology.", nameof(routes));
             }
+
+            _ = route.Limits.RelaxedPriority?.Bind();
 
             _ = new OperationKey(route.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
@@ -112,7 +116,7 @@ public sealed class DurableDispatchRoutes
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
             var policies = physical.Select(route =>
-                (route.Limits.FairnessKey, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())
             {
                 throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));
@@ -125,6 +129,15 @@ public sealed class DurableDispatchRoutes
         }
 
         this.fairness = resolved.ToFrozenDictionary();
+    }
+
+    /// <summary>Reports the configured topology for a physical pool with a registered relaxed route.</summary>
+    public RelaxedDispatchTopology? GetRelaxedTopology(string physicalPool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
+        var route = this.routes.Values.FirstOrDefault(route => route.Pool == physicalPool)
+            ?? throw new ArgumentException("The dispatcher has no registered route in this physical pool.", nameof(physicalPool));
+        return route.Limits.RelaxedPriority?.Bind();
     }
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values

@@ -314,7 +314,7 @@ public sealed partial class DurableCoordinator(
         var visit = routes.CreateVisit(intent, arm);
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            route.Pending, route.Priority, route.Limits.FairnessKey, cancellationToken).ConfigureAwait(false);
+            route.Pending, route.Priority, route.Limits, cancellationToken).ConfigureAwait(false);
         await StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken).ConfigureAwait(false);
     }
 

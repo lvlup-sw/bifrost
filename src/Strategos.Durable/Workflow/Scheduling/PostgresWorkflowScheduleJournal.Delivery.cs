@@ -183,7 +183,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         };
         var retry = disposition == ScheduleSettlement.Deferred
             ? ScheduleDeliveryRules.ExpireAt(now, retryDelay) : (DateTimeOffset?)null;
-        if (fairnessKey is not null && (retry is null || retry >= occurrence.AdmissionDeadline))
+        if (UsesSharedPending(route.Limits) && (retry is null || retry >= occurrence.AdmissionDeadline))
         {
             await CloseScheduledPendingAsync(transaction, occurrence.Scope, occurrence.Generation, occurrence.Id, cancellationToken)
                 .ConfigureAwait(false);
@@ -199,11 +199,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private async Task<AdmissionResult> AdmitOccurrenceAsync(NpgsqlTransaction transaction, AllocationRequest request,
         DurableJobRoute route, CancellationToken cancellationToken)
     {
-        var fairness = route.Limits.FairnessKey;
-        var intent = fairness is null
-            ? await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false)
-            : await this.allocator.RecordWorkflowIntentAsync(transaction, request, route.Pending, route.Priority, fairness,
-                cancellationToken, adoptExisting: true).ConfigureAwait(false);
+        bool sharedPending = UsesSharedPending(route.Limits);
+        var intent = sharedPending
+            ? await this.allocator.RecordWorkflowIntentAsync(transaction, request, route.Pending, route.Priority, route.Limits,
+                cancellationToken, adoptExisting: true).ConfigureAwait(false)
+            : await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         if (intent == IntentStatus.PendingOverloaded)
         {
             // Keep the original payload and key even while the shared queue has no pending capacity.
@@ -216,7 +216,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
         return intent switch
         {
-            IntentStatus.Recorded or IntentStatus.Duplicate when fairness is null =>
+            IntentStatus.Recorded or IntentStatus.Duplicate when !sharedPending =>
                 await this.allocator.AdmitAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
             IntentStatus.Recorded or IntentStatus.Duplicate =>
                 await this.allocator.AdmitWorkflowAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
@@ -225,6 +225,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             _ => new(AdmissionStatus.UnknownInvocation),
         };
     }
+
+    private static bool UsesSharedPending(AllocationLimits limits) =>
+        limits.FairnessKey is not null || limits.RelaxedPriority is not null;
 
     private static Task CloseScheduledPendingAsync(NpgsqlTransaction transaction,
         ScheduleScope schedule, long generation, string id, CancellationToken cancellationToken) =>

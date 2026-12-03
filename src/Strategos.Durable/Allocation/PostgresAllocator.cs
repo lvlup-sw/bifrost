@@ -14,7 +14,7 @@ namespace Strategos.Durable.Allocation;
 /// <param name="observer">Optional execution checkpoints for fault injection.</param>
 public sealed partial class PostgresAllocator(ITransactionObserver? observer = null)
 {
-    private const int CurrentSchemaVersion = 6;
+    private const int CurrentSchemaVersion = 7;
 
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
@@ -55,9 +55,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await ApplyMigrationAsync(transaction, "005_RecoveryWorkload", cancellationToken).ConfigureAwait(false);
         }
 
-        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        if (await ClaimMigrationAsync(transaction, 6, cancellationToken).ConfigureAwait(false))
         {
             await ApplyMigrationAsync(transaction, "006_FairnessKey", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "007_RelaxedPriority", cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -287,6 +292,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
+        var topology = limits.RelaxedPriority?.Bind();
+        if (!workflow && topology is not null)
+        {
+            throw new ArgumentException("Relaxed priority requires a recorded workflow reservation.", nameof(limits));
+        }
+
+        long lastPosition = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, cancellationToken)
+            .ConfigureAwait(false);
         await using var capacity = Command(
             transaction,
             """
@@ -319,7 +332,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         if (!allowNewAllocation || !available ||
-            (workflow && !await IsNextWorkflowAsync(transaction, request, limits, cancellationToken).ConfigureAwait(false)))
+            (workflow && !await IsNextWorkflowAsync(transaction, request, limits, topology, lastPosition, cancellationToken).ConfigureAwait(false)))
         {
             return new(AdmissionStatus.Full);
         }

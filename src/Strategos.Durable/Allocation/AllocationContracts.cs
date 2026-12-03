@@ -1,3 +1,5 @@
+using Strategos.Execution;
+
 namespace Strategos.Durable.Allocation;
 
 /// <summary>An immutable dispatch request.</summary>
@@ -27,6 +29,15 @@ public readonly record struct AllocationLimits(int Pool, int PerTenant)
 
     /// <summary>The pending and active limits for one projected key within its tenant.</summary>
     public DurableFairnessLimits? FairnessKey { get; init; }
+
+    /// <summary>The deployment-wide topology for a compiled relaxed priority pool.</summary>
+    public DurableRelaxedPriority? RelaxedPriority { get; init; }
+}
+
+/// <summary>Stable sizing inputs shared by all PostgreSQL dispatchers of one physical pool.</summary>
+public sealed record DurableRelaxedPriority(int SelectorCount, int? StripeCount = null)
+{
+    internal RelaxedDispatchTopology Bind() => new(this.SelectorCount, this.StripeCount);
 }
 
 /// <summary>Bounds pending reservations and active work for one key within a tenant.</summary>
