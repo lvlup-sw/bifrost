@@ -16,7 +16,10 @@ cd "$root"
 printf -v tag_ref 'refs/tags/%s' "$tag"
 commit=$(git rev-parse --verify "$tag_ref^{commit}")
 [[ $(git rev-parse HEAD) == "$commit" ]]
-git diff --exit-code --quiet HEAD
+if [[ -n $(git status --porcelain --untracked-files=all) ]]; then
+  echo "Release archives require a clean checkout of the tagged commit." >&2
+  exit 1
+fi
 version=$(python3 - "$profile" "$tag" <<'PY'
 import sys
 sys.path.insert(0, 'eng/release')
