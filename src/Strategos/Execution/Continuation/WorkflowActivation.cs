@@ -1,0 +1,128 @@
+// -----------------------------------------------------------------------
+// <copyright file="WorkflowActivation.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// -----------------------------------------------------------------------
+
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+using System.Text.Json;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Execution.Continuation;
+
+/// <summary>The facts and trusted time recorded before running the first binding of an activation.</summary>
+public sealed record WorkflowActivationInputs(DateTimeOffset CapturedAt, string FactsJson)
+{
+    /// <summary>Records the exact JSON evidence without depending on the storage provider's JSON normalization.</summary>
+    public static WorkflowActivationInputs Capture(DateTimeOffset capturedAt, JsonElement facts) =>
+        new(capturedAt.ToUniversalTime(), facts.GetRawText());
+}
+
+/// <summary>The only recorded time and facts provided to activated deterministic bindings.</summary>
+public sealed record WorkflowActivationContext(
+    string ActivationId, DateTimeOffset CapturedAt, JsonElement Facts, JsonElement EffectiveSettings, DateTimeOffset? OutcomeRecordedAt);
+
+/// <summary>Provides the coordinator executable and named readers registered from verified deployment artifacts.</summary>
+public interface IActivatedContinuationBindings
+{
+    /// <summary>The deployed coordinator executable or image digest.</summary>
+    string ArtifactDigest { get; }
+
+    /// <summary>The immutable named implementation digests registered by the coordinator.</summary>
+    ImmutableArray<ActivationComponent> Bindings { get; }
+
+    /// <summary>The immutable reader digests registered by the coordinator.</summary>
+    ImmutableArray<ActivationComponent> Readers { get; }
+
+    /// <summary>Invokes a deterministic binding using only its arguments and recorded activation context.</summary>
+    JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> arguments, WorkflowActivationContext context);
+}
+
+/// <summary>A verified coordinator executable and readers for an immutable activation.</summary>
+public sealed class WorkflowActivation
+{
+    private readonly IActivatedContinuationBindings binding;
+    private readonly FrozenDictionary<VersionedKey, WorkflowTransitionTable> tables;
+
+    /// <summary>Binds the registered implementation digests to the exact compiled coordinator role.</summary>
+    public WorkflowActivation(ActivationManifest manifest, CoordinatorManifest coordinator, IActivatedContinuationBindings bindings)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(coordinator);
+        ArgumentNullException.ThrowIfNull(bindings);
+        if (RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, ServiceCompiler.FormatVersion,
+                manifest.GraphDigest) is not null ||
+            coordinator.Header.ServiceKey != manifest.Service || bindings.ArtifactDigest != manifest.CoordinatorArtifact ||
+            !Matches(manifest.CoordinatorBindings, bindings.Bindings) || !Matches(manifest.CoordinatorReaders, bindings.Readers))
+        {
+            throw new ArgumentException("The loaded coordinator implementation does not match its activation manifest.");
+        }
+
+        Manifest = manifest;
+        Coordinator = coordinator;
+        binding = bindings;
+        tables = coordinator.Workflows.ToFrozenDictionary(workflow => workflow.Key,
+            workflow => RoleArtifacts.TransitionsFor(coordinator, workflow.Key));
+    }
+
+    /// <summary>The immutable activation that this loaded coordinator implements.</summary>
+    public ActivationManifest Manifest { get; }
+
+    /// <summary>The graph role artifact required by this coordinator.</summary>
+    public CoordinatorManifest Coordinator { get; }
+
+    /// <summary>Finds the transition table for a workflow in this exact activation.</summary>
+    public WorkflowTransitionTable? FindWorkflow(VersionedKey workflow) => tables.GetValueOrDefault(workflow);
+
+    /// <summary>Attaches recorded input and optional committed-outcome time to the verified bindings.</summary>
+    public IContinuationBindings Bind(WorkflowActivationInputs input, DateTimeOffset? outcomeAt = null)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        using var facts = JsonDocument.Parse(input.FactsJson, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        return new CapturedBindings(binding, new(Manifest.Identity, input.CapturedAt.ToUniversalTime(),
+            facts.RootElement.Clone(), Manifest.EffectiveSettings, outcomeAt?.ToUniversalTime()));
+    }
+
+    private static bool Matches(ImmutableArray<ActivationComponent> registered, ImmutableArray<ActivationComponent> deployed) =>
+        registered.SequenceEqual(deployed.OrderBy(component => component.Name, StringComparer.Ordinal));
+
+    private sealed class CapturedBindings(IActivatedContinuationBindings binding, WorkflowActivationContext context) : IContinuationBindings
+    {
+        public JsonElement Invoke(BindingReference reference, ImmutableArray<JsonElement> arguments) =>
+            binding.Invoke(reference, arguments, context);
+    }
+}
+
+/// <summary>Separates the executable chosen for new requests from immutable activations still available to resume.</summary>
+public sealed class WorkflowActivationCatalog
+{
+    private readonly FrozenDictionary<string, WorkflowActivation> entries;
+
+    /// <summary>Registers the active coordinator and the older executables explicitly retained for continuation.</summary>
+    public WorkflowActivationCatalog(
+        WorkflowActivation current, IEnumerable<WorkflowActivation>? retained = null, bool allowLegacyDrain = false)
+    {
+        ArgumentNullException.ThrowIfNull(current);
+        Current = current;
+        AllowLegacyDrain = allowLegacyDrain;
+        var registrations = (retained ?? []).Append(current).ToArray();
+        if (registrations.Any(entry => entry.Manifest.Service != current.Manifest.Service) ||
+            registrations.Select(entry => entry.Manifest.Identity).Distinct(StringComparer.Ordinal).Count() != registrations.Length)
+        {
+            throw new ArgumentException("The coordinator activation catalog requires unique identities for the same service.", nameof(retained));
+        }
+
+        entries = registrations.ToFrozenDictionary(entry => entry.Manifest.Identity, StringComparer.Ordinal);
+    }
+
+    /// <summary>The activation selected for new requests.</summary>
+    public WorkflowActivation Current { get; }
+
+    /// <summary>Whether the separately provided legacy executable may drain records that predate activation pinning.</summary>
+    public bool AllowLegacyDrain { get; }
+
+    /// <summary>Finds a retained executable by exact immutable activation identity.</summary>
+    public WorkflowActivation? Find(string activationId) => entries.GetValueOrDefault(activationId);
+}

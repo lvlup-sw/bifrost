@@ -1,0 +1,265 @@
+// -----------------------------------------------------------------------
+// <copyright file="ContinuationPlanner.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// -----------------------------------------------------------------------
+
+using System.Collections.Frozen;
+using System.Text;
+using System.Text.Json;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Execution.Continuation;
+
+/// <summary>Selects transitions for one pinned workflow from committed execution outcomes.</summary>
+public sealed class ContinuationPlanner
+{
+    private const long MaxWireInteger = 9_007_199_254_740_991;
+    private readonly WorkflowTransitionTable transitions;
+    private readonly string graphDigest;
+    private readonly ActivationManifest? activation;
+    private readonly IContinuationBindings bindings;
+    private readonly Func<Guid> nextId;
+    private readonly FrozenDictionary<VersionedKey, CoordinatorJobContract> jobs;
+
+    /// <summary>Attaches the compiled workflow transitions and role bindings.</summary>
+    /// <param name="transitions">The workflow transition table from the compiled service.</param>
+    /// <param name="manifest">The corresponding compiled coordinator manifest.</param>
+    /// <param name="bindings">The host's schema-checked deterministic named bindings.</param>
+    /// <param name="nextId">Optional unique ID source for tests. Defaults to GUID generation.</param>
+    public ContinuationPlanner(
+        WorkflowTransitionTable transitions,
+        CoordinatorManifest manifest,
+        IContinuationBindings bindings,
+        Func<Guid>? nextId = null) : this(transitions, manifest, bindings, null, nextId)
+    {
+    }
+
+    /// <summary>Attaches the compiled transitions and bindings for a specific immutable activation.</summary>
+    public ContinuationPlanner(
+        WorkflowTransitionTable transitions,
+        CoordinatorManifest manifest,
+        IContinuationBindings bindings,
+        ActivationManifest? activation,
+        Func<Guid>? nextId)
+    {
+        ArgumentNullException.ThrowIfNull(transitions);
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(bindings);
+        if (manifest.Header.Role != ServiceRole.Coordinator
+            || !manifest.Workflows.Any(workflow => workflow.Key == transitions.Key
+                && workflow.StateSchema == transitions.StateSchema
+                && workflow.Entry == transitions.Entry
+                && workflow.Nodes.Length == transitions.Nodes.Count
+                && workflow.Nodes.All(node => transitions.Nodes.TryGetValue(node.Key, out var compiled) && compiled == node)))
+        {
+            throw new ArgumentException("The transition table must come from this coordinator manifest.", nameof(transitions));
+        }
+
+        this.transitions = transitions;
+        this.graphDigest = manifest.Header.GraphDigest;
+        if (activation is not null && (activation.GraphDigest != this.graphDigest || activation.Service != manifest.Header.ServiceKey))
+        {
+            throw new ArgumentException("The activation does not match the coordinator graph.", nameof(activation));
+        }
+
+        this.activation = activation;
+        this.bindings = bindings;
+        this.nextId = nextId ?? Guid.NewGuid;
+        this.jobs = manifest.Jobs.ToFrozenDictionary(job => job.Key);
+    }
+
+    /// <summary>Projects an immutable request for a new visit to a dispatch node.</summary>
+    /// <param name="run">The workflow and generation already selected by the trusted host.</param>
+    /// <param name="node">The current dispatch node key.</param>
+    /// <param name="cursorId">The stable identity of the current cursor in that generation.</param>
+    /// <param name="state">The state for the request and operation projections.</param>
+    /// <returns>An intent ready to persist together with its first admission message.</returns>
+    /// <remarks>Redelivery uses the stored intent. Invoke this method only when entering a new visit.</remarks>
+    public DispatchIntent Prepare(WorkflowRunIdentity run, string node, Guid cursorId, JsonElement state)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(node);
+        _ = new OperationKey(run.Tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
+        if (!this.Matches(run) || run.Generation is < 1 or > MaxWireInteger || Encoding.UTF8.GetByteCount(run.Scope) > 512
+            || cursorId == Guid.Empty || state.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new ArgumentException("The visit must match the pinned workflow, generation and cursor.", nameof(run));
+        }
+
+        if (!this.transitions.Nodes.TryGetValue(node, out var definition) || definition.Dispatch is not { } dispatch
+            || definition.Kind != NodeKind.Dispatch || !this.jobs.TryGetValue(dispatch.Job, out var job))
+        {
+            throw new ArgumentException("The node must be a compiled dispatch with a registered job contract.", nameof(node));
+        }
+
+        JsonElement request = this.bindings.Invoke(dispatch.Request!, [state]);
+        var invocationId = this.CreateId();
+        string operationKey = dispatch.Operation is { } operation
+            ? new OperationKey(this.bindings.Invoke(operation, [state]).GetString()!).Value
+            : invocationId.ToString("N");
+        var deadline = this.bindings.Invoke(dispatch.Deadline!, [state]).GetDateTimeOffset().ToUniversalTime();
+        if (request.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new InvalidOperationException("The request binding did not return its declared JSON value.");
+        }
+
+        return new DispatchIntent(run, node, cursorId, invocationId, job.Key, job.InputSchema, job.ResultSchema,
+            operationKey, deadline, [.. Encoding.UTF8.GetBytes(request.GetRawText())])
+        {
+            Executable = this.activation?.GetExecutable(job.Key),
+            ExecutionTimeout = definition.Timeout,
+            AuthoredRetry = definition.Retry,
+        };
+    }
+
+    /// <summary>Plans a transition for the exact latest committed outcome and visit.</summary>
+    /// <param name="notification">The untrusted notice address and revision.</param>
+    /// <param name="observation">The corresponding snapshot from guarded storage.</param>
+    /// <returns>A transition to stage or the reason the notification must not advance.</returns>
+    public ContinuationDecision Plan(OutcomeNotification notification, ContinuationObservation? observation)
+    {
+        ArgumentNullException.ThrowIfNull(notification);
+        if (!IsValidNotice(notification) || observation is null
+            || observation.Visit.Intent.Address != notification.Address || observation.Visit.WorkId != notification.WorkId)
+        {
+            return Reconcile("The notification does not identify a linked workflow visit.");
+        }
+
+        var visit = observation.Visit;
+        if (observation.ActiveGeneration > visit.Intent.Run.Generation || visit.Phase == DispatchPhase.Superseded)
+        {
+            return new ContinuationDecision(ContinuationDisposition.Superseded);
+        }
+
+        if (!this.Matches(visit.Intent.Run) || observation.ActiveGeneration != visit.Intent.Run.Generation
+            || observation.State.ValueKind == JsonValueKind.Undefined)
+        {
+            return Reconcile("The workflow state or active generation does not match the pinned definition.");
+        }
+
+        if (visit.Phase == DispatchPhase.Completed || notification.Revision <= visit.LastOutcomeRevision
+            || observation.CurrentWorkRevision > notification.Revision)
+        {
+            return new ContinuationDecision(ContinuationDisposition.Ignored);
+        }
+
+        if (visit.Phase is not (DispatchPhase.AwaitingOutcome or DispatchPhase.AwaitingReview)
+            || observation.CurrentWorkRevision != notification.Revision
+            || observation.CommittedOutcome is not { } outcome || outcome.Notification != notification)
+        {
+            return Reconcile("The exact revision has no current committed outcome for this waiting visit.");
+        }
+
+        return this.Select(observation, outcome);
+    }
+
+    /// <summary>Reads and conditionally stages the continuation inside the supplied transaction.</summary>
+    /// <param name="notification">The delivered notice.</param>
+    /// <param name="transaction">The caller's guarded continuation storage.</param>
+    /// <param name="cancellationToken">Cancels storage operations.</param>
+    /// <returns>The decision. The caller still owns commit or rollback.</returns>
+    public async ValueTask<ContinuationDecision> ResumeAsync(
+        OutcomeNotification notification, IContinuationTransaction transaction, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(notification);
+        ArgumentNullException.ThrowIfNull(transaction);
+        if (!IsValidNotice(notification))
+        {
+            return Reconcile("The notification does not have a complete workflow address and revision.");
+        }
+
+        var observation = await transaction.ObserveAsync(notification, cancellationToken).ConfigureAwait(false);
+        var decision = this.Plan(notification, observation);
+        if (decision.Mutation is { } mutation
+            && !await transaction.TryStageAsync(observation!, mutation, cancellationToken).ConfigureAwait(false))
+        {
+            return new ContinuationDecision(ContinuationDisposition.Conflict, Reason: "The observed visit changed.");
+        }
+
+        return decision;
+    }
+
+    private static bool IsValidNotice(OutcomeNotification notification) =>
+        notification.WorkId != Guid.Empty && notification.Revision is >= 1 and <= MaxWireInteger
+        && notification.Address is { InvocationId: var invocation, Generation: >= 1 and <= MaxWireInteger } address
+        && invocation != Guid.Empty && !string.IsNullOrWhiteSpace(address.Tenant) && !string.IsNullOrWhiteSpace(address.Scope);
+
+    private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
+
+    private static bool IsOutcome(EdgeKind kind) => kind is EdgeKind.Success or EdgeKind.Failure
+        or EdgeKind.Cancelled or EdgeKind.Superseded or EdgeKind.ReviewRequired;
+
+    private static JsonElement ReducerArgument(CommittedDispatchOutcome outcome) => outcome.Kind switch
+    {
+        EdgeKind.Success => outcome.Result,
+        EdgeKind.Failure => JsonSerializer.SerializeToElement(
+            new DispatchFailure(outcome.FailureCode ?? "failed", outcome.Detail), ContinuationJsonContext.Default.DispatchFailure),
+        EdgeKind.Cancelled => JsonSerializer.SerializeToElement(
+            new DispatchCancellation(outcome.Detail), ContinuationJsonContext.Default.DispatchCancellation),
+        EdgeKind.Superseded => JsonSerializer.SerializeToElement(
+            new DispatchSupersession(outcome.Notification.Address.Generation), ContinuationJsonContext.Default.DispatchSupersession),
+        EdgeKind.ReviewRequired => JsonSerializer.SerializeToElement(
+            new DispatchReviewRequired(outcome.FailureCode ?? "review-required", outcome.Detail),
+            ContinuationJsonContext.Default.DispatchReviewRequired),
+        _ => throw new InvalidOperationException("The outcome has no reducer argument."),
+    };
+
+    private ContinuationDecision Select(ContinuationObservation observation, CommittedDispatchOutcome outcome)
+    {
+        var visit = observation.Visit;
+        var kind = outcome.Kind;
+        if (!this.transitions.Nodes.TryGetValue(visit.Intent.Node, out var source)
+            || source.Dispatch?.Job != visit.Intent.Job
+            || !this.jobs.TryGetValue(visit.Intent.Job, out var job)
+            || visit.Intent.InputSchema != job.InputSchema || visit.Intent.ResultSchema != job.ResultSchema
+            || !IsOutcome(kind)
+            || this.transitions.FindEdge(visit.Intent.Node, kind) is not { } edge)
+        {
+            return Reconcile("The persisted dispatch or outcome edge does not match the compiled job.");
+        }
+
+        if (kind == EdgeKind.Success && (outcome.ResultSchema != job.ResultSchema || outcome.Result.ValueKind == JsonValueKind.Undefined))
+        {
+            return Reconcile("The committed success result does not match the job's result schema.");
+        }
+
+        var state = edge.Function is { } reducer
+            ? this.bindings.Invoke(reducer, [observation.State, ReducerArgument(outcome)]).Clone()
+            : observation.State.Clone();
+        if (state.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new InvalidOperationException("The continuation reducer did not return its declared workflow state.");
+        }
+
+        string? nextNode = kind == EdgeKind.Superseded ? null : edge.Target;
+        var phase = kind switch
+        {
+            EdgeKind.Superseded => DispatchPhase.Superseded,
+            EdgeKind.ReviewRequired when nextNode is null => DispatchPhase.AwaitingReview,
+            _ => DispatchPhase.Completed,
+        };
+        var after = visit with { Phase = phase, LastOutcomeRevision = outcome.Notification.Revision };
+        Guid? nextCursor = nextNode is not null ? this.CreateId() : null;
+        var nextIntent = nextNode is not null && this.transitions.Nodes[nextNode].Kind == NodeKind.Dispatch
+            ? this.Prepare(visit.Intent.Run, nextNode, nextCursor!.Value, state)
+            : null;
+        if (nextCursor == visit.Intent.CursorId || nextIntent?.InvocationId == visit.Intent.InvocationId)
+        {
+            throw new InvalidOperationException("The successor must have a fresh visit identity.");
+        }
+
+        return new ContinuationDecision(ContinuationDisposition.Selected, new(visit, after, state, nextNode, nextCursor, nextIntent));
+    }
+
+    private bool Matches(WorkflowRunIdentity run) => run.Workflow == this.transitions.Key && run.GraphDigest == this.graphDigest
+        && run.ActivationId == this.activation?.Identity;
+
+    private Guid CreateId()
+    {
+        var id = this.nextId();
+        return id != Guid.Empty ? id : throw new InvalidOperationException("A visit identity must not be empty.");
+    }
+}
