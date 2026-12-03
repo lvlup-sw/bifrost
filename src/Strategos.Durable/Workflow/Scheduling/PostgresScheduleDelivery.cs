@@ -154,9 +154,11 @@ public static partial class PostgresScheduleRegistration
             throw new InvalidOperationException("Register exactly one Strategos schedule journal.");
         }
 
+        services.TryAddSingleton<WorkflowScheduleCadences>();
         services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(
             DurableWorkflowRegistration.DataSource(provider), allocator: null, observer: null,
-            recovery: provider.GetService<RecoveryRuntimeSession>(), limits: provider.GetService<WorkflowScheduleLimits>() ?? new()));
+            recovery: provider.GetService<RecoveryRuntimeSession>(), limits: provider.GetService<WorkflowScheduleLimits>() ?? new(),
+            cadences: provider.GetService<WorkflowScheduleCadences>()));
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());

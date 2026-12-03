@@ -8,6 +8,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 {
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
+    private readonly WorkflowScheduleCadences? cadences;
     private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
     private readonly Dictionary<string, Delivery> deliveries = new(StringComparer.Ordinal);
 
@@ -19,10 +20,17 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
     /// <summary>Creates a local journal with the deployment's schedule capacity.</summary>
     public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits)
+        : this(limits, null)
+    {
+    }
+
+    /// <summary>Creates a local journal with the deployment's limits and calendar bindings.</summary>
+    public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences)
     {
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
         this.limits = limits;
+        this.cadences = cadences;
     }
 
     /// <inheritdoc />
@@ -41,7 +49,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var proposed = ScheduleOccurrenceCalculator.Initialize(schedule);
+        var proposed = this.cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
         lock (this.gate)
         {
@@ -117,7 +125,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 return ValueTask.FromResult(0);
             }
 
-            var plan = ScheduleOccurrenceCalculator.Reconcile(current.State, now);
+            var plan = this.cadences?.Reconcile(current.State, now) ?? ScheduleOccurrenceCalculator.Reconcile(current.State, now);
             var capacity = this.AvailableDeliveries(wake.Scope, out _);
             var recorded = 0;
             foreach (var occurrence in plan.Occurrences)

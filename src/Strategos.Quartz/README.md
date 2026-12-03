@@ -6,6 +6,8 @@ The adapter installs a clustered periodic wake job for the configured service. U
 
 For a compiled interval, `CadenceDefinition.Every(interval, jitter, minimumSpacing)` spreads the actual due times while keeping the nominal occurrence identities stable. The local and PostgreSQL journals apply the same rule. The fraction must be between zero and one. The minimum spacing must be positive and no longer than the interval.
 
+An application calendar uses `CadenceDefinition.Custom(id, version, payloadJson, minimumSpacing)` with the UTC time zone. Register the exact version with `AddStrategosScheduleCadence` in each process that runs the schedule journal, including the Quartz wake host. The payload text and spacing are part of the compiled graph. Keep each version deterministic and free of external effects because a wake can replay after a rollback. An incompatible binding or an invalid next instant leaves the cursor and occurrence journal unchanged. Applications with the compiled schedule manifest can validate its required bindings with `WorkflowScheduleCadences.Validate` during startup.
+
 ## Recovery-protected scheduler
 
 Provision the Quartz PostgreSQL tables in a dedicated schema on the independent recovery control database. Use the version of the table definitions that matches the Quartz package. Configure a schema-qualified prefix such as `workflow_wake.qrtz_`. The scheduler login needs `EXECUTE` on `pg_catalog.pg_control_system()` to verify its database. [Quartz PostgreSQL table definitions](https://github.com/quartznet/quartznet/blob/v4.8.1/database/tables/tables_postgres.sql)

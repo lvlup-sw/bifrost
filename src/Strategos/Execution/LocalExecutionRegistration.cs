@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -92,7 +93,7 @@ public static partial class LocalExecutionRegistration
         services.AddSingleton(worker);
         services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
             configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings));
-        services.AddHostedService<LocalStartup>();
+        services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
         if (schedules is not null)
         {
             if (services.Any(descriptor => descriptor.ServiceType == typeof(IWorkflowScheduleJournal)))
@@ -101,7 +102,9 @@ public static partial class LocalExecutionRegistration
             }
 
             services.AddSingleton(schedules);
-            services.AddSingleton<InMemoryWorkflowScheduleJournal>();
+            services.TryAddSingleton<WorkflowScheduleCadences>();
+            services.AddSingleton(provider => new InMemoryWorkflowScheduleJournal(
+                provider.GetService<WorkflowScheduleLimits>() ?? new(), provider.GetService<WorkflowScheduleCadences>()));
             services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
@@ -135,7 +138,7 @@ public static partial class LocalExecutionRegistration
         private static partial void LogScheduleRetry(ILogger logger, string errorType);
     }
 
-    private sealed class LocalStartup(IServiceProvider services) : IHostedLifecycleService
+    private sealed class LocalStartup(IServiceProvider services, DispatcherManifest manifest) : IHostedLifecycleService
     {
         private LocalDispatcher? dispatcher;
         private Task? drained;
@@ -143,6 +146,7 @@ public static partial class LocalExecutionRegistration
         public Task StartingAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            services.GetService<WorkflowScheduleCadences>()?.Validate(manifest.Schedules);
             this.dispatcher = services.GetRequiredService<LocalDispatcher>();
             return Task.CompletedTask;
         }

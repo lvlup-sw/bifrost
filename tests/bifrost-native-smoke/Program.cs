@@ -2,7 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
+
+using Microsoft.Extensions.DependencyInjection;
 
 using Strategos.Builders;
 using Strategos.Execution;
@@ -167,7 +170,10 @@ var scope = new ScheduleScope(RuntimeProbe.Name, "quiet", "report");
 var definition = dispatcher.Schedules.Single();
 var once = new WorkflowSchedule(scope, definition, compiled.Digest, RuntimeProbe.Now.AddMinutes(-1),
     TimeSpan.Zero, TimeSpan.FromMinutes(1));
-var journal = new InMemoryWorkflowScheduleJournal();
+var calendarServices = new ServiceCollection();
+calendarServices.AddStrategosScheduleCadence(_ => new ProbeCadence());
+using var calendars = calendarServices.BuildServiceProvider();
+var journal = new InMemoryWorkflowScheduleJournal(new(), calendars.GetRequiredService<WorkflowScheduleCadences>());
 Check(await journal.RegisterAsync(once) == ScheduleRegistrationOutcome.Registered &&
     await journal.RegisterAsync(once) == ScheduleRegistrationOutcome.Duplicate,
     "A repeated schedule registration did not preserve its generation.");
@@ -237,11 +243,28 @@ public static partial class RuntimeProbe
         var scheduled = service.Job("scheduled", 1, schema, schema).In(pool).Handler("probe.scheduled");
         var keyed = service.Pool("keyed").PerTenantConcurrency(2).FairnessKey("probe.key", schema, KeyOf);
         service.Job("keyed", 1, schema, schema).In(keyed).Handler("probe.keyed");
-        service.Schedule("report", 1, scheduled, CadenceDefinition.Once(new DateTimeOffset(2038, 4, 27, 5, 0, 0, TimeSpan.Zero)))
+        service.Schedule("report", 1, scheduled,
+            CadenceDefinition.Custom("utc-once", 1, "\"2038-04-27T05:00:00Z\"", TimeSpan.FromSeconds(1)))
             .Input("probe.input", Project);
     }
 
     public static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
     public static string KeyOf(string input) => input[..1];
+}
+
+internal sealed class ProbeCadence : IWorkflowScheduleCadence
+{
+    public VersionedKey Key { get; } = new("utc-once", 1);
+
+    public void Validate(JsonElement payload, TimeSpan minimumSpacing)
+    {
+        _ = payload.GetDateTimeOffset();
+    }
+
+    public DateTimeOffset? Next(JsonElement payload, DateTimeOffset exclusiveAfter)
+    {
+        var due = payload.GetDateTimeOffset();
+        return due > exclusiveAfter ? due : null;
+    }
 }

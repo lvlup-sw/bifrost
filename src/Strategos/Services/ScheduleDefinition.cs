@@ -30,6 +30,10 @@ public sealed record CadenceDefinition(CadenceKind Kind, string? Cron = null, Ti
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IntervalJitter? Jitter { get; init; }
 
+    /// <summary>Gets the exact version, JSON payload and spacing of an application calendar.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RegisteredCadence? Registration { get; init; }
+
     /// <summary>Creates a candidate five-field cron cadence for compiler validation.</summary>
     public static CadenceDefinition CronExpression(string expression)
     {
@@ -50,10 +54,18 @@ public sealed record CadenceDefinition(CadenceKind Kind, string? Cron = null, Ti
 
     /// <summary>Creates a single occurrence at an absolute instant.</summary>
     public static CadenceDefinition Once(DateTimeOffset at) => new(CadenceKind.OneShot, At: at.ToUniversalTime());
+
+    /// <summary>Uses an application calendar pinned by name, version, JSON payload and minimum spacing.</summary>
+    public static CadenceDefinition Custom(string id, int version, string payloadJson, TimeSpan minimumSpacing) =>
+        new(CadenceKind.Custom) { Registration = new(new(id, version), payloadJson, minimumSpacing) };
 }
 
 /// <summary>Limits the spread to a fraction of the interval and preserves a minimum gap between due instants.</summary>
 public sealed record IntervalJitter(double Fraction, TimeSpan MinimumSpacing);
+
+/// <summary>The immutable application calendar declaration included in the compiled graph.</summary>
+/// <remarks>PayloadJson is part of graph identity as written. Calendar implementations receive parsed JSON.</remarks>
+public sealed record RegisteredCadence(VersionedKey Key, string PayloadJson, TimeSpan MinimumSpacing);
 
 /// <summary>Distinguishes portable cadence forms.</summary>
 public enum CadenceKind
@@ -66,6 +78,9 @@ public enum CadenceKind
 
     /// <summary>A single absolute occurrence.</summary>
     OneShot,
+
+    /// <summary>A registered versioned application calendar.</summary>
+    Custom,
 }
 
 /// <summary>Determines what happens when a scheduler falls behind.</summary>

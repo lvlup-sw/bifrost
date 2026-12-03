@@ -42,14 +42,17 @@ public static class ScheduleOccurrenceCalculator
                 && (definition.Missed == MissedOccurrencePolicy.Replay
                     ? definition.ReplayLimit is > 0 : definition.ReplayLimit is null);
         }
-        catch (Exception e) when (e is ArgumentException or FormatException or TimeZoneNotFoundException or InvalidTimeZoneException)
+        catch (Exception e) when (e is ArgumentException or FormatException or JsonException or TimeZoneNotFoundException or InvalidTimeZoneException)
         {
             return false;
         }
     }
 
     /// <summary>Validates an installation and calculates its first due instant.</summary>
-    public static WorkflowScheduleState Initialize(WorkflowSchedule schedule)
+    public static WorkflowScheduleState Initialize(WorkflowSchedule schedule) => Initialize(schedule, null);
+
+    internal static WorkflowScheduleState Initialize(
+        WorkflowSchedule schedule, Func<DateTimeOffset, DateTimeOffset?>? registered)
     {
         PortablePlatform.ThrowIfNull(schedule, nameof(schedule));
         PortablePlatform.ThrowIfNull(schedule.Scope, nameof(schedule.Scope));
@@ -65,12 +68,15 @@ public static class ScheduleOccurrenceCalculator
         var normalized = schedule with { Anchor = CanonicalUtc(schedule.Anchor) };
         var first = normalized.Definition.Cadence.Kind == CadenceKind.OneShot
             ? CanonicalUtc(normalized.Definition.Cadence.At!.Value)
-            : Next(normalized, Prepare(normalized.Definition), normalized.Anchor);
+            : Next(normalized, Prepare(normalized.Definition), normalized.Anchor, registered, checkSpacing: false);
         return new WorkflowScheduleState(normalized, first >= normalized.Anchor ? first : null);
     }
 
     /// <summary>Calculates a bounded batch from the persisted cursor and an explicit clock.</summary>
-    public static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now)
+    public static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now) => Reconcile(state, now, null);
+
+    internal static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now,
+        Func<DateTimeOffset, DateTimeOffset?>? registered)
     {
         PortablePlatform.ThrowIfNull(state, nameof(state));
         now = CanonicalUtc(now);
@@ -95,7 +101,7 @@ public static class ScheduleOccurrenceCalculator
                     occurrences.Add(Occurrence(state.Schedule, instant, now));
                 }
 
-                return Next(state.Schedule, cadence, instant);
+                return Next(state.Schedule, cadence, instant, registered);
             });
 
         if (next is { } late && late < window.LateBefore && scanned < ScanLimit && occurrences.Count < BatchLimit &&
@@ -104,7 +110,7 @@ public static class ScheduleOccurrenceCalculator
             // No remaining missed intervals qualify for replay. Advance without scanning them individually.
             var (last, count) = IntervalScheduleJitter.LastBefore(state.Schedule, late, window.LateBefore);
             window = window with { LatestLate = last, LateCount = window.LateCount + count };
-            next = Next(state.Schedule, cadence, last);
+            next = Next(state.Schedule, cadence, last, registered);
         }
 
         if (next is { } stillLate && stillLate < window.LateBefore || occurrences.Count == BatchLimit)
@@ -124,7 +130,7 @@ public static class ScheduleOccurrenceCalculator
             {
                 var due = candidate!.Value;
                 occurrences.Add(Occurrence(state.Schedule, due, now));
-                return Next(state.Schedule, cadence, due);
+                return Next(state.Schedule, cadence, due, registered);
             });
 
         var pending = next is { } remaining && remaining <= window.Through ? window : null;
@@ -249,27 +255,63 @@ public static class ScheduleOccurrenceCalculator
                 : throw new ArgumentException("Use an IANA timezone identifier.", nameof(definition));
         return definition.Cadence switch
         {
-            { Kind: CadenceKind.Cron, Cron: { } expression, Interval: null, At: null, Jitter: null }
+            { Kind: CadenceKind.Cron, Cron: { } expression, Interval: null, At: null, Jitter: null, Registration: null }
                 when expression.Length <= 256 && expression.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Length == 5
                     => (CronExpression.Parse(expression, CronFormat.Standard), zone),
-            { Kind: CadenceKind.Interval, Cron: null, Interval: { } interval, At: null } candidate
+            { Kind: CadenceKind.Interval, Cron: null, Interval: { } interval, At: null, Registration: null } candidate
                 when interval.Ticks >= PortablePlatform.TicksPerMicrosecond && interval.Ticks % PortablePlatform.TicksPerMicrosecond == 0 &&
                     IntervalScheduleJitter.IsValid(candidate.Jitter, interval)
                     => (null, zone),
-            { Kind: CadenceKind.OneShot, Cron: null, Interval: null, At: { } at, Jitter: null } when at.Offset == TimeSpan.Zero => (null, zone),
-            _ => throw new ArgumentException("Use five-field cron, a positive microsecond interval with valid spacing, or an absolute UTC one-shot.", nameof(definition)),
+            { Kind: CadenceKind.OneShot, Cron: null, Interval: null, At: { } at, Jitter: null, Registration: null }
+                when at.Offset == TimeSpan.Zero => (null, zone),
+            { Kind: CadenceKind.Custom, Cron: null, Interval: null, At: null, Jitter: null, Registration: { } registration }
+                when definition.TimeZone == "UTC" && IsValidRegistration(registration) => (null, zone),
+            _ => throw new ArgumentException("The schedule has an invalid portable cadence.", nameof(definition)),
         };
     }
 
+    private static bool IsValidRegistration(RegisteredCadence registration)
+    {
+        if (registration.Key is null || string.IsNullOrWhiteSpace(registration.PayloadJson) ||
+            registration.MinimumSpacing.Ticks < PortablePlatform.TicksPerMicrosecond ||
+            registration.MinimumSpacing.Ticks % PortablePlatform.TicksPerMicrosecond != 0)
+        {
+            return false;
+        }
+
+        using var payload = JsonDocument.Parse(registration.PayloadJson);
+        return payload.RootElement.ValueKind != JsonValueKind.Null;
+    }
+
     private static DateTimeOffset? Next(
-        WorkflowSchedule schedule, (CronExpression? Cron, TimeZoneInfo Zone) cadence, DateTimeOffset after) =>
+        WorkflowSchedule schedule, (CronExpression? Cron, TimeZoneInfo Zone) cadence, DateTimeOffset after,
+        Func<DateTimeOffset, DateTimeOffset?>? registered, bool checkSpacing = true) =>
         schedule.Definition.Cadence.Kind switch
         {
             CadenceKind.OneShot => null,
             CadenceKind.Interval => IntervalScheduleJitter.Next(schedule, after),
             CadenceKind.Cron => CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, preserveCronosTransitions: false),
+            CadenceKind.Custom => NextRegistered(registered ?? throw new InvalidOperationException(
+                "A custom cadence needs its exact host registration."), after, schedule.Definition.Cadence.Registration!, checkSpacing),
             _ => throw new InvalidOperationException("The installed calendar has an invalid cadence."),
         };
+
+    private static DateTimeOffset? NextRegistered(Func<DateTimeOffset, DateTimeOffset?> next, DateTimeOffset after,
+        RegisteredCadence registration, bool checkSpacing)
+    {
+        if (next(after) is not { } proposed)
+        {
+            return null;
+        }
+
+        var instant = CanonicalUtc(proposed);
+        if (instant <= after || checkSpacing && instant - after < registration.MinimumSpacing)
+        {
+            throw new ArgumentException("The custom cadence must advance with its compiled minimum spacing.");
+        }
+
+        return instant;
+    }
 
     private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset due, DateTimeOffset now,
         string? id = null)

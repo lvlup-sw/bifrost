@@ -147,6 +147,8 @@ internal sealed partial class DeclarationInterpreter
                     CadenceDefinition.Every(args.At<TimeSpan>(0), args.Number(1), args.At<TimeSpan>(2)),
                 nameof(CadenceDefinition.Every) => CadenceDefinition.Every(args.At<TimeSpan>(0)),
                 nameof(CadenceDefinition.Once) => CadenceDefinition.Once(args.At<DateTimeOffset>(0)),
+                nameof(CadenceDefinition.Custom) => CadenceDefinition.Custom(
+                    args.At<string>(0), args.At<int>(1), args.At<string>(2), args.At<TimeSpan>(3)),
                 _ => throw Unsupported(args.Operation, "Use one of the portable cadence factories."),
             };
         }

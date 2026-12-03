@@ -34,6 +34,9 @@ public sealed class ServiceDeclarationTests
                 service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
                 service.Schedule("daily", 1, write, CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)))
                     .Input("exports.schedule.input", ScheduledRequest);
+                service.Schedule("registered", 1, write,
+                    CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", System.TimeSpan.FromSeconds(10)))
+                    .Input("exports.schedule.input", ScheduledRequest);
                 service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
                     .Request("exports.project", Request)
                     .Deadline("exports.deadline", Deadline)
@@ -63,6 +66,9 @@ public sealed class ServiceDeclarationTests
         var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
         service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
         service.Schedule("daily", 1, write, CadenceDefinition.Every(TimeSpan.FromSeconds(30), 0.2, TimeSpan.FromSeconds(15)))
+            .Input("exports.schedule.input", ScheduledRequest);
+        service.Schedule("registered", 1, write,
+            CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", TimeSpan.FromSeconds(10)))
             .Input("exports.schedule.input", ScheduledRequest);
         service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
             .Request("exports.project", Request)

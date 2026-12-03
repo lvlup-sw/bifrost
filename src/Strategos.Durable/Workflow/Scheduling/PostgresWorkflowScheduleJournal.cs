@@ -19,9 +19,10 @@ namespace Strategos.Durable.Workflow.Scheduling;
 /// <param name="observer">The optional test fault observer.</param>
 /// <param name="recovery">The independently issued epoch when this journal runs in a protected host.</param>
 /// <param name="limits">The deployment's schedule capacity shared by all schedule hosts.</param>
+/// <param name="cadences">The exact custom calendar bindings available to this journal.</param>
 public sealed partial class PostgresWorkflowScheduleJournal(
     NpgsqlDataSource dataSource, PostgresAllocator? allocator, ITransactionObserver? observer,
-    RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits)
+    RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences)
     : IBatchedWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory
 {
     private const string Schema = """
@@ -108,6 +109,13 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
 
+    /// <summary>Creates a durable journal using the deployment's schedule capacity.</summary>
+    public PostgresWorkflowScheduleJournal(NpgsqlDataSource dataSource, PostgresAllocator? allocator,
+        ITransactionObserver? observer, RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits)
+        : this(dataSource, allocator, observer, recovery, limits, null)
+    {
+    }
+
     /// <summary>Creates the durable journal with the default schedule limits.</summary>
     /// <param name="dataSource">The same private database used by the allocation store.</param>
     /// <param name="allocator">The shared allocator for scheduled work.</param>
@@ -188,7 +196,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     private async ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
         CancellationToken cancellationToken)
     {
-        var proposed = ScheduleOccurrenceCalculator.Initialize(schedule);
+        var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
         var scope = proposed.Schedule.Scope;
         long generation = proposed.Schedule.Definition.Generation;
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
@@ -347,7 +355,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             return 0;
         }
 
-        var plan = ScheduleOccurrenceCalculator.Reconcile(state, now);
+        var plan = cadences?.Reconcile(state, now) ?? ScheduleOccurrenceCalculator.Reconcile(state, now);
         int records = 0;
         if (!plan.Occurrences.IsEmpty)
         {
