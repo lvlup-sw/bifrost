@@ -5,6 +5,9 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/contracts/" />
+  <Folder Name="/samples/">
+    <Project Path="samples/OrderExport/OrderExport.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Strategos.AspNetCore/Strategos.AspNetCore.csproj" />
     <Project Path="src/Strategos.Client/Strategos.Client.csproj" />

@@ -33,8 +33,10 @@ public sealed record WorkflowRunDocument(
     /// <summary>The last dispatch whose committed outcome ended this workflow.</summary>
     public Guid? LastTerminalInvocation { get; init; }
 
-    internal static Guid Key(WorkflowRunIdentity run)
+    /// <summary>Computes the persistent document key for the original workflow generation.</summary>
+    public static Guid Key(WorkflowRunIdentity run)
     {
+        ArgumentNullException.ThrowIfNull(run);
         var key = FormattableString.Invariant(
             $"strategos-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
         return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
