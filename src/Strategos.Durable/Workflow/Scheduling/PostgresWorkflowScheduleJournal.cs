@@ -115,6 +115,15 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         );
         """;
 
+    private const string OccurrenceRetentionSchema = """
+        ALTER TABLE strategos_schedule.occurrence ADD COLUMN delivered_at timestamptz;
+        ALTER TABLE strategos_schedule.occurrence ADD CONSTRAINT occurrence_delivered_at
+            CHECK (delivered_at IS NULL OR (disposition = 1 AND work_id IS NOT NULL));
+        CREATE INDEX occurrence_hot_delivery_history ON strategos_schedule.occurrence
+            (service, tenant, schedule_key, is_manual, delivered_at, id) INCLUDE (deadline)
+            WHERE disposition = 1 AND work_id IS NOT NULL AND delivered_at IS NOT NULL AND NOT archived;
+        """;
+
     private readonly WorkflowScheduleLimits limits = ValidateLimits(limits);
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
@@ -156,7 +165,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 5)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 6)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -174,6 +183,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await ApplyMigrationAsync(connection, transaction, 3, ScheduleCapacitySchema, cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 4, OccurrenceHistorySchema, cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 5, OccurrenceArchiveSchema, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 6, OccurrenceRetentionSchema, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 

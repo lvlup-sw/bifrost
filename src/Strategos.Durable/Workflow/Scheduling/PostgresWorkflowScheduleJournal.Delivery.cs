@@ -292,7 +292,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             UPDATE strategos_schedule.occurrence
             SET disposition = CASE WHEN $8 < deadline THEN 0 WHEN $9 THEN 1 WHEN $11 THEN 4 ELSE 2 END,
                 available_at = CASE WHEN $8 < deadline THEN $8 ELSE available_at END,
-                lease_token = NULL, lease_expires_at = NULL, work_id = $10
+                lease_token = NULL, lease_expires_at = NULL, work_id = $10,
+                delivered_at = CASE WHEN $9 AND $10 IS NOT NULL AND NOT COALESCE($8 < deadline, false)
+                    THEN statement_timestamp() END
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
                 AND disposition = 0 AND lease_token = $6 AND lease_expires_at = $7
             RETURNING disposition
