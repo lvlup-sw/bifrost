@@ -45,6 +45,7 @@ internal sealed partial class ParityScenario
         try
         {
             var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+            PrintTopology(dispatcher.GetRelaxedTopology(JobPool));
             var expired = dispatcher.TryDispatch(job, new(this.scope.Tenant, Guid.NewGuid(), new("expired"), anchor, "expired"), ct);
             Require(expired.Outcome == LocalAdmissionOutcome.DeadlineElapsed && expired.Ticket is null,
                 "The in-memory dispatcher gave an expired request a work ID.");
@@ -61,8 +62,10 @@ internal sealed partial class ParityScenario
                 Require(await direct.Completion.WaitAsync(ct) == Hash("direct"), "The direct local job failed.");
             }
 
-            var receipt = await this.TriggerAsync(host.Services.GetRequiredService<IWorkflowScheduleJournal>(),
-                host.Services.GetRequiredService<IWorkflowScheduleOperations>(), graph, anchor, ct);
+            var operations = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
+            var version = await this.InstallAsync(host.Services.GetRequiredService<IWorkflowScheduleJournal>(),
+                operations, graph, anchor, ct);
+            var receipt = await this.TriggerAsync(operations, version, requestId, reject: full, report: true, ct);
             if (full)
             {
                 Require(!scheduled.Task.IsCompleted && queued?.Completion.IsCompleted == false,

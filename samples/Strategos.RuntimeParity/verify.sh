@@ -22,6 +22,12 @@ printf '%s\n\n%s\n\n%s\n' "$first" "$second" "$full"
 for output in "$first" "$second"; do
     grep -q '^occurrence_state=Delivered$' <<< "$output"
     grep -q '^work_state=Succeeded$' <<< "$output"
+    grep -q '^policy=PriorityRelaxed$' <<< "$output"
+    if [[ $provider == postgres ]]; then
+        grep -q '^stripes=4$' <<< "$output"
+    elif [[ ${DOTNET_PROCESSOR_COUNT:-} == 2 ]]; then
+        grep -q '^stripes=8$' <<< "$output"
+    fi
     test "$(grep -c '^occurrence_id=.' <<< "$output")" -eq 1
     test "$(grep -c '^work_id=.' <<< "$output")" -eq 1
 done

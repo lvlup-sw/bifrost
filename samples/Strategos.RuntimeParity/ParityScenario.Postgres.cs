@@ -26,7 +26,11 @@ internal sealed partial class ParityScenario
         var (graph, job) = Compile(anchor);
         var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, Handler,
             (_, input, _) => ValueTask.FromResult(Hash(input))).Build();
-        var route = new DurableJobRoute(graph.Digest, job.Key, $"runtime-parity:{this.scope.Tenant}", new(1, 1));
+        var limits = new AllocationLimits(1, 1);
+        var route = new DurableJobRoute(graph.Digest, job.Key, $"runtime-parity:{this.scope.Tenant}",
+            limits with { RelaxedPriority = new(1) });
+        var routes = new DurableDispatchRoutes([graph.Dispatcher], [route]);
+        PrintTopology(routes.GetRelaxedTopology(route.Pool));
         var builder = CreateHost();
         builder.Services.AddSingleton(journal);
         builder.Services.AddStrategosPostgresScheduleDelivery(new(ServiceId) { PollInterval = TimeSpan.FromMilliseconds(50) },
@@ -40,32 +44,33 @@ internal sealed partial class ParityScenario
                 "The PostgreSQL allocator gave an expired request a work ID.");
 
             var direct = await AdmitDirectAsync("direct", DateTimeOffset.UtcNow.AddMinutes(5));
-            var blocker = direct.Receipt ?? throw new InvalidOperationException($"Direct PostgreSQL admission ended as {direct.Status}.");
-            if (!full)
-            {
-                Require(await CompleteAsync(blocker, "direct") == Hash("direct"), "The direct PostgreSQL job failed.");
-            }
+            var directReceipt = direct.Receipt ?? throw new InvalidOperationException($"Direct PostgreSQL admission ended as {direct.Status}.");
+            Require(await CompleteAsync(directReceipt, "direct") == Hash("direct"), "The direct PostgreSQL job failed.");
 
-            WorkflowOccurrenceReceipt occurrence;
+            var version = await this.InstallAsync(journal, journal, graph, anchor, ct);
+            WorkflowOccurrenceReceipt? held = null;
             try
-            {
-                occurrence = await this.TriggerAsync(journal, journal, graph, anchor, ct);
-            }
-            finally
             {
                 if (full)
                 {
-                    await CompleteAsync(blocker, "direct");
+                    string blocker = requestId == "full-blocker" ? "full-blocker-2" : "full-blocker";
+                    held = await this.TriggerAsync(journal, version, blocker, reject: false, report: false, ct);
+                }
+
+                var occurrence = await this.TriggerAsync(journal, version, requestId, reject: full, report: true, ct);
+                if (occurrence.WorkId is not null)
+                {
+                    var receipt = await FindScheduledReceiptAsync(occurrence);
+                    PrintSuccess(await CompleteAsync(receipt, occurrence.Occurrence.Id));
                 }
             }
-
-            if (occurrence.WorkId is { } workId)
+            finally
             {
-                var scopeKey = PostgresWorkflowScheduleJournal.GetRecoveryScope(this.scope);
-                var receipt = await InTransactionAsync(tx =>
-                    allocator.FindReceiptAsync(tx, scopeKey.Tenant, scopeKey.Scope, route.Pool, occurrence.Occurrence.Id, ct));
-                Require(receipt?.WorkId == workId, "The occurrence did not reference the original scoped allocation receipt.");
-                PrintSuccess(await CompleteAsync(receipt!, occurrence.Occurrence.Id));
+                if (held is not null)
+                {
+                    var receipt = await FindScheduledReceiptAsync(held);
+                    await CompleteAsync(receipt, held.Occurrence.Id);
+                }
             }
         }
         finally
@@ -73,16 +78,25 @@ internal sealed partial class ParityScenario
             await host.StopAsync(CancellationToken.None);
         }
 
+        async Task<AllocationReceipt> FindScheduledReceiptAsync(WorkflowOccurrenceReceipt occurrence)
+        {
+            var scopeKey = PostgresWorkflowScheduleJournal.GetRecoveryScope(this.scope);
+            var receipt = await InTransactionAsync(tx =>
+                allocator.FindReceiptAsync(tx, scopeKey.Tenant, scopeKey.Scope, route.Pool, occurrence.Occurrence.Id, ct));
+            return receipt is not null && receipt.WorkId == occurrence.WorkId
+                ? receipt : throw new InvalidOperationException("The occurrence did not retain the original scoped allocation receipt.");
+        }
+
         Task<AdmissionResult> AdmitDirectAsync(string input, DateTimeOffset deadline) =>
             InTransactionAsync(async tx =>
             {
                 var invocation = Guid.NewGuid();
-                var request = new AllocationRequest(this.scope.Tenant, $"probe:{invocation:N}", 1, invocation, route.Pool, input,
-                    JsonSerializer.Serialize(input, ParityJson.Default.String), deadline);
+                var request = new AllocationRequest(this.scope.Tenant, $"probe:{invocation:N}", 1, invocation,
+                    $"runtime-parity-probe:{this.scope.Tenant}", input, JsonSerializer.Serialize(input, ParityJson.Default.String), deadline);
                 await allocator.SetGenerationAsync(tx, request.Tenant, request.Scope, request.Generation, ct);
                 Require(await allocator.RecordIntentAsync(tx, request, ct) == IntentStatus.Recorded,
                     "The direct PostgreSQL intent could not be recorded.");
-                return await allocator.AdmitAsync(tx, request, route.Limits, ct);
+                return await allocator.AdmitAsync(tx, request, limits, ct);
             });
 
         async Task<string> CompleteAsync(AllocationReceipt receipt, string operation)

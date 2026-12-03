@@ -29,7 +29,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
     private static (CompiledService Compiled, TypedJob<string, string> Job) Compile(DateTimeOffset anchor)
     {
         var service = Service.Create(ServiceId);
-        var pool = service.Pool(JobPool).PerTenantConcurrency(1);
+        var pool = service.Pool(JobPool).OrderBy(PoolOrdering.TenantRotationRelaxedPriority).PerTenantConcurrency(1);
         var job = service.Job("report", 1, Input, Output).In(pool).Handler(Handler);
         service.Schedule(ScheduleKey, 1, job, CadenceDefinition.Once(anchor.AddHours(1))).Input(Projection, Project);
         var graph = ServiceCompiler.Compile(service.Build()).Service
@@ -44,7 +44,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         return builder;
     }
 
-    private async Task<WorkflowOccurrenceReceipt> TriggerAsync(IWorkflowScheduleJournal journal, IWorkflowScheduleOperations operations,
+    private async Task<ScheduleVersion> InstallAsync(IWorkflowScheduleJournal journal, IWorkflowScheduleOperations operations,
         CompiledService graph, DateTimeOffset anchor, CancellationToken ct)
     {
         var spec = new WorkflowSchedule(this.scope, graph.Dispatcher.Schedules.Single(), graph.Digest, anchor,
@@ -57,19 +57,27 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         Require(stored.NextAt == anchor.AddHours(1) && stored.Schedule.GraphDigest == graph.Digest &&
             stored.Schedule.RejectOnFull == full, "The read schedule did not retain the original generation and settings.");
 
-        var version = new ScheduleVersion(stored.Schedule.Definition.Generation, stored.Revision);
+        return new(stored.Schedule.Definition.Generation, stored.Revision);
+    }
+
+    private async Task<WorkflowOccurrenceReceipt> TriggerAsync(IWorkflowScheduleOperations operations, ScheduleVersion version,
+        string request, bool reject, bool report, CancellationToken ct)
+    {
         var now = DateTimeOffset.UtcNow;
-        var trigger = await operations.TriggerAsync(this.scope, version, requestId, now, ct);
+        var trigger = await operations.TriggerAsync(this.scope, version, request, now, ct);
         Require(trigger.Outcome is ManualScheduleOutcome.Accepted or ManualScheduleOutcome.Duplicate,
             $"Manual trigger ended as {trigger.Outcome}.");
         var occurrenceId = trigger.OccurrenceId ?? throw new InvalidOperationException("Manual trigger did not retain an occurrence ID.");
-        var replay = await operations.TriggerAsync(this.scope, version, requestId, now, ct);
+        var replay = await operations.TriggerAsync(this.scope, version, request, now, ct);
         Require(replay == new ManualScheduleResult(ManualScheduleOutcome.Duplicate, occurrenceId),
             "Replaying the trigger changed its occurrence identity.");
         Require(await operations.ReadOccurrenceAsync(this.scope with { Tenant = "other-tenant" }, occurrenceId, ct) is null,
             "An unrelated tenant could read the occurrence.");
-        Console.WriteLine($"trigger={trigger.Outcome}");
-        Console.WriteLine($"occurrence_id={occurrenceId}");
+        if (report)
+        {
+            Console.WriteLine($"trigger={trigger.Outcome}");
+            Console.WriteLine($"occurrence_id={occurrenceId}");
+        }
 
         WorkflowOccurrenceReceipt receipt;
         do
@@ -83,15 +91,25 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         }
         while (receipt.Status == WorkflowOccurrenceStatus.Pending);
 
-        var expected = full ? WorkflowOccurrenceStatus.Rejected : WorkflowOccurrenceStatus.Delivered;
-        Require(receipt.Status == expected && receipt.WorkId.HasValue == !full, $"Schedule delivery ended as {receipt.Status}.");
-        Console.WriteLine($"occurrence_state={receipt.Status}");
-        if (receipt.WorkId is { } workId)
+        var expected = reject ? WorkflowOccurrenceStatus.Rejected : WorkflowOccurrenceStatus.Delivered;
+        Require(receipt.Status == expected && receipt.WorkId.HasValue == !reject, $"Schedule delivery ended as {receipt.Status}.");
+        if (report)
         {
-            Console.WriteLine($"work_id={workId:D}");
+            Console.WriteLine($"occurrence_state={receipt.Status}");
+            if (receipt.WorkId is { } workId)
+            {
+                Console.WriteLine($"work_id={workId:D}");
+            }
         }
 
         return receipt;
+    }
+
+    private static void PrintTopology(RelaxedDispatchTopology? topology)
+    {
+        Require(topology is not null, "The selected host must bind the compiled relaxed priority policy.");
+        Console.WriteLine("policy=PriorityRelaxed");
+        Console.WriteLine($"stripes={topology!.StripeCount}");
     }
 
     private static void PrintSuccess(string result)
