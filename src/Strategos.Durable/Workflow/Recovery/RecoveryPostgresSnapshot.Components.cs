@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Npgsql;
+using Strategos.Execution.Continuation;
 
 namespace Strategos.Durable.Workflow.Recovery;
 
@@ -36,14 +37,14 @@ internal static partial class RecoveryPostgresSnapshot
             .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
     }
 
-    private sealed record PinnedResult(string ActivationId, string ResultSchema);
+    private sealed record PinnedResult(DispatchAddress Address, string ActivationId, string ResultSchema);
 
-    private static async Task<Dictionary<Guid, PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,
+    private static async Task<Dictionary<(string Tenant, Guid WorkId), PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,
         ImmutableArray<RecoveryComponentRequirement> definitions, CancellationToken ct)
     {
         const string diagnostic = "visit-activation-uncovered";
         var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
-        var results = new Dictionary<Guid, PinnedResult>();
+        var results = new Dictionary<(string Tenant, Guid WorkId), PinnedResult>();
         await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowvisitdocument");
         await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await rows.ReadAsync(ct).ConfigureAwait(false))
@@ -81,13 +82,29 @@ internal static partial class RecoveryPostgresSnapshot
             var linked = ReadMember(visit, "WorkId", diagnostic, insensitive: true);
             if (linked.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
                 (linked.ValueKind != JsonValueKind.String || !linked.TryGetGuid(out var work) || work == Guid.Empty
-                 || !results.TryAdd(work, new(activationId, ReadText(intent, "ResultSchema", diagnostic, insensitive: true)))))
+                 || !results.TryAdd((tenant, work), new(ReadDispatchAddress(run, intent, diagnostic), activationId,
+                     ReadText(intent, "ResultSchema", diagnostic, insensitive: true)))))
             {
                 throw new RecoveryAssemblyFailure(diagnostic, tenant);
             }
         }
 
         return results;
+    }
+
+    private static DispatchAddress ReadDispatchAddress(JsonElement run, JsonElement invocationOwner, string diagnostic)
+    {
+        string tenant = ReadText(run, "Tenant", diagnostic, insensitive: true);
+        string scope = ReadText(run, "Scope", diagnostic, insensitive: true);
+        var generation = ReadMember(run, "Generation", diagnostic, insensitive: true);
+        var invocation = ReadMember(invocationOwner, "InvocationId", diagnostic, insensitive: true);
+        if (generation.ValueKind != JsonValueKind.Number || !generation.TryGetInt64(out long number) || number <= 0 ||
+            invocation.ValueKind != JsonValueKind.String || !invocation.TryGetGuid(out Guid id) || id == Guid.Empty)
+        {
+            throw new RecoveryAssemblyFailure(diagnostic, tenant);
+        }
+
+        return new(tenant, scope, number, id);
     }
 
     private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document)

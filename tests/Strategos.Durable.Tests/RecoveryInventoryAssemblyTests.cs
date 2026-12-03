@@ -81,6 +81,29 @@ public sealed class RecoveryInventoryAssemblyTests
             """);
         await resetResult.ExecuteNonQueryAsync();
 
+        await using var readResult = source.CreateCommand("SELECT data::text FROM fixture_documents.mt_doc_workflowresultdocument");
+        var originalResult = (string)(await readResult.ExecuteScalarAsync())!;
+        await RejectResultAsync("jsonb_set(data, '{Address,Scope}', '\"wrong-scope\"')", "result-activation-uncovered");
+        await RejectResultAsync("jsonb_set(data, '{Json}', '\"43\"')", "result-digest-mismatch");
+        await RejectResultAsync("data || jsonb_build_object('Json', '43', 'Digest', $1)", "result-outcome-uncovered",
+            Convert.ToHexStringLower(SHA256.HashData("43"u8)));
+
+        async Task RejectResultAsync(string update, string diagnostic, string? digest = null)
+        {
+            await using var change = source.CreateCommand("UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = " + update);
+            if (digest is not null)
+            {
+                change.Parameters.AddWithValue(digest);
+            }
+
+            await change.ExecuteNonQueryAsync();
+            var rejected = await assembly.SealAsync(target);
+            await Assert.That(rejected.Failures.Single().Code).IsEqualTo(diagnostic);
+            await using var restore = source.CreateCommand("UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = $1::jsonb");
+            restore.Parameters.AddWithValue(originalResult);
+            await restore.ExecuteNonQueryAsync();
+        }
+
         await using var artifactRedirect = source.CreateCommand("""
             UPDATE fixture_documents.mt_doc_workflowsupervisorlaunch
             SET data = jsonb_set(data, '{Artifact,ObjectVersion}', '"other_object_version"')

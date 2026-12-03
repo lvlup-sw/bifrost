@@ -38,14 +38,20 @@ def seed(primary, catalog):
                                        "inputReaderDigest": digest("fixture reader"), "resultReaderDigest": digest("fixture reader")}],
                           "settings": {}})
     work = str(uuid.uuid4())
-    visit = encoded({"Visit": {"WorkId": work, "Intent": {"Run": {"Tenant": "tenant", "ActivationId": digest(activation)},
+    address = {"Tenant": "tenant", "Scope": "fixture-scope", "Generation": 1, "InvocationId": str(uuid.uuid4())}
+    visit = encoded({"Visit": {"WorkId": work, "Intent": {"Run": {"Tenant": address["Tenant"], "Scope": address["Scope"],
+                                           "Generation": address["Generation"], "ActivationId": digest(activation)},
+                                           "InvocationId": address["InvocationId"],
                                            "Job": {"Name": "fixture_job", "Version": 1},
                                            "ResultSchema": "fixture.result.v1",
                                            "Executable": {"Handler": "fixture_handler", "ArtifactDigest": digest("fixture worker"),
                                                           "HandlerDigest": digest("fixture handler"),
                                                           "InputReaderDigest": digest("fixture reader"),
                                                           "ResultReaderDigest": digest("fixture reader")}}}})
-    result = encoded({"Id": work.replace("-", "") + ":1", "Schema": "fixture.result.v1", "ActivationId": digest(activation)})
+    result_json = "42"
+    result_digest = digest(result_json)
+    result = encoded({"Id": work.replace("-", "") + ":1", "Address": address, "Schema": "fixture.result.v1",
+                      "ActivationId": digest(activation), "Json": result_json, "Digest": result_digest})
     document = encoded({"Run": {"Tenant": "tenant", "ActivationId": digest(activation), "GraphDigest": digest("graph")},
                         "ActivationManifest": activation})
     reference = {"Scope": "tenant", "Kind": 6, "Location": "fixture_location", "Version": "object_version_1",
@@ -65,9 +71,7 @@ def seed(primary, catalog):
             convert_to({quote(encoded(reference))}, 'UTF8'), {quote(receipt['RetainUntil'])}, {quote(receipt['RegisteredAt'])});
     """)
     launch_id = str(uuid.uuid4())
-    launch = encoded({"Id": launch_id, "WorkId": work,
-                      "Request": {"Address": {"Tenant": "tenant", "Scope": "fixture-scope", "Generation": 1,
-                                              "InvocationId": str(uuid.uuid4())}},
+    launch = encoded({"Id": launch_id, "WorkId": work, "Request": {"Address": address},
                       "Artifact": {"ObjectVersion": reference["Version"],
                                    "Reference": {"SchemaVersion": 1, "Location": reference["Location"],
                                                  "Sha256": reference["Sha256"], "MediaType": "text/plain",
@@ -83,11 +87,22 @@ def seed(primary, catalog):
         CREATE TABLE fixture_documents.mt_doc_workflowsupervisorlaunch (id uuid PRIMARY KEY, data jsonb NOT NULL);
         CREATE TABLE fixture_bus.messages (id uuid PRIMARY KEY, body jsonb);
         CREATE TABLE strategos_allocation.migration (version integer PRIMARY KEY);
+        CREATE TABLE strategos_allocation.intent (
+            tenant text NOT NULL, work_id uuid NOT NULL, scope text NOT NULL, generation bigint NOT NULL,
+            invocation_id uuid NOT NULL, PRIMARY KEY (tenant, work_id)
+        );
+        CREATE TABLE strategos_allocation.outcome (
+            tenant text NOT NULL, work_id uuid NOT NULL, revision bigint NOT NULL, result_reference text,
+            outcome_kind smallint NOT NULL, PRIMARY KEY (tenant, work_id, revision)
+        );
         CREATE TABLE fixture_bus.artifacts (id text PRIMARY KEY, registration jsonb NOT NULL);
         INSERT INTO fixture_documents.mt_doc_workflowrundocument VALUES ({quote(document)});
         INSERT INTO fixture_documents.mt_doc_workflowresultdocument VALUES ({quote(result)});
         INSERT INTO fixture_documents.mt_doc_workflowvisitdocument VALUES ({quote(visit)});
         INSERT INTO strategos_allocation.migration VALUES (3);
+        INSERT INTO strategos_allocation.intent VALUES
+            ({quote(address['Tenant'])}, {quote(work)}, {quote(address['Scope'])}, {address['Generation']}, {quote(address['InvocationId'])});
+        INSERT INTO strategos_allocation.outcome VALUES ({quote(address['Tenant'])}, {quote(work)}, 1, {quote(result_digest)}, 1);
         INSERT INTO fixture_documents.mt_doc_workflowsupervisorlaunch VALUES ({quote(launch_id)}, {quote(launch)});
     """)
     return system

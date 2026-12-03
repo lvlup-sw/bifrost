@@ -152,6 +152,8 @@ For a recovery-protected supervised worker host, call `AddStrategosRecoveryWorke
 
 Use `RecoveryInventoryAssembly.SealAsync` to observe the protected writer and isolated restore separately. It verifies their PostgreSQL system, timeline, replay position, and enrolled schemas in read-only snapshots. It derives requirements from persisted Strategos run, visit and result documents and from PostgreSQL migration state. Supply an `IRecoveryInventoryAssemblyAuthority` that verifies both external snapshot witnesses, resolves each exact component version, and enumerates complete application artifact domains with their catalog receipts. The two reference inventories must agree. The catalog streams the named versions and rejects incompatible timelines, missing versions or keys, changed bytes, and expired retention. The sealed horizon is limited by the shortest verified dependency retention.
 
+The assembly verifies each stored result against its exact dispatch address, activation, and schema in the visit. It hashes the result bytes and compares that digest with the committed success receipt for the same work revision. An absent or conflicting receipt prevents sealing the point.
+
 Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `recovery_health.py` and protect the catalog independently.
 
 ```sh
