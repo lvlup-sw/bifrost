@@ -260,7 +260,7 @@ public sealed partial class ProviderBoundDispatchTests
         services.AddKnowledgeQueries<RowVisibility>();
         services.AddScopedOntologySearch<TestPosition>(
             new ActionSubject("trading", "TestPosition"), new KnowledgeRetrievalProfile("positions-v1", "snapshot-1", "fixture-embedding"),
-            searchMode, row => row.Symbol, topK: 1);
+            searchMode, row => row.Symbol, topK: 2);
 
         var knowledge = new KnowledgeQuery(graph, rows, visibility);
         ClaimsPrincipal current = Principal("north", "read", "act", "advanced");
@@ -285,7 +285,9 @@ public sealed partial class ProviderBoundDispatchTests
             var tools = await client.ListToolsAsync();
             string[] expected = associations ? ["ontology_query", "ontology_action", "ontology_traverse"] : ["ontology_query", "ontology_action"];
             await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(expected);
-            await Assert.That(tools.Single(tool => tool.Name == "ontology_query").Description).Contains("Symbol == 'AAPL'");
+            var queryTool = tools.Single(tool => tool.Name == "ontology_query");
+            await Assert.That(queryTool.Description).Contains("Symbol == 'AAPL'");
+            await Assert.That(queryTool.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsTrue();
             if (associations)
             {
                 await VerifyAssociationReadsAsync(client);
@@ -317,9 +319,10 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
 
             await VerifyScopedQueryOptionsAsync(client, args);
+            await VerifyScopedTopKAsync(client, args, searchMode);
 
             var search = await client.CallToolAsync("ontology_query",
-                new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-REVIEWER" });
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-REVIEWER", ["topK"] = 1 });
             var ranked = search.StructuredContent!.Value;
             await Assert.That(ranked.GetProperty("resultKind").GetString()).IsEqualTo("semantic");
             await Assert.That(ranked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
@@ -335,7 +338,7 @@ public sealed partial class ProviderBoundDispatchTests
                 await Assert.That(ranked.GetProperty("scores")[0].GetDouble()).IsEqualTo(2d / 61);
 
                 var fallback = await client.CallToolAsync("ontology_query",
-                    new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH" });
+                    new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH", ["topK"] = 1 });
                 var dense = fallback.StructuredContent!.Value;
                 await Assert.That(dense.GetProperty("items").GetArrayLength()).IsEqualTo(1);
                 await Assert.That(dense.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
@@ -397,7 +400,7 @@ public sealed partial class ProviderBoundDispatchTests
             await AssertSameAgentReadAsync(knowledge, "south", "reviewer", response.StructuredContent.Value);
             currentGrants.Revoked = "read";
             await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
-                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH-REVIEWER" }).AsTask());
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH-REVIEWER", ["topK"] = 1 }).AsTask());
             currentGrants.Revoked = null;
 
             current = Principal("north", "read");
@@ -412,6 +415,43 @@ public sealed partial class ProviderBoundDispatchTests
                 await disposable.DisposeAsync();
             }
         }
+    }
+
+    private static async Task VerifyScopedTopKAsync(McpClient client, Dictionary<string, object?> args, KnowledgeSearchMode mode)
+    {
+        var semantic = new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH" };
+        var defaults = (await client.CallToolAsync("ontology_query", semantic)).StructuredContent!.Value;
+        await Assert.That(defaults.GetProperty("topK").GetInt32()).IsEqualTo(2);
+        var visible = defaults.GetProperty("items");
+        await Assert.That(visible.GetArrayLength()).IsEqualTo(2);
+        await Assert.That(visible.GetRawText()).Contains("NORTH-REVIEWER").And.Contains("NORTH-BLOCKED-MUTATION");
+        await Assert.That(visible.GetRawText()).DoesNotContain("NORTH-SECOND").And.DoesNotContain("SOUTH-REVIEWER");
+
+        var narrower = (await client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(semantic) { ["topK"] = 1 })).StructuredContent!.Value;
+        await Assert.That(narrower.GetProperty("topK").GetInt32()).IsEqualTo(1);
+        await Assert.That(narrower.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(narrower.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+
+        if (mode == KnowledgeSearchMode.Hybrid)
+        {
+            var opposed = new Dictionary<string, object?>(semantic) { ["semanticQuery"] = "BLOCKED" };
+            var full = (await client.CallToolAsync("ontology_query", opposed)).StructuredContent!.Value;
+            await Assert.That(full.GetProperty("items")[0].GetRawText()).Contains("NORTH-BLOCKED-MUTATION");
+            var bounded = (await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(opposed) { ["topK"] = 1 })).StructuredContent!.Value;
+            await Assert.That(bounded.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+            await Assert.That(bounded.GetProperty("scores")[0].GetDouble()).IsEqualTo(1d / 61);
+        }
+
+        foreach (int invalid in new[] { 0, 3 })
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() =>
+                client.CallToolAsync("ontology_query", new Dictionary<string, object?>(semantic) { ["topK"] = invalid }).AsTask());
+        }
+
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { ["topK"] = 1 }).AsTask());
     }
 
     private static async Task VerifyScopedQueryOptionsAsync(McpClient client, Dictionary<string, object?> args)

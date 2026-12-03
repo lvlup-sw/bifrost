@@ -94,10 +94,11 @@ public static class OntologyServerToolFactory
                 {
                     Description = "Query visible objects by type and domain. The optional filter is one declared string property "
                         + "equality such as Symbol == 'AAPL'. The only explicit include value is Properties. "
-                        + "Use traverseLink and cursor for structural reads or semanticQuery for a host-enabled ranked search.",
+                        + "Use traverseLink and cursor for structural reads. For a host-enabled semanticQuery, optional topK "
+                        + "can lower the host's ranked result limit.",
                 }
                 : descriptor;
-            tools.Add(CreateServerTool(graph, tool));
+            tools.Add(CreateServerTool(graph, tool, scoped));
         }
 
         // DR-15: the instance-anchored traversal tool is a distinct capability layered
@@ -125,9 +126,9 @@ public static class OntologyServerToolFactory
         return new OntologyAnswerComposer(new LoggingOntologyAuditSink(logger));
     }
 
-    internal static McpServerTool CreateServerTool(OntologyGraph graph, OntologyToolDescriptor descriptor)
+    internal static McpServerTool CreateServerTool(OntologyGraph graph, OntologyToolDescriptor descriptor, bool scoped = false)
     {
-        var handler = BuildHandler(graph, descriptor.Name);
+        var handler = BuildHandler(graph, descriptor.Name, scoped);
 
         var options = new McpServerToolCreateOptions
         {
@@ -150,10 +151,10 @@ public static class OntologyServerToolFactory
     // Maps each ontology tool name to a provider-bound handler. The backing providers are
     // resolved from the per-call RequestContext.Services so a single registration serves any
     // configured IObjectSetProvider (in-memory, Npgsql, ...) without re-binding tools (DR-14).
-    private static Delegate BuildHandler(OntologyGraph graph, string toolName) => toolName switch
+    private static Delegate BuildHandler(OntologyGraph graph, string toolName, bool scoped) => toolName switch
     {
         "ontology_explore" => ExploreHandler(graph),
-        "ontology_query" => QueryHandler(graph),
+        "ontology_query" => scoped ? ScopedQueryHandler(graph) : QueryHandler(graph),
         "ontology_action" => ActionHandler(graph),
         "ontology_validate" => ValidateHandler(graph),
 
@@ -172,8 +173,7 @@ public static class OntologyServerToolFactory
             new OntologyExploreTool(graph).Explore(scope, domain, objectType, traverseFrom, maxDepth);
 
     private static Delegate QueryHandler(OntologyGraph graph) =>
-        async (
-            RequestContext<CallToolRequestParams> context,
+        (RequestContext<CallToolRequestParams> context,
             string objectType,
             string? domain = null,
             string? filter = null,
@@ -181,47 +181,61 @@ public static class OntologyServerToolFactory
             string? interfaceName = null,
             string? include = null,
             string? semanticQuery = null,
-            // Continuation cursor from a previous page's nextCursor; structural results
-            // are returned at most OntologyQueryTool.MaxPageSize items at a time.
             string? cursor = null,
             CancellationToken ct = default) =>
+            ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, ct);
+
+    private static Delegate ScopedQueryHandler(OntologyGraph graph) =>
+        (RequestContext<CallToolRequestParams> context,
+            string objectType,
+            string? domain = null,
+            string? filter = null,
+            string? traverseLink = null,
+            string? interfaceName = null,
+            string? include = null,
+            string? semanticQuery = null,
+            string? cursor = null,
+            int? topK = null,
+            CancellationToken ct = default) =>
+            context.Services?.GetService<KnowledgeScope>() is not null
+                ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, ct)
+                : throw new McpProtocolException("Scoped queries require an authorized scope.", McpErrorCode.InvalidParams);
+
+    private static async Task<QueryResultUnion> ExecuteQueryAsync(
+        OntologyGraph graph, RequestContext<CallToolRequestParams> context, string objectType, string? domain,
+        string? filter, string? traverseLink, string? interfaceName, string? include,
+        string? semanticQuery, string? cursor, int? topK, CancellationToken ct)
+    {
+        if (context.Services?.GetService<KnowledgeScope>() is not null)
         {
-            if (context.Services?.GetService<KnowledgeScope>() is not null &&
-                (interfaceName is not null ||
-                    (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
-                    (semanticQuery is not null && (traverseLink is not null || cursor is not null))))
+            if (interfaceName is not null ||
+                (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
+                (semanticQuery is not null && (traverseLink is not null || cursor is not null)) ||
+                (semanticQuery is null && topK is not null))
             {
                 throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
             }
 
-            if (semanticQuery is not null && context.Services?.GetService<KnowledgeScope>() is not null)
+            if (semanticQuery is not null)
             {
                 if (context.Services.GetService<IObjectSetProvider>() is not ScopedInboundObjectSets scoped)
                 {
                     throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
                 }
 
-                return (QueryResultUnion)await scoped.SearchAsync(objectType, domain, semanticQuery, filter, include, ct);
+                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, include, topK, ct);
             }
+        }
 
-            var tool = new OntologyQueryTool(
-                graph,
-                ResolveObjectSetProvider(context),
-                ResolveEventStreamProvider(context),
-                NullLogger<OntologyQueryTool>.Instance,
-                context.Services?.GetService<IKeywordSearchProvider>());
+        var tool = new OntologyQueryTool(
+            graph,
+            ResolveObjectSetProvider(context),
+            ResolveEventStreamProvider(context),
+            NullLogger<OntologyQueryTool>.Instance,
+            context.Services?.GetService<IKeywordSearchProvider>());
 
-            return await tool.QueryAsync(
-                objectType,
-                domain,
-                filter,
-                traverseLink,
-                interfaceName,
-                include,
-                semanticQuery,
-                cursor,
-                ct);
-        };
+        return await tool.QueryAsync(objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, ct);
+    }
 
     private static Delegate ActionHandler(OntologyGraph graph) =>
         async (

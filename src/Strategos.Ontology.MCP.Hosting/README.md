@@ -97,8 +97,10 @@ validation remain unavailable through this catalog.
 A scoped server can register one `AddScopedOntologySearch<T>` binding per
 domain-qualified descriptor. The binding pins the retrieval profile, ranking
 mode, result limit, and lexical field where required. A caller supplies the
-search text in `ontology_query.semanticQuery`. Knowledge applies the current
-tenant and actor visibility before ranking, including in hybrid mode.
+search text in `ontology_query.semanticQuery`. The optional semantic `topK`
+accepts a positive bound up to the host's registered limit. Knowledge applies
+the current tenant and actor visibility before ranking and uses that bound
+for each leg and the fused result.
 A hybrid query reports reciprocal fusion and the available leg scores in
 `_meta.hybrid`. If the lexical leg returns no visible matches, it reports
 `sparse-empty` and returns the visible vector hits with their original scores.

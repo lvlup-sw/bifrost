@@ -72,7 +72,7 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<SemanticQueryResult> SearchAsync(
-        string objectType, string? domain, string query, string? filter, string? include, CancellationToken ct)
+        string objectType, string? domain, string query, string? filter, string? include, int? topK, CancellationToken ct)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
@@ -87,7 +87,7 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
 
         try
         {
-            var input = new ScopedOntologySearchInput(query, filter, include, ScopedOntologyFilter.Bind(descriptor, filter));
+            var input = new ScopedOntologySearchInput(query, filter, include, topK, ScopedOntologyFilter.Bind(descriptor, filter));
             return await search.SearchAsync(graph, knowledge, scope, input, ct);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)

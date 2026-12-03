@@ -2,6 +2,9 @@ using System.Linq.Expressions;
 
 using Microsoft.Extensions.DependencyInjection;
 
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Knowledge;
 
@@ -45,6 +48,12 @@ public static class ScopedOntologySearchRegistration
         return services.AddKeyedSingleton(subject, new ScopedOntologySearch(typeof(T), async (graph, knowledge, scope, input, ct) =>
         {
             var source = knowledge.For<T>(scope, subject);
+            int limit = input.TopK ?? topK;
+            if (limit < 1 || limit > topK)
+            {
+                throw new McpProtocolException("The requested topK is outside the host's semantic search limit.", McpErrorCode.InvalidParams);
+            }
+
             if (input.Predicate is not null)
             {
                 source = source.Where(input.Predicate as Expression<Func<T, bool>>
@@ -52,7 +61,7 @@ public static class ScopedOntologySearchRegistration
             }
 
             var search = await source.SearchWithLegsAsync(
-                profile, mode, input.Query, topK, lexicalField, minimumVectorRelevance, ct);
+                profile, mode, input.Query, limit, lexicalField, minimumVectorRelevance, ct);
             var hits = search.Result.Hits;
             HybridMeta? hybridMeta = null;
             if (mode == KnowledgeSearchMode.Hybrid)
@@ -70,7 +79,7 @@ public static class ScopedOntologySearchRegistration
             }
 
             var request = new SemanticQueryRequest(
-                subject.ObjectTypeName, input.Query, topK, minimumVectorRelevance, null, input.Filter, null, null, input.Include);
+                subject.ObjectTypeName, input.Query, limit, minimumVectorRelevance, null, input.Filter, null, null, input.Include);
             return SemanticQueryResult.FromRequest(
                 request, [.. hits.Select(hit => hit.Item)], [.. hits.Select(hit => hit.Score)],
                 hybridMeta, ResponseMeta.ForGraph(graph));
@@ -82,4 +91,4 @@ internal sealed record ScopedOntologySearch(
     Type ObjectType,
     Func<OntologyGraph, KnowledgeQuery, KnowledgeScope, ScopedOntologySearchInput, CancellationToken, Task<SemanticQueryResult>> SearchAsync);
 
-internal sealed record ScopedOntologySearchInput(string Query, string? Filter, string? Include, LambdaExpression? Predicate);
+internal sealed record ScopedOntologySearchInput(string Query, string? Filter, string? Include, int? TopK, LambdaExpression? Predicate);
