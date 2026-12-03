@@ -15,6 +15,37 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
 
     /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
     public int? RelaxedStripeCount { get; init; }
+
+    /// <summary>Opt-in hosted policy for the pool's active slots.</summary>
+    public LocalAutoscalingPolicy? Autoscaling { get; init; }
+}
+
+/// <summary>Configures backlog-based scaling for a compiled local pool.</summary>
+/// <param name="MinimumConcurrency">The initial target and the floor for automatic scale-down.</param>
+/// <param name="LowWatermark">Scale down below this ratio of total pending work to capacity.</param>
+/// <param name="HighWatermark">Scale up above this ratio of eligible pending work to capacity.</param>
+/// <param name="ScaleUpStep">The maximum slot increase in one evaluation.</param>
+/// <param name="ScaleDownStep">The maximum slot reduction in one evaluation.</param>
+public sealed record LocalAutoscalingPolicy(int MinimumConcurrency, double LowWatermark = 0.3, double HighWatermark = 0.8,
+    int ScaleUpStep = 2, int ScaleDownStep = 1)
+{
+    /// <summary>How often the running host checks this pool.</summary>
+    public TimeSpan CheckInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>The minimum elapsed time between target changes.</summary>
+    public TimeSpan Cooldown { get; init; } = TimeSpan.FromSeconds(30);
+
+    internal void Validate(int ceiling)
+    {
+        if (this.MinimumConcurrency <= 0 || this.MinimumConcurrency > ceiling ||
+            this.LowWatermark is not (>= 0 and < 1) || this.HighWatermark is not (> 0 and <= 1) ||
+            this.LowWatermark >= this.HighWatermark || this.ScaleUpStep <= 0 || this.ScaleDownStep <= 0 ||
+            this.CheckInterval < TimeSpan.FromMilliseconds(1) ||
+            this.CheckInterval > TimeSpan.FromMilliseconds(uint.MaxValue - 1) || this.Cooldown < TimeSpan.Zero)
+        {
+            throw new ArgumentException("Local autoscaling requires ordered watermarks, a positive floor within the ceiling and valid step and timer limits.");
+        }
+    }
 }
 
 /// <summary>A snapshot of one local pool's active worker slots.</summary>

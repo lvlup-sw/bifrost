@@ -94,6 +94,15 @@ public static partial class LocalExecutionRegistration
         services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
             configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings));
         services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
+        var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)
+            .Select(pool => (pool.Key, pool.Value.Autoscaling!.CheckInterval)).ToArray();
+        if (autoscaling.Length != 0)
+        {
+            services.AddHostedService(provider => new LocalAutoscalingHost(
+                provider.GetRequiredService<LocalDispatcher>(), autoscaling,
+                provider.GetService<TimeProvider>() ?? TimeProvider.System));
+        }
+
         if (schedules is not null)
         {
             if (services.Any(descriptor => descriptor.ServiceType == typeof(IWorkflowScheduleJournal)))

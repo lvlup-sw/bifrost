@@ -10,8 +10,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     private long admissionSequence;
     private int pending;
+    private int blocked;
     private int active;
-    private int concurrencyTarget = limits.Concurrency;
+    private int concurrencyTarget = limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency;
+    private long? lastTargetChange;
     private bool stopped;
 
     internal RelaxedDispatchTopology? Topology => topology;
@@ -96,7 +98,47 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 throw new InvalidOperationException("The local pool has stopped accepting concurrency changes.");
             }
 
+            this.ChangeTarget(target, clock.GetTimestamp());
+        }
+    }
+
+    internal void EvaluateAutoscaling()
+    {
+        lock (this.gate)
+        {
+            if (this.stopped || this.concurrencyTarget == 0 || limits.Autoscaling is not { } policy)
+            {
+                return;
+            }
+
+            long now = clock.GetTimestamp();
+            if (this.lastTargetChange is { } last && clock.GetElapsedTime(last, now) < policy.Cooldown)
+            {
+                return;
+            }
+
+            int target = this.concurrencyTarget;
+            double total = (double)this.pending / limits.Pending;
+            double eligible = (double)(this.pending - this.blocked) / limits.Pending;
+            if (eligible > policy.HighWatermark)
+            {
+                target += Math.Min(policy.ScaleUpStep, limits.Concurrency - target);
+            }
+            else if (total < policy.LowWatermark && target > policy.MinimumConcurrency)
+            {
+                target -= Math.Min(policy.ScaleDownStep, target - policy.MinimumConcurrency);
+            }
+
+            this.ChangeTarget(target, now);
+        }
+    }
+
+    private void ChangeTarget(int target, long now)
+    {
+        if (target != this.concurrencyTarget)
+        {
             this.concurrencyTarget = target;
+            this.lastTargetChange = now;
             this.SelectWork();
         }
     }
@@ -194,7 +236,9 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         var blocked = tenantHasSlot ? tenant.Pending - tenant.ReadyPending : tenant.Pending;
         if (blocked != tenant.Blocked)
         {
-            ExecutionTelemetry.ChangeBlocked(blocked - tenant.Blocked);
+            int difference = blocked - tenant.Blocked;
+            this.blocked += difference;
+            ExecutionTelemetry.ChangeBlocked(difference);
             tenant.Blocked = blocked;
         }
 

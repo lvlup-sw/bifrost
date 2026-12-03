@@ -3,6 +3,7 @@ using System.Diagnostics.Metrics;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
 
 using Strategos.Builders;
 using Strategos.Execution;
@@ -106,6 +107,100 @@ public sealed class LocalFairnessTests
         LocalAdmission<int> Submit(string key, int number, bool holds = false, string tenant = "first-tenant") =>
             dispatcher.TryDispatch(job, new(tenant, Guid.NewGuid(), new($"{key}-{number}"), DateTimeOffset.UtcNow.AddMinutes(1),
                 new Turn(key, number, holds)));
+    }
+
+    [Test]
+    public async Task HostedAutoscalingUsesReadyAndTotalBacklogsWithStrictWatermarksAndCooldown()
+    {
+        const string pool = "documents";
+        var (compiled, job, fairness) = Compile();
+        var clock = new FakeTimeProvider();
+        var tick = TimeSpan.FromSeconds(1);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "keyed.worker", async (_, item, ct) =>
+            {
+                if (item.Holds)
+                {
+                    entered.TrySetResult();
+                    await release.Task.WaitAsync(ct);
+                }
+
+                return item.Number;
+            }).Build();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        {
+            [pool] = new(10, 10, 2, TimeSpan.Zero)
+            {
+                FairnessKey = new(5, 1),
+                Autoscaling = new(1, LowWatermark: 0.3, HighWatermark: 0.4, ScaleUpStep: int.MaxValue)
+                {
+                    CheckInterval = tick,
+                    Cooldown = 5 * tick,
+                },
+            },
+        }, fairness: [fairness]);
+        var host = builder.Build();
+        await using var owner = (IAsyncDisposable)host;
+        using var deadline = new CancellationTokenSource(Timeout);
+        var ct = deadline.Token;
+        await host.StartAsync(ct);
+        var local = host.Services.GetRequiredService<LocalDispatcher>();
+
+        try
+        {
+            await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(1, 0, 2));
+            var first = Submit("A", 1, holds: true);
+            await entered.Task.WaitAsync(ct);
+            var hot = Enumerable.Range(2, 5).Select(number => Submit("A", number)).ToArray();
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
+
+            var other = Enumerable.Range(1, 4).Select(number => Submit($"B{number}", number)).ToList();
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
+            other.Add(Submit("B5", 5));
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(2);
+            await Assert.That(await Task.WhenAll(other).WaitAsync(ct)).IsEquivalentTo([1, 2, 3, 4, 5]);
+
+            clock.Advance(5 * tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(2);
+            release.TrySetResult();
+            await Assert.That(await first.WaitAsync(ct)).IsEqualTo(1);
+            await Assert.That(await Task.WhenAll(hot).WaitAsync(ct)).IsEquivalentTo([2, 3, 4, 5, 6]);
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
+
+            local.SetPoolConcurrencyTarget(pool, 2);
+            clock.Advance(4 * tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(2);
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
+            local.SetPoolConcurrencyTarget(pool, 0);
+            var paused = Enumerable.Range(1, 5).Select(number => Submit($"C{number}", number)).ToArray();
+            clock.Advance(10 * tick);
+            await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 0, 2));
+            await Assert.That(paused.All(task => !task.IsCompleted)).IsTrue();
+            local.SetPoolConcurrencyTarget(pool, 2);
+            await Assert.That(await Task.WhenAll(paused).WaitAsync(ct)).IsEquivalentTo([1, 2, 3, 4, 5]);
+            await host.StopAsync(ct);
+            clock.Advance(10 * tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(2);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Task<int> Submit(string key, int number, bool holds = false) =>
+            local.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"{key}-{number}"), clock.GetUtcNow().AddMinutes(1),
+                new Turn(key, number, holds)), ct).Ticket?.Completion
+            ?? throw new InvalidOperationException("Expected a local admission ticket.");
     }
 
     [Test]

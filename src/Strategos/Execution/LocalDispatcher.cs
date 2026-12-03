@@ -150,7 +150,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <param name="pool">The compiled pool key.</param>
     /// <param name="target">The target from zero through the configured ceiling.</param>
     /// <remarks>Only the trusted local host should call this method. Lowering the target lets active work finish and
-    /// leaves pending work queued. A zero target holds queued attempts until increased or the dispatcher drains.</remarks>
+    /// leaves pending work queued. A zero target holds queued attempts and suspends autoscaling until the target
+    /// increases or the dispatcher drains.</remarks>
     public void SetPoolConcurrencyTarget(string pool, int target) => this.RequirePool(pool).SetConcurrencyTarget(target);
 
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
@@ -159,6 +160,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
     {
         await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
     }
+
+    internal void EvaluatePoolAutoscaling(string pool) => this.RequirePool(pool).EvaluateAutoscaling();
 
     private LocalPool RequirePool(string pool)
     {
@@ -208,6 +211,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
             throw new ArgumentException("Fairness-key limits must be positive and within the tenant limits.", nameof(limits));
         }
 
+        configured.Autoscaling?.Validate(configured.Concurrency);
         return configured;
     }
 }
