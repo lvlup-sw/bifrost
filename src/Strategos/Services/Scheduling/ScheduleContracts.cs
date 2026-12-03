@@ -101,6 +101,9 @@ public enum ScheduleRegistrationOutcome
 
     /// <summary>A newer generation already owns this schedule.</summary>
     Superseded,
+
+    /// <summary>The tenant or service cannot install another active calendar.</summary>
+    Capacity,
 }
 
 /// <summary>An obligation claimed by a delivery process.</summary>
@@ -207,7 +210,7 @@ public enum ManualScheduleOutcome
     /// <summary>No schedule exists at the trusted scope.</summary>
     Missing,
 
-    /// <summary>All manual delivery slots for this service are occupied.</summary>
+    /// <summary>The service, tenant, or manual pending delivery limit has been reached.</summary>
     Capacity,
 }
 
@@ -231,10 +234,42 @@ public enum WorkflowOccurrenceStatus
 
     /// <summary>The destination definitively refused admission.</summary>
     Rejected,
+
+    /// <summary>The calendar advanced, but the journal could not reserve pending capacity.</summary>
+    Throttled,
 }
 
 /// <summary>A recorded occurrence and its allocation identity if known.</summary>
 public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, WorkflowOccurrenceStatus Status, Guid? WorkId);
+
+/// <summary>Bounds installed calendars and outstanding deliveries in the same journal.</summary>
+public sealed record WorkflowScheduleLimits
+{
+    /// <summary>The maximum number of calendars installed for one tenant.</summary>
+    public int SchedulesPerTenant { get; init; } = 8;
+
+    /// <summary>The maximum number of calendars installed for a service.</summary>
+    public int SchedulesPerService { get; init; } = 1024;
+
+    /// <summary>The maximum number of unsettled deliveries for one tenant.</summary>
+    public int PendingPerTenant { get; init; } = 16;
+
+    /// <summary>The maximum number of unsettled deliveries for a service.</summary>
+    public int PendingPerService { get; init; } = 1024;
+
+    /// <summary>The maximum number of unsettled manual deliveries for a service.</summary>
+    public int ManualSlotsPerService { get; init; } = 4;
+
+    /// <summary>Validates the configured positive limits.</summary>
+    public void Validate()
+    {
+        PortablePlatform.ThrowIfLessThan(this.SchedulesPerTenant, 1, nameof(this.SchedulesPerTenant));
+        PortablePlatform.ThrowIfLessThan(this.SchedulesPerService, 1, nameof(this.SchedulesPerService));
+        PortablePlatform.ThrowIfLessThan(this.PendingPerTenant, 1, nameof(this.PendingPerTenant));
+        PortablePlatform.ThrowIfLessThan(this.PendingPerService, 1, nameof(this.PendingPerService));
+        PortablePlatform.ThrowIfLessThan(this.ManualSlotsPerService, 1, nameof(this.ManualSlotsPerService));
+    }
+}
 
 /// <summary>Scoped reads and manual admission into the authoritative schedule journal.</summary>
 /// <remarks>The calling host must supply a trusted scope. Manual work uses the installed generation and its delivery binding.</remarks>

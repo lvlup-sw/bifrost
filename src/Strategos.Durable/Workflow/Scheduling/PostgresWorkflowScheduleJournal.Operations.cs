@@ -86,10 +86,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             OperationId(id), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        // Different schedules share one service's manual delivery capacity.
-        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 801147))", connection, transaction);
-        gate.Parameters.AddWithValue(scope.Service);
-        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
         var prior = await ReadOccurrenceAsync(connection, transaction, scope, id, cancellationToken).ConfigureAwait(false);
         if (prior is not null || current is null || current.Lifecycle == ScheduleLifecycle.Removed ||
@@ -105,22 +102,16 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 ? ManualScheduleOutcome.Missing : ManualScheduleOutcome.Conflict);
         }
 
-        await using var slots = new NpgsqlCommand("""
-            SELECT count(*) FROM (
-                SELECT 1 FROM strategos_schedule.occurrence WHERE service = $1 AND is_manual AND disposition = 0 LIMIT $2
-            ) AS pending
-            """, connection, transaction);
-        slots.Parameters.AddWithValue(scope.Service);
-        slots.Parameters.AddWithValue(ScheduleDeliveryRules.ManualSlotsPerService);
-        if (await slots.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long pending &&
-            pending == ScheduleDeliveryRules.ManualSlotsPerService)
+        var (available, manualPending) = await this.ReadDeliveryCapacityAsync(connection, transaction, scope, cancellationToken)
+            .ConfigureAwait(false);
+        if (available == 0 || manualPending >= this.limits.ManualSlotsPerService)
         {
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return new(ManualScheduleOutcome.Capacity);
         }
 
         var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current, requestId, now);
-        if (await RecordOccurrencesAsync(connection, transaction, [occurrence], occurrence.NominalAt, true,
+        if (await RecordOccurrencesAsync(connection, transaction, [occurrence], occurrence.NominalAt, true, available,
                 cancellationToken).ConfigureAwait(false) != 1)
         {
             throw new InvalidOperationException("The locked schedule did not record the manual occurrence.");
@@ -189,6 +180,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             2 => WorkflowOccurrenceStatus.NeedsReview,
             3 => WorkflowOccurrenceStatus.Superseded,
             4 => WorkflowOccurrenceStatus.Rejected,
+            5 => WorkflowOccurrenceStatus.Throttled,
             _ => throw new InvalidOperationException("Unrecognized schedule occurrence disposition."),
         };
         return new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,

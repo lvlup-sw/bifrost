@@ -18,9 +18,10 @@ namespace Strategos.Durable.Workflow.Scheduling;
 /// <param name="allocator">The shared allocator for scheduled work.</param>
 /// <param name="observer">The optional test fault observer.</param>
 /// <param name="recovery">The independently issued epoch when this journal runs in a protected host.</param>
+/// <param name="limits">The deployment's schedule capacity shared by all schedule hosts.</param>
 public sealed partial class PostgresWorkflowScheduleJournal(
-    NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null,
-    RecoveryRuntimeSession? recovery = null)
+    NpgsqlDataSource dataSource, PostgresAllocator? allocator, ITransactionObserver? observer,
+    RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits)
     : IBatchedWorkflowScheduleJournal, IWorkflowScheduleOperations
 {
     private const string Schema = """
@@ -84,8 +85,34 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             WHERE is_manual AND disposition = 0;
         """;
 
+    private const string ScheduleCapacitySchema = """
+        ALTER TABLE strategos_schedule.occurrence
+            DROP CONSTRAINT occurrence_disposition_check,
+            ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 5);
+        CREATE TABLE IF NOT EXISTS strategos_schedule.capacity (
+            service text COLLATE "C" PRIMARY KEY,
+            schedules_per_tenant integer NOT NULL CHECK (schedules_per_tenant > 0),
+            schedules_per_service integer NOT NULL CHECK (schedules_per_service > 0),
+            pending_per_tenant integer NOT NULL CHECK (pending_per_tenant > 0),
+            pending_per_service integer NOT NULL CHECK (pending_per_service > 0),
+            manual_slots_per_service integer NOT NULL CHECK (manual_slots_per_service > 0)
+        );
+        """;
+
+    private readonly WorkflowScheduleLimits limits = ValidateLimits(limits);
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
+
+    /// <summary>Creates the durable journal with the default schedule limits.</summary>
+    /// <param name="dataSource">The same private database used by the allocation store.</param>
+    /// <param name="allocator">The shared allocator for scheduled work.</param>
+    /// <param name="observer">The optional test fault observer.</param>
+    /// <param name="recovery">The independently issued epoch when this journal runs in a protected host.</param>
+    public PostgresWorkflowScheduleJournal(NpgsqlDataSource dataSource, PostgresAllocator? allocator = null,
+        ITransactionObserver? observer = null, RecoveryRuntimeSession? recovery = null)
+        : this(dataSource, allocator, observer, recovery, new WorkflowScheduleLimits())
+    {
+    }
 
     private bool RecoveryEnabled => recovery is not null;
 
@@ -106,7 +133,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 2)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 3)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -121,6 +148,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 1, Schema, cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 2, ManualOccurrenceSchema, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 3, ScheduleCapacitySchema, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -152,6 +180,15 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             OperationId(fingerprint), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
+        var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        if ((current is null || (current.Lifecycle == ScheduleLifecycle.Removed && current.Schedule.Definition.Generation < generation)) &&
+            !await this.HasCalendarRoomAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false))
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return ScheduleRegistrationOutcome.Capacity;
+        }
+
         await using var register = new NpgsqlCommand(
             """
             INSERT INTO strategos_schedule.schedule AS s
@@ -259,6 +296,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             OperationId(id), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await this.LockScheduleCapacityAsync(connection, transaction, wake.Scope.Service, permit, cancellationToken).ConfigureAwait(false);
         await using var select = new NpgsqlCommand(
             """
             SELECT body FROM strategos_schedule.schedule
@@ -282,7 +320,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         }
 
         var plan = ScheduleOccurrenceCalculator.Reconcile(state, now);
-        int records = await RecordOccurrencesAsync(connection, transaction, plan.Occurrences, now, false, cancellationToken).ConfigureAwait(false);
+        int records = 0;
+        if (!plan.Occurrences.IsEmpty)
+        {
+            var (capacity, _) = await this.ReadDeliveryCapacityAsync(connection, transaction, wake.Scope, cancellationToken).ConfigureAwait(false);
+            records = await RecordOccurrencesAsync(connection, transaction, plan.Occurrences, now, false, capacity, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         if (records > 0)
         {
             await this.ObserveAsync(ExecutionTransaction.Request,
@@ -296,7 +341,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     }
 
     private static async Task<int> RecordOccurrencesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        IReadOnlyList<WorkflowOccurrence> occurrences, DateTimeOffset now, bool isManual, CancellationToken cancellationToken)
+        IReadOnlyList<WorkflowOccurrence> occurrences, DateTimeOffset now, bool isManual, int capacity, CancellationToken cancellationToken)
     {
         if (occurrences.Count == 0)
         {
@@ -304,13 +349,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         }
 
         await using var batch = new NpgsqlBatch(connection, transaction);
-        foreach (var occurrence in occurrences)
+        for (var index = 0; index < occurrences.Count; index++)
         {
+            var occurrence = occurrences[index];
             var command = new NpgsqlBatchCommand(
                 """
                 INSERT INTO strategos_schedule.occurrence
-                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
+                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual, disposition)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) ON CONFLICT DO NOTHING
                 """);
             command.Parameters.AddWithValue(occurrence.Scope.Service);
             command.Parameters.AddWithValue(occurrence.Scope.Tenant);
@@ -322,10 +368,79 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             command.Parameters.AddWithValue(now);
             command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
             command.Parameters.AddWithValue(isManual);
+            command.Parameters.AddWithValue(index < capacity ? (short)0 : (short)5);
             batch.BatchCommands.Add(command);
         }
 
         return await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static WorkflowScheduleLimits ValidateLimits(WorkflowScheduleLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        limits.Validate();
+        return limits;
+    }
+
+    private async Task LockScheduleCapacityAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, string service,
+        IRecoveryMutationPermit? permit, CancellationToken cancellationToken)
+    {
+        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 801147))", connection, transaction);
+        gate.Parameters.AddWithValue(service);
+        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var policy = new NpgsqlCommand("""
+            WITH installed AS (
+                INSERT INTO strategos_schedule.capacity
+                    (service, schedules_per_tenant, schedules_per_service, pending_per_tenant, pending_per_service, manual_slots_per_service)
+                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING RETURNING 1
+            )
+            SELECT EXISTS (SELECT 1 FROM installed) OR EXISTS (
+                SELECT 1 FROM strategos_schedule.capacity WHERE service = $1
+                    AND (schedules_per_tenant, schedules_per_service, pending_per_tenant, pending_per_service, manual_slots_per_service)
+                      = ($2, $3, $4, $5, $6)
+            )
+            """, connection, transaction);
+        policy.Parameters.AddWithValue(service);
+        policy.Parameters.AddWithValue(this.limits.SchedulesPerTenant);
+        policy.Parameters.AddWithValue(this.limits.SchedulesPerService);
+        policy.Parameters.AddWithValue(this.limits.PendingPerTenant);
+        policy.Parameters.AddWithValue(this.limits.PendingPerService);
+        policy.Parameters.AddWithValue(this.limits.ManualSlotsPerService);
+        if (await policy.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            throw new InvalidOperationException("The configured limits do not match the stored service schedule capacity.");
+        }
+    }
+
+    private async Task<bool> HasCalendarRoomAsync(NpgsqlConnection connection, NpgsqlTransaction transaction, ScheduleScope scope,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT count(*), count(*) FILTER (WHERE tenant = $2)
+            FROM strategos_schedule.schedule WHERE service = $1 AND COALESCE((body->>'Lifecycle')::integer, 0) <> $3
+            """, connection, transaction);
+        command.Parameters.AddWithValue(scope.Service);
+        command.Parameters.AddWithValue(scope.Tenant);
+        command.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await row.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return row.GetInt64(0) < this.limits.SchedulesPerService && row.GetInt64(1) < this.limits.SchedulesPerTenant;
+    }
+
+    private async Task<(int Available, long ManualPending)> ReadDeliveryCapacityAsync(NpgsqlConnection connection,
+        NpgsqlTransaction transaction, ScheduleScope scope, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT count(*), count(*) FILTER (WHERE tenant = $2), count(*) FILTER (WHERE is_manual)
+            FROM strategos_schedule.occurrence WHERE service = $1 AND disposition = 0
+            """, connection, transaction);
+        command.Parameters.AddWithValue(scope.Service);
+        command.Parameters.AddWithValue(scope.Tenant);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await row.ReadAsync(cancellationToken).ConfigureAwait(false);
+        return (ScheduleDeliveryRules.AvailableDeliveries(this.limits, row.GetInt64(0), row.GetInt64(1)), row.GetInt64(2));
     }
 
     /// <summary>Identifies the independent recovery scope used by this schedule and its allocated work.</summary>

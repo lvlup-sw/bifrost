@@ -174,7 +174,7 @@ public sealed class ScheduleJournalTests
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
             new PostgresWorkflowScheduleJournal(source).TriggerAsync(scopes[index % 2], new(1, 0), $"request-{index}", now).AsTask()));
         await Assert.That(results.Count(result => result.Outcome == ManualScheduleOutcome.Accepted))
-            .IsEqualTo(ScheduleDeliveryRules.ManualSlotsPerService);
+            .IsEqualTo(new WorkflowScheduleLimits().ManualSlotsPerService);
         await Assert.That(results.Count(result => result.Outcome == ManualScheduleOutcome.Capacity)).IsEqualTo(4);
         var accepted = Array.FindIndex(results, result => result.Outcome == ManualScheduleOutcome.Accepted);
         var refused = Array.FindIndex(results, result => result.Outcome == ManualScheduleOutcome.Capacity);
@@ -238,6 +238,84 @@ public sealed class ScheduleJournalTests
         await Assert.That(await replica.SettleAsync(pending, ScheduleSettlement.Delivered, now)).IsTrue();
         await Assert.That((await journal.ReadOccurrenceAsync(scope, manual.OccurrenceId!))!.Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ScheduleCapacitySeparatesRegistrationAndPendingTenantAndServiceLimits(bool durable)
+    {
+        await using var source = DataSource();
+        var limits = new WorkflowScheduleLimits
+        {
+            SchedulesPerTenant = 2,
+            SchedulesPerService = 3,
+            PendingPerTenant = 1,
+            PendingPerService = 2,
+        };
+        IWorkflowScheduleJournal journal;
+        if (durable)
+        {
+            var postgres = new PostgresWorkflowScheduleJournal(source, allocator: null, observer: null, recovery: null, limits);
+            await postgres.InitializeAsync();
+            journal = postgres;
+        }
+        else
+        {
+            journal = new InMemoryWorkflowScheduleJournal(limits);
+        }
+
+        var operations = (IWorkflowScheduleOperations)journal;
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var original = ScheduleAt(now);
+        var otherKey = At("also-due", original.Scope.Tenant);
+        var tenantOverflow = At("tenant-overflow", original.Scope.Tenant);
+        var secondTenant = At("second", "tenant-2");
+        var serviceOverflow = At("service-overflow", "tenant-3");
+        await Assert.That(await journal.RegisterAsync(original)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        if (durable)
+        {
+            var mismatched = new PostgresWorkflowScheduleJournal(source);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => mismatched.RegisterAsync(otherKey).AsTask());
+            await Assert.That(await operations.ReadScheduleAsync(otherKey.Scope)).IsNull();
+        }
+
+        await Assert.That(await journal.RegisterAsync(otherKey)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That(await journal.RegisterAsync(tenantOverflow)).IsEqualTo(ScheduleRegistrationOutcome.Capacity);
+        var registrations = await Task.WhenAll(journal.RegisterAsync(secondTenant).AsTask(), journal.RegisterAsync(serviceOverflow).AsTask());
+        await Assert.That(registrations.Count(result => result == ScheduleRegistrationOutcome.Registered)).IsEqualTo(1);
+        await Assert.That(registrations.Count(result => result == ScheduleRegistrationOutcome.Capacity)).IsEqualTo(1);
+        var admittedTenant = registrations[0] == ScheduleRegistrationOutcome.Registered ? secondTenant : serviceOverflow;
+        var rejectedTenant = registrations[0] == ScheduleRegistrationOutcome.Registered ? serviceOverflow : secondTenant;
+
+        var manual = await operations.TriggerAsync(original.Scope, new(1, 0), "manual", now);
+        await Assert.That(manual.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
+        await Assert.That((await operations.TriggerAsync(otherKey.Scope, new(1, 0), "tenant-full", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Capacity);
+        var wake = (await journal.ReadDueAsync(original.Scope.Service, now, 10)).Single(item => item.Scope == otherKey.Scope);
+        await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(1);
+        await Assert.That(await journal.ReconcileAsync(wake, now)).IsEqualTo(0);
+        var throttled = ScheduleOccurrenceCalculator.OccurrenceId(otherKey.Scope, 1, now);
+        await Assert.That((await operations.ReadOccurrenceAsync(otherKey.Scope, throttled))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Throttled);
+        await Assert.That((await operations.TriggerAsync(admittedTenant.Scope, new(1, 0), "other-tenant", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Accepted);
+
+        await Assert.That((await operations.ChangeLifecycleAsync(original.Scope, new(1, 0), ScheduleControl.Remove)).Outcome)
+            .IsEqualTo(ScheduleControlOutcome.Updated);
+        await Assert.That(await journal.RegisterAsync(rejectedTenant)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That((await operations.TriggerAsync(rejectedTenant.Scope, new(1, 0), "service-full", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Capacity);
+        var claim = (await journal.ClaimAsync(original.Scope.Service, now, Lease))!;
+        await Assert.That(await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now)).IsTrue();
+        await Assert.That((await operations.TriggerAsync(rejectedTenant.Scope, new(1, 0), "service-full", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Accepted);
+
+        WorkflowSchedule At(string key, string tenant) => original with
+        {
+            Scope = original.Scope with { Key = key, Tenant = tenant },
+            Definition = original.Definition with { Key = key },
+        };
     }
 
     [Test]
@@ -483,7 +561,8 @@ public sealed class ScheduleJournalTests
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-waker-{Guid.NewGuid():N}");
-        var first = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
+        var limits = new WorkflowScheduleLimits { SchedulesPerTenant = 68 };
+        var first = new PostgresWorkflowScheduleJournal(source, allocator: null, observer: null, new(gate, original), limits);
         await first.InitializeAsync();
 
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
@@ -509,7 +588,7 @@ public sealed class ScheduleJournalTests
             await Assert.That((await gate.ReconcileScopeAsync(current, scope, complete)).Cleared).IsTrue();
         }
 
-        var replacement = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, current));
+        var replacement = new PostgresWorkflowScheduleJournal(source, allocator: null, observer: null, new(gate, current), limits);
         var runner = new WorkflowScheduleRunner(replacement, new ExecutionHarness(now).Clock);
         var oldRunner = new WorkflowScheduleRunner(first, new ExecutionHarness(now).Clock);
         await Assert.ThrowsAsync<RecoveryGateException>(() => oldRunner.WakeDueAsync(seed.Scope.Service, 1).AsTask());
@@ -545,7 +624,8 @@ public sealed class ScheduleJournalTests
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
         var original = await gate.InitializeAsync($"scope-poller-{Guid.NewGuid():N}");
-        var first = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
+        var limits = new WorkflowScheduleLimits { PendingPerTenant = 162 };
+        var first = new PostgresWorkflowScheduleJournal(source, allocator: null, observer: null, new(gate, original), limits);
         await first.InitializeAsync();
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
         var seed = ScheduleAt(now);
@@ -580,7 +660,7 @@ public sealed class ScheduleJournalTests
         }
 
         var pollAt = now + Lease + Lease;
-        var replacement = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, current));
+        var replacement = new PostgresWorkflowScheduleJournal(source, allocator: null, observer: null, new(gate, current), limits);
         await Assert.ThrowsAsync<RecoveryGateException>(() => first.ClaimAsync(seed.Scope.Service, pollAt, Lease).AsTask());
         var results = await Task.WhenAll(
             replacement.ClaimCompatibleAsync(seed.Scope.Service, [Digest], pollAt, Lease).AsTask(),

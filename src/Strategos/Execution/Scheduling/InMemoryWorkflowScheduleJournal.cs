@@ -7,8 +7,23 @@ namespace Strategos.Execution.Scheduling;
 public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations
 {
     private readonly Lock gate = new();
+    private readonly WorkflowScheduleLimits limits;
     private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
     private readonly Dictionary<string, Delivery> deliveries = new(StringComparer.Ordinal);
+
+    /// <summary>Creates a local journal using the default schedule capacity.</summary>
+    public InMemoryWorkflowScheduleJournal()
+        : this(new WorkflowScheduleLimits())
+    {
+    }
+
+    /// <summary>Creates a local journal with the deployment's schedule capacity.</summary>
+    public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        limits.Validate();
+        this.limits = limits;
+    }
 
     /// <inheritdoc />
     public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default)
@@ -18,7 +33,8 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
         lock (this.gate)
         {
-            if (this.schedules.TryGetValue(schedule.Scope, out var current))
+            var exists = this.schedules.TryGetValue(schedule.Scope, out var current);
+            if (exists)
             {
                 var generation = current.State.Schedule.Definition.Generation;
                 if (generation >= schedule.Definition.Generation)
@@ -26,6 +42,17 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                     return ValueTask.FromResult(generation > schedule.Definition.Generation
                         ? ScheduleRegistrationOutcome.Superseded
                         : current.Fingerprint == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict);
+                }
+            }
+
+            if (!exists || current.State!.Lifecycle == ScheduleLifecycle.Removed)
+            {
+                var installed = this.schedules.Values.Where(entry => entry.State.Schedule.Scope.Service == schedule.Scope.Service &&
+                    entry.State.Lifecycle != ScheduleLifecycle.Removed).Select(entry => entry.State.Schedule.Scope).ToArray();
+                if (installed.Length >= this.limits.SchedulesPerService ||
+                    installed.Count(scope => scope.Tenant == schedule.Scope.Tenant) >= this.limits.SchedulesPerTenant)
+                {
+                    return ValueTask.FromResult(ScheduleRegistrationOutcome.Capacity);
                 }
             }
 
@@ -69,13 +96,23 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             }
 
             var plan = ScheduleOccurrenceCalculator.Reconcile(current.State, now);
+            var capacity = this.AvailableDeliveries(wake.Scope, out _);
+            var recorded = 0;
             foreach (var occurrence in plan.Occurrences)
             {
-                this.deliveries.TryAdd(occurrence.Id, new Delivery(occurrence, ScheduleOccurrenceCalculator.CanonicalUtc(now)));
+                var delivery = new Delivery(occurrence, ScheduleOccurrenceCalculator.CanonicalUtc(now))
+                {
+                    Status = capacity > 0 ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled,
+                };
+                if (this.deliveries.TryAdd(occurrence.Id, delivery))
+                {
+                    --capacity;
+                    ++recorded;
+                }
             }
 
             this.schedules[wake.Scope] = (plan.State, current.Fingerprint);
-            return ValueTask.FromResult(plan.Occurrences.Length);
+            return ValueTask.FromResult(recorded);
         }
     }
 
@@ -247,8 +284,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Conflict));
             }
 
-            if (this.deliveries.Values.Count(delivery => delivery.IsManual && delivery.Pending &&
-                    delivery.Occurrence.Scope.Service == scope.Service) >= ScheduleDeliveryRules.ManualSlotsPerService)
+            if (this.AvailableDeliveries(scope, out var manual) == 0 || manual >= this.limits.ManualSlotsPerService)
             {
                 return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Capacity));
             }
@@ -272,6 +308,15 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 this.deliveries.TryGetValue(occurrenceId, out var delivery) && delivery.Occurrence.Scope == scope
                     ? new(delivery.Occurrence, delivery.Status, delivery.WorkId) : null);
         }
+    }
+
+    private int AvailableDeliveries(ScheduleScope scope, out int manual)
+    {
+        var pending = this.deliveries.Values.Where(delivery => delivery.Pending &&
+            delivery.Occurrence.Scope.Service == scope.Service).ToArray();
+        manual = pending.Count(delivery => delivery.IsManual);
+        return ScheduleDeliveryRules.AvailableDeliveries(this.limits, pending.Length,
+            pending.Count(delivery => delivery.Occurrence.Scope.Tenant == scope.Tenant));
     }
 
     private Delivery? FindLiveDelivery(ScheduleDeliveryClaim claim, DateTimeOffset now)
@@ -327,8 +372,9 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 /// <summary>Shared validation and canonical timestamps for lease and retry enforcement.</summary>
 public static class ScheduleDeliveryRules
 {
-    /// <summary>The maximum pending manual occurrences admitted for one service.</summary>
-    public const int ManualSlotsPerService = 4;
+    /// <summary>Returns the remaining delivery slots satisfying both journal dimensions.</summary>
+    public static int AvailableDeliveries(WorkflowScheduleLimits limits, long servicePending, long tenantPending) =>
+        (int)Math.Max(0, Math.Min(limits.PendingPerService - servicePending, limits.PendingPerTenant - tenantPending));
 
     /// <summary>Validates tenant-specific registry page bounds and the exclusive schedule key.</summary>
     public static void ValidateSchedulePage(string service, string tenant, string? afterKey, int limit)
