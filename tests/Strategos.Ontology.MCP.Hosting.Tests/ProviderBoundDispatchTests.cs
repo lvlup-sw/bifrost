@@ -351,7 +351,6 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(secondaryRanking.GetArrayLength()).IsEqualTo(1);
             await Assert.That(secondaryRanking[0].GetRawText()).Contains("NORTH-SECOND");
 
-
             current = Principal("south", "read");
             response = await client.CallToolAsync("ontology_query", args);
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH-REVIEWER");
@@ -361,7 +360,6 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
                 new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH-REVIEWER" }).AsTask());
             currentGrants.Revoked = null;
-
 
             current = Principal("north", "read");
             ((ClaimsIdentity)current.Identity!).AddClaim(new Claim("sub", "conflicting-actor"));
