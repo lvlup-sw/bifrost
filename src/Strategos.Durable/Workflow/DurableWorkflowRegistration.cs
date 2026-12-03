@@ -200,7 +200,7 @@ public static class DurableWorkflowRegistration
     private static bool UsesWorkflowStorage(IServiceCollection services) =>
         services.Any(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource));
 
-    private static NpgsqlDataSource DataSource(IServiceProvider services) =>
+    internal static NpgsqlDataSource DataSource(IServiceProvider services) =>
         services.GetRequiredKeyedService<NpgsqlDataSource>(WorkflowDataSource);
 
     private static void ValidateSchema(string schema)
