@@ -25,11 +25,25 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <param name="clock">The host clock for admission and virtual time.</param>
     /// <param name="capabilities">The capabilities registered by the host.</param>
     /// <param name="schedules">The explicit typed local schedule bindings when the role declares schedules.</param>
-    /// <param name="fairness">The explicitly bound fairness projections for keyed local pools.</param>
     public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock = null,
-        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null,
-        IEnumerable<LocalFairnessBinding>? fairness = null)
+        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null)
+        : this(manifest, worker, expectedDigest, limits, clock, capabilities, schedules, [])
+    {
+    }
+
+    /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
+    /// <param name="manifest">The compiled dispatcher manifest.</param>
+    /// <param name="worker">The frozen worker bindings.</param>
+    /// <param name="expectedDigest">The graph identity selected by the host.</param>
+    /// <param name="limits">The explicit limits for each compiled pool.</param>
+    /// <param name="clock">The host clock for admission and virtual time.</param>
+    /// <param name="capabilities">The capabilities registered by the host.</param>
+    /// <param name="schedules">The explicit typed local schedule bindings when the role declares schedules.</param>
+    /// <param name="fairness">The explicitly bound fairness projections for keyed local pools.</param>
+    public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock,
+        IReadOnlySet<string>? capabilities, LocalScheduleBindings? schedules, IEnumerable<LocalFairnessBinding> fairness)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(worker);
@@ -48,7 +62,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         this.jobs = manifest.Jobs.ToImmutableDictionary(job => job.Key);
-        this.fairness = (fairness ?? []).ToImmutableDictionary(binding => binding.Pool, StringComparer.Ordinal);
+        ArgumentNullException.ThrowIfNull(fairness);
+        this.fairness = fairness.ToImmutableDictionary(binding => binding.Pool, StringComparer.Ordinal);
         var workerJobs = worker.Manifest.Jobs.ToImmutableDictionary(job => job.Key);
         var availablePools = manifest.Pools.Select(pool => pool.Key).ToImmutableHashSet(StringComparer.Ordinal);
         if (limits.Count != availablePools.Count || this.jobs.Count != workerJobs.Count)

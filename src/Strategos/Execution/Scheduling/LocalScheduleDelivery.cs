@@ -43,9 +43,11 @@ public sealed class LocalScheduleBinding
                 return admission.Outcome switch
                 {
                     LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId),
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull when occurrence.RejectOnFull =>
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull
+                        when occurrence.RejectOnFull =>
                         (ScheduleSettlement.Rejected, null),
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.Stopped =>
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or
+                        LocalAdmissionOutcome.Stopped =>
                         (ScheduleSettlement.Deferred, null),
                     _ => (ScheduleSettlement.Reconcile, null),
                 };

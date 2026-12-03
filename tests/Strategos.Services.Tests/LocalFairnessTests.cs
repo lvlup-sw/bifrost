@@ -42,7 +42,7 @@ public sealed class LocalFairnessTests
             }).Build();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(compiled, worker, Limits(), fairness: [fairness]);
+        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, Limits(), fairness: [fairness]);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
@@ -116,7 +116,7 @@ public sealed class LocalFairnessTests
             .Bind(job, "keyed.worker", (_, turn, _) => ValueTask.FromResult(turn.Number)).Build();
         var other = LocalFairnessBinding.Create("documents", "wrong.key", new Schema<Turn>("turn.input"), KeyOf);
         var failure = Assert.Throws<ArgumentException>(() => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            Limits(), fairness: [other]));
+            Limits(), clock: null, capabilities: null, schedules: null, fairness: [other]));
         await Assert.That(failure!.Message).Contains("matching fairness projection");
     }
 

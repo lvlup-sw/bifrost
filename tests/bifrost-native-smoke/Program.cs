@@ -64,7 +64,7 @@ await using var local = new LocalDispatcher(dispatcher, bindings, compiled.Diges
     {
         ["probe"] = new(1, 1, 1, TimeSpan.Zero),
         ["keyed"] = new(4, 4, 2, TimeSpan.Zero) { FairnessKey = new(2, 1) },
-    }, clock, schedules: deliveryBindings,
+    }, clock, capabilities: null, schedules: deliveryBindings,
     fairness: [LocalFairnessBinding.Create("keyed", "probe.key", RuntimeProbe.Schema, RuntimeProbe.KeyOf)]);
 var first = local.TryDispatch(direct, Request("busy", "first"));
 try

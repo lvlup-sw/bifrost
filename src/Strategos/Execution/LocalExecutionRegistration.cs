@@ -24,12 +24,35 @@ public static partial class LocalExecutionRegistration
     /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
     /// <param name="file">The source file of the registration.</param>
     /// <param name="line">The source line of the registration.</param>
-    /// <param name="fairness">The typed projection binding for each declared local fairness key.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddStrategosLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities = null,
-        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0,
-        IEnumerable<LocalFairnessBinding>? fairness = null)
+        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0) =>
+        AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, [], file, line);
+
+    /// <summary>Adds local roles with the typed projections for their declared fairness keys.</summary>
+    /// <param name="services">The host service collection.</param>
+    /// <param name="compiled">The compiled service graph and role manifests.</param>
+    /// <param name="worker">The frozen worker bindings for this service.</param>
+    /// <param name="limits">The deployed pool limits.</param>
+    /// <param name="fairness">The typed projection binding for each declared local fairness key.</param>
+    /// <param name="capabilities">The registered capabilities of these roles.</param>
+    /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
+    /// <param name="file">The source file of the registration.</param>
+    /// <param name="line">The source line of the registration.</param>
+    /// <returns>The same service collection.</returns>
+    public static IServiceCollection AddStrategosKeyedLocalExecution(this IServiceCollection services, CompiledService compiled,
+        BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IEnumerable<LocalFairnessBinding> fairness,
+        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null,
+        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+    {
+        ArgumentNullException.ThrowIfNull(fairness);
+        return AddLocalExecution(services, compiled, worker, limits, capabilities, schedules, fairness.ToArray(), file, line);
+    }
+
+    private static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, BoundWorker worker,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
@@ -55,7 +78,6 @@ public static partial class LocalExecutionRegistration
         }
 
         var dispatcherRequirements = RoleArtifacts.Requirements(compiled.Dispatcher);
-        var fairnessBindings = fairness?.ToArray() ?? [];
         var projections = (schedules?.Projections ?? []).Concat(fairnessBindings.Select(binding => binding.Requirement))
             .DistinctBy(binding => binding.Id, StringComparer.Ordinal).ToArray();
         var schemas = compiled.Dispatcher.Jobs.Select(job => job.InputSchema)
