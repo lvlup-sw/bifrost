@@ -28,6 +28,9 @@ public sealed record WorkflowRunDocument(
     Guid? CursorId,
     ImmutableDictionary<string, int> LoopIterations)
 {
+    /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
+    public string? IngressActor { get; init; }
+
     /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
     public EdgeKind? TerminalOutcome { get; init; }
 
@@ -71,7 +74,14 @@ public sealed record WorkflowResultDocument(
 /// <summary>The authenticated actor and pinned inference evidence committed for an exact typed result.</summary>
 public sealed record WorkflowInferenceEvidenceDocument(
     string Id, DispatchAddress Address, string ActivationId, ActivatedJobExecutable Executable,
-    string Digest, WorkerInferenceProvenance Provenance);
+    string Digest, WorkerInferenceProvenance Provenance)
+{
+    /// <summary>The original isolated launch whose artifact was verified by the trusted host.</summary>
+    public Guid? IsolatedLaunchId { get; init; }
+
+    /// <summary>The exact versioned artifact verified by the trusted host for an isolated result.</summary>
+    public WorkerResultArtifact? Artifact { get; init; }
+}
 
 /// <summary>A visit or outcome revision requiring reconciliation.</summary>
 public sealed record WorkflowReconciliationDocument(

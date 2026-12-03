@@ -77,6 +77,9 @@ public sealed record IsolatedWorkerRequest(
 {
     /// <summary>The independent epoch the runner must verify at actual container or effect acceptance.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
+
+    /// <summary>The original authenticated ingress actor, without publishing credentials.</summary>
+    public string? IngressActor { get; init; }
 }
 
 /// <summary>The provider's authoritative state for the specified launch.</summary>

@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 using Bifrost.Contracts;
 
@@ -9,6 +11,7 @@ using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
 namespace Strategos.Durable.Tests;
@@ -257,9 +260,10 @@ public sealed partial class WorkflowCoordinatorTests
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
 
-    private sealed class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
+    private sealed class SupervisorRunner : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler, IIsolatedInferenceArtifactStore
     {
         private readonly ConcurrentDictionary<Guid, (IsolatedWorkerRequest Request, IsolatedWorkerObservation Observation)> launches = new();
+        private readonly ConcurrentDictionary<Guid, (WorkerResultArtifact Artifact, byte[] Bytes)> inference = new();
 
         public bool EnforcesLaunchAuthority => true;
 
@@ -330,12 +334,39 @@ public sealed partial class WorkflowCoordinatorTests
                 request.Executable.ArtifactDigest) { RecoveryEpoch = request.RecoveryEpoch });
         }
 
+        public IsolatedWorkerRequest Assignment(Guid launchId) => this.launches[launchId].Request;
+
+        public void PublishInference(Guid launchId, WorkerInferenceCandidate candidate, bool substituteBytes)
+        {
+            var request = this.Assignment(launchId);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(candidate, JsonSerializerOptions.Web);
+            var digest = Convert.ToHexStringLower(SHA256.HashData(bytes));
+            var artifact = new WorkerResultArtifact(new ArtifactRefV1(1, $"immutable/{launchId:N}", digest,
+                "application/json", bytes.Length), "inference-version-one");
+            if (substituteBytes)
+            {
+                bytes[^2] ^= 1;
+            }
+
+            this.inference[launchId] = (artifact, bytes);
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 1, artifact, candidate.Output,
+                request.ActivationId, request.Executable.ArtifactDigest) { RecoveryEpoch = request.RecoveryEpoch });
+        }
+
+        public ValueTask<Stream?> OpenAsync(
+            IsolatedWorkerRequest request, WorkerResultArtifact artifact, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Stream?>(this.inference.TryGetValue(request.LaunchId, out var stored) && stored.Artifact == artifact
+                ? new MemoryStream(stored.Bytes, writable: false)
+                : null);
+
         public ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact, System.Text.Json.JsonElement result,
             CancellationToken cancellationToken)
         {
             this.VerifiedArtifact = artifact;
-            return ValueTask.FromResult(request.LaunchId != Guid.Empty && artifact.ObjectVersion == "version-one" &&
-                artifact.Reference.Sha256 == Digest("fixture-object") && result.GetInt32() == 27);
+            return ValueTask.FromResult(
+                (this.inference.TryGetValue(request.LaunchId, out var pinned) && pinned.Artifact == artifact) ||
+                (request.LaunchId != Guid.Empty && artifact.ObjectVersion == "version-one" &&
+                 artifact.Reference.Sha256 == Digest("fixture-object") && result.GetInt32() == 27));
         }
 
         public ValueTask<WorkerEffectDecision> ReconcileAsync(

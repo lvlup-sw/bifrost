@@ -541,7 +541,7 @@ public sealed partial class WorkflowCoordinatorTests
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
             bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
             bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
-            RecoveryRuntimeSession? recovery = null)
+            RecoveryRuntimeSession? recovery = null, bool isolatedInference = false)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -570,7 +570,12 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Services.AddSingleton(recovery);
                 }
 
-                if (workerInference.HasValue)
+                if (isolatedInference)
+                {
+                    options.Services.AddSingleton<IIsolatedInferenceArtifactStore>(supervisedRunner!);
+                    options.Services.AddStrategosIsolatedInference<SupervisorRunner>();
+                }
+                else if (workerInference.HasValue)
                 {
                     options.Services.AddStrategosDurableInference<FixtureInferenceAuthority>();
                 }

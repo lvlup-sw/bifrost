@@ -49,14 +49,15 @@ public sealed class DurableOutcomeWriter(
             (context, staged, ct) => allocator.CompleteAsync(context.Transaction, address.Tenant, workId, leaseId, staged, ct),
             cancellationToken, effect);
 
-    internal Task<OutcomeResult> CompleteInferenceAsync(InferenceCompletion inference, CancellationToken cancellationToken)
+    internal Task<OutcomeResult> CompleteInferenceAsync(
+        InferenceCompletion inference, CancellationToken cancellationToken, WorkflowEffectIntent? effect = null)
     {
         var admission = inference.Admission;
         return this.WriteAsync(admission.Address, admission.WorkId, new(AllocationOutcomeKind.Succeeded),
             new(admission.ResultSchema, inference.Candidate.Output),
             (context, staged, ct) => allocator.CompleteAsync(
                 context.Transaction, admission.Address.Tenant, admission.WorkId, admission.LeaseId, staged, ct),
-            cancellationToken, inference: inference);
+            cancellationToken, effect, inference);
     }
 
     /// <summary>Records a revision-checked decision from an authorized operator.</summary>
@@ -115,8 +116,7 @@ public sealed class DurableOutcomeWriter(
 
         var intent = document.Visit.Intent;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && inference is null &&
-            intent.Run.ActivationId is { } activationId && activations?.Find(activationId) is { } activation &&
-            InferenceCompletion.RequiresEvidence(activation.Manifest.EffectiveSettings, intent))
+            await this.RequiresInferenceAsync(context, intent, ct).ConfigureAwait(false))
         {
             return new(OutcomeStatus.Conflict);
         }
@@ -127,7 +127,14 @@ public sealed class DurableOutcomeWriter(
             provenance = await inference.VerifyAsync(context, intent, ct).ConfigureAwait(false);
             if (provenance is null)
             {
-                return new(OutcomeStatus.Conflict);
+                if (inference.Admission.IsolatedLaunchId is null)
+                {
+                    return new(OutcomeStatus.Conflict);
+                }
+
+                outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "Isolated inference provenance did not match its admission.");
+                result = null;
+                effect = null;
             }
         }
 
@@ -146,10 +153,13 @@ public sealed class DurableOutcomeWriter(
             return committed;
         }
 
-        if (provenance is not null)
+        if (provenance is not null && receipt.Outcome.Kind == AllocationOutcomeKind.Succeeded)
         {
             string evidenceId = WorkflowResultDocument.Key(workId, receipt.Revision);
-            string proofDigest = Digest(JsonSerializer.Serialize(provenance));
+            var artifact = inference?.Artifact;
+            var launchId = inference?.Admission.IsolatedLaunchId;
+            string proofDigest = Digest(artifact is null ? JsonSerializer.Serialize(provenance) :
+                JsonSerializer.Serialize(new { provenance, artifact, launchId }));
             if (committed.Status == OutcomeStatus.Duplicate)
             {
                 var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, ct).ConfigureAwait(false);
@@ -162,7 +172,11 @@ public sealed class DurableOutcomeWriter(
             if (committed.Status == OutcomeStatus.Applied)
             {
                 context.Documents.Insert(new WorkflowInferenceEvidenceDocument(
-                    evidenceId, address, intent.Run.ActivationId!, intent.Executable!, proofDigest, provenance));
+                    evidenceId, address, intent.Run.ActivationId!, intent.Executable!, proofDigest, provenance)
+                {
+                    Artifact = artifact,
+                    IsolatedLaunchId = launchId,
+                });
                 await context.ObserveWriteAsync("workflow-inference-evidence", ct).ConfigureAwait(false);
             }
         }
@@ -183,6 +197,24 @@ public sealed class DurableOutcomeWriter(
         await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
         await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
         return committed;
+    }
+
+    private async ValueTask<bool> RequiresInferenceAsync(
+        WorkflowTransactionContext context, DispatchIntent intent, CancellationToken cancellationToken)
+    {
+        if (intent.Run.ActivationId is not { } activationId)
+        {
+            return false;
+        }
+
+        if (activations?.Find(activationId) is { } active)
+        {
+            return InferenceCompletion.RequiresEvidence(active.Manifest.EffectiveSettings, intent.Job);
+        }
+
+        var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
+            WorkflowRunDocument.Key(intent.Run), cancellationToken).ConfigureAwait(false);
+        return saved?.Run != intent.Run || InferenceCompletion.RequiresEvidence(saved, intent.Job);
     }
 
     private static async Task<OutcomeResult> CompleteEffectOutcomeAsync(

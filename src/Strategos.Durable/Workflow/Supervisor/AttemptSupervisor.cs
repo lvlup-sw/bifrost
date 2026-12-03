@@ -6,6 +6,7 @@ using Marten;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
@@ -21,11 +22,23 @@ public sealed class AttemptSupervisor
     private readonly IDurableResultReader readers;
     private readonly IWorkerEffectReconciler effects;
     private readonly RecoveryRuntimeSession? recovery;
+    private readonly WorkflowActivationCatalog? activations;
+    private readonly DurableInferenceCompletion? inference;
+    private readonly IsolatedInferenceArtifactReader? inferenceArtifact;
 
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
     public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
         DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts, IDurableResultReader readers,
         IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null, RecoveryRuntimeSession? recovery = null)
+        : this(null, transactions, allocator, documents, outcomes, launcher, artifacts, readers, effects, limits, effectPlan, recovery)
+    {
+    }
+
+    /// <summary>Composes the supervisor with optional activation-pinned isolated inference completion.</summary>
+    public AttemptSupervisor(WorkflowActivationCatalog? activations, WorkflowTransactions transactions, PostgresAllocator allocator,
+        IDocumentStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
+        IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null,
+        RecoveryRuntimeSession? recovery = null, DurableInferenceCompletion? inference = null, IIsolatedInferenceArtifactStore? inferenceStore = null)
     {
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
@@ -37,6 +50,9 @@ public sealed class AttemptSupervisor
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
         this.recovery = recovery;
+        this.activations = activations;
+        this.inference = inference;
+        this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
         this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch);
         if (recovery is not null && !launcher.EnforcesRecoveryEpoch)
         {
@@ -210,6 +226,15 @@ public sealed class AttemptSupervisor
             seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
             artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
             await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken).ConfigureAwait(false);
+        WorkerInferenceCandidate? candidate = null;
+        if (verified && this.RequiresInference(launch))
+        {
+            candidate = this.inference is not null && this.inferenceArtifact is not null
+                ? await this.inferenceArtifact.ReadAsync(request, artifact!, seen.Result, cancellationToken).ConfigureAwait(false)
+                : null;
+            verified = candidate is not null;
+        }
+
         await using var callback = verified && this.recovery is { } session
             ? await session.EnterCallbackAsync(seen.RecoveryEpoch!, SupervisorStore.Scope(claim.Address), launch.Id, cancellationToken)
                 .ConfigureAwait(false)
@@ -217,7 +242,8 @@ public sealed class AttemptSupervisor
         var closed = await this.store.CloseAsync(claim, launch.Id, spend,
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired,
             verified ? null : "Isolated worker result evidence failed verification.",
-            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken).ConfigureAwait(false);
+            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken, candidate)
+            .ConfigureAwait(false);
         var result = await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
         if (callback is not null)
         {
@@ -284,14 +310,33 @@ public sealed class AttemptSupervisor
         var result = !priorEpoch && launch.ResultJson is { } json
             ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
             : null;
-        var recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
-            ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
-                .ConfigureAwait(false)
-            : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
-                .ConfigureAwait(false);
+        OutcomeResult recorded;
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))
+        {
+            recorded = this.inference is not null && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
+                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken)
+                    .ConfigureAwait(false)
+                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                    new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated launch has no verified inference evidence."),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
+                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
+                    .ConfigureAwait(false)
+                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }
+
+    private bool RequiresInference(WorkflowSupervisorLaunch launch) =>
+        launch.RequiresInferenceEvidence || launch.InferenceCandidate is not null ||
+        (this.activations?.Find(launch.Request.ActivationId) is { } activation &&
+         InferenceCompletion.RequiresEvidence(activation.Manifest.EffectiveSettings, launch.Request.Executable.Job));
 
     private async ValueTask<IsolatedWorkerObservation> CallRunnerAsync(WorkflowSupervisorLaunch launch,
         Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> mutate, Func<IsolatedWorkerObservation, bool> acknowledged,

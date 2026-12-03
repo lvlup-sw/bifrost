@@ -24,6 +24,27 @@ public sealed partial class DurableCoordinator(
     public Task<DispatchIntent?> StartAsync(
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
         CancellationToken cancellationToken = default)
+        => this.StartAuthorizedAsync(run, initialState, inputs, null, cancellationToken);
+
+    /// <summary>Starts a workflow under the original principal authenticated by the ingress host.</summary>
+    public Task<DispatchIntent?> StartAuthenticatedAsync(
+        RemoteJobPrincipal principal, WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
+        if (principal.TenantId != run.Tenant || principal.ActorId.Length > 256)
+        {
+            throw new UnauthorizedAccessException("The workflow ingress identity is outside the admitted tenant or actor scope.");
+        }
+
+        return this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken);
+    }
+
+    private Task<DispatchIntent?> StartAuthorizedAsync(
+        WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs, string? ingressActor,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
@@ -35,7 +56,7 @@ public sealed partial class DurableCoordinator(
         var id = WorkflowRunDocument.Key(run);
         return transactions.ExecuteScopedAsync(
             ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
-            (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ct), cancellationToken);
+            (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ingressActor, ct), cancellationToken);
     }
 
     /// <summary>Advances the currently linked visit from its exact committed outcome.</summary>
@@ -56,7 +77,7 @@ public sealed partial class DurableCoordinator(
 
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
-        WorkflowActivationInputs inputs, CancellationToken cancellationToken)
+        WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken)
     {
         // All writers acquire the allocator's generation lock before loading mutable documents.
         var advance = await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
@@ -66,7 +87,7 @@ public sealed partial class DurableCoordinator(
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
-                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs)
+                existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs || existing.IngressActor != ingressActor)
             {
                 throw new InvalidOperationException("This workflow generation already has different immutable input.");
             }
@@ -96,7 +117,10 @@ public sealed partial class DurableCoordinator(
             .ConfigureAwait(false);
         context.Documents.Insert(new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
             entry.Cursor.State, 1, entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node,
-            entry.CursorId, entry.Cursor.Iterations));
+            entry.CursorId, entry.Cursor.Iterations)
+        {
+            IngressActor = ingressActor,
+        });
         await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);
 
         foreach (var retired in advance.Superseded)

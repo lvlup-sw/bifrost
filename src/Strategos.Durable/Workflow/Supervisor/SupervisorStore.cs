@@ -86,12 +86,20 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Guid id = Guid.NewGuid();
                 var effect = last?.Request.EffectId ?? Guid.NewGuid();
                 var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
+                var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
+                    WorkflowRunDocument.Key(intent.Run), ct).ConfigureAwait(false);
+                if (run?.Run != intent.Run)
+                {
+                    throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
+                }
+
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout),
-                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch };
+                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch, IngressActor = run.IngressActor };
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
-                    CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect);
+                    CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
+                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(run, intent.Job));
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
                 await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
@@ -210,7 +218,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
     internal Task<WorkflowSupervisorLaunch?> CloseAsync(
         SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
-        WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken) =>
+        WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken,
+        WorkerInferenceCandidate? candidate = null) =>
         transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, ct) =>
         {
@@ -262,6 +271,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Reason = reason,
                 Artifact = artifact,
                 ResultJson = resultJson,
+                InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
             };
             StoreClosure(context, budget, launch, closed, actualSpend);
             await context.ObserveWriteAsync("supervisor-launch-closed", ct).ConfigureAwait(false);
