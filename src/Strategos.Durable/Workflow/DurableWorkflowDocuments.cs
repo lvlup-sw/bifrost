@@ -31,6 +31,9 @@ public sealed record WorkflowRunDocument(
     /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
     public string? IngressActor { get; init; }
 
+    /// <summary>The exact parent call that created this child workflow, when present.</summary>
+    public Guid? ParentCallId { get; init; }
+
     /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
     public EdgeKind? TerminalOutcome { get; init; }
 
@@ -114,6 +117,8 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowInferenceEvidenceDocument>();
         options.Schema.For<WorkflowReconciliationDocument>();
         options.Schema.For<WorkflowForkDocument>();
+        options.Schema.For<WorkflowChildCallDocument>();
+        options.Schema.For<WorkflowChildTerminalDocument>();
         options.Schema.For<WorkflowApprovalDocument>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();

@@ -48,6 +48,12 @@ public sealed class WorkflowPreAdmissionCloser(
             PendingReserved = false,
         });
         context.Documents.Store(next);
+        if (next.ParentCallId.HasValue)
+        {
+            var recordedAt = await DurableCoordinator.DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+            await DurableCoordinator.StoreTerminalChildAsync(context, next, recordedAt, cancellationToken).ConfigureAwait(false);
+        }
+
         await context.ObserveWriteAsync("effect-pre-admission-close", cancellationToken).ConfigureAwait(false);
         return next.Revision;
     }

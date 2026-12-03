@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Marten;
 using Npgsql;
@@ -12,11 +13,13 @@ using Wolverine.Runtime;
 namespace Strategos.Durable.Workflow;
 
 /// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
-public sealed class WorkflowTransactionContext
+public sealed class WorkflowTransactionContext : IAsyncDisposable
 {
     private readonly ExecutionTransaction step;
     private readonly string invocationId;
     private readonly ITransactionObserver? observer;
+    private readonly RecoveryRuntimeSession? recovery;
+    private readonly List<IRecoveryMutationPermit> childScopes = [];
 
     internal WorkflowTransactionContext(
         NpgsqlTransaction transaction,
@@ -24,7 +27,8 @@ public sealed class WorkflowTransactionContext
         MessageContext outbox,
         ExecutionTransaction step,
         Guid invocationId,
-        ITransactionObserver? observer)
+        ITransactionObserver? observer,
+        RecoveryRuntimeSession? recovery)
     {
         this.Transaction = transaction;
         this.Documents = documents;
@@ -32,6 +36,7 @@ public sealed class WorkflowTransactionContext
         this.step = step;
         this.invocationId = invocationId.ToString("N");
         this.observer = observer;
+        this.recovery = recovery;
     }
 
     /// <summary>The active PostgreSQL transaction for immediate Strategos writes.</summary>
@@ -52,6 +57,40 @@ public sealed class WorkflowTransactionContext
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         return this.ObserveAsync(TransactionMoment.AfterWrite, cancellationToken, name);
+    }
+
+    async ValueTask IAsyncDisposable.DisposeAsync()
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await permit.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal async ValueTask EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken)
+    {
+        if (this.recovery is not null)
+        {
+            var permit = await this.recovery.EnterWorkloadAsync(scope, RecoveryMutation.WorkflowWrite, callId, cancellationToken)
+                .ConfigureAwait(false);
+            this.childScopes.Add(permit);
+        }
+    }
+
+    internal async Task StageChildScopeReceiptsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(this.Transaction, permit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task RecordChildScopesCommittedAsync()
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+        }
     }
 
     internal ValueTask ObserveAsync(

@@ -102,7 +102,8 @@ public sealed partial class DurableCoordinator
 
             bool awaiting = visit.Visit.Phase == DispatchPhase.AwaitingOutcome && document.CurrentInvocation == address.InvocationId &&
                 document.CursorId == visit.Visit.Intent.CursorId;
-            bool terminal = document.TerminalOutcome == EdgeKind.Success && document.LastTerminalInvocation == address.InvocationId;
+            bool terminal = document.ParentCallId is null && document.TerminalOutcome == EdgeKind.Success &&
+                document.LastTerminalInvocation == address.InvocationId;
             if (!awaiting && !terminal)
             {
                 return new(false, Reason: "The effect is no longer the workflow's eligible visit.");
@@ -141,7 +142,7 @@ public sealed partial class DurableCoordinator
             {
                 Visit = visit.Visit with { LastOutcomeRevision = notice.Revision, Phase = DispatchPhase.Completed, CancellationRequested = true },
             });
-            context.Documents.Store(document with
+            var advanced = document with
             {
                 State = result,
                 Revision = checked(document.Revision + 1),
@@ -150,7 +151,9 @@ public sealed partial class DurableCoordinator
                 CurrentInvocation = null,
                 TerminalOutcome = EdgeKind.Cancelled,
                 LastTerminalInvocation = address.InvocationId,
-            });
+            };
+            context.Documents.Store(advanced);
+            await StoreTerminalChildAsync(context, advanced, recordedAt, ct).ConfigureAwait(false);
             await context.ObserveWriteAsync("workflow-compensation", ct).ConfigureAwait(false);
             return new(true, saved);
         }, cancellationToken);

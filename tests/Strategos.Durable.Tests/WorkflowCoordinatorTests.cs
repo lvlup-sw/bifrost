@@ -562,12 +562,12 @@ public sealed partial class WorkflowCoordinatorTests
             bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
             RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
-            InferenceArtifactAuthority? inferenceArtifacts = null)
+            InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = Compile(fork, approvalTimeout, supervisedRetry, terminalFirst);
+            var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
@@ -666,6 +666,7 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Discovery.DisableConventionalDiscovery();
                     options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue("admit").UseDurableOutbox();
                     options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                     options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                 }
             }).Build();
@@ -737,6 +738,8 @@ public sealed partial class WorkflowCoordinatorTests
             binding.Id switch
             {
                 "durable.request" => args[0],
+                "durable.child.input" => Json(ChildInput(args[0].GetInt32())),
+                "durable.child.completion" => Json(ChildCompletion(args[0].GetInt32(), args[1].GetInt32())),
                 "durable.reduce" => args[1],
                 "durable.failure" => Json(-2),
                 "durable.compensate" => Json(-args[0].GetInt32()),

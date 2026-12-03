@@ -67,6 +67,7 @@ public static class DurableWorkflowRegistration
         options.Discovery.DisableConventionalDiscovery();
         options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
         options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+        options.PublishMessage<DurableChildOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
         options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
 
         foreach (var role in roles)
@@ -79,6 +80,7 @@ public static class DurableWorkflowRegistration
             options.Services.TryAddScoped<DurableCoordinator>();
             options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
             options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
+            options.Discovery.IncludeType(typeof(DurableChildOutcomeHandler));
             options.Discovery.IncludeType(typeof(DurableApprovalTimeoutHandler));
             options.ListenToPostgresqlQueue(OutcomeQueue).UseDurableInbox();
         }

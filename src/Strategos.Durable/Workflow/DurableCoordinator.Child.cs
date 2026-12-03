@@ -1,0 +1,176 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+
+using Wolverine;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>The immutable link owned by one parent cursor and its child run.</summary>
+public sealed record WorkflowChildCallDocument(
+    Guid Id, WorkflowRunIdentity Parent, string ParentNode, WorkflowRunIdentity Child, string ChildStateSchema);
+
+/// <summary>The child's first committed terminal disposition, with state in its pinned schema.</summary>
+public sealed record WorkflowChildTerminalDocument(
+    Guid Id, WorkflowRunIdentity Child, string StateSchema, EdgeKind Outcome, JsonElement State, DateTimeOffset RecordedAt);
+
+/// <summary>Wakes the parent to read its own child's authoritative terminal receipt.</summary>
+public sealed record DurableChildOutcomeMessage(WorkflowRunIdentity Parent, Guid CallId);
+
+/// <summary>Consumes a child completion through the standard coordinator inbox.</summary>
+public static class DurableChildOutcomeHandler
+{
+    /// <summary>Resumes the exact waiting parent cursor from its saved child receipt.</summary>
+    public static Task Handle(
+        DurableChildOutcomeMessage message, DurableCoordinator coordinator, IMessageContext context, CancellationToken cancellationToken) =>
+        coordinator.ResumeChildAsync(message, context.Envelope, cancellationToken);
+}
+
+public sealed partial class DurableCoordinator
+{
+    private const string ChildScopePrefix = "strategos-child:";
+
+    /// <summary>Advances only the waiting parent cursor owned by this committed child outcome.</summary>
+    public Task<ContinuationDisposition> ResumeChildAsync(
+        DurableChildOutcomeMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentNullException.ThrowIfNull(message.Parent);
+        ArgumentOutOfRangeException.ThrowIfEqual(message.CallId, Guid.Empty);
+        return transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Resume, message.CallId, incoming, new RecoveryScope(message.Parent.Tenant, message.Parent.Scope),
+            (context, ct) => this.ResumeChildCoreAsync(context, message, ct), cancellationToken);
+    }
+
+    private async Task<ContinuationDisposition> ResumeChildCoreAsync(
+        WorkflowTransactionContext context, DurableChildOutcomeMessage message, CancellationToken cancellationToken)
+    {
+        var call = await context.Documents.LoadAsync<WorkflowChildCallDocument>(message.CallId, cancellationToken).ConfigureAwait(false);
+        if (call is null || call.Parent != message.Parent)
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        var active = await PostgresAllocator.LockGenerationAsync(
+            context.Transaction, call.Parent.Tenant, call.Parent.Scope, cancellationToken).ConfigureAwait(false);
+        if (active != call.Parent.Generation)
+        {
+            return ContinuationDisposition.Superseded;
+        }
+
+        var parent = await context.Documents.LoadAsync<WorkflowRunDocument>(
+            WorkflowRunDocument.Key(call.Parent), cancellationToken).ConfigureAwait(false);
+        if (parent?.Run != call.Parent || parent.CursorId != call.Id || parent.NextNode != call.ParentNode)
+        {
+            return ContinuationDisposition.Ignored;
+        }
+
+        var terminal = await context.Documents.LoadAsync<WorkflowChildTerminalDocument>(call.Id, cancellationToken).ConfigureAwait(false);
+        if (terminal is null || terminal.Child != call.Child || terminal.StateSchema != call.ChildStateSchema)
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        var execution = this.RestoreExecution(parent, terminal.RecordedAt);
+        var node = execution.Table.Nodes[call.ParentNode];
+        if (node.Subworkflow is not { } link || link.Workflow != terminal.Child.Workflow ||
+            parent.Run.ActivationId != terminal.Child.ActivationId || parent.Run.GraphDigest != terminal.Child.GraphDigest ||
+            execution.Activation.FindWorkflow(link.Workflow)?.StateSchema != terminal.StateSchema)
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        var cursor = terminal.Outcome == EdgeKind.Success
+            ? ResolveCursor(execution, execution.Table.FindEdge(call.ParentNode, EdgeKind.Next)?.Target,
+                execution.Bindings.Invoke(link.Completion, [parent.State, terminal.State]), parent.LoopIterations)
+            : new Cursor(null, parent.State, parent.LoopIterations);
+        var entry = await this.EnterCursorAsync(context, execution, parent.Run, checked(parent.Revision + 1), cursor, null, null,
+            terminal.RecordedAt, cancellationToken).ConfigureAwait(false);
+        var advanced = parent with
+        {
+            State = entry.Cursor.State,
+            NextNode = entry.Cursor.Node,
+            CursorId = entry.CursorId,
+            CurrentInvocation = entry.SingleIntent?.InvocationId,
+            Revision = checked(parent.Revision + 1),
+            LoopIterations = entry.Cursor.Iterations,
+            TerminalOutcome = entry.Cursor.Node is null ? terminal.Outcome : null,
+        };
+        context.Documents.Store(advanced);
+        await StoreTerminalChildAsync(context, advanced, terminal.RecordedAt, cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("workflow-child-continuation", cancellationToken).ConfigureAwait(false);
+        return ContinuationDisposition.Selected;
+    }
+
+    private async Task<DispatchIntent?> EnterChildAsync(
+        WorkflowTransactionContext context, CoordinatorExecution parentExecution, WorkflowRunIdentity parent,
+        string node, Cursor cursor, Guid callId, DateTimeOffset recordedAt, CancellationToken cancellationToken)
+    {
+        var link = parentExecution.Table.Nodes[node].Subworkflow!;
+        var child = parent with { Scope = $"{ChildScopePrefix}{callId:N}", Generation = 1, Workflow = link.Workflow };
+        var execution = GetExecution(parentExecution.Activation, child, parentExecution.Inputs, recordedAt, parentExecution.IngressActor);
+        var input = parentExecution.Bindings.Invoke(link.Input, [cursor.State]).Clone();
+        if (input.ValueKind == JsonValueKind.Undefined)
+        {
+            throw new InvalidOperationException("The subworkflow input must be valid state for the pinned schema.");
+        }
+
+        await context.EnlistChildScopeAsync(new RecoveryScope(child.Tenant, child.Scope), callId, cancellationToken).ConfigureAwait(false);
+        if (!await allocator.SetGenerationAsync(context.Transaction, child.Tenant, child.Scope, child.Generation, cancellationToken)
+            .ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("The child workflow scope has an unexpected active generation.");
+        }
+
+        var call = new WorkflowChildCallDocument(callId, parent, node, child, execution.Table.StateSchema);
+        context.Documents.Insert(call);
+        var first = ResolveCursor(execution, execution.Table.Entry, input, ImmutableDictionary<string, int>.Empty);
+        var entry = await this.EnterCursorAsync(context, execution, child, 1, first, null, null, recordedAt, cancellationToken)
+            .ConfigureAwait(false);
+        var document = new WorkflowRunDocument(WorkflowRunDocument.Key(child), child, execution.Inputs,
+            execution.Activation.Manifest.CanonicalJson, input.GetRawText(), entry.Cursor.State, 1,
+            entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node, entry.CursorId, entry.Cursor.Iterations)
+        {
+            IngressActor = execution.IngressActor,
+            ParentCallId = callId,
+            TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
+        };
+        context.Documents.Insert(document);
+        await StoreTerminalChildAsync(context, document, recordedAt, cancellationToken, call).ConfigureAwait(false);
+        await context.ObserveWriteAsync("workflow-child-start", cancellationToken).ConfigureAwait(false);
+        return entry.FirstIntent;
+    }
+
+    private static Guid ChildCallId(WorkflowRunIdentity parent, long revision, string node)
+    {
+        var identity = FormattableString.Invariant($"strategos-child-call-v1:{WorkflowRunDocument.Key(parent):N}:{revision}:{node}");
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(identity)).AsSpan(0, 16));
+    }
+
+    internal static async Task StoreTerminalChildAsync(
+        WorkflowTransactionContext context, WorkflowRunDocument child, DateTimeOffset recordedAt, CancellationToken cancellationToken,
+        WorkflowChildCallDocument? stagedCall = null)
+    {
+        if (child.ParentCallId is not { } callId || child.TerminalOutcome is not { } outcome)
+        {
+            return;
+        }
+
+        var call = stagedCall ?? await context.Documents.LoadAsync<WorkflowChildCallDocument>(callId, cancellationToken).ConfigureAwait(false);
+        if (call is null || call.Id != callId || call.Child != child.Run)
+        {
+            throw new InvalidOperationException("The terminal child outcome has no matching parent call.");
+        }
+
+        context.Documents.Insert(new WorkflowChildTerminalDocument(call.Id, child.Run, call.ChildStateSchema, outcome, child.State, recordedAt));
+        await context.Outbox.SendAsync(new DurableChildOutcomeMessage(call.Parent, call.Id)).ConfigureAwait(false);
+        await context.ObserveWriteAsync("workflow-child-result", cancellationToken).ConfigureAwait(false);
+    }
+}

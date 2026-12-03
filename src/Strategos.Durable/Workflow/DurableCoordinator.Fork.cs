@@ -25,11 +25,19 @@ public sealed partial class DurableCoordinator
     private const int MaxForkArms = 32;
 
     private async Task<CursorEntry> EnterCursorAsync(
-        WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, Cursor cursor, Guid? cursorId,
+        WorkflowTransactionContext context, CoordinatorExecution execution, WorkflowRunIdentity run, long revision, Cursor cursor, Guid? cursorId,
         DispatchIntent? projected, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
         while (cursor.Node is { } node)
         {
+            if (execution.Table.Nodes[node].Kind == NodeKind.Subworkflow)
+            {
+                var callId = ChildCallId(run, revision, node);
+                var childIntent = await this.EnterChildAsync(context, execution, run, node, cursor, callId, recordedAt, cancellationToken)
+                    .ConfigureAwait(false);
+                return new CursorEntry(cursor, callId, FirstIntent: childIntent);
+            }
+
             var id = cursorId ?? Guid.NewGuid();
             if (execution.Table.Nodes[node].Kind != NodeKind.Fork)
             {
@@ -147,9 +155,9 @@ public sealed partial class DurableCoordinator
         }
 
         context.Documents.Store(frame with { Joined = true });
-        var entry = await this.EnterCursorAsync(context, execution, run.Run, ResolveAfterJoin(execution, frame, run.LoopIterations), null, null,
+        var entry = await this.EnterCursorAsync(context, execution, run.Run, checked(run.Revision + 1), ResolveAfterJoin(execution, frame, run.LoopIterations), null, null,
             receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
-        context.Documents.Store(run with
+        var advanced = run with
         {
             Revision = checked(run.Revision + 1),
             State = entry.Cursor.State,
@@ -157,7 +165,10 @@ public sealed partial class DurableCoordinator
             CursorId = entry.CursorId,
             CurrentInvocation = entry.SingleIntent?.InvocationId,
             LoopIterations = entry.Cursor.Iterations,
-        });
+            TerminalOutcome = run.ParentCallId.HasValue && entry.Cursor.Node is null ? EdgeKind.Success : null,
+        };
+        context.Documents.Store(advanced);
+        await StoreTerminalChildAsync(context, advanced, receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-join", cancellationToken).ConfigureAwait(false);
         return result with
         {

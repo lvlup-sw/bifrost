@@ -163,7 +163,7 @@ public sealed partial class DurableCoordinator
             var edge = execution.Table.FindEdge(ticket.Node,
                 outcome == DurableApprovalOutcome.Approved ? EdgeKind.Approved : EdgeKind.Rejected);
             var cursor = ResolveCursor(execution, edge?.Target, document.State, document.LoopIterations);
-            var entry = await this.EnterCursorAsync(context, execution, run, cursor, null, null, now, ct).ConfigureAwait(false);
+            var entry = await this.EnterCursorAsync(context, execution, run, checked(document.Revision + 1), cursor, null, null, now, ct).ConfigureAwait(false);
             ticket = ticket with
             {
                 Outcome = outcome,
@@ -172,7 +172,7 @@ public sealed partial class DurableCoordinator
                 Actor = decision?.Actor,
             };
             context.Documents.Store(ticket);
-            context.Documents.Store(document with
+            var advanced = document with
             {
                 State = entry.Cursor.State,
                 NextNode = entry.Cursor.Node,
@@ -180,13 +180,18 @@ public sealed partial class DurableCoordinator
                 CurrentInvocation = entry.SingleIntent?.InvocationId,
                 LoopIterations = entry.Cursor.Iterations,
                 Revision = checked(document.Revision + 1),
-            });
+                TerminalOutcome = document.ParentCallId.HasValue && entry.Cursor.Node is null
+                    ? outcome == DurableApprovalOutcome.Approved ? EdgeKind.Success : EdgeKind.Failure
+                    : null,
+            };
+            context.Documents.Store(advanced);
+            await StoreTerminalChildAsync(context, advanced, now, ct).ConfigureAwait(false);
             await context.ObserveWriteAsync("approval-decision", ct).ConfigureAwait(false);
             return new(ticket, entry.FirstIntent);
         }, cancellationToken);
     }
 
-    private static async Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
+    internal static async Task<DateTimeOffset> DatabaseNowAsync(WorkflowTransactionContext context, CancellationToken cancellationToken)
     {
         await using var query = new NpgsqlCommand("SELECT clock_timestamp()", context.Transaction.Connection, context.Transaction);
         var timestamp = (DateTime)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;

@@ -129,7 +129,8 @@ public sealed partial class WorkflowTransactions
             SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
         var outbox = new MessageContext(this.runtime);
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction)).ConfigureAwait(false);
-        var context = new WorkflowTransactionContext(transaction, session, outbox, step, invocationId, this.observer);
+        await using var context = new WorkflowTransactionContext(
+            transaction, session, outbox, step, invocationId, this.observer, this.recovery);
 
         T result = await work(context, cancellationToken).ConfigureAwait(false);
         await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -143,6 +144,7 @@ public sealed partial class WorkflowTransactions
         }
 
         await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        await context.StageChildScopeReceiptsAsync(cancellationToken).ConfigureAwait(false);
         await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -162,6 +164,7 @@ public sealed partial class WorkflowTransactions
             await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
+        await context.RecordChildScopesCommittedAsync().ConfigureAwait(false);
         if (incoming is not null)
         {
             incoming.Status = EnvelopeStatus.Handled;

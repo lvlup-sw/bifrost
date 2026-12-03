@@ -48,6 +48,12 @@ public sealed partial class DurableCoordinator(
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
+        if (run.Scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("Child scopes can only be created through a parent workflow.", nameof(run));
+        }
+
         if (initialState.ValueKind == JsonValueKind.Undefined)
         {
             throw new ArgumentException("Supply the initial workflow state.", nameof(initialState));
@@ -111,9 +117,9 @@ public sealed partial class DurableCoordinator(
         }
 
         var run = requested with { ActivationId = activation.Manifest.Identity };
-        var execution = GetExecution(activation, run, inputs);
+        var execution = GetExecution(activation, run, inputs, ingressActor: ingressActor);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
-        var entry = await this.EnterCursorAsync(context, execution, run, cursor, null, null, inputs.CapturedAt, cancellationToken)
+        var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken)
             .ConfigureAwait(false);
         context.Documents.Insert(new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
             entry.Cursor.State, 1, entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node,
@@ -273,11 +279,11 @@ public sealed partial class DurableCoordinator(
             : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations);
         var entry = awaitingReview
             ? new CursorEntry(cursor, run.CursorId)
-            : await this.EnterCursorAsync(context, execution, run.Run, cursor, mutation.NextCursorId, mutation.NextIntent,
+            : await this.EnterCursorAsync(context, execution, run.Run, checked(run.Revision + 1), cursor, mutation.NextCursorId, mutation.NextIntent,
                 recordedAt, cancellationToken).ConfigureAwait(false);
 
         context.Documents.Store(document with { Visit = mutation.After });
-        context.Documents.Store(run with
+        var advanced = run with
         {
             State = entry.Cursor.State,
             Revision = checked(run.Revision + 1),
@@ -287,7 +293,9 @@ public sealed partial class DurableCoordinator(
             LoopIterations = entry.Cursor.Iterations,
             TerminalOutcome = !awaitingReview && entry.Cursor.Node is null ? outcome : null,
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
-        });
+        };
+        context.Documents.Store(advanced);
+        await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-continuation", cancellationToken).ConfigureAwait(false);
 
         return mutation with
@@ -335,16 +343,18 @@ public sealed partial class DurableCoordinator(
             throw new InvalidOperationException("The original workflow executable activation is unavailable.");
         }
 
-        return GetExecution(activation, run.Run, run.Inputs, recordedAt);
+        return GetExecution(activation, run.Run, run.Inputs, recordedAt, run.IngressActor);
     }
 
     private static CoordinatorExecution GetExecution(
-        WorkflowActivation activation, WorkflowRunIdentity run, WorkflowActivationInputs inputs, DateTimeOffset? recordedAt = null)
+        WorkflowActivation activation, WorkflowRunIdentity run, WorkflowActivationInputs inputs,
+        DateTimeOffset? recordedAt = null, string? ingressActor = null)
     {
         var table = activation.FindWorkflow(run.Workflow)
             ?? throw new InvalidOperationException("The activated workflow is unavailable.");
         var bindings = activation.Bind(inputs, recordedAt);
-        return new(table, new ContinuationPlanner(table, activation.Coordinator, bindings, activation.Manifest, null), bindings);
+        return new(table, new ContinuationPlanner(table, activation.Coordinator, bindings, activation.Manifest, null),
+            bindings, activation, inputs, ingressActor);
     }
 
     private static DispatchIntent? Prepare(
@@ -356,7 +366,8 @@ public sealed partial class DurableCoordinator(
     private static Cursor ResolveCursor(
         CoordinatorExecution execution, string? node, JsonElement state, ImmutableDictionary<string, int> iterations)
     {
-        var (table, _, bindings) = execution;
+        var table = execution.Table;
+        var bindings = execution.Bindings;
         while (node is not null)
         {
             var definition = table.Nodes[node];
@@ -388,7 +399,9 @@ public sealed partial class DurableCoordinator(
 
     private static ContinuationDecision Reconcile(string reason) => new(ContinuationDisposition.Reconcile, Reason: reason);
 
-    private sealed record CoordinatorExecution(WorkflowTransitionTable Table, ContinuationPlanner Planner, IContinuationBindings Bindings);
+    private sealed record CoordinatorExecution(
+        WorkflowTransitionTable Table, ContinuationPlanner Planner, IContinuationBindings Bindings,
+        WorkflowActivation Activation, WorkflowActivationInputs Inputs, string? IngressActor);
 
     private sealed record Cursor(string? Node, JsonElement State, ImmutableDictionary<string, int> Iterations);
 }
