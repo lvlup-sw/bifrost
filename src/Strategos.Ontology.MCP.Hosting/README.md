@@ -71,8 +71,13 @@ policy to the root and every returned link target before paging.
 
 To expose `ontology_action`, also register `IScopedOntologyActionDispatcher`.
 Both explicit-ID and batch calls check Knowledge visibility. The host dispatcher
-must authorize the tenant, actor and exact target at mutation time and then
-invoke the existing ontology action pipeline under that authority.
+receives the server's exact tool grant. It must authorize the tenant, actor,
+grant and target within the mutation boundary. For PostgreSQL, register
+`PostgresScopedOntologyActionDispatcher` from the Npgsql package and supply
+an `IPostgresScopedOntologyActionBinder` for the application's canonical store.
+The binder locks the live grant and target and returns the current authorities
+and action pipeline bound to the supplied transaction. Keep the discovery
+authorizer on the same authoritative grant store.
 
 The pgvector provider supports `ontology_traverse` when the host grants it and
 the ontology declares a link to the exact reified association. Knowledge applies

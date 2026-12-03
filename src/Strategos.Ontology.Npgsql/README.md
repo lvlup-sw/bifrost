@@ -51,3 +51,17 @@ This provider sends every table name, endpoint column and index name through one
 
 - `LevelUp.Strategos.Ontology` — the descriptor model and the query surface.
 - `LevelUp.Strategos.Ontology.Embeddings` — an embedding provider for similarity search.
+
+
+## Scoped ontology actions
+
+Register `PostgresScopedOntologyActionDispatcher` as
+`IScopedOntologyActionDispatcher` for a PostgreSQL-backed scoped action host.
+Bind `IPostgresScopedOntologyActionBinder` to the application's domain store
+and provide the data source that owns the target and grant records. The binder
+uses the supplied transaction to verify the exact tenant, actor, grant, action
+and target. Hold the grant lock and the target write lock until the transaction ends. Return
+the existing ontology action pipeline with its facts, relation reads and
+writes bound to that transaction. The dispatcher reuses the authenticated
+actor identity, intersects its claims with current grants, and commits after
+the action succeeds. A denied or failed action rolls back.

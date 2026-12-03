@@ -500,8 +500,8 @@ public sealed partial class ProviderBoundDispatchTests
 
     private sealed class ScopedFixtureDispatcher(IActionDispatcher pipeline) : IScopedOntologyActionDispatcher
     {
-        public Task<ActionResult> DispatchAsync(KnowledgeScope scope, ActionContext context, object request, CancellationToken cancellationToken) =>
-            scope.TenantId == "north" && scope.Actor.PrincipalId == "reviewer" && context.ObjectId == "P-1"
+        public Task<ActionResult> DispatchAsync(KnowledgeScope scope, string grant, ActionContext context, object request, CancellationToken cancellationToken) =>
+            grant == "act" && scope.TenantId == "north" && scope.Actor.PrincipalId == "reviewer" && context.ObjectId == "P-1"
                 ? pipeline.DispatchAsync(context, request, cancellationToken)
                 : Task.FromResult(new ActionResult(false, Error: "Action target unavailable."));
     }

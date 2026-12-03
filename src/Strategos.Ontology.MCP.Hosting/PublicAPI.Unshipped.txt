@@ -1,8 +1,6 @@
 #nullable enable
 const Strategos.Ontology.MCP.Hosting.ActionPrincipalClaimTypes.Tenant = "strategos:tenant" -> string!
 static Microsoft.Extensions.DependencyInjection.OntologyMcpServerBuilderExtensions.AddScopedOntologyTools(this Microsoft.Extensions.DependencyInjection.IMcpServerBuilder! builder, Strategos.Ontology.OntologyGraph! graph, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! requiredGrants, System.Func<System.IServiceProvider!, string!, Strategos.Ontology.Actions.ActionPrincipal!, System.IServiceProvider?>! bindServices) -> Microsoft.Extensions.DependencyInjection.IMcpServerBuilder!
-Strategos.Ontology.MCP.Hosting.IScopedOntologyActionDispatcher
-Strategos.Ontology.MCP.Hosting.IScopedOntologyActionDispatcher.DispatchAsync(Strategos.Ontology.Knowledge.KnowledgeScope! scope, Strategos.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Strategos.Ontology.Actions.ActionResult!>!
 Strategos.Ontology.MCP.Hosting.IScopedOntologyToolAuthorizer
 Strategos.Ontology.MCP.Hosting.IScopedOntologyToolAuthorizer.HasGrantAsync(Strategos.Ontology.Knowledge.KnowledgeScope! scope, string! grant, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.ValueTask<bool>
 Strategos.Ontology.MCP.Hosting.ScopedOntologySearchRegistration

@@ -257,7 +257,7 @@ public static class OntologyMcpServerBuilderExtensions
                 return new ActionResult(false, Error: "Action target unavailable.");
             }
 
-            return await actions.DispatchAsync(scope, context with { Principal = scope.Actor }, request, ct);
+            return await actions.DispatchAsync(scope, grant, context with { Principal = scope.Actor }, request, ct);
         }
     }
 
