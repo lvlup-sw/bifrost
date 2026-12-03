@@ -1,3 +1,5 @@
+using System.Text.Json.Nodes;
+
 using Npgsql;
 using Strategos.Durable.Workflow.Recovery;
 
@@ -168,6 +170,129 @@ public sealed class RecoveryRuntimeTests
         await Assert.That(next.Value).IsEqualTo(prior.Value + 1);
         await Assert.That(await gate.FenceAsync(evidence)).IsEqualTo(next);
         await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifyHostAsync(prior));
+    }
+
+    [Test]
+    [ControllerRecoveryFenceTests.ShellRequired]
+    public async Task ControllerScopeEvidenceIsBoundToTheExactIndependentFenceAndPermit()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var before = await gate.InitializeAsync($"controller-scope-{Guid.NewGuid():N}");
+        var scope = new RecoveryScope("tenant", "workflow");
+        var restore = await TimeAsync(control);
+        var launch = Guid.NewGuid();
+        await using (var permit = await gate.EnterAsync(before, scope, RecoveryMutation.WorkerLaunch, launch))
+        {
+            await permit.RecordCommittedAsync();
+        }
+
+        using var fixture = new ControllerFenceFixture();
+        var authority = fixture.ScopeAuthority(gate);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => authority.ReadScopeAsync(before, scope, CancellationToken.None).AsTask());
+        await gate.PauseClaimsAsync(before);
+        var epoch = await gate.FenceAsync(new(before, "observed-fence", RestorePointId, restore));
+        var accepted = (await gate.ReadScopeRewindPermitsAsync(epoch, scope)).Single();
+        await using var fenceClock = control.CreateCommand("""
+            SELECT fenced_at FROM strategos_recovery_control.fence WHERE installation = $1 AND epoch = $2
+            """);
+        fenceClock.Parameters.AddWithValue(before.Installation);
+        fenceClock.Parameters.AddWithValue(before.Value);
+        var fencedAt = new DateTimeOffset((DateTime)(await fenceClock.ExecuteScalarAsync())!);
+        var through = await TimeAsync(control);
+
+        var request = new JsonObject
+        {
+            ["contract"] = "strategos-runtime-scope/v1",
+            ["installation"] = epoch.Installation,
+            ["epoch"] = epoch.Value,
+            ["tenant"] = scope.Tenant,
+            ["scope"] = scope.Scope,
+            ["fence_evidence_id"] = "observed-fence",
+            ["restore_point_id"] = RestorePointId,
+            ["restored_through"] = restore,
+            ["fenced_at"] = fencedAt,
+        };
+        var reply = new JsonObject
+        {
+            ["request"] = request,
+            ["evidence_id"] = "scope-observation",
+            ["observed_through"] = through,
+            ["required_destinations"] = new JsonArray(),
+            ["enumerations"] = new JsonArray(Enumeration("ingress"), Enumeration("workload")),
+            ["mutations"] = new JsonArray(),
+            ["effects"] = new JsonArray(),
+        };
+
+        foreach (var (key, substitution) in new (string, JsonNode?)[]
+        {
+            ("contract", "incorrect-version"), ("installation", "different-installation"), ("epoch", epoch.Value + 1),
+            ("tenant", "different-tenant"), ("scope", "different-scope"), ("fence_evidence_id", "another-fence"),
+            ("restore_point_id", "another-point"), ("restored_through", restore.AddSeconds(1)), ("fenced_at", fencedAt.AddTicks(10)),
+        })
+        {
+            var foreign = reply.DeepClone().AsObject();
+            foreign["request"]!.AsObject()[key] = substitution;
+            fixture.Write(foreign);
+            await Assert.ThrowsAsync<RecoveryGateException>(() => authority.ReadScopeAsync(epoch, scope, CancellationToken.None).AsTask());
+        }
+
+        foreach (var invalid in new[]
+        {
+            new JsonObject { ["bad_shape"] = true }.ToJsonString(),
+            reply.ToJsonString().Insert(1, "\"evidence_id\":\"duplicate\","),
+            Changed("observed_through", fencedAt.AddTicks(-10)),
+            Changed("enumerations", null),
+            Changed("enumerations", new JsonArray((JsonNode?)null)),
+        })
+        {
+            fixture.Write(invalid);
+            await Assert.ThrowsAsync<RecoveryGateException>(() => authority.ReadScopeAsync(epoch, scope, CancellationToken.None).AsTask());
+        }
+
+        fixture.Write(reply);
+        var missing = await gate.ReconcileScopeAsync(epoch, scope, authority);
+        await Assert.That(missing.Cleared).IsFalse();
+        await Assert.That(missing.Reasons).Contains("An independently recorded worker launch permit has no exact provider proof.");
+        var sent = JsonNode.Parse(await File.ReadAllTextAsync(fixture.RequestPath));
+        await Assert.That(JsonNode.DeepEquals(sent, request)).IsTrue();
+
+        through = await TimeAsync(control);
+        reply["observed_through"] = through;
+        reply["enumerations"] = new JsonArray(Enumeration("ingress"), Enumeration("workload"));
+        reply["evidence_id"] = "scope-with-provider-proof";
+        reply["mutations"] = new JsonArray(new JsonObject
+        {
+            ["operation_id"] = launch,
+            ["receipt_id"] = "provider-launch-receipt",
+            ["disposition"] = (int)RecoveryEvidenceDisposition.Applied,
+            ["matched_in_restored_state"] = true,
+            ["permit_id"] = accepted.PermitId,
+            ["mutation"] = (int)accepted.Mutation,
+        });
+        var incompleteProof = reply.DeepClone().AsObject();
+        incompleteProof["mutations"]!.AsArray()[0]!.AsObject().Remove("disposition");
+        fixture.Write(incompleteProof);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => authority.ReadScopeAsync(epoch, scope, CancellationToken.None).AsTask());
+
+        fixture.Write(reply);
+        await Assert.That((await gate.ReconcileScopeAsync(epoch, scope, authority)).Cleared).IsTrue();
+
+        JsonObject Enumeration(string source) => new()
+        {
+            ["authority"] = source,
+            ["after"] = restore,
+            ["through"] = through,
+            ["complete"] = true,
+        };
+
+        string Changed(string key, JsonNode? value)
+        {
+            var invalid = reply.DeepClone().AsObject();
+            invalid[key] = value;
+            return invalid.ToJsonString();
+        }
     }
 
     /// <summary>Checks revocation, unsettled permits and quarantine through a replacement epoch.</summary>

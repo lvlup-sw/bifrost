@@ -88,8 +88,15 @@ internal sealed class ControllerFenceFixture : IDisposable
 
     private string ResponsePath => Path.Combine(this.directory.FullName, "response.json");
 
-    public ControllerRecoveryFenceAuthority Authority(string command = "cat \"$2\"", TimeSpan? timeout = null) => new("/bin/sh",
-        ["-c", "[ \"$3\" = observe-runtime-fence ] && cat > \"$1\" || exit 9; " + command, "fixture", this.RequestPath, this.ResponsePath], timeout);
+    public ControllerRecoveryFenceAuthority Authority(string command = "cat \"$2\"", TimeSpan? timeout = null) =>
+        new("/bin/sh", this.Arguments("observe-runtime-fence", command), timeout);
+
+    public ControllerRecoveryReconciliationAuthority ScopeAuthority(PostgresRecoveryRuntimeGate gate,
+        string command = "cat \"$2\"", TimeSpan? timeout = null) =>
+        new(gate, "/bin/sh", this.Arguments("observe-runtime-scope", command), timeout);
+
+    private string[] Arguments(string verb, string command) =>
+        ["-c", "[ \"$3\" = \"$4\" ] && cat > \"$1\" || exit 9; " + command, "fixture", this.RequestPath, this.ResponsePath, verb];
 
     public void Write(string response) => File.WriteAllText(this.ResponsePath, response);
 

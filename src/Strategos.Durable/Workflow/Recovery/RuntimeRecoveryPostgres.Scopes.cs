@@ -54,6 +54,36 @@ public sealed partial class PostgresRecoveryRuntimeGate
         return await ReadRewindPermitsAsync(transaction, epoch, scope, cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task<RecordedRecoveryFence> ReadScopeFenceAsync(RecoveryEpoch epoch, RecoveryScope scope,
+        CancellationToken cancellationToken)
+    {
+        ValidateEpoch(epoch);
+        ArgumentNullException.ThrowIfNull(scope);
+        ValidateScope(scope);
+        await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken).ConfigureAwait(false)
+            != RecoveryRuntimePhase.Recovering)
+        {
+            throw new RecoveryGateException("Scope evidence requires an externally fenced recovery epoch.");
+        }
+
+        await using var command = new NpgsqlCommand("""
+            SELECT evidence_id, restore_point_id, restored_through, fenced_at
+            FROM strategos_recovery_control.fence WHERE installation = $1 AND epoch = $2 - 1
+            """, connection, transaction);
+        EpochParameters(command, epoch);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            throw new RecoveryGateException("The independent scope fence was not recorded.");
+        }
+
+        return new(reader.GetString(0), reader.GetString(1),
+            await reader.GetFieldValueAsync<DateTimeOffset>(2, cancellationToken).ConfigureAwait(false),
+            await reader.GetFieldValueAsync<DateTimeOffset>(3, cancellationToken).ConfigureAwait(false));
+    }
+
     private static async Task<IReadOnlyList<RecoveryRewindPermit>> ReadRewindPermitsAsync(
         NpgsqlTransaction transaction, RecoveryEpoch epoch, RecoveryScope scope, CancellationToken cancellationToken)
     {
@@ -244,3 +274,5 @@ public sealed partial class PostgresRecoveryRuntimeGate
         command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, report);
     }
 }
+
+internal sealed record RecordedRecoveryFence(string EvidenceId, string RestorePointId, DateTimeOffset RestoredThrough, DateTimeOffset FencedAt);
