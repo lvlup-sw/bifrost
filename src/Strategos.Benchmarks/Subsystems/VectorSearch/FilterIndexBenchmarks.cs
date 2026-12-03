@@ -5,14 +5,13 @@
 // =============================================================================
 
 using Strategos.Benchmarks.Fixtures;
-using Strategos.Rag.Adapters;
 
 using BenchmarkDotNet.Attributes;
 
 namespace Strategos.Benchmarks.Subsystems.VectorSearch;
 
 /// <summary>
-/// Benchmarks for vector search operations with metadata filtering.
+/// Baselines for future metadata-filtering benchmarks.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,7 +31,7 @@ namespace Strategos.Benchmarks.Subsystems.VectorSearch;
 [MemoryDiagnoser]
 public class FilterIndexBenchmarks
 {
-    private InMemoryVectorSearchAdapter adapter = null!;
+    private SeededDocumentSearch search = null!;
     private string query = null!;
 
     /// <summary>
@@ -47,13 +46,7 @@ public class FilterIndexBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        this.adapter = new InMemoryVectorSearchAdapter();
-        var documents = TestDocuments.CreateDocuments(this.DocumentCount);
-
-        foreach (var doc in documents)
-        {
-            this.adapter.AddDocument(doc.Content, doc.Id);
-        }
+        this.search = new SeededDocumentSearch(this.DocumentCount);
 
         var queries = TestDocuments.CreateQueries(1);
         this.query = queries[0];
@@ -70,8 +63,8 @@ public class FilterIndexBenchmarks
     [Benchmark(Baseline = true)]
     public async Task<int> SearchAsync_NoFilter()
     {
-        var results = await this.adapter.SearchAsync(this.query, topK: 10, minRelevance: 0.0);
-        return results.Count;
+        var results = await this.search.SearchAsync(this.query, topK: 10, minRelevance: 0.0);
+        return results.Items.Count;
     }
 
     /// <summary>
@@ -80,9 +73,7 @@ public class FilterIndexBenchmarks
     /// <returns>A task representing the asynchronous benchmark operation.</returns>
     /// <remarks>
     /// <para>
-    /// <b>Not Implemented:</b> The current <see cref="InMemoryVectorSearchAdapter"/>
-    /// does not support metadata filter indices. This benchmark runs an unfiltered
-    /// search as a placeholder.
+    /// <b>Not Implemented:</b> The seeded benchmark fixture uses unfiltered searches.
     /// </para>
     /// <para>
     /// When filter support is implemented, this benchmark will be updated to measure:
@@ -99,8 +90,8 @@ public class FilterIndexBenchmarks
         // TODO: Replace with filtered search when filter indexing is implemented
         // Example future usage:
         // var filters = new Dictionary<string, object> { ["category"] = "workflow" };
-        // var results = await this.adapter.SearchAsync(this.query, topK: 10, filters: filters);
-        var results = await this.adapter.SearchAsync(this.query, topK: 10, minRelevance: 0.0);
-        return results.Count;
+        // var results = await this.search.SearchAsync(this.query, topK: 10, filters: filters);
+        var results = await this.search.SearchAsync(this.query, topK: 10, minRelevance: 0.0);
+        return results.Items.Count;
     }
 }

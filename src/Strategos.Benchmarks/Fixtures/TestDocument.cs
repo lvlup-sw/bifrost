@@ -11,4 +11,4 @@ namespace Strategos.Benchmarks.Fixtures;
 /// </summary>
 /// <param name="Content">The document content.</param>
 /// <param name="Id">The document identifier.</param>
-public readonly record struct TestDocument(string Content, string Id);
+public sealed record TestDocument(string Content, string Id);

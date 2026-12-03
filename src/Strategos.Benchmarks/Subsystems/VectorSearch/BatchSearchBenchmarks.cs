@@ -5,14 +5,13 @@
 // =============================================================================
 
 using Strategos.Benchmarks.Fixtures;
-using Strategos.Rag.Adapters;
 
 using BenchmarkDotNet.Attributes;
 
 namespace Strategos.Benchmarks.Subsystems.VectorSearch;
 
 /// <summary>
-/// Benchmarks for batch vector search operations comparing sequential vs parallel execution.
+/// Benchmarks for sequential and parallel execution of seeded keyword similarity queries.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -32,7 +31,7 @@ namespace Strategos.Benchmarks.Subsystems.VectorSearch;
 [MemoryDiagnoser]
 public class BatchSearchBenchmarks
 {
-    private InMemoryVectorSearchAdapter adapter = null!;
+    private SeededDocumentSearch search = null!;
     private IReadOnlyList<string> queries = null!;
 
     /// <summary>
@@ -47,13 +46,7 @@ public class BatchSearchBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        this.adapter = new InMemoryVectorSearchAdapter();
-        var documents = TestDocuments.CreateDocuments(this.DocumentCount);
-
-        foreach (var doc in documents)
-        {
-            this.adapter.AddDocument(doc.Content, doc.Id);
-        }
+        this.search = new SeededDocumentSearch(this.DocumentCount);
 
         // Create 10 queries for batch operations
         this.queries = TestDocuments.CreateQueries(10);
@@ -76,8 +69,8 @@ public class BatchSearchBenchmarks
 
         foreach (var query in this.queries)
         {
-            var results = await this.adapter.SearchAsync(query, topK: 5, minRelevance: 0.0);
-            totalResults += results.Count;
+            var results = await this.search.SearchAsync(query, topK: 5, minRelevance: 0.0);
+            totalResults += results.Items.Count;
         }
 
         return totalResults;
@@ -104,10 +97,10 @@ public class BatchSearchBenchmarks
     public async Task<int> SearchAsync_Parallel_10Queries()
     {
         var tasks = this.queries.Select(query =>
-            this.adapter.SearchAsync(query, topK: 5, minRelevance: 0.0));
+            this.search.SearchAsync(query, topK: 5, minRelevance: 0.0));
 
         var allResults = await Task.WhenAll(tasks);
 
-        return allResults.Sum(r => r.Count);
+        return allResults.Sum(result => result.Items.Count);
     }
 }

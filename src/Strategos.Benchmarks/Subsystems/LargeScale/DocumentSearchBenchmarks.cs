@@ -5,7 +5,6 @@
 // =============================================================================
 
 using Strategos.Benchmarks.Fixtures;
-using Strategos.Rag.Adapters;
 
 using BenchmarkDotNet.Attributes;
 
@@ -16,8 +15,8 @@ namespace Strategos.Benchmarks.Subsystems.LargeScale;
 /// </summary>
 /// <remarks>
 /// <para>
-/// These benchmarks measure the performance of the <see cref="InMemoryVectorSearchAdapter"/>
-/// search operation at scales up to 10K+ documents to understand production-scale behavior.
+/// These benchmarks exercise the in-memory Ontology provider's seeded keyword similarity path
+/// at scales up to 10,000 documents.
 /// </para>
 /// <para>
 /// Performance characteristics measured:
@@ -32,7 +31,7 @@ namespace Strategos.Benchmarks.Subsystems.LargeScale;
 [MemoryDiagnoser]
 public class DocumentSearchBenchmarks
 {
-    private InMemoryVectorSearchAdapter adapter = null!;
+    private SeededDocumentSearch search = null!;
     private IReadOnlyList<string> queries = null!;
 
     /// <summary>
@@ -53,13 +52,7 @@ public class DocumentSearchBenchmarks
     [GlobalSetup]
     public void GlobalSetup()
     {
-        this.adapter = new InMemoryVectorSearchAdapter();
-        var documents = TestDocuments.CreateDocuments(this.DocumentCount);
-
-        foreach (var doc in documents)
-        {
-            this.adapter.AddDocument(doc.Content, doc.Id);
-        }
+        this.search = new SeededDocumentSearch(this.DocumentCount);
 
         // Create multiple queries for more realistic benchmarks
         this.queries = TestDocuments.CreateQueries(10);
@@ -78,8 +71,8 @@ public class DocumentSearchBenchmarks
     [Benchmark(Baseline = true)]
     public async Task<int> SearchAsync_TopK5()
     {
-        var results = await this.adapter.SearchAsync(this.queries[0], topK: 5, minRelevance: 0.0);
-        return results.Count;
+        var results = await this.search.SearchAsync(this.queries[0], topK: 5, minRelevance: 0.0);
+        return results.Items.Count;
     }
 
     /// <summary>
@@ -95,8 +88,8 @@ public class DocumentSearchBenchmarks
     [Benchmark]
     public async Task<int> SearchAsync_TopK20()
     {
-        var results = await this.adapter.SearchAsync(this.queries[0], topK: 20, minRelevance: 0.0);
-        return results.Count;
+        var results = await this.search.SearchAsync(this.queries[0], topK: 20, minRelevance: 0.0);
+        return results.Items.Count;
     }
 
     /// <summary>
@@ -105,15 +98,14 @@ public class DocumentSearchBenchmarks
     /// <returns>A task representing the asynchronous benchmark operation.</returns>
     /// <remarks>
     /// <para>
-    /// At 10K documents, retrieving 50 results tests the efficiency of
-    /// partial sorting algorithms under scale.
+    /// Retrieving 50 results measures how a larger result collection affects search at scale.
     /// </para>
     /// </remarks>
     [Benchmark]
     public async Task<int> SearchAsync_TopK50()
     {
-        var results = await this.adapter.SearchAsync(this.queries[0], topK: 50, minRelevance: 0.0);
-        return results.Count;
+        var results = await this.search.SearchAsync(this.queries[0], topK: 50, minRelevance: 0.0);
+        return results.Items.Count;
     }
 
     /// <summary>
@@ -122,15 +114,14 @@ public class DocumentSearchBenchmarks
     /// <returns>A task representing the asynchronous benchmark operation.</returns>
     /// <remarks>
     /// <para>
-    /// Measures the effectiveness of early termination and relevance
-    /// filtering when processing large document corpora.
+    /// Measures applying a relevance threshold before sorting at scale.
     /// </para>
     /// </remarks>
     [Benchmark]
     public async Task<int> SearchAsync_WithMinRelevance()
     {
-        var results = await this.adapter.SearchAsync(this.queries[0], topK: 20, minRelevance: 0.5);
-        return results.Count;
+        var results = await this.search.SearchAsync(this.queries[0], topK: 20, minRelevance: 0.5);
+        return results.Items.Count;
     }
 
     /// <summary>
@@ -140,8 +131,7 @@ public class DocumentSearchBenchmarks
     /// <remarks>
     /// <para>
     /// Simulates realistic usage patterns where multiple queries are
-    /// executed against the same corpus. This measures cache effectiveness
-    /// and steady-state performance.
+    /// executed against the same seeded corpus.
     /// </para>
     /// </remarks>
     [Benchmark]
@@ -150,8 +140,8 @@ public class DocumentSearchBenchmarks
         int totalResults = 0;
         foreach (var query in this.queries)
         {
-            var results = await this.adapter.SearchAsync(query, topK: 10, minRelevance: 0.0);
-            totalResults += results.Count;
+            var results = await this.search.SearchAsync(query, topK: 10, minRelevance: 0.0);
+            totalResults += results.Items.Count;
         }
 
         return totalResults;
