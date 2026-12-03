@@ -1,0 +1,129 @@
+// =============================================================================
+// <copyright file="DurableWorkflowRegistration.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Data;
+
+using JasperFx;
+
+using Marten;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+
+using Wolverine;
+using Wolverine.Postgresql;
+using Wolverine.Postgresql.Transport;
+using Wolverine.Runtime;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>Registers one PostgreSQL database for durable workflow documents, allocation and messaging.</summary>
+public static class DurableWorkflowRegistration
+{
+    private static readonly object WorkflowDataSource = new();
+
+    /// <summary>Configures the stores used by the durable transaction boundary.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="configureDocuments">Document mappings for this host.</param>
+    /// <returns>The same Wolverine options for explicit role routes.</returns>
+    public static WolverineOptions UseStrategosWorkflowPostgresql(
+        this WolverineOptions options,
+        string connectionString,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        Action<StoreOptions>? configureDocuments = null)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        ValidateSchema(documentSchema);
+        ValidateSchema(messageSchema);
+        ValidateSchema(queueSchema);
+        if (options.Services.Any(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource)))
+        {
+            throw new InvalidOperationException("Configure durable workflow storage once per host.");
+        }
+
+        options.Services.AddKeyedSingleton<NpgsqlDataSource>(
+            WorkflowDataSource, (_, _) => NpgsqlDataSource.Create(connectionString));
+        options.Services.AddMarten(services =>
+        {
+            var store = new StoreOptions();
+            configureDocuments?.Invoke(store);
+            store.Connection(DataSource(services));
+            store.DatabaseSchemaName = documentSchema;
+            store.AutoCreateSchemaObjects = AutoCreate.None;
+            return store;
+        });
+        options.Services.TryAddSingleton(TimeProvider.System);
+        options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));
+        options.Services.TryAddScoped(services => new WorkflowTransactions(
+            DataSource(services),
+            services.GetRequiredService<IDocumentStore>(),
+            services.GetRequiredService<IWolverineRuntime>(),
+            services.GetRequiredService<ILogger<WorkflowTransactions>>(),
+            services.GetRequiredService<TimeProvider>(),
+            services.GetService<ITransactionObserver>()));
+
+        options.AutoBuildMessageStorageOnStartup = AutoCreate.None;
+        options.UseRuntimeCompilation();
+        options.CodeGeneration.AlwaysUseServiceLocationFor<WorkflowTransactions>();
+        options.UsePostgresqlPersistenceAndTransport(connectionString, messageSchema, queueSchema);
+        return options;
+    }
+
+    /// <summary>Applies the schemas explicitly before starting durable listeners.</summary>
+    /// <param name="services">The built host's service provider.</param>
+    /// <param name="cancellationToken">Cancellation between schema operations.</param>
+    /// <returns>A task that completes when all schemas are ready.</returns>
+    public static async Task MigrateStrategosWorkflowStorageAsync(
+        this IServiceProvider services,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var provider = scope.ServiceProvider;
+            await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                .ConfigureAwait(false);
+            await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken)
+                .ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var documents = services.GetRequiredService<IDocumentStore>();
+        await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+        var runtime = services.GetRequiredService<IWolverineRuntime>();
+        var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
+        await transport.ConfigureAsync(runtime).ConfigureAwait(false);
+        await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate).ConfigureAwait(false);
+    }
+
+    private static NpgsqlDataSource DataSource(IServiceProvider services) =>
+        services.GetRequiredKeyedService<NpgsqlDataSource>(WorkflowDataSource);
+
+    private static void ValidateSchema(string schema)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(schema);
+        if (schema.Length > 63 || !char.IsAsciiLetterLower(schema[0])
+            || schema.Any(character => !char.IsAsciiLetterLower(character) && !char.IsAsciiDigit(character) && character != '_'))
+        {
+            throw new ArgumentException("Use a PostgreSQL identifier with lowercase ASCII letters, digits, and underscore.", nameof(schema));
+        }
+    }
+}

@@ -1,0 +1,178 @@
+// =============================================================================
+// <copyright file="WorkflowTransactions.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Data;
+
+using Strategos.Execution;
+using Marten;
+using Marten.Services;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Wolverine;
+using Wolverine.RDBMS;
+using Wolverine.Runtime;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>Runs workflow database writes and durable messages in a single PostgreSQL transaction.</summary>
+public sealed partial class WorkflowTransactions
+{
+    private readonly NpgsqlDataSource dataSource;
+    private readonly IDocumentStore documents;
+    private readonly IWolverineRuntime runtime;
+    private readonly ILogger<WorkflowTransactions> logger;
+    private readonly TimeProvider clock;
+    private readonly ITransactionObserver? observer;
+
+    /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
+    /// <param name="dataSource">The Strategos data source for the same database as Marten and Wolverine.</param>
+    /// <param name="documents">The Marten document store with pre-provisioned schema.</param>
+    /// <param name="runtime">The Wolverine runtime with durable PostgreSQL storage and routes.</param>
+    /// <param name="logger">The logger for post-commit recovery diagnostics.</param>
+    /// <param name="clock">The clock for retaining acknowledged inbox messages.</param>
+    /// <param name="observer">The optional transaction checkpoint observer.</param>
+    public WorkflowTransactions(
+        NpgsqlDataSource dataSource,
+        IDocumentStore documents,
+        IWolverineRuntime runtime,
+        ILogger<WorkflowTransactions> logger,
+        TimeProvider? clock = null,
+        ITransactionObserver? observer = null)
+    {
+        ArgumentNullException.ThrowIfNull(dataSource);
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentNullException.ThrowIfNull(runtime);
+        ArgumentNullException.ThrowIfNull(logger);
+        this.dataSource = dataSource;
+        this.documents = documents;
+        this.runtime = runtime;
+        this.logger = logger;
+        this.clock = clock ?? TimeProvider.System;
+        this.observer = observer;
+    }
+
+    /// <summary>Executes, commits and observes a single workflow transition.</summary>
+    /// <typeparam name="T">The result type of the domain writes.</typeparam>
+    /// <param name="step">The named workflow transaction.</param>
+    /// <param name="invocationId">The stable invocation identity.</param>
+    /// <param name="incoming">The persisted inbound Wolverine envelope, if this transition consumes a message.</param>
+    /// <param name="work">Stages immediate SQL, document operations and durable messages.</param>
+    /// <param name="cancellationToken">Cancels work until the PostgreSQL commit begins.</param>
+    /// <returns>The result produced by the committed transition.</returns>
+    /// <remarks>
+    /// The caller must retry an uncertain commit with the original identities. A post-commit interruption
+    /// can leave delivery pending. Committed envelopes remain recoverable by Wolverine.
+    /// </remarks>
+    public async Task<T> ExecuteAsync<T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        Envelope? incoming,
+        Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
+        ArgumentNullException.ThrowIfNull(work);
+        if (this.runtime.Storage is not MessageDatabase<NpgsqlConnection> database)
+        {
+            throw new InvalidOperationException("The workflow boundary requires a single PostgreSQL message store.");
+        }
+
+        if (incoming is not null && (!incoming.WasPersistedInInbox || incoming.Destination is null))
+        {
+            throw new InvalidOperationException("An inbound workflow envelope must already belong to this durable inbox.");
+        }
+
+        if (this.observer is not null)
+        {
+            await this.observer.ReachAsync(new TransactionCheckpoint(
+                step, TransactionMoment.BeforeBegin, invocationId.ToString("N")), cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        await using var session = this.documents.LightweightSession(
+            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        var outbox = new MessageContext(this.runtime);
+        await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction)).ConfigureAwait(false);
+        var context = new WorkflowTransactionContext(transaction, session, outbox, step, invocationId, this.observer);
+
+        T result = await work(context, cancellationToken).ConfigureAwait(false);
+        await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("documents", cancellationToken).ConfigureAwait(false);
+        if (incoming is not null)
+        {
+            var keepUntil = this.clock.GetUtcNow().Add(this.runtime.Options.Durability.KeepAfterMessageHandling);
+            await database.MarkIncomingEnvelopeAsHandledInTransactionAsync(
+                connection, transaction, incoming, keepUntil, cancellationToken).ConfigureAwait(false);
+            await context.ObserveWriteAsync("inbox", cancellationToken).ConfigureAwait(false);
+        }
+
+        await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            // A request cancellation must not interrupt the caller-owned commit after it starts.
+            await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (NpgsqlException exception) when (exception is not PostgresException server
+            || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
+        {
+            throw new WorkflowCommitUncertainException(step, invocationId, exception);
+        }
+
+        if (incoming is not null)
+        {
+            incoming.Status = EnvelopeStatus.Handled;
+        }
+
+        await context.ObserveAsync(TransactionMoment.AfterCommit, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await outbox.FlushOutgoingMessagesAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            // Durable envelope delivery can recover separately. The transaction already committed.
+            LogFlushFailure(this.logger, step, invocationId, exception);
+        }
+
+        return result;
+    }
+
+    internal async Task<T> ReadAsync<T>(
+        Func<NpgsqlConnection, IQuerySession, CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var session = this.documents.QuerySession();
+        return await read(connection, session, cancellationToken).ConfigureAwait(false);
+    }
+
+    [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,
+        Message = "Delivery flush failed after {Step} committed for workflow invocation {InvocationId}")]
+    private static partial void LogFlushFailure(
+        ILogger logger, ExecutionTransaction step, Guid invocationId, Exception exception);
+}
+
+/// <summary>Indicates that a connection failure prevented determining the outcome of PostgreSQL commit.</summary>
+public sealed class WorkflowCommitUncertainException : InvalidOperationException
+{
+    internal WorkflowCommitUncertainException(
+        ExecutionTransaction step, Guid invocationId, Exception innerException)
+        : base($"The database did not confirm {step} for workflow invocation {invocationId:N}. Reconcile using the same invocation.",
+            innerException)
+    {
+        this.Step = step;
+        this.InvocationId = invocationId;
+    }
+
+    /// <summary>Gets the transaction that may have committed.</summary>
+    public ExecutionTransaction Step { get; }
+
+    /// <summary>Gets the stable invocation to reconcile.</summary>
+    public Guid InvocationId { get; }
+}

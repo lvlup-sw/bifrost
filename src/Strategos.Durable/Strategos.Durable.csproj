@@ -7,7 +7,10 @@
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
     <EmbeddedResource Include="Allocation/*.sql" LogicalName="Strategos.Durable.Allocation.%(Filename)%(Extension)" />
+    <PackageReference Include="Marten" />
     <PackageReference Include="Npgsql" />
+    <PackageReference Include="WolverineFx.Postgresql" />
+    <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <ProjectReference Include="..\Strategos\Strategos.csproj" />
   </ItemGroup>
 </Project>
