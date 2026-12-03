@@ -1,0 +1,89 @@
+// =============================================================================
+// <copyright file="StructuredWorkflowFork.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+
+using Strategos.Services;
+
+namespace Strategos.Services.Compilation;
+
+/// <summary>One statically resolved arm in a structured fork.</summary>
+public sealed record WorkflowForkArm(string Label, string Entry, string JoinSource);
+
+/// <summary>A fixed fork and all-terminal join in the original declared-arm order.</summary>
+public sealed record WorkflowForkPlan(string Fork, string Join, ImmutableArray<WorkflowForkArm> Arms);
+
+internal static class StructuredWorkflowFork
+{
+    internal static WorkflowForkPlan? Resolve(IReadOnlyDictionary<string, NodeDefinition> nodes, NodeDefinition fork)
+    {
+        var arms = ImmutableArray.CreateBuilder<WorkflowForkArm>();
+        var occupied = new HashSet<string>(StringComparer.Ordinal);
+        string? join = null;
+        foreach (var edge in fork.Edges)
+        {
+            if (edge is not { Target: { } entry })
+            {
+                return null;
+            }
+
+            var reached = new HashSet<(string Join, string Source)>();
+            var visited = new HashSet<string>(StringComparer.Ordinal);
+            var paths = new Stack<(string Node, string Source)>();
+            paths.Push((entry, fork.Key));
+            while (paths.TryPop(out var path))
+            {
+                if (!nodes.TryGetValue(path.Node, out var node))
+                {
+                    return null;
+                }
+
+                if (node.Kind == NodeKind.Join)
+                {
+                    reached.Add((node.Key, path.Source));
+                }
+                else if (node.Kind != NodeKind.End && visited.Add(path.Node))
+                {
+                    if (node.Kind is NodeKind.Fork or NodeKind.Subworkflow or NodeKind.Approval || !occupied.Add(path.Node))
+                    {
+                        return null;
+                    }
+
+                    foreach (var outgoing in node.Edges)
+                    {
+                        if (outgoing?.Target is { } target)
+                        {
+                            paths.Push((target, node.Key));
+                        }
+                    }
+                }
+            }
+
+            if (reached.Count != 1)
+            {
+                return null;
+            }
+
+            var terminal = reached.Single();
+            join ??= terminal.Join;
+            if (join != terminal.Join)
+            {
+                return null;
+            }
+
+            arms.Add(new(edge.Label, entry, terminal.Source));
+        }
+
+        if (join is null || arms.Count < 2 || nodes[join].Function is null ||
+            !arms.Select(arm => arm.JoinSource).Order(StringComparer.Ordinal)
+                .SequenceEqual(nodes[join].JoinSources.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+        {
+            return null;
+        }
+
+        return new(fork.Key, join, arms.ToImmutable());
+    }
+}
