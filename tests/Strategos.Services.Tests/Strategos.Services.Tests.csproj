@@ -5,6 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="../../src/Strategos/Strategos.csproj" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
   </ItemGroup>
