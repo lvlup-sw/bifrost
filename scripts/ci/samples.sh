@@ -18,3 +18,6 @@ done
 
 echo "--- Running the scoped EF Core sample"
 dotnet run --project samples/Strategos.EntityFrameworkCore --configuration Release
+
+echo "--- Running the keyed Agent Framework sample"
+dotnet run --project samples/Strategos.AgentFramework --configuration Release
