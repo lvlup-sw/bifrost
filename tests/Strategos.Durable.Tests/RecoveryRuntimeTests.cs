@@ -13,6 +13,31 @@ public sealed class RecoveryRuntimeTests
     private const string RestorePointId = "approved-recovery-point";
 
     [Test]
+    public async Task UnscopedPreFenceIngressPreventsAClaimOfCompleteScopedRecovery()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var prior = await gate.InitializeAsync($"unscoped-ingress-{Guid.NewGuid():N}");
+        var restore = (await TimeAsync(control)).AddMinutes(-1);
+        await using (var ingress = await gate.EnterAsync(prior, null, RecoveryMutation.Ingress, Guid.NewGuid()))
+        {
+            await ingress.RecordCommittedAsync();
+        }
+
+        await gate.PauseClaimsAsync(prior);
+        var current = await gate.FenceAsync(new(prior, "observed-fence", RestorePointId, restore));
+        var through = await TimeAsync(control);
+        var scope = new RecoveryScope("tenant", "otherwise-clear");
+        var result = await gate.ReconcileScopeAsync(current, scope, new ReconciliationAuthority
+        {
+            Evidence = new(current, scope, "incomplete-scope", RestorePointId, restore, through, [], Enumerations(restore, through), [], []),
+        });
+        await Assert.That(result.Cleared).IsFalse();
+        await Assert.That(result.Reasons).Contains("The rewind interval includes protected ingress with no recorded recovery scope.");
+    }
+
+    [Test]
     [ControllerRecoveryFenceTests.ShellRequired]
     public async Task RuntimeFenceRequiresTheExactControllerReceiptBeforeAdvancingTheEpoch()
     {

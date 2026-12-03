@@ -60,6 +60,9 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         CREATE INDEX IF NOT EXISTS ix_strategos_recovery_unsettled
             ON strategos_recovery_control.permit (installation, epoch, disposition)
             WHERE disposition IN (0,3);
+        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_ingress
+            ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
+            WHERE mutation = 0 AND disposition IN (0,1,3);
         """;
 
     private readonly NpgsqlDataSource control;
@@ -176,7 +179,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         insert.Parameters.AddWithValue((short)mutation);
         await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new MutationPermit(this, epoch, id);
+        return new MutationPermit(this, epoch, id, scope, mutation, operationId);
     }
 
     /// <summary>Refuse new permits while preserving already-started operations and uncertainty.</summary>

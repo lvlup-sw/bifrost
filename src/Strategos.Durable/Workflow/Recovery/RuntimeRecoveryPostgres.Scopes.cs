@@ -73,39 +73,27 @@ public sealed partial class PostgresRecoveryRuntimeGate
             }
         }
 
+        var reachesFence = await VerifyEvidenceCutoffAsync(transaction, evidence, cancellationToken).ConfigureAwait(false);
         await using var restored = await this.workload.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var snapshot = await restored.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
             .ConfigureAwait(false);
+        var ingress = await RestoredIngressCensus.CompareAsync(transaction, snapshot, evidence, cancellationToken).ConfigureAwait(false);
+        evidence = ingress.Evidence;
         var checkedEvidence = await RestoredEffectCensus.CompareAsync(snapshot, evidence, cancellationToken).ConfigureAwait(false);
         evidence = checkedEvidence ?? evidence;
         var reasons = RuntimeRewindReconciliation.Assess(evidence).ToList();
+        reasons.AddRange(ingress.Reasons);
         if (checkedEvidence is null && (evidence.RequiredDestinations.Count != 0 || evidence.Effects.Count != 0))
         {
             reasons.Add("The restored workload has no authoritative journal for the reported effect scope.");
         }
 
-        string report = JsonSerializer.Serialize(evidence);
-        await using (var cutoff = new NpgsqlCommand("""
-            SELECT $3 >= fenced_at, $3 <= clock_timestamp() AND $4 = restore_point_id AND $5 = restored_through
-            FROM strategos_recovery_control.fence WHERE installation = $1 AND epoch = $2 - 1
-            """, connection, transaction))
+        if (!reachesFence)
         {
-            EpochParameters(cutoff, epoch);
-            cutoff.Parameters.AddWithValue(evidence.ObservedThrough.ToUniversalTime());
-            cutoff.Parameters.AddWithValue(evidence.RestorePointId);
-            cutoff.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
-            await using var reader = await cutoff.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || !reader.GetBoolean(1))
-            {
-                throw new RecoveryGateException("The evidence cutoff was not recorded by the independent fence clock.");
-            }
-
-            if (!reader.GetBoolean(0))
-            {
-                reasons.Add("The evidence does not reach the independent fence cutoff.");
-            }
+            reasons.Add("The evidence does not reach the independent fence cutoff.");
         }
 
+        string report = JsonSerializer.Serialize(evidence);
         await using (var observe = new NpgsqlCommand("""
             INSERT INTO strategos_recovery_control.scope_observation (installation, epoch, tenant, scope, evidence_id, report)
                 VALUES ($1, $2, $3, $4, $5, $6)
@@ -156,6 +144,26 @@ public sealed partial class PostgresRecoveryRuntimeGate
 
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return result;
+    }
+
+    private static async Task<bool> VerifyEvidenceCutoffAsync(NpgsqlTransaction transaction,
+        RecoveryScopeEvidence evidence, CancellationToken cancellationToken)
+    {
+        await using var cutoff = new NpgsqlCommand("""
+            SELECT $3 >= fenced_at, $3 <= clock_timestamp() AND $4 = restore_point_id AND $5 = restored_through
+            FROM strategos_recovery_control.fence WHERE installation = $1 AND epoch = $2 - 1
+            """, transaction.Connection, transaction);
+        EpochParameters(cutoff, evidence.Epoch);
+        cutoff.Parameters.AddWithValue(evidence.ObservedThrough.ToUniversalTime());
+        cutoff.Parameters.AddWithValue(evidence.RestorePointId);
+        cutoff.Parameters.AddWithValue(evidence.RestorePoint.ToUniversalTime());
+        await using var reader = await cutoff.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || !reader.GetBoolean(1))
+        {
+            throw new RecoveryGateException("The evidence cutoff was not recorded by the independent fence clock.");
+        }
+
+        return reader.GetBoolean(0);
     }
 
     private static async Task ResolveReconciledPermitsAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

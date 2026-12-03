@@ -127,13 +127,36 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfLessThan(epoch.Value, 1);
     }
 
-    private sealed class MutationPermit(PostgresRecoveryRuntimeGate owner, RecoveryEpoch epoch, Guid id) : IRecoveryMutationPermit
+    internal static Task StageIngressReceiptAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit, CancellationToken cancellationToken) =>
+        permit is MutationPermit native ? native.StageIngressReceiptAsync(transaction, cancellationToken) : Task.CompletedTask;
+
+    private sealed class MutationPermit(PostgresRecoveryRuntimeGate owner, RecoveryEpoch epoch, Guid id,
+        RecoveryScope? scope, RecoveryMutation mutation, Guid operationId) : IRecoveryMutationPermit
     {
         private bool completed;
 
         public ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default) => this.RecordAsync(1, cancellationToken);
 
         public ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default) => this.RecordAsync(2, cancellationToken);
+
+        internal async Task StageIngressReceiptAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        {
+            if (mutation != RecoveryMutation.Ingress)
+            {
+                return;
+            }
+
+            await using var command = new NpgsqlCommand("""
+                INSERT INTO strategos_allocation.ingress_receipt (permit_id, installation, epoch, tenant, scope, operation_id)
+                VALUES ($3, $1, $2, $4, $5, $6)
+                """, transaction.Connection, transaction);
+            EpochParameters(command, epoch);
+            command.Parameters.AddWithValue(id);
+            command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Tenant ?? DBNull.Value);
+            command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Scope ?? DBNull.Value);
+            command.Parameters.AddWithValue(operationId);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
 
         public async ValueTask DisposeAsync()
         {

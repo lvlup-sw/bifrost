@@ -132,6 +132,7 @@ public sealed partial class WorkflowTransactions
             await context.ObserveWriteAsync("inbox", cancellationToken).ConfigureAwait(false);
         }
 
+        await PostgresRecoveryRuntimeGate.StageIngressReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 

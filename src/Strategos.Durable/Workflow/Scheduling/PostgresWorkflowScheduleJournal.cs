@@ -171,6 +171,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             throw new InvalidOperationException("The allocation store already owns a newer schedule generation.");
         }
 
+        await PostgresRecoveryRuntimeGate.StageIngressReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return ScheduleRegistrationOutcome.Registered;
     }

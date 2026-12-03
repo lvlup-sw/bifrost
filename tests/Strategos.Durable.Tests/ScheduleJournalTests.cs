@@ -22,6 +22,88 @@ public sealed class ScheduleJournalTests
     private static readonly VersionedKey Job = new("export", 1);
 
     [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task RecoveryQuarantinesAcknowledgedIngressMissingFromTheRestoredWorkload()
+    {
+        await using var source = DataSource();
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
+        var original = await gate.InitializeAsync($"schedule-receipts-{Guid.NewGuid():N}");
+        var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
+        await journal.InitializeAsync();
+        await using var clock = control.CreateCommand("SELECT clock_timestamp()");
+        var restore = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var retained = ScheduleAt(restore);
+        var lost = ScheduleAt(restore);
+        await Assert.That(await journal.RegisterAsync(retained)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That(await journal.RegisterAsync(retained)).IsEqualTo(ScheduleRegistrationOutcome.Duplicate);
+        await Assert.That(await journal.RegisterAsync(lost)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        var retainedScope = PostgresWorkflowScheduleJournal.GetRecoveryScope(retained.Scope);
+        var lostScope = PostgresWorkflowScheduleJournal.GetRecoveryScope(lost.Scope);
+
+        // Simulate a committed workload transaction whose independent acknowledgement was lost.
+        await using (var unknown = control.CreateCommand("""
+            UPDATE strategos_recovery_control.permit SET disposition = 3
+            WHERE installation = $1 AND scope = $2 AND mutation = 0 AND disposition = 1
+            """))
+        {
+            unknown.Parameters.AddWithValue(original.Installation);
+            unknown.Parameters.AddWithValue(retainedScope.Scope);
+            await Assert.That(await unknown.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
+
+        await gate.PauseClaimsAsync(original);
+        const string restorePoint = "schedule-ingress-restore-point";
+        var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
+
+        // Represent the restored snapshot for the other scope by removing its post-point registration and receipt.
+        Guid lostPermit;
+        Guid lostOperation;
+        await using var restored = await source.OpenConnectionAsync();
+        await using (var rewind = await restored.BeginTransactionAsync())
+        {
+            await using var schedule = new NpgsqlCommand("DELETE FROM strategos_schedule.schedule WHERE tenant = $1", restored, rewind);
+            schedule.Parameters.AddWithValue(lostScope.Tenant);
+            await Assert.That(await schedule.ExecuteNonQueryAsync()).IsEqualTo(1);
+            await using var receipt = new NpgsqlCommand("""
+                DELETE FROM strategos_allocation.ingress_receipt WHERE installation = $1 AND scope = $2
+                RETURNING permit_id, operation_id
+                """, restored, rewind);
+            receipt.Parameters.AddWithValue(original.Installation);
+            receipt.Parameters.AddWithValue(lostScope.Scope);
+            await using (var row = await receipt.ExecuteReaderAsync())
+            {
+                await Assert.That(await row.ReadAsync()).IsTrue();
+                lostPermit = row.GetGuid(0);
+                lostOperation = row.GetGuid(1);
+            }
+
+            await rewind.CommitAsync();
+        }
+
+        var kept = await gate.ReconcileScopeAsync(current, retainedScope, await EvidenceAsync(retainedScope, "retained"));
+        await Assert.That(kept.Cleared).IsTrue();
+        await Assert.That((await gate.ReadUnsettledScopeAsync(current, retainedScope)).Count).IsEqualTo(0);
+
+        var missing = await gate.ReconcileScopeAsync(current, lostScope, await EvidenceAsync(lostScope, "missing"));
+        await Assert.That(missing.Cleared).IsFalse();
+        await Assert.That(missing.Reasons).Contains("An acknowledged ingress permit has no exact receipt in the restored workload.");
+        var claimed = new RecoveryMutationEvidence(lostOperation, "external-match-claim", RecoveryEvidenceDisposition.Applied,
+            true, lostPermit, RecoveryMutation.Ingress);
+        var claimedMatch = await gate.ReconcileScopeAsync(current, lostScope, await EvidenceAsync(lostScope, "claimed-match", claimed));
+        await Assert.That(claimedMatch.Cleared).IsFalse();
+        var replacement = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, current));
+        await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.RegisterAsync(lost).AsTask());
+
+        async Task<ScheduleReconciliation> EvidenceAsync(RecoveryScope scope, string id, params RecoveryMutationEvidence[] mutations)
+        {
+            var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+            return new(new(current, scope, id, restorePoint, restore, through,
+                [], [new("ingress", restore, through, true), new("workload", restore, through, true)], mutations, []));
+        }
+    }
+
+    [Test]
     public async Task SimultaneousDuplicateWakesAndAbortedCursorWriteEmitOneOccurrence()
     {
         await using var source = DataSource();
