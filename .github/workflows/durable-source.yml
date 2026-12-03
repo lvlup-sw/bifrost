@@ -13,6 +13,7 @@ jobs:
   durable-source-test:
     name: Durable roles and pilots (PostgreSQL)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     services:
       workload:
         image: pgvector/pgvector:pg16
@@ -64,3 +65,28 @@ jobs:
           done
           dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
           dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+
+  native-runtime-test:
+    name: Installed dispatch and scheduling (NativeAOT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+          dotnet-quality: 'preview'
+      - name: Pack and run the installed consumer
+        env:
+          BIFROST_NATIVE_RID: linux-x64
+        run: |
+          set -euo pipefail
+          commit=$(git rev-parse --short=12 HEAD)
+          packages="$RUNNER_TEMP/bifrost-native-packages"
+          dotnet pack strategos.slnx -c Release -m:1 -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
+          bash scripts/verify-bifrost-role-packages.sh "$packages"

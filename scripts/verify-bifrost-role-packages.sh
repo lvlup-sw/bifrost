@@ -7,17 +7,18 @@ if [[ $# -ne 1 ]]; then
 fi
 
 archives=$(realpath -- "$1")
+runtime_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-native-smoke/Program.cs")
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 
-python3 - "$archives" "$probe" <<'PY'
+python3 - "$archives" "$probe" "$runtime_probe" <<'PY'
 import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-archives, probe = map(Path, sys.argv[1:])
+archives, probe, runtime_probe = map(Path, sys.argv[1:])
 packages = {}
 for path in sorted(archives.glob('*.nupkg')):
     with ZipFile(path) as archive:
@@ -28,25 +29,7 @@ for path in sorted(archives.glob('*.nupkg')):
             raise ValueError(f'Multiple archives for {package}')
         packages[package] = metadata.findtext('{*}version')
 
-program = '''using System;
-using Strategos.Builders;
-using Strategos.Services;
-
-if (Strategos.Generated.ServiceCatalog.For("archive-probe").Role != "Worker")
-    throw new InvalidOperationException("The installed package did not emit the requested worker role.");
-
-[Strategos.Services.Service("archive-probe")]
-public static partial class Probe
-{
-    public static void Define(ServiceBuilder service)
-    {
-        var schema = new Schema<int>("probe.value.v1");
-        var pool = service.Pool("probe");
-        service.Job("job", 1, schema, schema).In(pool).Handler("probe.call");
-    }
-}
-'''
-roles = {'Bifrost': program, 'Bifrost.Client': '_ = typeof(Bifrost.Client.BifrostClient);',
+roles = {'Bifrost': runtime_probe.read_text(), 'Bifrost.Client': '_ = typeof(Bifrost.Client.BifrostClient);',
          'Bifrost.Agents': '_ = typeof(Strategos.Agents.Workers.AgentAuthority);'}
 for role, source in roles.items():
     folder = probe / role
@@ -81,6 +64,15 @@ dependency = ET.SubElement(mapping, 'packageSource', key='dependency')
 ET.SubElement(dependency, 'package', pattern='*')
 ET.ElementTree(configuration).write(probe / 'NuGet.Config', encoding='utf-8', xml_declaration=True)
 PY
+
+if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
+  project="$probe/Bifrost/Consumer.csproj"
+  dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$probe/packages" \
+    --runtime "$BIFROST_NATIVE_RID" -p:PublishAot=true
+  dotnet publish "$project" -c Release --runtime "$BIFROST_NATIVE_RID" --no-restore \
+    -p:PublishAot=true -o "$probe/native"
+  "$probe/native/Consumer"
+fi
 
 for role in Bifrost Bifrost.Client Bifrost.Agents; do
   dotnet restore "$probe/$role/Consumer.csproj" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
