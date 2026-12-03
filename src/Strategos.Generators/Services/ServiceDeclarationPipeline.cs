@@ -6,8 +6,8 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
-using System.Security.Cryptography;
 using System.Text;
+using Strategos.Generators.Helpers;
 using Strategos.Generators.ServiceModel;
 using Strategos.Generators.ServiceModel.Compilation;
 using Microsoft.CodeAnalysis;
@@ -121,19 +121,12 @@ internal static class ServiceDeclarationPipeline
 
         if (emitted.Count > 0)
         {
-            output.AddSource("StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
+            GeneratedCodeStamper.AddStampedSource(output, "StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role));
         }
     }
 
     private static bool IsRootService(AdditionalText text) =>
         text.Path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
-
-    private static string ServiceIdentifier(string serviceKey)
-    {
-        using var hash = SHA256.Create();
-        return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(serviceKey)))
-            .Replace("-", string.Empty).ToLowerInvariant();
-    }
 
     private static void EmitCompiled(
         SourceProductionContext output,
@@ -149,9 +142,9 @@ internal static class ServiceDeclarationPipeline
             return;
         }
 
-        var identifier = ServiceIdentifier(serviceKey);
+        var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
         emitted.Add(serviceKey, identifier);
-        output.AddSource($"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
+        GeneratedCodeStamper.AddStampedSource(output, $"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
     }
 
     private static Location FileLocation(string path, SourceText? text, DeclarationSourceLocation? source)
