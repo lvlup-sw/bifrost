@@ -13,8 +13,11 @@ namespace Strategos.Ontology.MCP.Hosting;
 
 // The legacy MCP wire adapter still constructs its paging expression. Bound
 // services translate only the approved shape into the typed Knowledge path.
-internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services) : IObjectSetProvider
+internal sealed class ScopedInboundObjectSets(
+    OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services, string? interfaceName = null) : IObjectSetProvider
 {
+    internal ScopedInboundObjectSets WithInterface(string name) => new(graph, knowledge, scope, services, name);
+
     internal bool SupportsAssociationReads => knowledge.SupportsAssociationReads;
 
     [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
@@ -65,14 +68,22 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
         }
 
         var predicate = ScopedOntologyFilter.Bind(descriptor, filter);
-        var bounded = await knowledge.ReadByDescriptorAsync(scope, descriptor, link, null, predicate, page.Limit, page.Offset, ct);
-        return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
+        try
+        {
+            var bounded = await knowledge.ReadByDescriptorAsync(
+                scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct);
+            return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
+        }
+        catch (Exception error) when (interfaceName is not null && error is (UnauthorizedAccessException or NotSupportedException))
+        {
+            throw new McpProtocolException("Scoped interface narrowing is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
     }
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<SemanticQueryResult> SearchAsync(
-        string objectType, string? domain, string query, string? filter, string? include, int? topK, CancellationToken ct)
+        string objectType, string? domain, string query, string? filter, string? requiredInterface, string? include, int? topK, CancellationToken ct)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
@@ -87,7 +98,8 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
 
         try
         {
-            var input = new ScopedOntologySearchInput(query, filter, include, topK, ScopedOntologyFilter.Bind(descriptor, filter));
+            var input = new ScopedOntologySearchInput(query, filter, requiredInterface, include, topK,
+                ScopedOntologyFilter.Bind(descriptor, filter));
             return await search.SearchAsync(graph, knowledge, scope, input, ct);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
@@ -102,7 +114,7 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
     {
         try
         {
-            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, null, 2, 0, ct);
+            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, null, null, 2, 0, ct);
             return result.Items.Count == 1;
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)

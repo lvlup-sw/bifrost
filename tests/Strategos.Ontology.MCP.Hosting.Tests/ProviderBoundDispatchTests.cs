@@ -319,6 +319,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
 
             await VerifyScopedQueryOptionsAsync(client, args);
+            await VerifyScopedInterfaceAsync(client, args, visibility);
             await VerifyScopedTopKAsync(client, args, searchMode);
 
             var search = await client.CallToolAsync("ontology_query",
@@ -400,7 +401,8 @@ public sealed partial class ProviderBoundDispatchTests
             await AssertSameAgentReadAsync(knowledge, "south", "reviewer", response.StructuredContent.Value);
             currentGrants.Revoked = "read";
             await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
-                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH-REVIEWER", ["topK"] = 1 }).AsTask());
+                new Dictionary<string, object?>(args)
+                { ["semanticQuery"] = "SOUTH-REVIEWER", ["topK"] = 1, ["interfaceName"] = "Searchable" }).AsTask());
             currentGrants.Revoked = null;
 
             current = Principal("north", "read");
@@ -414,6 +416,56 @@ public sealed partial class ProviderBoundDispatchTests
             {
                 await disposable.DisposeAsync();
             }
+        }
+    }
+
+    private static async Task VerifyScopedInterfaceAsync(
+        McpClient client, Dictionary<string, object?> args, RowVisibility visibility)
+    {
+        var query = new Dictionary<string, object?>(args) { ["domain"] = "trading", ["interfaceName"] = "Searchable" };
+        var visible = (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value;
+        await Assert.That(visible.GetProperty("interfaceName").GetString()).IsEqualTo("Searchable");
+        await Assert.That(visible.GetProperty("items").GetArrayLength()).IsEqualTo(2);
+        await Assert.That(visible.GetProperty("items").GetRawText()).Contains("NORTH-REVIEWER").And.Contains("NORTH-BLOCKED-MUTATION");
+        await Assert.That(visible.GetProperty("items").GetRawText()).DoesNotContain("NORTH-SECOND").And.DoesNotContain("SOUTH-REVIEWER");
+
+        var semantic = new Dictionary<string, object?>(query) { ["semanticQuery"] = "REVIEWER", ["topK"] = 1 };
+        var ranked = (await client.CallToolAsync("ontology_query", semantic)).StructuredContent!.Value;
+        await Assert.That(ranked.GetProperty("interfaceName").GetString()).IsEqualTo("Searchable");
+        await Assert.That(ranked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(ranked.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+
+        var differentInterface = (await client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(query) { ["interfaceName"] = "OrderDetails" })).StructuredContent!.Value;
+        await Assert.That(differentInterface.GetProperty("objectType").GetString()).IsEqualTo("TestPosition");
+        await Assert.That(differentInterface.GetProperty("interfaceName").GetString()).IsEqualTo("OrderDetails");
+        await Assert.That(differentInterface.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+
+        var emptyRank = (await client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(semantic) { ["interfaceName"] = "OrderDetails" })).StructuredContent!.Value;
+        await Assert.That(emptyRank.GetProperty("objectType").GetString()).IsEqualTo("TestPosition");
+        await Assert.That(emptyRank.GetProperty("interfaceName").GetString()).IsEqualTo("OrderDetails");
+        await Assert.That(emptyRank.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(emptyRank.GetProperty("scores").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(emptyRank.GetProperty("_meta").TryGetProperty("hybrid", out _)).IsFalse();
+
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(query) { ["interfaceName"] = "ISearchable" }).AsTask());
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(semantic) { ["interfaceName"] = "Missing" }).AsTask());
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(query) { ["traverseLink"] = "Orders" }).AsTask());
+
+        visibility.DenyPositions = true;
+        try
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", query).AsTask());
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(semantic) { ["interfaceName"] = "OrderDetails" }).AsTask());
+        }
+        finally
+        {
+            visibility.DenyPositions = false;
         }
     }
 
@@ -498,8 +550,6 @@ public sealed partial class ProviderBoundDispatchTests
 
         await Assert.ThrowsAsync<McpProtocolException>(() =>
             client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["include"] = "Full" }).AsTask());
-        await Assert.ThrowsAsync<McpProtocolException>(() =>
-            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["interfaceName"] = "Searchable" }).AsTask());
     }
 
     [Test]
@@ -580,6 +630,8 @@ public sealed partial class ProviderBoundDispatchTests
 
     private sealed class RowVisibility : IKnowledgeAccessPolicy
     {
+        internal bool DenyPositions { get; set; }
+
         public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
         {
             var tenant = scope.TenantId;
@@ -587,7 +639,7 @@ public sealed partial class ProviderBoundDispatchTests
             if (typeof(T) == typeof(TestPosition))
             {
                 Expression<Func<TestPosition, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
-                return (Expression<Func<T, bool>>)(object)filter;
+                return this.DenyPositions ? null : (Expression<Func<T, bool>>)(object)filter;
             }
 
             if (typeof(T) == typeof(TestOrder))

@@ -54,6 +54,11 @@ public interface ISearchable
     string Id { get; }
 }
 
+public interface IOrderDetails
+{
+    string OrderId { get; }
+}
+
 /// <summary>
 /// A rich test domain ontology that exercises properties, links, actions, events, interfaces.
 /// </summary>
@@ -66,6 +71,11 @@ public sealed class TestTradingDomainOntology : DomainOntology
         builder.Interface<ISearchable>("Searchable", intf =>
         {
             intf.Property(s => s.Id);
+        });
+
+        builder.Interface<IOrderDetails>("OrderDetails", intf =>
+        {
+            intf.Property(order => order.OrderId);
         });
 
         builder.Object<TestPosition>(obj =>
@@ -99,6 +109,10 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.Property(o => o.Amount).Required();
             obj.HasOne<TestPosition>("Position");
             obj.HasMany<TestPositionOrder>("PositionOrderEdges");
+            obj.Implements<IOrderDetails>(map =>
+            {
+                map.Via(order => order.OrderId, details => details.OrderId);
+            });
         });
 
         builder.Association<TestPositionOrder>("TestPositionOrder", association =>

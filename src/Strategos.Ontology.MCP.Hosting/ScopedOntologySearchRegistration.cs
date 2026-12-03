@@ -54,6 +54,13 @@ public static class ScopedOntologySearchRegistration
                 throw new McpProtocolException("The requested topK is outside the host's semantic search limit.", McpErrorCode.InvalidParams);
             }
 
+            var request = new SemanticQueryRequest(
+                subject.ObjectTypeName, input.Query, limit, minimumVectorRelevance, null, input.Filter, null, input.InterfaceName, input.Include);
+            if (!knowledge.MatchesInterface(subject, input.InterfaceName))
+            {
+                return SemanticQueryResult.FromRequest(request, [], [], null, ResponseMeta.ForGraph(graph));
+            }
+
             if (input.Predicate is not null)
             {
                 source = source.Where(input.Predicate as Expression<Func<T, bool>>
@@ -78,8 +85,6 @@ public static class ScopedOntologySearchRegistration
                 }
             }
 
-            var request = new SemanticQueryRequest(
-                subject.ObjectTypeName, input.Query, limit, minimumVectorRelevance, null, input.Filter, null, null, input.Include);
             return SemanticQueryResult.FromRequest(
                 request, [.. hits.Select(hit => hit.Item)], [.. hits.Select(hit => hit.Score)],
                 hybridMeta, ResponseMeta.ForGraph(graph));
@@ -91,4 +96,5 @@ internal sealed record ScopedOntologySearch(
     Type ObjectType,
     Func<OntologyGraph, KnowledgeQuery, KnowledgeScope, ScopedOntologySearchInput, CancellationToken, Task<SemanticQueryResult>> SearchAsync);
 
-internal sealed record ScopedOntologySearchInput(string Query, string? Filter, string? Include, int? TopK, LambdaExpression? Predicate);
+internal sealed record ScopedOntologySearchInput(
+    string Query, string? Filter, string? InterfaceName, string? Include, int? TopK, LambdaExpression? Predicate);

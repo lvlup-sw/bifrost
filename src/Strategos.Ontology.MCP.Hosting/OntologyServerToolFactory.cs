@@ -94,6 +94,7 @@ public static class OntologyServerToolFactory
                 {
                     Description = "Query visible objects by type and domain. The optional filter is one declared string property "
                         + "equality such as Symbol == 'AAPL'. The only explicit include value is Properties. "
+                        + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
                         + "Use traverseLink and cursor for structural reads. For a host-enabled semanticQuery, optional topK "
                         + "can lower the host's ranked result limit.",
                 }
@@ -206,9 +207,10 @@ public static class OntologyServerToolFactory
         string? filter, string? traverseLink, string? interfaceName, string? include,
         string? semanticQuery, string? cursor, int? topK, CancellationToken ct)
     {
+        ScopedInboundObjectSets? constrainedRead = null;
         if (context.Services?.GetService<KnowledgeScope>() is not null)
         {
-            if (interfaceName is not null ||
+            if ((interfaceName is not null && traverseLink is not null) ||
                 (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
                 (semanticQuery is not null && (traverseLink is not null || cursor is not null)) ||
                 (semanticQuery is null && topK is not null))
@@ -223,18 +225,28 @@ public static class OntologyServerToolFactory
                     throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
                 }
 
-                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, include, topK, ct);
+                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, interfaceName, include, topK, ct);
+            }
+
+            if (interfaceName is not null)
+            {
+                constrainedRead = (context.Services.GetService<IObjectSetProvider>() as ScopedInboundObjectSets)?.WithInterface(interfaceName)
+                    ?? throw new McpProtocolException("Scoped interface narrowing is unavailable for this query.", McpErrorCode.InvalidParams);
             }
         }
 
         var tool = new OntologyQueryTool(
             graph,
-            ResolveObjectSetProvider(context),
+            constrainedRead ?? ResolveObjectSetProvider(context),
             ResolveEventStreamProvider(context),
             NullLogger<OntologyQueryTool>.Instance,
             context.Services?.GetService<IKeywordSearchProvider>());
 
-        return await tool.QueryAsync(objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, ct);
+        var result = await tool.QueryAsync(objectType, domain, filter, traverseLink,
+            constrainedRead is null ? interfaceName : null, include, semanticQuery, cursor, ct);
+        return constrainedRead is not null && result is QueryResult structural
+            ? structural with { InterfaceName = interfaceName }
+            : result;
     }
 
     private static Delegate ActionHandler(OntologyGraph graph) =>

@@ -11,7 +11,7 @@ public sealed partial class KnowledgeQuery
 {
     private delegate Task<ObjectSetResult<object>> DescriptorRead(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        int limit, int offset, CancellationToken ct);
+        string? interfaceName, int limit, int offset, CancellationToken ct);
 
     private delegate Task<ObjectSetResult<object>> LinkedRead(
         object root, string link, string target, int limit, int offset, CancellationToken ct);
@@ -24,20 +24,26 @@ public sealed partial class KnowledgeQuery
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     internal Task<ObjectSetResult<object>> ReadByDescriptorAsync(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        int limit, int offset, CancellationToken ct)
+        string? interfaceName, int limit, int offset, CancellationToken ct)
     {
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<DescriptorRead>(this);
-        return read(scope, descriptor, link, objectId, predicate, limit, offset, ct);
+        return read(scope, descriptor, link, objectId, predicate, interfaceName, limit, offset, ct);
     }
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     private async Task<ObjectSetResult<object>> ReadRootAsync<T>(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
-        int limit, int offset, CancellationToken ct) where T : class
+        string? interfaceName, int limit, int offset, CancellationToken ct) where T : class
     {
-        var root = this.For<T>(scope, new ActionSubject(descriptor.DomainName, descriptor.Name));
+        var subject = new ActionSubject(descriptor.DomainName, descriptor.Name);
+        var root = this.For<T>(scope, subject);
+        if (!this.MatchesInterface(subject, interfaceName))
+        {
+            return new([], 0, ObjectSetInclusion.Properties);
+        }
+
         if (objectId is not null)
         {
             var key = descriptor.IdPredicateFactory?.Invoke(objectId) as Expression<Func<T, bool>>
@@ -60,6 +66,25 @@ public sealed partial class KnowledgeQuery
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedAsync), BindingFlags.Static | BindingFlags.NonPublic)!
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedRead>();
         return await read(root, link, target.Name, limit, offset, ct);
+    }
+
+    internal bool MatchesInterface(ActionSubject subject, string? interfaceName)
+    {
+        if (interfaceName is null)
+        {
+            return true;
+        }
+
+        var matches = _graph.Interfaces.Where(item => item.Name == interfaceName).Take(2).ToArray();
+        if (matches is not [var requested] || !requested.InterfaceType.IsInterface)
+        {
+            throw new NotSupportedException("The query requires a uniquely registered interface name.");
+        }
+
+        var descriptor = _graph.GetObjectType(subject.DomainName, subject.ObjectTypeName)
+            ?? throw new NotSupportedException("The query requires a registered object type.");
+        // An implementation can record the CLR name while the interface is published under an ontology alias.
+        return descriptor.ImplementedInterfaces.Any(item => item.InterfaceType == requested.InterfaceType);
     }
 
     private static async Task<ObjectSetResult<object>> ReadLinkedAsync<TSource, TTarget>(

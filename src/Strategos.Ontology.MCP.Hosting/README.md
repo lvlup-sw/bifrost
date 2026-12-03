@@ -91,8 +91,12 @@ An `ontology_query` filter can match one declared, stored string property
 using single-quoted equality, such as `Symbol == 'AAPL'`. Structural reads
 apply it to the root before traversing any link. Semantic reads apply it
 before either ranking leg. Use `include: "Properties"` to request the default
-property shape explicitly. Interface narrowing, other inclusion facets, and
-validation remain unavailable through this catalog.
+property shape explicitly. Use `interfaceName` with the exact published
+interface name to narrow the requested object type. The scoped query returns
+the same object shape for an implementor, or an empty result when the type
+does not implement the registered interface. This option applies to structural
+and semantic root queries. It cannot be combined with link traversal.
+Other inclusion facets and validation remain unavailable through this catalog.
 
 A scoped server can register one `AddScopedOntologySearch<T>` binding per
 domain-qualified descriptor. The binding pins the retrieval profile, ranking
