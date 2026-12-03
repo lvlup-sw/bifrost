@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Strategos.Durable.Allocation;
+using Strategos.Execution.Continuation;
 
 namespace Strategos.Durable.Workflow.Effects;
 
@@ -17,17 +18,17 @@ public static class WorkflowEffectRegistration
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(protections);
         services.AddSingleton(new WorkflowEffectProtections(protections));
-        services.TryAddScoped<DurableOutcomeWriter>();
+        services.TryAddScoped(provider => new DurableOutcomeWriter(
+            provider.GetRequiredService<WorkflowTransactions>(), provider.GetRequiredService<PostgresAllocator>(),
+            provider.GetRequiredService<IDurableResultReader>(), provider.GetService<WorkflowActivationCatalog>()));
         services.TryAddScoped<IDurableCompensationEvidence, WorkflowOutcomeEffectEvidence>();
-        services.TryAddScoped<IWorkflowPreAdmissionCloser>(provider =>
-            new WorkflowPreAdmissionCloser((context, visit, ct) => provider.GetRequiredService<DurableDispatcher>()
-                .ReleasePendingInTransactionAsync(context, visit, ct)));
+        services.TryAddScoped<IWorkflowPreAdmissionCloser, WorkflowPreAdmissionCloser>();
         services.TryAddScoped(provider => new WorkflowEffectJournal(
             DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowTransactions>(),
             provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<WorkflowEffectProtections>(),
-            provider.GetRequiredService<DurableOutcomeWriter>(),
+            provider.GetService<IDurableResultReader>() is null ? null : provider.GetRequiredService<DurableOutcomeWriter>(),
             provider.GetRequiredService<IDocumentStore>(),
             provider.GetService<IWorkflowPreAdmissionCloser>()));
         return services;

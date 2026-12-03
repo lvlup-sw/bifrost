@@ -26,11 +26,6 @@ public sealed class DurableDispatcher(
             cancellationToken);
     }
 
-    internal Task ReleasePendingInTransactionAsync(
-        WorkflowTransactionContext context, WorkflowVisitDocument document, CancellationToken cancellationToken) =>
-        allocator.CloseWorkflowPendingAsync(context.Transaction,
-            DurableDispatchRoutes.Request(document.Visit.Intent, document.Route), cancellationToken);
-
     private async Task<AdmissionResult> AdmitCoreAsync(
         WorkflowTransactionContext context, DurableAdmissionMessage message, CancellationToken cancellationToken)
     {

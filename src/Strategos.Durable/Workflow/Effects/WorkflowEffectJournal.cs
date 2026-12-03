@@ -17,7 +17,7 @@ namespace Strategos.Durable.Workflow.Effects;
 /// <remarks>Only trusted, already-authorized adapters and operator hosts may use this service.</remarks>
 public sealed partial class WorkflowEffectJournal(
     NpgsqlDataSource dataSource, WorkflowTransactions transactions, PostgresAllocator allocator,
-    WorkflowEffectProtections protections, DurableOutcomeWriter outcomeWriter, IDocumentStore documents,
+    WorkflowEffectProtections protections, DurableOutcomeWriter? outcomeWriter, IDocumentStore documents,
     IWorkflowPreAdmissionCloser? preAdmissionCloser = null)
 {
     private const short Admission = 0;

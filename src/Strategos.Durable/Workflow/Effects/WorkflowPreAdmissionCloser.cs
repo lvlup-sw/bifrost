@@ -1,13 +1,12 @@
+using Strategos.Durable.Allocation;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
 
 namespace Strategos.Durable.Workflow.Effects;
 
 /// <summary>Closes an exact suspended workflow cursor after the journal verifies there was no admission.</summary>
-/// <remarks>The journal owns the generation lock and transaction. The callback releases the dispatcher reservation in that transaction.</remarks>
-public sealed class WorkflowPreAdmissionCloser(
-    Func<WorkflowTransactionContext, WorkflowVisitDocument, CancellationToken, Task> releasePending)
-    : IWorkflowPreAdmissionCloser
+/// <remarks>The journal owns the generation lock and transaction for the allocation release and cursor update.</remarks>
+public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IWorkflowPreAdmissionCloser
 {
     /// <inheritdoc />
     public async ValueTask<long?> CloseAsync(WorkflowTransactionContext context, DispatchAddress address,
@@ -30,7 +29,8 @@ public sealed class WorkflowPreAdmissionCloser(
             return null;
         }
 
-        await releasePending(context, visit, cancellationToken).ConfigureAwait(false);
+        await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit.Visit.Intent, visit.Route),
+            cancellationToken).ConfigureAwait(false);
         var next = run with
         {
             Revision = checked(run.Revision + 1),

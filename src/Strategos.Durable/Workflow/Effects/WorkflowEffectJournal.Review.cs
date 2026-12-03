@@ -250,6 +250,11 @@ public sealed partial class WorkflowEffectJournal
         WorkflowTransactionContext context, WorkflowEffectCase effect, WorkflowEffectDecision decision,
         WorkflowEffectCompletion completion, CancellationToken ct)
     {
+        if (outcomeWriter is null)
+        {
+            return null;
+        }
+
         var address = effect.Address;
         bool success = completion.Resolution == WorkflowEffectResolution.ConfirmResult;
         short requiredObservation = success ? (short)3 : (short)2;
