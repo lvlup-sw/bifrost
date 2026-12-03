@@ -338,6 +338,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool LoseResponse { get; init; } = true;
 
+        public bool CaptureOnly { get; init; }
+
+        public IsolatedWorkerRequest? CapturedRequest { get; private set; }
+
         public WorkerEffectDecision EffectDecision { get; init; } = WorkerEffectDecision.Unknown;
 
         public Func<SupervisedClaim, Guid, CancellationToken, Task<bool>> VerifyAuthority { get; set; } = null!;
@@ -357,6 +361,12 @@ public sealed partial class WorkflowCoordinatorTests
             if (request.RecoveryEpoch != this.ExpectedRecoveryEpoch ||
                 !await this.VerifyAuthority(authority, request.LaunchId, cancellationToken))
             {
+                return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (this.CaptureOnly)
+            {
+                this.CapturedRequest = request;
                 return new(IsolatedWorkerState.Unknown);
             }
 

@@ -17,6 +17,7 @@ using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Durable.Workflow.Supervisor.Runner;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -452,6 +453,11 @@ public sealed partial class WorkflowCoordinatorTests
             new(scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
                 scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Documents, this.Writer, runner, runner,
                 scope.ServiceProvider.GetRequiredService<IDurableResultReader>(), runner, limits);
+
+        public TrustedWorkerRunner NewTrustedRunner(NpgsqlDataSource runnerStore,
+            IWorkerIsolationDeployments deployments, IWorkerIsolationBackend backend, RecoveryRuntimeSession? recovery = null) =>
+            new(inspector, this.Documents, scope.ServiceProvider.GetRequiredService<PostgresAllocator>(),
+                runnerStore, deployments, backend, recovery);
 
         public async Task ExpireLeaseAsync(SupervisedClaim claim)
         {

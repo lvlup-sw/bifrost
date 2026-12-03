@@ -18,6 +18,7 @@
   <Folder Name="/src/">
     <Project Path="src/Strategos.AspNetCore/Strategos.AspNetCore.csproj" />
     <Project Path="src/Strategos.Client/Strategos.Client.csproj" />
+    <Project Path="src/Strategos.WorkerRunner.Hosting/Strategos.WorkerRunner.Hosting.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj" />

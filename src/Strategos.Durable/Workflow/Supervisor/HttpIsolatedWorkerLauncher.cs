@@ -141,12 +141,16 @@ public sealed class HttpIsolatedWorkerLauncher : IIsolatedWorkerLauncher
     }
 }
 
-internal sealed record WorkerLaunchCommand(IsolatedWorkerRequest Worker, SupervisedClaim Authority);
+/// <summary>The private runner command for accepting one worker launch.</summary>
+public sealed record WorkerLaunchCommand(IsolatedWorkerRequest Worker, SupervisedClaim Authority);
 
-internal sealed record WorkerStopCommand(SupervisedClaim Authority, RecoveryEpoch RecoveryEpoch);
+/// <summary>The private runner command for stopping an active independently fenced launch.</summary>
+public sealed record WorkerStopCommand(SupervisedClaim Authority, RecoveryEpoch RecoveryEpoch);
 
-internal sealed record WorkerRetireCommand(RecoveryScope Scope, RecoveryEpoch RecoveryEpoch);
+/// <summary>The private runner command for retiring a superseded launch.</summary>
+public sealed record WorkerRetireCommand(RecoveryScope Scope, RecoveryEpoch RecoveryEpoch);
 
+/// <summary>The JSON contract shared by the trusted worker runner and its client.</summary>
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, UseStringEnumConverter = true,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingDefault, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     AllowDuplicateProperties = false)]
@@ -155,4 +159,4 @@ internal sealed record WorkerRetireCommand(RecoveryScope Scope, RecoveryEpoch Re
 [JsonSerializable(typeof(WorkerStopCommand))]
 [JsonSerializable(typeof(WorkerRetireCommand))]
 [JsonSerializable(typeof(IsolatedWorkerObservation))]
-internal sealed partial class SupervisorWireContext : JsonSerializerContext;
+public sealed partial class SupervisorWireContext : JsonSerializerContext;

@@ -8,5 +8,6 @@
     <ProjectReference Include="..\..\src\Strategos.Durable\Strategos.Durable.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Agents\Strategos.Agents.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Testing\Strategos.Testing.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.WorkerRunner.Hosting\Strategos.WorkerRunner.Hosting.csproj" />
   </ItemGroup>
 </Project>
