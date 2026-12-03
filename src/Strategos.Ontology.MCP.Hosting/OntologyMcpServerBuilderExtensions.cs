@@ -104,7 +104,7 @@ public static class OntologyMcpServerBuilderExtensions
         ArgumentNullException.ThrowIfNull(bindServices);
 
         var grants = requiredGrants.ToFrozenDictionary(StringComparer.Ordinal);
-        var tools = OntologyServerToolFactory.CreateServerTools(graph)
+        var tools = OntologyServerToolFactory.CreateServerTools(graph, scoped: true)
             .Where(tool => grants.ContainsKey(tool.ProtocolTool.Name))
             .ToFrozenDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
 

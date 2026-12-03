@@ -74,7 +74,11 @@ public static class OntologyServerToolFactory
     /// </remarks>
     [RequiresUnreferencedCode("OntologyToolDiscovery.Discover() reflects over result-record types; not safe under trimming.")]
     [RequiresDynamicCode("OntologyToolDiscovery.Discover() may require runtime code generation.")]
-    public static IEnumerable<McpServerTool> CreateServerTools(OntologyGraph graph)
+    public static IEnumerable<McpServerTool> CreateServerTools(OntologyGraph graph) => CreateServerTools(graph, scoped: false);
+
+    [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types.")]
+    [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
+    internal static IEnumerable<McpServerTool> CreateServerTools(OntologyGraph graph, bool scoped)
     {
         ArgumentNullException.ThrowIfNull(graph);
 
@@ -85,7 +89,15 @@ public static class OntologyServerToolFactory
         var tools = new List<McpServerTool>(descriptors.Count + 1);
         foreach (var descriptor in descriptors.Values)
         {
-            tools.Add(CreateServerTool(graph, descriptor));
+            var tool = scoped && descriptor.Name == "ontology_query"
+                ? descriptor with
+                {
+                    Description = "Query visible objects by type and domain. The optional filter is one declared string property "
+                        + "equality such as Symbol == 'AAPL'. The only explicit include value is Properties. "
+                        + "Use traverseLink and cursor for structural reads or semanticQuery for a host-enabled ranked search.",
+                }
+                : descriptor;
+            tools.Add(CreateServerTool(graph, tool));
         }
 
         // DR-15: the instance-anchored traversal tool is a distinct capability layered
@@ -175,7 +187,9 @@ public static class OntologyServerToolFactory
             CancellationToken ct = default) =>
         {
             if (context.Services?.GetService<KnowledgeScope>() is not null &&
-                (filter is not null || interfaceName is not null || include is not null || (semanticQuery is not null && (traverseLink is not null || cursor is not null))))
+                (interfaceName is not null ||
+                    (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
+                    (semanticQuery is not null && (traverseLink is not null || cursor is not null))))
             {
                 throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
             }
@@ -187,7 +201,7 @@ public static class OntologyServerToolFactory
                     throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
                 }
 
-                return (QueryResultUnion)await scoped.SearchAsync(objectType, domain, semanticQuery, ct);
+                return (QueryResultUnion)await scoped.SearchAsync(objectType, domain, semanticQuery, filter, include, ct);
             }
 
             var tool = new OntologyQueryTool(

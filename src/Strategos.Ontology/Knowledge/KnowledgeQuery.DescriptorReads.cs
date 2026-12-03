@@ -10,7 +10,7 @@ namespace Strategos.Ontology.Knowledge;
 public sealed partial class KnowledgeQuery
 {
     private delegate Task<ObjectSetResult<object>> DescriptorRead(
-        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId,
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
         int limit, int offset, CancellationToken ct);
 
     private delegate Task<ObjectSetResult<object>> LinkedRead(
@@ -23,18 +23,18 @@ public sealed partial class KnowledgeQuery
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     internal Task<ObjectSetResult<object>> ReadByDescriptorAsync(
-        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId,
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
         int limit, int offset, CancellationToken ct)
     {
         var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
             .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<DescriptorRead>(this);
-        return read(scope, descriptor, link, objectId, limit, offset, ct);
+        return read(scope, descriptor, link, objectId, predicate, limit, offset, ct);
     }
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
     private async Task<ObjectSetResult<object>> ReadRootAsync<T>(
-        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId,
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
         int limit, int offset, CancellationToken ct) where T : class
     {
         var root = this.For<T>(scope, new ActionSubject(descriptor.DomainName, descriptor.Name));
@@ -43,6 +43,12 @@ public sealed partial class KnowledgeQuery
             var key = descriptor.IdPredicateFactory?.Invoke(objectId) as Expression<Func<T, bool>>
                 ?? throw new NotSupportedException("The target has no translatable object identifier.");
             root = root.Where(key);
+        }
+
+        if (predicate is not null)
+        {
+            root = root.Where(predicate as Expression<Func<T, bool>>
+                ?? throw new NotSupportedException("The filter does not match the scoped descriptor."));
         }
 
         if (link is null)

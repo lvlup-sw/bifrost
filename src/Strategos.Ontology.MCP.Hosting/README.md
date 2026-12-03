@@ -87,8 +87,12 @@ association and both endpoints need visibility rules. Repeated hops require both
 roles to use the same descriptor. A provider without scoped association reads
 keeps the tool unavailable.
 
-Raw filters, interface narrowing, include options, and validation remain
-unavailable through this catalog.
+An `ontology_query` filter can match one declared, stored string property
+using single-quoted equality, such as `Symbol == 'AAPL'`. Structural reads
+apply it to the root before traversing any link. Semantic reads apply it
+before either ranking leg. Use `include: "Properties"` to request the default
+property shape explicitly. Interface narrowing, other inclusion facets, and
+validation remain unavailable through this catalog.
 
 A scoped server can register one `AddScopedOntologySearch<T>` binding per
 domain-qualified descriptor. The binding pins the retrieval profile, ranking

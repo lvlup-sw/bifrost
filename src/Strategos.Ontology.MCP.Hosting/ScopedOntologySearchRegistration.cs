@@ -42,10 +42,17 @@ public static class ScopedOntologySearchRegistration
             throw new InvalidOperationException("A scoped retrieval profile already exists for this object type.");
         }
 
-        return services.AddKeyedSingleton(subject, new ScopedOntologySearch(typeof(T), async (graph, knowledge, scope, query, ct) =>
+        return services.AddKeyedSingleton(subject, new ScopedOntologySearch(typeof(T), async (graph, knowledge, scope, input, ct) =>
         {
-            var search = await knowledge.For<T>(scope, subject).SearchWithLegsAsync(
-                profile, mode, query, topK, lexicalField, minimumVectorRelevance, ct);
+            var source = knowledge.For<T>(scope, subject);
+            if (input.Predicate is not null)
+            {
+                source = source.Where(input.Predicate as Expression<Func<T, bool>>
+                    ?? throw new NotSupportedException("The filter does not match the scoped descriptor."));
+            }
+
+            var search = await source.SearchWithLegsAsync(
+                profile, mode, input.Query, topK, lexicalField, minimumVectorRelevance, ct);
             var hits = search.Result.Hits;
             HybridMeta? hybridMeta = null;
             if (mode == KnowledgeSearchMode.Hybrid)
@@ -63,7 +70,7 @@ public static class ScopedOntologySearchRegistration
             }
 
             var request = new SemanticQueryRequest(
-                subject.ObjectTypeName, query, topK, minimumVectorRelevance, null, null, null, null, null);
+                subject.ObjectTypeName, input.Query, topK, minimumVectorRelevance, null, input.Filter, null, null, input.Include);
             return SemanticQueryResult.FromRequest(
                 request, [.. hits.Select(hit => hit.Item)], [.. hits.Select(hit => hit.Score)],
                 hybridMeta, ResponseMeta.ForGraph(graph));
@@ -73,4 +80,6 @@ public static class ScopedOntologySearchRegistration
 
 internal sealed record ScopedOntologySearch(
     Type ObjectType,
-    Func<OntologyGraph, KnowledgeQuery, KnowledgeScope, string, CancellationToken, Task<SemanticQueryResult>> SearchAsync);
+    Func<OntologyGraph, KnowledgeQuery, KnowledgeScope, ScopedOntologySearchInput, CancellationToken, Task<SemanticQueryResult>> SearchAsync);
+
+internal sealed record ScopedOntologySearchInput(string Query, string? Filter, string? Include, LambdaExpression? Predicate);

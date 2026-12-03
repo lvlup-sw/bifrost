@@ -285,6 +285,7 @@ public sealed partial class ProviderBoundDispatchTests
             var tools = await client.ListToolsAsync();
             string[] expected = associations ? ["ontology_query", "ontology_action", "ontology_traverse"] : ["ontology_query", "ontology_action"];
             await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(expected);
+            await Assert.That(tools.Single(tool => tool.Name == "ontology_query").Description).Contains("Symbol == 'AAPL'");
             if (associations)
             {
                 await VerifyAssociationReadsAsync(client);
@@ -315,11 +316,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ACTOR");
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
 
-            foreach (string option in new[] { "filter", "include", "interfaceName" })
-            {
-                await Assert.ThrowsAsync<McpProtocolException>(() =>
-                    client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { [option] = "anything" }).AsTask());
-            }
+            await VerifyScopedQueryOptionsAsync(client, args);
 
             var search = await client.CallToolAsync("ontology_query",
                 new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-REVIEWER" });
@@ -415,6 +412,54 @@ public sealed partial class ProviderBoundDispatchTests
                 await disposable.DisposeAsync();
             }
         }
+    }
+
+    private static async Task VerifyScopedQueryOptionsAsync(McpClient client, Dictionary<string, object?> args)
+    {
+        const string allowed = "Symbol == 'NORTH-REVIEWER'";
+        var options = new Dictionary<string, object?>(args) { ["filter"] = allowed, ["include"] = "Properties" };
+        var visible = (await client.CallToolAsync("ontology_query", options)).StructuredContent!.Value;
+        await Assert.That(visible.GetProperty("filter").GetString()).IsEqualTo(allowed);
+        await Assert.That(visible.GetProperty("include").GetString()).IsEqualTo("Properties");
+        await Assert.That(visible.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(visible.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+
+        var linked = (await client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(options) { ["traverseLink"] = "Orders" })).StructuredContent!.Value;
+        await Assert.That(linked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(linked.GetProperty("items")[0].GetRawText()).Contains("ORDER-ALLOWED");
+
+        const string rankedFilter = "Symbol == 'NORTH-BLOCKED-MUTATION'";
+        var rankedOptions = new Dictionary<string, object?>(options) { ["filter"] = rankedFilter, ["semanticQuery"] = "NORTH" };
+        var ranked = (await client.CallToolAsync("ontology_query", rankedOptions)).StructuredContent!.Value;
+        await Assert.That(ranked.GetProperty("filter").GetString()).IsEqualTo(rankedFilter);
+        await Assert.That(ranked.GetProperty("include").GetString()).IsEqualTo("Properties");
+        await Assert.That(ranked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(ranked.GetProperty("items")[0].GetRawText()).Contains("NORTH-BLOCKED-MUTATION");
+        await Assert.That(ranked.GetProperty("scores").GetArrayLength()).IsEqualTo(1);
+
+        foreach (string hidden in new[] { "NORTH-SECOND", "SOUTH-REVIEWER" })
+        {
+            var filter = $"Symbol == '{hidden}'";
+            var structural = (await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(options) { ["filter"] = filter })).StructuredContent!.Value;
+            await Assert.That(structural.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+            var semantic = (await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(rankedOptions) { ["filter"] = filter })).StructuredContent!.Value;
+            await Assert.That(semantic.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+            await Assert.That(semantic.GetProperty("scores").GetArrayLength()).IsEqualTo(0);
+        }
+
+        foreach (string invalid in new[] { "Symbol != 'NORTH-REVIEWER'", "Quantity == '0'", "Owner == 'reviewer'", "Symbol == NORTH" })
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() =>
+                client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["filter"] = invalid }).AsTask());
+        }
+
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["include"] = "Full" }).AsTask());
+        await Assert.ThrowsAsync<McpProtocolException>(() =>
+            client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["interfaceName"] = "Searchable" }).AsTask());
     }
 
     [Test]

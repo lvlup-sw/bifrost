@@ -45,10 +45,16 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
             throw new NotSupportedException("Scoped MCP reads require a bounded page.");
         }
 
-        var (root, link) = page.Source switch
+        var source = page.Source is IncludeExpression { Inclusion: ObjectSetInclusion.Properties } included
+            ? included.Source
+            : page.Source;
+        var (origin, link) = source is TraverseLinkExpression { TargetDescriptorName: null } hop
+            ? (hop.Source, hop.LinkName)
+            : (source, (string?)null);
+        var (root, filter) = origin switch
         {
             RootExpression direct => (direct, (string?)null),
-            TraverseLinkExpression { Source: RootExpression origin, TargetDescriptorName: null } hop => (origin, hop.LinkName),
+            RawFilterExpression { Source: RootExpression filtered } raw => (filtered, raw.FilterText),
             _ => throw new NotSupportedException("The requested query cannot be authorized by the scoped MCP adapter."),
         };
 
@@ -58,11 +64,15 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
             throw new NotSupportedException("The query has no unique storage partition.");
         }
 
-        var bounded = await knowledge.ReadByDescriptorAsync(scope, descriptor, link, null, page.Limit, page.Offset, ct);
+        var predicate = ScopedOntologyFilter.Bind(descriptor, filter);
+        var bounded = await knowledge.ReadByDescriptorAsync(scope, descriptor, link, null, predicate, page.Limit, page.Offset, ct);
         return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
     }
 
-    internal async Task<SemanticQueryResult> SearchAsync(string objectType, string? domain, string query, CancellationToken ct)
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
+    internal async Task<SemanticQueryResult> SearchAsync(
+        string objectType, string? domain, string query, string? filter, string? include, CancellationToken ct)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
@@ -77,7 +87,8 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
 
         try
         {
-            return await search.SearchAsync(graph, knowledge, scope, query, ct);
+            var input = new ScopedOntologySearchInput(query, filter, include, ScopedOntologyFilter.Bind(descriptor, filter));
+            return await search.SearchAsync(graph, knowledge, scope, input, ct);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
         {
@@ -91,7 +102,7 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
     {
         try
         {
-            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, 2, 0, ct);
+            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, null, 2, 0, ct);
             return result.Items.Count == 1;
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
