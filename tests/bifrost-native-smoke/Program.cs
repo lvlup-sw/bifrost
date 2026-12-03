@@ -27,6 +27,8 @@ var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsync
 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var enteredKey = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var releaseKey = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var timedCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var releaseTimedKey = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var keyedOrder = new ConcurrentQueue<string>();
 var delivered = new TaskCompletionSource<(string Input, string Operation)>(TaskCreationOptions.RunContinuationsAsynchronously);
 var bindings = new WorkerBindings(worker, compiled.Digest)
@@ -52,6 +54,20 @@ var bindings = new WorkerBindings(worker, compiled.Digest)
         {
             enteredKey.SetResult();
             await releaseKey.Task.WaitAsync(cancellation);
+        }
+
+        if (input == "A-timeout")
+        {
+            try
+            {
+                await releaseTimedKey.Task.WaitAsync(cancellation);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                timedCancellation.TrySetResult();
+                await releaseTimedKey.Task;
+                throw;
+            }
         }
 
         return input;
@@ -105,6 +121,47 @@ finally
 {
     releaseKey.TrySetResult();
 }
+
+var smokeDeadline = TimeSpan.FromSeconds(10);
+try
+{
+    var timed = local.TryDispatch(keyed, Request("one-tenant", "A-timeout") with
+    {
+        AttemptTimeout = TimeSpan.FromMilliseconds(100),
+    });
+    Check(timed.Outcome == LocalAdmissionOutcome.Accepted, "The timed keyed attempt was not admitted.");
+    var timedCompletion = timed.Ticket!.Completion;
+    await timedCancellation.Task.WaitAsync(smokeDeadline);
+
+    var successor = local.TryDispatch(keyed, Request("one-tenant", "A-successor"));
+    Check(successor.Outcome == LocalAdmissionOutcome.Accepted, "The same-key successor did not queue.");
+    var independent = local.TryDispatch(keyed, Request("one-tenant", "B2"));
+    Check(independent.Outcome == LocalAdmissionOutcome.Accepted &&
+        await independent.Ticket!.Completion.WaitAsync(smokeDeadline) == "B2" &&
+        !timedCompletion.IsCompleted && !keyedOrder.Contains("A-successor"),
+        "A timed attempt did not keep its original key occupied until the handler exited.");
+
+    releaseTimedKey.TrySetResult();
+    try
+    {
+        await timedCompletion.WaitAsync(smokeDeadline);
+        throw new InvalidOperationException("The timed attempt returned successfully.");
+    }
+    catch (TimeoutException error) when (ReferenceEquals(timedCompletion.Exception?.InnerException, error))
+    {
+        // The handler timed out. A timeout waiting for the smoke case itself fails the probe.
+    }
+
+    Check(await successor.Ticket!.Completion.WaitAsync(smokeDeadline) == "A-successor" &&
+        keyedOrder.Where(value => value[0] == 'A').SequenceEqual(new[] { "A1", "A2", "A3", "A-timeout", "A-successor" }),
+        "The installed dispatcher retried the timeout or lost the same-key successor.");
+}
+finally
+{
+    releaseTimedKey.TrySetResult();
+}
+
+Console.WriteLine("Installed Bifrost keyed attempt timeout and successor progress passed.");
 
 var scope = new ScheduleScope(RuntimeProbe.Name, "quiet", "report");
 var definition = dispatcher.Schedules.Single();
