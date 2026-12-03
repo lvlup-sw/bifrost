@@ -12,6 +12,7 @@ namespace Strategos.Execution;
 /// <remarks>Callers own retries, operation deduplication and workflow supersession. Disposal drains accepted work.</remarks>
 public sealed class LocalDispatcher : IAsyncDisposable
 {
+    private static readonly TimeSpan MaximumAttemptTimeout = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
     private readonly BoundWorker worker;
     private readonly ImmutableDictionary<VersionedKey, DispatchJobContract> jobs;
     private readonly ImmutableDictionary<string, LocalPool> pools;
@@ -114,6 +115,11 @@ public sealed class LocalDispatcher : IAsyncDisposable
             request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512)
         {
             throw new ArgumentException("Dispatch requires a valid tenant, invocation, effect identity and supported class.", nameof(request));
+        }
+
+        if (request.AttemptTimeout is { } timeout && (timeout <= TimeSpan.Zero || timeout > MaximumAttemptTimeout))
+        {
+            throw new ArgumentOutOfRangeException(nameof(request), "The local attempt timeout must be positive and fit a timer.");
         }
 
         if (!this.jobs.TryGetValue(job.Key, out var dispatch))

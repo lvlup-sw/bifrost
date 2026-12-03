@@ -31,6 +31,9 @@ public sealed record LocalDispatchRequest<TRequest>(
     string Tenant, Guid InvocationId, OperationKey Operation, DateTimeOffset Deadline,
     TRequest Input, PoolWorkClass Class = PoolWorkClass.Batch, Guid? EffectId = null)
 {
+    /// <summary>An optional cooperative limit that starts when the local handler begins.</summary>
+    public TimeSpan? AttemptTimeout { get; init; }
+
     /// <summary>The executable activation selected for this request.</summary>
     public string? ActivationId { get; init; }
 
@@ -70,5 +73,5 @@ public readonly record struct LocalAdmission<TResult>(LocalAdmissionOutcome Outc
 
 /// <summary>A locally accepted work identity and its successful, faulted, or cancelled result.</summary>
 /// <param name="WorkId">The ephemeral allocation identity.</param>
-/// <param name="Completion">The typed handler result task.</param>
+/// <param name="Completion">The typed handler result task. A configured attempt limit faults it with <see cref="TimeoutException"/>.</param>
 public sealed record LocalDispatchTicket<TResult>(Guid WorkId, Task<TResult> Completion);

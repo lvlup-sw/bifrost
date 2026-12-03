@@ -291,6 +291,64 @@ public sealed class LocalExecutionTests
     }
 
     [Test]
+    public async Task AttemptTimeoutStartsAtExecutionAndKeepsTheWorkerUntilTheHandlerExits()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTimed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, async (_, input, token) =>
+        {
+            if (input == "blocker")
+            {
+                blocked.TrySetResult();
+                await releaseFirst.Task.WaitAsync(Timeout);
+            }
+            else if (input == "timed")
+            {
+                using var registration = token.Register(() => canceled.TrySetResult());
+                started.TrySetResult();
+                await releaseTimed.Task.WaitAsync(Timeout);
+            }
+
+            return input;
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, Limits(4, 3, 1), clock);
+        try
+        {
+            var first = local.TryDispatch(fixture.First, Request("tenant", "blocker", clock));
+            await blocked.Task.WaitAsync(Timeout);
+            var timed = Request("tenant", "timed", clock) with { AttemptTimeout = TimeSpan.FromSeconds(1) };
+            await Assert.That(() => local.TryDispatch(fixture.First, timed with { AttemptTimeout = TimeSpan.Zero }))
+                .Throws<ArgumentOutOfRangeException>();
+            var second = local.TryDispatch(fixture.First, timed);
+            await Assert.That(second.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            clock.Advance(TimeSpan.FromSeconds(2));
+            await Assert.That(second.Ticket!.Completion.IsCompleted).IsFalse();
+            releaseFirst.TrySetResult();
+            await Completion(first);
+            await started.Task.WaitAsync(Timeout);
+            await Assert.That(canceled.Task.IsCompleted).IsFalse();
+            var third = local.TryDispatch(fixture.First, Request("tenant", "next", clock));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await canceled.Task.WaitAsync(Timeout);
+            await Assert.That(third.Ticket!.Completion.IsCompleted).IsFalse();
+            releaseTimed.TrySetResult();
+            var timeout = await Assert.ThrowsAsync<TimeoutException>(() => second.Ticket!.Completion.WaitAsync(Timeout));
+            await Assert.That(timeout!.InnerException is OperationCanceledException).IsTrue();
+            await Assert.That(await Completion(third)).IsEqualTo("next");
+        }
+        finally
+        {
+            releaseFirst.TrySetResult();
+            releaseTimed.TrySetResult();
+        }
+    }
+
+    [Test]
     public async Task TypedWorkersRejectMismatchedBindingsAndExecutablePins()
     {
         var fixture = Compile();

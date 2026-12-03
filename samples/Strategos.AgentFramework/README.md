@@ -10,6 +10,6 @@ The app saves a request before it queues the turn ID. The keyed dispatcher runs 
 
 Each attempt opens an asynchronous DI scope. The scoped handler creates or deserializes the agent session, awaits inference, and saves the serialized state and reply together in the app store. Scope disposal releases the session before its next turn can start.
 
-The worker applies a cooperative 30-second attempt timeout. It passes the linked token to Agent Framework and uses no automatic retries. The offline test advances its clock after the scripted client starts. It verifies that the timeout leaves the session history unchanged and that a new turn can run in the same session.
+The dispatcher applies a cooperative 30-second attempt timeout when the handler starts. The handler passes that token to Agent Framework and uses no automatic retries. The offline test advances its clock after the scripted client starts. It verifies that the timeout leaves the session history unchanged and that a new turn can run in the same session.
 
 The run checks ordered histories, overflow, parallel sessions, and distinct handler scopes. The queue and sample store are process-local. Use a persistent application store to recover saved requests after a restart.

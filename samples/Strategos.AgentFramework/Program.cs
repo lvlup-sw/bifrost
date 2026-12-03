@@ -37,18 +37,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
     .Bind(job, "agent.turn", async (context, turn, cancellationToken) =>
     {
         var factory = scopes ?? throw new InvalidOperationException("The agent host has not been built.");
-        using var timeout = new CancellationTokenSource(attemptTimeout, fixtureClock);
-        using var signal = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         await using var attempt = factory.CreateAsyncScope();
-        try
-        {
-            return await attempt.ServiceProvider.GetRequiredService<TurnHandler>().HandleAsync(turn, context.Tenant, signal.Token);
-        }
-        catch (OperationCanceledException failure) when (timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
-        {
-            attempt.ServiceProvider.GetRequiredService<SessionStore>().MarkTimedOut(turn.TurnId);
-            throw new TimeoutException("The agent turn reached its attempt timeout.", failure);
-        }
+        return await attempt.ServiceProvider.GetRequiredService<TurnHandler>().HandleAsync(turn, context.Tenant, cancellationToken);
     }).Build();
 
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
@@ -106,7 +96,7 @@ try
     }
     catch (TimeoutException failure) when (failure.InnerException is OperationCanceledException)
     {
-        // The handler's linked token cancelled the Agent Framework call.
+        store.MarkTimedOut(interrupted.TurnId);
     }
 
     var recovered = await recoveryTicket.Completion.WaitAsync(waitForTest);
@@ -140,6 +130,6 @@ void Enqueue(SessionKey session, string message)
 
 LocalAdmission<TurnResult> Dispatch(AgentTurn turn) =>
     dispatcher.TryDispatch(job, new(turn.Session.TenantId, turn.TurnId, new(turn.TurnId.ToString("N")),
-        fixtureClock.GetUtcNow().AddMinutes(1), turn), stopping);
+        fixtureClock.GetUtcNow().AddMinutes(1), turn) { AttemptTimeout = attemptTimeout }, stopping);
 
 static string ConversationKey(AgentTurn turn) => turn.Session.SessionId;

@@ -281,6 +281,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         internal override async ValueTask RunAsync()
         {
             long? started = null;
+            CancellationTokenSource? timeout = null;
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -293,8 +294,12 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 };
                 started = clock.GetTimestamp();
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
-                var result = await handler(context, request.Input, cancellationToken).ConfigureAwait(false);
+                timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
+                using var signal = timeout is not null
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token) : null;
+                var result = await handler(context, request.Input, signal?.Token ?? cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
+                timeout?.Token.ThrowIfCancellationRequested();
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started.Value));
                 this.completion.TrySetResult(result);
             }
@@ -308,7 +313,12 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             {
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed,
                     started.HasValue ? clock.GetElapsedTime(started.Value) : null);
-                this.completion.TrySetException(failure);
+                this.completion.TrySetException(timeout?.IsCancellationRequested == true
+                    ? new TimeoutException("The local handler reached its attempt timeout.", failure) : failure);
+            }
+            finally
+            {
+                timeout?.Dispose();
             }
         }
     }
