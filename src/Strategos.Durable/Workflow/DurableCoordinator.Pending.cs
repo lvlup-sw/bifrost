@@ -1,4 +1,5 @@
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
@@ -48,8 +49,8 @@ public sealed partial class DurableCoordinator
             return Task.FromResult(DurablePendingRecovery.Unavailable);
         }
 
-        return transactions.ExecuteAsync<DurablePendingRecovery>(ExecutionTransaction.Request, address.InvocationId, null,
-            async (context, ct) =>
+        return transactions.ExecuteScopedAsync<DurablePendingRecovery>(ExecutionTransaction.Request, address.InvocationId, null,
+            new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
             {
                 var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct)
                     .ConfigureAwait(false);

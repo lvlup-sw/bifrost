@@ -8,6 +8,7 @@ using Npgsql;
 using Quartz;
 using Quartz.Configuration;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
@@ -139,15 +140,26 @@ public static class QuartzWakeRegistration
     }
 
     private sealed class WorkflowQuartzPollRegistration(
-        ISchedulerFactory factory, QuartzWakeOptions options, IWorkflowScheduleJournal journal) : IHostedService
+        ISchedulerFactory factory, QuartzWakeOptions options, IWorkflowScheduleJournal journal,
+        RecoveryRuntimeSession? recovery = null) : IHostedLifecycleService
     {
-        public async Task StartAsync(CancellationToken cancellationToken)
+        public Task StartingAsync(CancellationToken cancellationToken)
         {
+            if (recovery is not null)
+            {
+                throw new InvalidOperationException("A recovery-protected host requires an epoch-aware Quartz relay.");
+            }
+
             if (journal is not PostgresWorkflowScheduleJournal)
             {
                 throw new InvalidOperationException("Clustered Quartz wakeups require the shared PostgreSQL schedule journal.");
             }
 
+            return Task.CompletedTask;
+        }
+
+        public async Task StartAsync(CancellationToken cancellationToken)
+        {
             var scheduler = await factory.GetScheduler(cancellationToken).ConfigureAwait(false);
             var jobKey = new JobKey("reconcile", "strategos-workflow-wake");
             var job = JobBuilder.Create<WorkflowQuartzWakeJob>().WithIdentity(jobKey).StoreDurably().Build();
@@ -186,6 +198,12 @@ public static class QuartzWakeRegistration
             }
         }
 
+        public Task StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

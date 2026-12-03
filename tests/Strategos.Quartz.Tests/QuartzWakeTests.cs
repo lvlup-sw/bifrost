@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Quartz;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
@@ -85,6 +86,30 @@ public sealed class QuartzWakeTests
         await using var owner = (IAsyncDisposable)host;
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
         await Assert.That(error!.Message.Contains("PostgreSQL schedule journal", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    public async Task ProtectedQuartzRefusesStartupBeforeOpeningAnUnfencedScheduler()
+    {
+        const string connection = "Host=127.0.0.1;Port=1;Database=unused";
+        await using var source = NpgsqlDataSource.Create(connection);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Services.Configure<HostOptions>(host => host.ServicesStartConcurrently = true);
+        builder.Services.AddSingleton<IWorkflowScheduleJournal>(new PostgresWorkflowScheduleJournal(source));
+        builder.Services.AddStrategosQuartzWake(new QuartzWakeOptions("protected", connection));
+        builder.Services.AddSingleton(new RecoveryRuntimeSession(new UnusedGate(), new("fixture", 1)));
+        var host = builder.Build();
+        await using var owner = (IAsyncDisposable)host;
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => host.StartAsync());
+        await Assert.That(error!.Message.Contains("epoch-aware Quartz relay", StringComparison.Ordinal)).IsTrue();
+    }
+
+    private sealed class UnusedGate : IRecoveryRuntimeGate
+    {
+        public ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope,
+            RecoveryMutation mutation, Guid operationId, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("Quartz must reject this host before using its schedule gate.");
     }
 
     private static IHost CreateHost(IWorkflowScheduleJournal journal, QuartzWakeOptions options)

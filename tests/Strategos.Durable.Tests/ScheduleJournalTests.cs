@@ -4,6 +4,7 @@ using Npgsql;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
 using Strategos.Services;
@@ -186,6 +187,71 @@ public sealed class ScheduleJournalTests
         }
 
         await Assert.That(string.Join(',', payload)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedDeliveryFencesAnOldEpochAndKeepsTheExactScheduleScope()
+    {
+        await using var source = DataSource();
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"schedule-{Guid.NewGuid():N}");
+        var journal = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, epoch));
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var spec = ScheduleAt(now);
+        await journal.RegisterAsync(spec);
+        var wake = (await journal.ReadDueAsync(spec.Scope.Service, now, 1)).Single();
+        await journal.ReconcileAsync(wake, now);
+        var claim = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
+        var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(spec.Scope);
+        var original = new Guid(Convert.FromHexString(claim.Occurrence.Id.AsSpan(0, 32)));
+        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new(1, 1));
+        var input = JsonSerializer.SerializeToElement("payload");
+
+        await Assert.That((await gate.PauseClaimsAsync(epoch)).WritesSettled).IsTrue();
+        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.AdmitAsync(claim, route, input, now, Lease));
+        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.SettleAsync(claim, ScheduleSettlement.Delivered, now).AsTask());
+        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.ClaimAsync(spec.Scope.Service, now, Lease).AsTask());
+
+        var restore = now.AddMinutes(-1);
+        const string restorePoint = "schedule-fixture-point";
+        var replacement = await gate.FenceAsync(new(epoch, "verified-fence", restorePoint, restore));
+        await using var clock = control.CreateCommand("SELECT clock_timestamp()");
+        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        var restarted = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, replacement));
+        await Assert.ThrowsAsync<RecoveryGateException>(() => restarted.AdmitAsync(claim, route, input, now, Lease));
+        var complete = new ScheduleReconciliation(new(replacement, scope, "verified-schedule", restorePoint, restore, through,
+            [], [new("ingress", restore, through, true), new("workload", restore, through, true)], [], []));
+        await Assert.That((await gate.ReconcileScopeAsync(replacement, scope, complete)).Cleared).IsTrue();
+
+        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.AdmitAsync(claim, route, input, now, Lease));
+        await Assert.That((await restarted.AdmitAsync(claim, route, input, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => restarted.ClaimAsync(spec.Scope.Service, now, Lease).AsTask());
+        await using var permit = control.CreateCommand("""
+            SELECT count(*) FROM strategos_recovery_control.permit WHERE installation = $1 AND epoch = $2
+                AND tenant = $3 AND scope = $4 AND operation_id = $5 AND mutation = $6 AND disposition = 1
+            """);
+        permit.Parameters.AddWithValue(replacement.Installation);
+        permit.Parameters.AddWithValue(replacement.Value);
+        permit.Parameters.AddWithValue(scope.Tenant);
+        permit.Parameters.AddWithValue(scope.Scope);
+        permit.Parameters.AddWithValue(original);
+        permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
+        await Assert.That((long)(await permit.ExecuteScalarAsync())!).IsEqualTo(1L);
+    }
+
+    private sealed class ScheduleRevocationAuthority : IRecoveryFenceAuthority
+    {
+        public ValueTask<bool> VerifyRevocationAsync(RecoveryFenceEvidence evidence, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(evidence.EvidenceId == "verified-fence");
+    }
+
+    private sealed class ScheduleReconciliation(RecoveryScopeEvidence evidence) : IRecoveryReconciliationAuthority
+    {
+        public ValueTask<RecoveryScopeEvidence> ReadScopeAsync(RecoveryEpoch epoch, RecoveryScope scope,
+            CancellationToken cancellationToken) => ValueTask.FromResult(evidence);
     }
 
     private static WorkflowSchedule ScheduleAt(DateTimeOffset now) =>

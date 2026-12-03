@@ -4,6 +4,7 @@ using Npgsql;
 using NpgsqlTypes;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Scheduling;
 using Strategos.Services.Scheduling;
@@ -35,6 +36,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var expiresAt = ScheduleDeliveryRules.ExpireAt(now, lease);
         var token = Guid.NewGuid();
+        // This SQL pass discovers the tenant while claiming and may expire rows from several scopes.
+        await using var permit = await this.EnterRecoveryAsync(null, RecoveryMutation.Claim, token, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var expire = new NpgsqlCommand(
@@ -52,7 +55,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         expire.Parameters.AddWithValue(service);
         Timestamp(expire, now);
         BindGraphs(expire, graphDigests);
-        await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        var expired = await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
         await using var claim = new NpgsqlCommand(
             """
@@ -73,7 +76,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Timestamp(claim, expiresAt);
         BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken, changed: expired != 0 || result is string).ConfigureAwait(false);
         return result is string body
             ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt)
             : null;
@@ -86,15 +89,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
         ArgumentNullException.ThrowIfNull(claim);
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var retry = ScheduleDeliveryRules.RetryAt(settlement, now, retryAt);
+        await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(claim.Occurrence.Scope), RecoveryMutation.WorkflowWrite,
+            OperationId(claim.Occurrence.Id), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
         {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return false;
         }
 
         await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return true;
     }
 
@@ -119,14 +125,17 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
 
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
-        var id = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
-        var request = new AllocationRequest(occurrence.Scope.Tenant, AllocationScope(occurrence.Scope), occurrence.Generation, id,
+        var id = OperationId(occurrence.Id);
+        var scope = GetRecoveryScope(occurrence.Scope);
+        var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, id,
             route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline);
 
+        await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
         {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return null;
         }
 
@@ -155,7 +164,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
             .ConfigureAwait(false);
         await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return admission;
     }
 

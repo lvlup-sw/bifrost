@@ -6,6 +6,7 @@ using Npgsql;
 using NpgsqlTypes;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Services.Scheduling;
 
@@ -15,8 +16,10 @@ namespace Strategos.Durable.Workflow.Scheduling;
 /// <param name="dataSource">The same private database used by the allocation store.</param>
 /// <param name="allocator">The shared allocator for scheduled work.</param>
 /// <param name="observer">The optional test fault observer.</param>
+/// <param name="recovery">The independently issued epoch when this journal runs in a protected host.</param>
 public sealed partial class PostgresWorkflowScheduleJournal(
-    NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null)
+    NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null,
+    RecoveryRuntimeSession? recovery = null)
     : IWorkflowScheduleJournal
 {
     private const string Schema = """
@@ -111,6 +114,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         var scope = proposed.Schedule.Scope;
         long generation = proposed.Schedule.Definition.Generation;
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
+        var recoveryScope = GetRecoveryScope(scope);
+        await using var permit = await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.Ingress,
+            OperationId(fingerprint), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var register = new NpgsqlCommand(
@@ -139,9 +145,11 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 throw new InvalidOperationException("The conflicting schedule generation disappeared.");
             }
 
-            return row.GetInt64(0) > generation
+            var outcome = row.GetInt64(0) > generation
                 ? ScheduleRegistrationOutcome.Superseded
                 : row.GetString(1) == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return outcome;
         }
 
         await using var retire = new NpgsqlCommand(
@@ -152,14 +160,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         BindScope(retire, scope);
         retire.Parameters.AddWithValue(generation);
         await retire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        var active = await this.allocator.AdvanceGenerationAsync(transaction, scope.Tenant, AllocationScope(scope), generation,
+        var active = await this.allocator.AdvanceGenerationAsync(transaction, recoveryScope.Tenant, recoveryScope.Scope, generation,
             cancellationToken).ConfigureAwait(false);
         if (!active.Active)
         {
             throw new InvalidOperationException("The allocation store already owns a newer schedule generation.");
         }
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return ScheduleRegistrationOutcome.Registered;
     }
 
@@ -199,6 +207,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             return 0;
         }
 
+        var id = ScheduleOccurrenceCalculator.OccurrenceId(wake.Scope, wake.Generation, wake.DueAt);
+        await using var permit = await this.EnterRecoveryAsync(GetRecoveryScope(wake.Scope), RecoveryMutation.WorkflowWrite,
+            OperationId(id), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var select = new NpgsqlCommand(
@@ -212,6 +223,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         Timestamp(select, wake.DueAt);
         if (await select.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string body)
         {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return 0;
         }
 
@@ -221,7 +233,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (records > 0)
         {
             await this.ObserveAsync(ExecutionTransaction.Request,
-                ScheduleOccurrenceCalculator.OccurrenceId(wake.Scope, wake.Generation, wake.DueAt), "schedule-occurrences",
+                id, "schedule-occurrences",
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -234,7 +246,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         Json(update, JsonSerializer.Serialize(plan.State, ScheduleJsonContext.Default.WorkflowScheduleState));
         Timestamp(update, plan.State.NextAt);
         await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return records;
     }
 
@@ -270,8 +282,33 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         return await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static string AllocationScope(ScheduleScope scope) => "schedule-" + Convert.ToHexStringLower(
-        SHA256.HashData(Encoding.UTF8.GetBytes($"{scope.Service}\0{scope.Tenant}\0{scope.Key}")));
+    /// <summary>Identifies the independent recovery scope used by this schedule and its allocated work.</summary>
+    public static RecoveryScope GetRecoveryScope(ScheduleScope scope)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        return new(scope.Tenant, "schedule-" + Convert.ToHexStringLower(
+            SHA256.HashData(Encoding.UTF8.GetBytes($"{scope.Service}\0{scope.Tenant}\0{scope.Key}"))));
+    }
+
+    private static Guid OperationId(string digest) => new(Convert.FromHexString(digest.AsSpan(0, 32)));
+
+    private async ValueTask<IRecoveryMutationPermit?> EnterRecoveryAsync(RecoveryScope? scope,
+        RecoveryMutation mutation, Guid operation, CancellationToken cancellationToken) =>
+        recovery is null ? null : await recovery.EnterAsync(scope, mutation, operation, cancellationToken).ConfigureAwait(false);
+
+    private static ValueTask RecordNoMutationAsync(IRecoveryMutationPermit? permit) =>
+        permit?.RecordNoMutationAsync(CancellationToken.None) ?? ValueTask.CompletedTask;
+
+    private static async Task CommitProtectedAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit,
+        CancellationToken cancellationToken, bool changed = true)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        await transaction.CommitAsync(permit is null ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+        if (permit is not null)
+        {
+            await (changed ? permit.RecordCommittedAsync(CancellationToken.None) : RecordNoMutationAsync(permit)).ConfigureAwait(false);
+        }
+    }
 
     private static void BindScope(NpgsqlCommand command, ScheduleScope scope)
     {

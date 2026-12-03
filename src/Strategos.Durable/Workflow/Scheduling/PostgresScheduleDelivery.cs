@@ -8,6 +8,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -127,7 +128,8 @@ public static partial class PostgresScheduleRegistration
             throw new InvalidOperationException("Register exactly one Strategos schedule journal.");
         }
 
-        services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(DurableWorkflowRegistration.DataSource(provider)));
+        services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(
+            DurableWorkflowRegistration.DataSource(provider), recovery: provider.GetService<RecoveryRuntimeSession>()));
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.TryAddSingleton<WorkflowScheduleRunner>();
         return services;
