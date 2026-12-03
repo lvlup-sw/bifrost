@@ -35,3 +35,8 @@ dotnet run --project samples/AgenticCoder --configuration Release
 echo "--- Running automatic and explicit relaxed stripe sizing"
 dotnet run --project samples/Strategos.RelaxedDispatch --configuration Release
 dotnet run --project samples/Strategos.RelaxedDispatch --configuration Release -- 16
+
+echo "--- Verifying local durable work replay through Wolverine"
+dotnet build samples/Strategos.ManagedWork --configuration Release
+python3 samples/Strategos.ManagedWork/verify-replay.py \
+  samples/Strategos.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll --runtime wolverine
