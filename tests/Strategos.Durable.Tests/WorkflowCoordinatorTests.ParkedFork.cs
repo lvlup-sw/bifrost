@@ -73,7 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(forkRun.Run)).IsEqualTo(0L);
 
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(blocker.Address))).Status).IsEqualTo(AdmissionStatus.Accepted);
-        fixture.Fault.Cut(ExecutionTransaction.Request, "pending-admission-recovered");
+        fixture.Fault.Cut(ExecutionTransaction.Resume, "pending-admission-recovered");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.RecoverPendingAdmissionAsync(forkRun.Run, address, "operator", grant));
         await Assert.That(await fixture.CountIntentsAsync(forkRun.Run)).IsEqualTo(0L);
         await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(forkRun.Run, address, "operator", grant))
