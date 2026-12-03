@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.IO.Compression;
+using System.Text.Json;
 
 namespace Strategos.Contracts.Tests;
 
@@ -70,20 +71,23 @@ public class PackagingTests
     }
 
     /// <summary>
-    /// Verifies that the 0.18.0 package includes the contracts assembly,
-    /// schemas, and fixtures used by downstream consumers.
+    /// Verifies that the NuGet package matches the npm version and includes the
+    /// contracts assembly, schemas, and fixtures used by downstream consumers.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
-    public async Task Package_Version_Is_0_18_0_WithKernelSlotsAndExistingContent()
+    public async Task Package_MatchesNpmVersionAndIncludesKernelSlotsAndExistingContent()
     {
-        const string expectedVersion = "0.18.0";
+        var projectDir = RepoLayout.ContractsProjectDir;
+        await using var npmManifest = File.OpenRead(Path.Combine(projectDir, "package.json"));
+        using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
+        var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
+        await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
 
         // The fixtures are content (T32): ensure they exist on disk first — the
         // #53 export writes them under artifacts/builder-fixtures/.
         await EnsureFixturesExportedAsync();
 
-        var projectDir = RepoLayout.ContractsProjectDir;
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-").FullName;
 
         try
