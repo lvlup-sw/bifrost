@@ -94,16 +94,16 @@ public sealed partial class DurableCoordinator
 
             var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
             var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
-            if (document is null || document.Run != run || visit is null || visit.ForkArm is not null ||
+            if (document is null || document.Run != run || document.ParentCallId is not null || visit is null || visit.ForkArm is not null ||
                 visit.Visit.Intent.Run != run || visit.Visit.Intent.Address != address || visit.Visit.WorkId != notice.WorkId)
             {
                 return new(false, Reason: "The visit does not own a compensable workflow cursor.");
             }
 
-            bool awaiting = visit.Visit.Phase == DispatchPhase.AwaitingOutcome && document.CurrentInvocation == address.InvocationId &&
-                document.CursorId == visit.Visit.Intent.CursorId;
-            bool terminal = document.ParentCallId is null && document.TerminalOutcome == EdgeKind.Success &&
-                document.LastTerminalInvocation == address.InvocationId;
+            bool awaiting = visit.Visit.Phase == DispatchPhase.AwaitingOutcome && visit.Visit.LastOutcomeRevision < notice.Revision &&
+                document.CurrentInvocation == address.InvocationId && document.CursorId == visit.Visit.Intent.CursorId &&
+                document.NextNode == visit.Visit.Intent.Node;
+            bool terminal = document.TerminalOutcome == EdgeKind.Success && document.LastTerminalInvocation == address.InvocationId;
             if (!awaiting && !terminal)
             {
                 return new(false, Reason: "The effect is no longer the workflow's eligible visit.");
@@ -153,7 +153,6 @@ public sealed partial class DurableCoordinator
                 LastTerminalInvocation = address.InvocationId,
             };
             context.Documents.Store(advanced);
-            await StoreTerminalChildAsync(context, advanced, recordedAt, ct).ConfigureAwait(false);
             await context.ObserveWriteAsync("workflow-compensation", ct).ConfigureAwait(false);
             return new(true, saved);
         }, cancellationToken);
