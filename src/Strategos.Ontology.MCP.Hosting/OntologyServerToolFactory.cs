@@ -368,6 +368,7 @@ public static class OntologyServerToolFactory
     }
 
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type.")]
+    [RequiresDynamicCode("Scoped association reads use runtime descriptor types.")]
     private static Delegate TraverseHandler(OntologyGraph graph) =>
         async (
             RequestContext<CallToolRequestParams> context,
@@ -402,7 +403,8 @@ public static class OntologyServerToolFactory
                     $"direction '{direction}' is invalid; must be one of: ToDestination, ToSource.");
             }
 
-            var tool = new OntologyTraverseTool(graph, ResolveObjectSetProvider(context));
+            var provider = ResolveObjectSetProvider(context);
+            var tool = new OntologyTraverseTool(graph, provider);
             var request = new TraversalRequest(
                 ObjectType: objectType,
                 ObjectId: objectId,
@@ -417,7 +419,8 @@ public static class OntologyServerToolFactory
                 // advances past the prior page rather than restarting at offset 0.
                 Cursor: cursor);
 
-            var result = await tool.TraverseAsync(request, ct);
+            var result = await tool.TraverseAsync(request,
+                provider is ScopedInboundObjectSets scoped ? scoped.ReadAssociationAsync : null, ct);
             return MapTraversalResult(result);
         };
 

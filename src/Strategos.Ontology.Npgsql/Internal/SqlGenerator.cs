@@ -1,5 +1,6 @@
 using System.Text;
 using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.Npgsql.Schema;
 using Strategos.Ontology.ObjectSets;
 
@@ -238,6 +239,41 @@ internal static class SqlGenerator
         sb.Append($"SELECT paged.id, paged.data FROM ({innerSql}) AS paged");
         AppendPage(sb, limit, offset, orderColumn: "paged.id");
         return sb.ToString();
+    }
+
+    internal static string BuildScopedAssociationQuery(string schema, ScopedAssociationPath path,
+        string sourceFilter, string edgeFilter, string targetFilter, int limit, int offset)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfNegative(offset);
+        ArgumentOutOfRangeException.ThrowIfLessThan(path.Depth, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(path.Depth, JoinChainDepthBudget);
+
+        var schemaName = QuoteIdentifier(schema);
+        string Table(string name) => $"{schemaName}.{QuoteIdentifier(ObjectTableName(name))}";
+        var sourceColumn = QuoteIdentifier(RoleColumnName(path.SourceRole));
+        var targetColumn = QuoteIdentifier(RoleColumnName(path.TargetRole));
+        var sourceKey = EscapeStringLiteral(path.Source.KeyProperty?.Name
+            ?? throw new NotSupportedException("The association source has no registered key."));
+        var query = new StringBuilder($"""
+            WITH origin AS (SELECT id FROM {Table(path.Source.Name)} WHERE ({sourceFilter}) AND data->>'{sourceKey}' = @sourceId),
+                 edges AS (SELECT id, data, {sourceColumn}, {targetColumn} FROM {Table(path.Edge.Name)}
+                           WHERE ({edgeFilter}) AND system_to IS NULL AND valid_from <= statement_timestamp()
+                             AND (valid_to IS NULL OR valid_to > statement_timestamp())),
+                 targets AS (SELECT id, data FROM {Table(path.Target.Name)} WHERE {targetFilter})
+            """);
+
+        var final = path.Depth - 1;
+        query.Append($" SELECT DISTINCT e{final}.data AS edge_data, t{final}.data AS target_data, t{final}.id AS target_id, e{final}.id AS edge_id FROM origin");
+        for (var hop = 0; hop < path.Depth; hop++)
+        {
+            var previousVertex = hop == 0 ? "origin" : $"t{hop - 1}";
+            query.Append($" JOIN edges e{hop} ON e{hop}.{sourceColumn} = {previousVertex}.id");
+            query.Append($" JOIN targets t{hop} ON t{hop}.id = e{hop}.{targetColumn}");
+        }
+
+        AppendPage(query, limit, offset, "target_id, edge_id");
+        return query.ToString();
     }
 
     private static void AppendPage(StringBuilder sb, int limit, int offset, string orderColumn = "id")

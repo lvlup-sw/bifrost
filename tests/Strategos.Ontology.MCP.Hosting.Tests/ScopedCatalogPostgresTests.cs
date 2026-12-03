@@ -4,6 +4,8 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using ModelContextProtocol.Client;
+
 using Strategos.Ontology.Configuration;
 using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Knowledge;
@@ -36,14 +38,102 @@ public sealed partial class ProviderBoundDispatchTests
             await using var provider = services.BuildServiceProvider();
             var store = provider.GetRequiredService<PgVectorObjectSetProvider>();
             await store.EnsureAllSchemasAsync();
-            await SeedScopedRowsAsync(provider.GetRequiredService<IObjectSetWriter>());
-            await VerifyScopedCatalogAsync(provider.GetRequiredService<OntologyGraph>(), store, KnowledgeSearchMode.Hybrid);
+            var rows = provider.GetRequiredService<IObjectSetWriter>();
+            await SeedScopedRowsAsync(rows);
+            await SeedAssociationsAsync(rows);
+            await using var expire = source.CreateCommand($"""
+                UPDATE "{schema}".test_position_order SET valid_from = now() - interval '2 days', valid_to = now() - interval '1 day'
+                WHERE data->>'Id' = 'expired-edge';
+                """);
+            await expire.ExecuteNonQueryAsync();
+            await VerifyScopedCatalogAsync(provider.GetRequiredService<OntologyGraph>(), store, KnowledgeSearchMode.Hybrid, associations: true);
         }
         finally
         {
             await using var drop = source.CreateCommand($"DROP SCHEMA \"{schema}\" CASCADE;");
             await drop.ExecuteNonQueryAsync();
         }
+    }
+
+    private static Dictionary<string, object?> AssociationArgs(string sourceId = "P-1") => new()
+    {
+        ["objectType"] = "TestPosition", ["objectId"] = sourceId, ["domain"] = "trading", ["linkName"] = "PositionOrderEdges",
+    };
+
+    private static async Task SeedAssociationsAsync(IObjectSetWriter rows)
+    {
+        await AddAsync("P-1", "ORDER-ALLOWED", "visible-a", "north", "reviewer");
+        await AddAsync("P-1", "ORDER-WRONG-ROOT", "visible-b", "north", "reviewer");
+        await AddAsync("P-1", await AddTargetAsync("TENANT-EDGE"), "hidden-edge-tenant", "south", "reviewer");
+        await AddAsync("P-1", await AddTargetAsync("ACTOR-EDGE"), "hidden-edge-actor", "north", "second");
+        await AddAsync("P-1", await AddTargetAsync("EXPIRED-EDGE"), "expired-edge", "north", "reviewer");
+        await AddAsync("P-1", "ORDER-WRONG-ACTOR", "hidden-target", "north", "reviewer");
+        await AddAsync("P-3", "ORDER-ALLOWED", "hidden-source", "north", "reviewer");
+        await AddPeerAsync("P-1", "P-4", "visible-first");
+        await AddPeerAsync("P-4", "P-1", "visible-final");
+        await AddPeerAsync("P-1", "P-2", "hidden-intermediate");
+        await AddPeerAsync("P-2", "P-4", "hidden-final");
+        for (var i = 0; i < 101; i++)
+        {
+            await AddAsync("P-4", await AddTargetAsync($"PAGE-{i}"), $"page-{i}", "north", "reviewer");
+        }
+
+        Task AddAsync(string source, string target, string note, string tenant, string actor) =>
+            rows.RelateAsync("TestPosition", source, "PositionOrderEdges", "TestOrder", target, "TestPositionOrder",
+                new TestPositionOrder(note, tenant, actor, new TestPosition { Id = source }, new TestOrder { OrderId = target }, note));
+
+        Task AddPeerAsync(string source, string target, string note) =>
+            rows.RelateAsync("TestPosition", source, "PeerEdges", "TestPosition", target, "TestPositionPeer",
+                new TestPositionPeer(note, "north", "reviewer", new TestPosition { Id = source }, new TestPosition { Id = target }, note));
+
+        async Task<string> AddTargetAsync(string id)
+        {
+            await rows.StoreAsync("TestOrder", new TestOrder { OrderId = id, Tenant = "north", Owner = "reviewer" });
+            return id;
+        }
+    }
+
+    private static async Task VerifyAssociationReadsAsync(McpClient client)
+    {
+        var response = await client.CallToolAsync("ontology_traverse", AssociationArgs());
+        var endpoints = response.StructuredContent!.Value.GetProperty("endpoints");
+        await Assert.That(endpoints.EnumerateArray().Select(row => $"{row.GetProperty("destinationId").GetString()}:{ReadNote(row)}"))
+            .IsEquivalentTo(new[] { "ORDER-ALLOWED:visible-a", "ORDER-WRONG-ROOT:visible-b" });
+
+        response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
+            { ["edgeFilter"] = new Dictionary<string, string> { ["Note"] = "visible-b" } });
+        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").EnumerateArray().Select(ReadNote))
+            .IsEquivalentTo(new[] { "visible-b" });
+
+        response = await client.CallToolAsync("ontology_traverse", AssociationArgs("P-3"));
+        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").GetArrayLength()).IsEqualTo(0);
+
+        response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
+            { ["linkName"] = "Orders" });
+        await Assert.That(response.IsError).IsEqualTo(true);
+
+        foreach (var (depth, note) in new[] { (2, "visible-final"), (3, "visible-first") })
+        {
+            response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs())
+                { ["linkName"] = "PeerEdges", ["depth"] = depth });
+            await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints").EnumerateArray().Select(ReadNote))
+                .IsEquivalentTo(new[] { note });
+        }
+
+        response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs("ORDER-ALLOWED"))
+            { ["objectType"] = "TestOrder", ["direction"] = "ToSource", ["edgeFilter"] = new Dictionary<string, string> { ["Note"] = "visible-a" } });
+        await Assert.That(response.StructuredContent!.Value.GetProperty("endpoints")[0].GetProperty("destinationId").GetString()).IsEqualTo("P-1");
+
+        response = await client.CallToolAsync("ontology_traverse", AssociationArgs("P-4"));
+        var firstPage = response.StructuredContent!.Value;
+        await Assert.That(firstPage.GetProperty("endpoints").GetArrayLength()).IsEqualTo(100);
+        response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs("P-4"))
+            { ["cursor"] = firstPage.GetProperty("nextCursor").GetString() });
+        var secondPage = response.StructuredContent!.Value.GetProperty("endpoints");
+        await Assert.That(secondPage.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(firstPage.GetProperty("endpoints").EnumerateArray().Select(ReadNote)).DoesNotContain(ReadNote(secondPage[0]));
+
+        static string ReadNote(System.Text.Json.JsonElement row) => row.GetProperty("edgeAttributes").GetProperty("Note").GetString()!;
     }
 
     private sealed class FixtureEmbedding : IEmbeddingProvider

@@ -42,6 +42,10 @@ public sealed class OntologyTraverseTool
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _objectSetProvider;
 
+    internal delegate Task<IReadOnlyList<(object Edge, object Target)>> ReadScopedAssociation(
+        ObjectTypeDescriptor source, ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination,
+        ObjectTypeDescriptor target, TraversalRequest request, int offset, CancellationToken ct);
+
     /// <summary>
     /// Initializes a new instance of the <see cref="OntologyTraverseTool"/> class.
     /// </summary>
@@ -66,7 +70,11 @@ public sealed class OntologyTraverseTool
     /// result when the request fails closed-vocabulary validation.
     /// </returns>
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
-    public async Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken ct = default)
+    public Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken ct = default) =>
+        TraverseAsync(request, readScoped: null, ct);
+
+    [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
+    internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ReadScopedAssociation? readScoped, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -130,6 +138,27 @@ public sealed class OntologyTraverseTool
 
         var farDescriptor = ResolveDescriptor(association.DomainName, farRole.DescriptorName)
             ?? ResolveDescriptor(request.Domain, farRole.DescriptorName);
+        if (readScoped is not null)
+        {
+            if (link.TargetTypeName != association.Name || farDescriptor?.IdAccessor is null || association.AssociationEndpoints.Count != 2)
+            {
+                return Error(meta, "Scoped traversal requires a link to an exact association and two keyed endpoints.");
+            }
+
+            var sourceRole = association.AssociationEndpoints[request.Direction == TraversalDirection.ToDestination ? 0 : 1];
+            if (sourceRole.DescriptorName != sourceDescriptor.Name || (request.Depth > 1 && sourceDescriptor.Name != farDescriptor.Name))
+            {
+                return Error(meta, "The named association cannot be traversed from this endpoint at the requested depth.");
+            }
+
+            var scopedOffset = DecodeCursorOffset(request);
+            var rows = await readScoped(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scopedOffset, ct);
+            var readers = ResolveEdgeAttributeReaders(association);
+            var scopePage = rows.Take(RowBudget).Select(row => new TraversalEndpoint(farDescriptor.Name,
+                ToIdString(farDescriptor.IdAccessor(row.Target))) { EdgeAttributes = ReadEdgeAttributes(row.Edge, readers) }).ToList();
+            return ShapePage(meta, request, scopePage, scopedOffset, rows.Count > RowBudget);
+        }
+
         var farClrType = farDescriptor?.ClrType ?? typeof(object);
 
         // F2: real multi-hop chaining — the far node of each level is re-rooted as
@@ -166,8 +195,13 @@ public sealed class OntologyTraverseTool
         // done in `long` so a crafted near-int.MaxValue decoded offset cannot
         // overflow `int` and corrupt the Truncated / NextCursor pagination state.
         var paged = endpoints.Skip(offset).Take(RowBudget).ToList();
+        return ShapePage(meta, request, paged, offset, endpoints.Count > (long)offset + RowBudget);
+    }
+
+    private static TraversalResult ShapePage(ResponseMeta meta, TraversalRequest request,
+        IReadOnlyList<TraversalEndpoint> paged, int offset, bool hasMore)
+    {
         var nextOffset = (long)offset + RowBudget;
-        var hasMore = endpoints.Count > nextOffset;
         if (hasMore)
         {
             return new TraversalResult(meta)

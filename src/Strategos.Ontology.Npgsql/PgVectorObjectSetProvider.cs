@@ -20,7 +20,7 @@ namespace Strategos.Ontology.Npgsql;
 /// </summary>
 [RequiresDynamicCode("JSON serialization of generic types requires dynamic code.")]
 [RequiresUnreferencedCode("JSON serialization of generic types requires unreferenced code.")]
-public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider
+public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider, IScopedAssociationReadProvider
 {
     private readonly NpgsqlDataSource _dataSource;
     private readonly IEmbeddingProvider _embeddingProvider;
@@ -178,6 +178,31 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     Task<ObjectSetResult<T>> IKnowledgeSearchProvider.ReadScopedAsync<T>(PageExpression expression, CancellationToken ct)
         => ExecuteReadAsync<T>(expression, exactScope: true, ct);
+
+    async Task<IReadOnlyList<ScopedAssociationRow>> IScopedAssociationReadProvider.ReadAssociationAsync<TEdge, TTarget>(
+        ScopedAssociationRead read, int limit, int offset, CancellationToken ct)
+    {
+        var parameters = new List<ExpressionTranslator.SqlParameter>();
+        var source = ExpressionTranslator.TranslateFilters(read.SourceFilters, parameters)!;
+        var edge = ExpressionTranslator.TranslateFilters(read.EdgeFilters, parameters)!;
+        var target = ExpressionTranslator.TranslateFilters(read.TargetFilters, parameters)!;
+        var statement = SqlGenerator.BuildScopedAssociationQuery(_options.Schema, read.Path, source, edge, target, limit, offset);
+        await using var cmd = _dataSource.CreateCommand(statement);
+        AddTranslatedParameters(cmd, parameters);
+        cmd.Parameters.AddWithValue("sourceId", read.Path.SourceId);
+        var rows = new List<ScopedAssociationRow>();
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var association = JsonSerializer.Deserialize<TEdge>(reader.GetString(0))
+                ?? throw new InvalidOperationException("The association row has no object.");
+            var endpoint = JsonSerializer.Deserialize<TTarget>(reader.GetString(1))
+                ?? throw new InvalidOperationException("The association target row has no object.");
+            rows.Add(new(association, endpoint));
+        }
+
+        return rows;
+    }
 
     Task<ScoredObjectSetResult<T>> IKnowledgeSearchProvider.SearchVectorAsync<T>(
         SimilarityExpression expression, CancellationToken ct) => ExecuteSimilarityCoreAsync<T>(expression, exactScope: true, ct);

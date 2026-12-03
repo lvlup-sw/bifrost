@@ -242,7 +242,7 @@ public sealed partial class ProviderBoundDispatchTests
     }
 
     private static async Task VerifyScopedCatalogAsync(
-        OntologyGraph graph, IObjectSetProvider rows, KnowledgeSearchMode searchMode = KnowledgeSearchMode.Lexical)
+        OntologyGraph graph, IObjectSetProvider rows, KnowledgeSearchMode searchMode = KnowledgeSearchMode.Lexical, bool associations = false)
     {
         var mutations = new RecordingDispatcher();
         var authority = new AuthorityAuthorizationActionDispatcher(mutations, graph);
@@ -281,9 +281,22 @@ public sealed partial class ProviderBoundDispatchTests
         try
         {
             var tools = await client.ListToolsAsync();
-            await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_query", "ontology_action" });
-            await Assert.ThrowsAsync<McpProtocolException>(
-                () => client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>()).AsTask());
+            string[] expected = associations ? ["ontology_query", "ontology_action", "ontology_traverse"] : ["ontology_query", "ontology_action"];
+            await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(expected);
+            if (associations)
+            {
+                await VerifyAssociationReadsAsync(client);
+                currentGrants.Revoked = "advanced";
+                await Assert.ThrowsAsync<McpProtocolException>(
+                    () => client.CallToolAsync("ontology_traverse", AssociationArgs()).AsTask());
+                currentGrants.Revoked = null;
+            }
+            else
+            {
+                await Assert.ThrowsAsync<McpProtocolException>(
+                    () => client.CallToolAsync("ontology_traverse", AssociationArgs()).AsTask());
+            }
+
             await Assert.ThrowsAsync<McpProtocolException>(
                 () => client.CallToolAsync("ontology_validate", new Dictionary<string, object?>()).AsTask());
 
@@ -466,6 +479,18 @@ public sealed partial class ProviderBoundDispatchTests
             if (typeof(T) == typeof(TestOrder))
             {
                 Expression<Func<TestOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                return (Expression<Func<T, bool>>)(object)filter;
+            }
+
+            if (typeof(T) == typeof(TestPositionOrder))
+            {
+                Expression<Func<TestPositionOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                return (Expression<Func<T, bool>>)(object)filter;
+            }
+
+            if (typeof(T) == typeof(TestPositionPeer))
+            {
+                Expression<Func<TestPositionPeer, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
                 return (Expression<Func<T, bool>>)(object)filter;
             }
 

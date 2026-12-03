@@ -1,3 +1,5 @@
+using System.Linq.Expressions;
+
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.ObjectSets;
 
@@ -39,16 +41,20 @@ public sealed partial class KnowledgeQuery
 
     internal KnowledgeObjectSet<T> Scope<T>(KnowledgeScope scope, ObjectSet<T> set) where T : class
     {
-        var subject = set.Subject;
+        var visibility = ReadVisibility<T>(scope, set.Subject);
+        var provider = _provider as IKnowledgeSearchProvider
+            ?? throw new NotSupportedException("The registered object-set provider does not support scoped Knowledge queries.");
+        return new(this, scope, set.Where(visibility), provider);
+    }
+
+    private Expression<Func<T, bool>> ReadVisibility<T>(KnowledgeScope scope, ActionSubject subject) where T : class
+    {
         if (_graph.ObjectTypes.Count(type => string.Equals(type.Name, subject.ObjectTypeName, StringComparison.Ordinal)) != 1)
         {
             throw new InvalidOperationException("The object set does not identify one storage partition.");
         }
 
-        var visibility = _policy.ReadFilter<T>(scope, subject)
+        return _policy.ReadFilter<T>(scope, subject)
             ?? throw new UnauthorizedAccessException("The scope cannot read the requested object set.");
-        var provider = _provider as IKnowledgeSearchProvider
-            ?? throw new NotSupportedException("The registered object-set provider does not support scoped Knowledge queries.");
-        return new(this, scope, set.Where(visibility), provider);
     }
 }

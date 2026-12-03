@@ -15,6 +15,27 @@ namespace Strategos.Ontology.MCP.Hosting;
 // services translate only the approved shape into the typed Knowledge path.
 internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services) : IObjectSetProvider
 {
+    internal bool SupportsAssociationReads => knowledge.SupportsAssociationReads;
+
+    [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
+    [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
+    internal async Task<IReadOnlyList<(object Edge, object Target)>> ReadAssociationAsync(ObjectTypeDescriptor source,
+        ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination, ObjectTypeDescriptor target,
+        TraversalRequest request, int offset, CancellationToken ct)
+    {
+        var path = new ScopedAssociationPath(source, request.ObjectId, origin.Role, association, destination.Role, target,
+            request.Depth, request.EdgeFilter);
+        try
+        {
+            var rows = await knowledge.ReadAssociationAsync(scope, path, OntologyTraverseTool.RowBudget + 1, offset, ct);
+            return rows.Select(row => (row.Edge, row.Target)).ToArray();
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException or ArgumentException or FormatException)
+        {
+            throw new McpProtocolException("Scoped association traversal is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
+    }
+
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     public async Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken ct) where T : class

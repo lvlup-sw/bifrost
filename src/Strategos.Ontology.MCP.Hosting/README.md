@@ -74,8 +74,16 @@ Both explicit-ID and batch calls check Knowledge visibility. The host dispatcher
 must authorize the tenant, actor and exact target at mutation time and then
 invoke the existing ontology action pipeline under that authority.
 
-Scoped semantic queries, raw filters, interface narrowing, include options,
-validation, and edge-attribute traversal are unavailable through this catalog.
+The pgvector provider supports `ontology_traverse` when the host grants it and
+the ontology declares a link to the exact reified association. Knowledge applies
+the live scope to the source, every association row and every endpoint in one
+query before paging. The read uses the current valid association rows. The
+association and both endpoints need visibility rules. Repeated hops require both
+roles to use the same descriptor. A provider without scoped association reads
+keeps the tool unavailable.
+
+Raw filters, interface narrowing, include options, and validation remain
+unavailable through this catalog.
 
 A scoped server can register one `AddScopedOntologySearch<T>` binding per
 domain-qualified descriptor. The binding pins the retrieval profile, ranking

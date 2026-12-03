@@ -221,6 +221,7 @@ public static class OntologyMcpServerBuilderExtensions
         public bool Supports(string name) => name switch
         {
             "ontology_query" => sets is not null,
+            "ontology_traverse" => sets?.SupportsAssociationReads == true,
             "ontology_action" => sets is not null && actions is not null,
             "ontology_explore" => true,
             _ => false,

@@ -27,6 +27,10 @@ public sealed record TestOrder
     public decimal Amount { get; init; }
 }
 
+public sealed record TestPositionOrder(string Id, string Tenant, string Owner, TestPosition Position, TestOrder Order, string Note);
+
+public sealed record TestPositionPeer(string Id, string Tenant, string Owner, TestPosition From, TestPosition To, string Note);
+
 public sealed record TestTradeExecutionRequest
 {
     public string Symbol { get; init; } = "";
@@ -71,6 +75,8 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.Property(p => p.Quantity);
             obj.HasMany<TestOrder>("Orders")
                 .Description("Orders placed against this position");
+            obj.HasMany<TestPositionOrder>("PositionOrderEdges");
+            obj.HasMany<TestPositionPeer>("PeerEdges");
             obj.Action("execute_trade")
                 .Description("Execute a trade on the position")
                 .Accepts<TestTradeExecutionRequest>()
@@ -92,6 +98,21 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.Key(o => o.OrderId);
             obj.Property(o => o.Amount).Required();
             obj.HasOne<TestPosition>("Position");
+            obj.HasMany<TestPositionOrder>("PositionOrderEdges");
+        });
+
+        builder.Association<TestPositionOrder>("TestPositionOrder", association =>
+        {
+            association.Key(edge => edge.Id);
+            association.Between(edge => edge.Position).And(edge => edge.Order);
+            association.Property(edge => edge.Note);
+        });
+
+        builder.Association<TestPositionPeer>("TestPositionPeer", association =>
+        {
+            association.Key(edge => edge.Id);
+            association.Between(edge => edge.From).And(edge => edge.To);
+            association.Property(edge => edge.Note);
         });
     }
 }
