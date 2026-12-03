@@ -213,7 +213,7 @@ public sealed class ScheduleJournalTests
         await Assert.That((await gate.PauseClaimsAsync(epoch)).WritesSettled).IsTrue();
         await Assert.ThrowsAsync<RecoveryGateException>(() => journal.AdmitAsync(claim, route, input, now, Lease));
         await Assert.ThrowsAsync<RecoveryGateException>(() => journal.SettleAsync(claim, ScheduleSettlement.Delivered, now).AsTask());
-        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.ClaimAsync(spec.Scope.Service, now, Lease).AsTask());
+        await Assert.ThrowsAsync<RecoveryGateException>(() => journal.ClaimAsync(spec.Scope.Service, now + Lease, Lease).AsTask());
 
         var restore = now.AddMinutes(-1);
         const string restorePoint = "schedule-fixture-point";
@@ -228,7 +228,7 @@ public sealed class ScheduleJournalTests
 
         await Assert.ThrowsAsync<RecoveryGateException>(() => journal.AdmitAsync(claim, route, input, now, Lease));
         await Assert.That((await restarted.AdmitAsync(claim, route, input, now, Lease))?.Status).IsEqualTo(AdmissionStatus.Accepted);
-        await Assert.ThrowsAsync<RecoveryGateException>(() => restarted.ClaimAsync(spec.Scope.Service, now, Lease).AsTask());
+        await Assert.That(await restarted.ClaimAsync(spec.Scope.Service, now, Lease)).IsNull();
         await using var permit = control.CreateCommand("""
             SELECT count(*) FROM strategos_recovery_control.permit WHERE installation = $1 AND epoch = $2
                 AND tenant = $3 AND scope = $4 AND operation_id = $5 AND mutation = $6 AND disposition = 1
@@ -240,6 +240,99 @@ public sealed class ScheduleJournalTests
         permit.Parameters.AddWithValue(original);
         permit.Parameters.AddWithValue((short)RecoveryMutation.Claim);
         await Assert.That((long)(await permit.ExecuteScalarAsync())!).IsEqualTo(1L);
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedPollerPagesPastQuarantinedClaimsAndExpirations()
+    {
+        await using var source = DataSource();
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
+        var original = await gate.InitializeAsync($"scope-poller-{Guid.NewGuid():N}");
+        var first = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, original));
+        await first.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var seed = ScheduleAt(now);
+        var blockedClaim = Fixture("blocked-claim", TimeSpan.FromMinutes(5), recurring: true);
+        var blockedExpiry = Fixture("blocked-expiry", Lease, recurring: true);
+        var clearedClaim = Fixture("cleared-claim", TimeSpan.FromMinutes(5), recurring: false);
+        var clearedExpiry = Fixture("cleared-expiry", Lease, recurring: false);
+        foreach (var schedule in new[] { blockedClaim, blockedExpiry, clearedClaim, clearedExpiry })
+        {
+            await first.RegisterAsync(schedule);
+        }
+
+        var wakes = await first.ReadDueAsync(seed.Scope.Service, now, 4);
+        foreach (var wake in wakes)
+        {
+            var count = await first.ReconcileAsync(wake, now);
+            await Assert.That(count).IsEqualTo(wake.Scope.Key.StartsWith("blocked", StringComparison.Ordinal) ? 80 : 1);
+        }
+
+        await gate.PauseClaimsAsync(original);
+        var restore = now.AddMinutes(-1);
+        const string restorePoint = "poller-fixture-point";
+        var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
+        await using var clock = control.CreateCommand("SELECT clock_timestamp()");
+        var through = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync())!);
+        foreach (var schedule in new[] { clearedClaim, clearedExpiry })
+        {
+            var scope = PostgresWorkflowScheduleJournal.GetRecoveryScope(schedule.Scope);
+            var complete = new ScheduleReconciliation(new(current, scope, schedule.Scope.Key, restorePoint, restore, through,
+                [], [new("ingress", restore, through, true), new("workload", restore, through, true)], [], []));
+            await Assert.That((await gate.ReconcileScopeAsync(current, scope, complete)).Cleared).IsTrue();
+        }
+
+        var pollAt = now + Lease + Lease;
+        var replacement = new PostgresWorkflowScheduleJournal(source, recovery: new(gate, current));
+        await Assert.ThrowsAsync<RecoveryGateException>(() => first.ClaimAsync(seed.Scope.Service, pollAt, Lease).AsTask());
+        var results = await Task.WhenAll(
+            replacement.ClaimCompatibleAsync(seed.Scope.Service, [Digest], pollAt, Lease).AsTask(),
+            replacement.ClaimCompatibleAsync(seed.Scope.Service, [Digest], pollAt, Lease).AsTask());
+        var claim = results.OfType<ScheduleDeliveryClaim>().Single();
+        await Assert.That(claim.Occurrence.Scope).IsEqualTo(clearedClaim.Scope);
+        var expiredId = ScheduleOccurrenceCalculator.OccurrenceId(clearedExpiry.Scope, 1, now);
+        await Assert.That(await ReadScalarAsync(source, "SELECT disposition FROM strategos_schedule.occurrence WHERE id = $1", expiredId))
+            .IsEqualTo((short)2);
+        await Assert.That(await ReadScalarAsync(source, """
+            SELECT count(*) FROM strategos_schedule.occurrence
+            WHERE service = $1 AND schedule_key LIKE 'blocked-%' AND disposition = 0 AND lease_token IS NULL
+            """, seed.Scope.Service)).IsEqualTo(160L);
+        await using var permits = control.CreateCommand("""
+            SELECT scope, operation_id, mutation FROM strategos_recovery_control.permit
+            WHERE installation = $1 AND epoch = $2 AND disposition = 1 ORDER BY mutation
+            """);
+        permits.Parameters.AddWithValue(current.Installation);
+        permits.Parameters.AddWithValue(current.Value);
+        await using var rows = await permits.ExecuteReaderAsync();
+        foreach (var (schedule, id, mutation) in new[]
+        {
+            (clearedClaim, claim.Occurrence.Id, RecoveryMutation.Claim), (clearedExpiry, expiredId, RecoveryMutation.WorkflowWrite),
+        })
+        {
+            await Assert.That(await rows.ReadAsync()).IsTrue();
+            await Assert.That(rows.GetString(0)).IsEqualTo(PostgresWorkflowScheduleJournal.GetRecoveryScope(schedule.Scope).Scope);
+            await Assert.That(rows.GetGuid(1)).IsEqualTo(new Guid(Convert.FromHexString(id.AsSpan(0, 32))));
+            await Assert.That(rows.GetInt16(2)).IsEqualTo((short)mutation);
+        }
+
+        await Assert.That(await rows.ReadAsync()).IsFalse();
+
+        WorkflowSchedule Fixture(string key, TimeSpan window, bool recurring) => seed with
+        {
+            Scope = seed.Scope with { Key = key },
+            Anchor = now.AddSeconds(-80),
+            AdmissionWindow = window,
+            MissedAfter = TimeSpan.Zero,
+            Definition = seed.Definition with
+            {
+                Key = key,
+                Cadence = recurring ? CadenceDefinition.Every(TimeSpan.FromSeconds(1)) : CadenceDefinition.Once(now),
+                Missed = recurring ? MissedOccurrencePolicy.Replay : MissedOccurrencePolicy.Skip,
+                ReplayLimit = recurring ? 80 : null,
+            },
+        };
     }
 
     private sealed class ScheduleRevocationAuthority : IRecoveryFenceAuthority

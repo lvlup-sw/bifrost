@@ -36,8 +36,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var expiresAt = ScheduleDeliveryRules.ExpireAt(now, lease);
         var token = Guid.NewGuid();
-        // This SQL pass discovers the tenant while claiming and may expire rows from several scopes.
-        await using var permit = await this.EnterRecoveryAsync(null, RecoveryMutation.Claim, token, cancellationToken).ConfigureAwait(false);
+        if (this.RecoveryEnabled)
+        {
+            return await this.ClaimProtectedAsync(service, graphDigests, now, expiresAt, token, cancellationToken).ConfigureAwait(false);
+        }
+
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await using var expire = new NpgsqlCommand(
@@ -55,7 +58,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         expire.Parameters.AddWithValue(service);
         Timestamp(expire, now);
         BindGraphs(expire, graphDigests);
-        var expired = await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
         await using var claim = new NpgsqlCommand(
             """
@@ -76,7 +79,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Timestamp(claim, expiresAt);
         BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-        await CommitProtectedAsync(transaction, permit, cancellationToken, changed: expired != 0 || result is string).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return result is string body
             ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt)
             : null;

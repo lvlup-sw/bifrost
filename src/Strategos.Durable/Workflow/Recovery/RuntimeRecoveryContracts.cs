@@ -60,7 +60,14 @@ public interface IRecoveryFenceAuthority
 }
 
 /// <summary>Indicates that the independent gate does not authorize this mutation.</summary>
-public sealed class RecoveryGateException(string message) : InvalidOperationException(message);
+public sealed class RecoveryGateException(string message) : InvalidOperationException(message)
+{
+    internal RecoveryGateException(string message, bool scopeQuarantined) : this(message) =>
+        this.ScopeQuarantined = scopeQuarantined;
+
+    /// <summary>Gets whether this scope alone is closed for reconciliation.</summary>
+    public bool ScopeQuarantined { get; }
+}
 
 /// <summary>Completes a registered mutation while preserving unknown outcomes for reconciliation.</summary>
 public interface IRecoveryMutationPermit : IAsyncDisposable

@@ -65,6 +65,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
 
+    private bool RecoveryEnabled => recovery is not null;
+
     /// <summary>Applies the allocation and schedule schemas before the role starts.</summary>
     /// <param name="cancellationToken">Cancellation for migration.</param>
     /// <returns>A task completing when both schemas are committed.</returns>
@@ -292,7 +294,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
     private static Guid OperationId(string digest) => new(Convert.FromHexString(digest.AsSpan(0, 32)));
 
-    private async ValueTask<IRecoveryMutationPermit?> EnterRecoveryAsync(RecoveryScope? scope,
+    private async ValueTask<IRecoveryMutationPermit?> EnterRecoveryAsync(RecoveryScope scope,
         RecoveryMutation mutation, Guid operation, CancellationToken cancellationToken) =>
         recovery is null ? null : await recovery.EnterAsync(scope, mutation, operation, cancellationToken).ConfigureAwait(false);
 
@@ -300,13 +302,13 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         permit?.RecordNoMutationAsync(CancellationToken.None) ?? ValueTask.CompletedTask;
 
     private static async Task CommitProtectedAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit,
-        CancellationToken cancellationToken, bool changed = true)
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         await transaction.CommitAsync(permit is null ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
         if (permit is not null)
         {
-            await (changed ? permit.RecordCommittedAsync(CancellationToken.None) : RecordNoMutationAsync(permit)).ConfigureAwait(false);
+            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
         }
     }
 

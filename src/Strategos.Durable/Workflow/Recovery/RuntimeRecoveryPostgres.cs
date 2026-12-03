@@ -153,10 +153,15 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         var phase = await LockEpochAsync(connection, transaction, epoch, exclusive: false, cancellationToken).ConfigureAwait(false);
-        if (phase == RecoveryRuntimePhase.Paused || (phase == RecoveryRuntimePhase.Recovering &&
-             (scope is null || !await ScopeIsClearedAsync(connection, transaction, epoch, scope, cancellationToken).ConfigureAwait(false))))
+        if (phase == RecoveryRuntimePhase.Paused || (phase == RecoveryRuntimePhase.Recovering && scope is null))
         {
-            throw new RecoveryGateException("The recovery gate is paused or this scope remains quarantined.");
+            throw new RecoveryGateException("The recovery gate is paused or requires an exact recovery scope.");
+        }
+
+        if (phase == RecoveryRuntimePhase.Recovering && scope is not null &&
+            !await ScopeIsClearedAsync(connection, transaction, epoch, scope, cancellationToken).ConfigureAwait(false))
+        {
+            throw new RecoveryGateException("This scope remains quarantined.", scopeQuarantined: true);
         }
 
         await using var insert = new NpgsqlCommand("""
