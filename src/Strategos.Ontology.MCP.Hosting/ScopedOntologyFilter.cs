@@ -95,12 +95,30 @@ internal static class ScopedOntologyFilter
     private static decimal ReadDecimal(string literal)
     {
         const NumberStyles styles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
-        if (literal.Count(char.IsAsciiDigit) > 28 || !decimal.TryParse(literal, styles, CultureInfo.InvariantCulture, out var value))
+        const string fixedPoint = "0.############################";
+
+        if (!decimal.TryParse(literal, styles, CultureInfo.InvariantCulture, out var value)
+            || NormalizeDecimal(literal) != (value == 0m ? "0" : value.ToString(fixedPoint, CultureInfo.InvariantCulture)))
         {
             throw Unsupported();
         }
 
         return value;
+    }
+
+    private static string NormalizeDecimal(string literal)
+    {
+        var sign = literal[0] == '-' ? "-" : string.Empty;
+        var unsigned = literal[0] is '+' or '-' ? literal[1..] : literal;
+        int point = unsigned.IndexOf('.');
+        var whole = (point < 0 ? unsigned : unsigned[..point]).TrimStart('0');
+        var fraction = point < 0 ? string.Empty : unsigned[(point + 1)..].TrimEnd('0');
+        if (whole.Length == 0 && fraction.Length == 0)
+        {
+            return "0";
+        }
+
+        return sign + (whole.Length == 0 ? "0" : whole) + (fraction.Length == 0 ? string.Empty : "." + fraction);
     }
 
     private static McpProtocolException Unsupported() =>

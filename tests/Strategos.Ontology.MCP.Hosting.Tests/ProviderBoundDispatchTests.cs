@@ -963,11 +963,30 @@ public sealed partial class ProviderBoundDispatchTests
         await Assert.That(linked.GetArrayLength()).IsEqualTo(1);
         await Assert.That(linked[0].GetRawText()).Contains("ORDER-ALLOWED");
 
+        string[] allVisible =
+        [
+            "Quantity <= 79228162514264337593543950335",
+            "Quantity >= -79228162514264337593543950335",
+            "Quantity > 0.0000000000000000000000000001",
+            "Quantity > -0.00000000000000000000000000000000000",
+        ];
+        foreach (string filter in allVisible)
+        {
+            var exact = await Query(new(options) { ["filter"] = filter });
+            await Assert.That(exact.GetArrayLength()).IsEqualTo(2);
+        }
+
+        var padded = await Query(new(options) { ["filter"] = "Quantity == +00010.250000000000000000000000000000000000000" });
+        await Assert.That(padded.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(padded[0].GetRawText()).Contains("NORTH-REVIEWER");
+
         string[] invalidFilters =
         [
             "Quantity > 10,25",
             "Quantity > 1e1",
             "Quantity > 0.00000000000000000000000000001",
+            "Quantity > 79228162514264337593543950336",
+            "Quantity == 10.25000000000000000000000000001",
             "Quantity > 10.25 && Quantity < 100",
             "Symbol > 0",
             "Quantity =",

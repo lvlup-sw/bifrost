@@ -106,10 +106,9 @@ the tool unavailable.
 
 An `ontology_query` filter can match one declared, stored property. Use
 single-quoted equality for strings, such as `Symbol == 'AAPL'`. For decimal
-properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted literal
-of up to 28 digits and a period as the decimal separator, such as `Amount > 0`.
-Structural reads
-apply it to the root before traversing any link. Semantic reads apply it
+properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted fixed-point
+literal, such as `Amount > 0`. The literal must be exactly representable as a
+.NET decimal. Structural reads apply it to the root before traversing any link. Semantic reads apply it
 before either ranking leg. Use `include: "Properties"` to request the default
 property shape explicitly. Use `interfaceName` with the exact published
 interface name to narrow the requested object type. The scoped query returns
