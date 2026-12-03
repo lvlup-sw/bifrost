@@ -114,7 +114,7 @@ public sealed class LocalFairnessTests
     {
         const string pool = "documents";
         var (compiled, job, fairness) = Compile();
-        var clock = new FakeTimeProvider();
+        var clock = new AutoscalingClock();
         var tick = TimeSpan.FromSeconds(1);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -164,6 +164,9 @@ public sealed class LocalFairnessTests
             clock.Advance(tick);
             await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
             other.Add(Submit("B5", 5));
+            clock.FailNextTimestamp();
+            clock.Advance(tick);
+            await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(1);
             clock.Advance(tick);
             await Assert.That(local.ReadPoolConcurrency(pool).Target).IsEqualTo(2);
             await Assert.That(await Task.WhenAll(other).WaitAsync(ct)).IsEquivalentTo([1, 2, 3, 4, 5]);
@@ -233,4 +236,15 @@ public sealed class LocalFairnessTests
     private static string KeyOf(Turn item) => item.Key;
 
     private sealed record Turn(string Key, int Number, bool Holds);
+
+    private sealed class AutoscalingClock : FakeTimeProvider
+    {
+        private int failNext;
+
+        internal void FailNextTimestamp() => Interlocked.Exchange(ref this.failNext, 1);
+
+        public override long GetTimestamp() => Interlocked.Exchange(ref this.failNext, 0) == 1
+            ? throw new InvalidOperationException("Clock unavailable for this evaluation.")
+            : base.GetTimestamp();
+    }
 }

@@ -100,7 +100,8 @@ public static partial class LocalExecutionRegistration
         {
             services.AddHostedService(provider => new LocalAutoscalingHost(
                 provider.GetRequiredService<LocalDispatcher>(), autoscaling,
-                provider.GetService<TimeProvider>() ?? TimeProvider.System));
+                provider.GetService<TimeProvider>() ?? TimeProvider.System,
+                provider.GetRequiredService<ILogger<LocalAutoscalingHost>>()));
         }
 
         if (schedules is not null)
