@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
@@ -63,7 +64,7 @@ public sealed class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null, new RecoveryScope(address.Tenant, address.Scope),
             (context, ct) => this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct),
             cancellationToken);
     }

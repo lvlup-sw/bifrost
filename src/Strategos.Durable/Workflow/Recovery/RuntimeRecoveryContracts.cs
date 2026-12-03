@@ -1,0 +1,101 @@
+namespace Strategos.Durable.Workflow.Recovery;
+
+/// <summary>A tenant-owned workflow scope in the independent recovery control store.</summary>
+public sealed record RecoveryScope(string Tenant, string Scope);
+
+/// <summary>An installation epoch obtained when a host or its credentials are issued.</summary>
+public sealed record RecoveryEpoch(string Installation, long Value);
+
+/// <summary>The external writer control phase.</summary>
+public enum RecoveryRuntimePhase
+{
+    /// <summary>Normal operation.</summary>
+    Running,
+
+    /// <summary>No new permits may be granted. Previously registered work may still be unsettled.</summary>
+    Paused,
+
+    /// <summary>Only scopes explicitly cleared by independent reconciliation may resume.</summary>
+    Recovering,
+}
+
+/// <summary>A mutation boundary that cannot reuse credentials from an older epoch.</summary>
+public enum RecoveryMutation
+{
+    /// <summary>New ingress or accepted request.</summary>
+    Ingress,
+
+    /// <summary>Admission, allocation or another claim.</summary>
+    Claim,
+
+    /// <summary>Mutation of workflow state or durable messages.</summary>
+    WorkflowWrite,
+
+    /// <summary>External worker or effect start.</summary>
+    WorkerLaunch,
+
+    /// <summary>Acceptance of a result or destination callback.</summary>
+    Callback,
+}
+
+/// <summary>Snapshot of the independent write-control gate.</summary>
+public sealed record RecoveryRuntimeStatus(RecoveryEpoch Epoch, RecoveryRuntimePhase Phase, long InFlight, long Uncertain)
+{
+    /// <summary>Gets a value indicating whether all permits have a known disposition.</summary>
+    public bool WritesSettled => this.InFlight == 0 && this.Uncertain == 0;
+}
+
+/// <summary>An independently recorded mutation without a proved final disposition.</summary>
+public sealed record RecoveryUnsettledMutation(RecoveryEpoch Epoch, Guid PermitId, Guid OperationId, RecoveryMutation Mutation,
+    DateTimeOffset StartedAt);
+
+/// <summary>Independent assertion that a former writer and its credentials have been fenced.</summary>
+public sealed record RecoveryFenceEvidence(RecoveryEpoch Epoch, string EvidenceId, string RestorePointId, DateTimeOffset RestorePoint);
+
+/// <summary>Verifies provider evidence outside the workload database and its recovery lineage.</summary>
+public interface IRecoveryFenceAuthority
+{
+    /// <summary>Verifies former writer, session, credential and callback revocation plus the independently certified restore point.</summary>
+    ValueTask<bool> VerifyRevocationAsync(RecoveryFenceEvidence evidence, CancellationToken cancellationToken);
+}
+
+/// <summary>Indicates that the independent gate does not authorize this mutation.</summary>
+public sealed class RecoveryGateException(string message) : InvalidOperationException(message);
+
+/// <summary>Completes a registered mutation while preserving unknown outcomes for reconciliation.</summary>
+public interface IRecoveryMutationPermit : IAsyncDisposable
+{
+    /// <summary>Records an acknowledged completion after the protected operation commits.</summary>
+    ValueTask RecordCommittedAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>Records positively known rollback or refusal. Disposal alone records uncertainty.</summary>
+    ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default);
+}
+
+/// <summary>Authorizes a durable work boundary against an independently persisted epoch and scope gate.</summary>
+public interface IRecoveryRuntimeGate
+{
+    /// <summary>Registers an attempt before performing the actual mutation.</summary>
+    ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
+        Guid operationId, CancellationToken cancellationToken = default);
+}
+
+/// <summary>A host-local immutable epoch and the independent gate used to verify it.</summary>
+public sealed record RecoveryRuntimeSession(IRecoveryRuntimeGate Gate, RecoveryEpoch Epoch)
+{
+    /// <summary>Registers a boundary using this host's originally issued epoch.</summary>
+    public ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryScope? scope, RecoveryMutation mutation, Guid operationId,
+        CancellationToken cancellationToken = default) => this.Gate.EnterAsync(this.Epoch, scope, mutation, operationId, cancellationToken);
+
+    /// <summary>Rejects a stale inbound worker or credential epoch before registering the callback.</summary>
+    public ValueTask<IRecoveryMutationPermit> EnterCallbackAsync(RecoveryEpoch issuedEpoch, RecoveryScope scope, Guid operationId,
+        CancellationToken cancellationToken = default)
+    {
+        if (issuedEpoch != this.Epoch)
+        {
+            throw new RecoveryGateException("The incoming callback belongs to a different recovery epoch.");
+        }
+
+        return this.EnterAsync(scope, RecoveryMutation.Callback, operationId, cancellationToken);
+    }
+}

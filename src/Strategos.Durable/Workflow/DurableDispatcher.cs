@@ -1,4 +1,5 @@
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
@@ -20,8 +21,8 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        return transactions.ExecuteAsync(
-            ExecutionTransaction.Admit, address.InvocationId, incoming, (context, ct) => this.AdmitCoreAsync(context, message, ct),
+        return transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope), (context, ct) => this.AdmitCoreAsync(context, message, ct),
             cancellationToken);
     }
 

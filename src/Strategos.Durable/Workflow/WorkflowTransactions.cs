@@ -6,6 +6,7 @@
 
 using System.Data;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Marten;
 using Marten.Services;
@@ -26,6 +27,7 @@ public sealed partial class WorkflowTransactions
     private readonly ILogger<WorkflowTransactions> logger;
     private readonly TimeProvider clock;
     private readonly ITransactionObserver? observer;
+    private readonly RecoveryRuntimeSession? recovery;
 
     /// <summary>Initializes the workflow transaction owner for a private PostgreSQL database.</summary>
     /// <param name="dataSource">The Strategos data source for the same database as Marten and Wolverine.</param>
@@ -34,13 +36,15 @@ public sealed partial class WorkflowTransactions
     /// <param name="logger">The logger for post-commit recovery diagnostics.</param>
     /// <param name="clock">The clock for retaining acknowledged inbox messages.</param>
     /// <param name="observer">The optional transaction checkpoint observer.</param>
+    /// <param name="recovery">The independently issued recovery epoch, when configured.</param>
     public WorkflowTransactions(
         NpgsqlDataSource dataSource,
         IDocumentStore documents,
         IWolverineRuntime runtime,
         ILogger<WorkflowTransactions> logger,
         TimeProvider? clock = null,
-        ITransactionObserver? observer = null)
+        ITransactionObserver? observer = null,
+        RecoveryRuntimeSession? recovery = null)
     {
         ArgumentNullException.ThrowIfNull(dataSource);
         ArgumentNullException.ThrowIfNull(documents);
@@ -52,6 +56,7 @@ public sealed partial class WorkflowTransactions
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;
         this.observer = observer;
+        this.recovery = recovery;
     }
 
     /// <summary>Executes, commits and observes a single workflow transition.</summary>
@@ -66,10 +71,20 @@ public sealed partial class WorkflowTransactions
     /// The caller must retry an uncertain commit with the original identities. A post-commit interruption
     /// can leave delivery pending. Committed envelopes remain recoverable by Wolverine.
     /// </remarks>
-    public async Task<T> ExecuteAsync<T>(
+    public Task<T> ExecuteAsync<T>(
         ExecutionTransaction step,
         Guid invocationId,
         Envelope? incoming,
+        Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
+        CancellationToken cancellationToken = default) =>
+        this.ExecuteScopedAsync(step, invocationId, incoming, null, work, cancellationToken);
+
+    /// <summary>Executes a workflow transition under the corresponding independently recoverable scope.</summary>
+    public async Task<T> ExecuteScopedAsync<T>(
+        ExecutionTransaction step,
+        Guid invocationId,
+        Envelope? incoming,
+        RecoveryScope? scope,
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default)
     {
@@ -91,6 +106,13 @@ public sealed partial class WorkflowTransactions
                 step, TransactionMoment.BeforeBegin, invocationId.ToString("N")), cancellationToken).ConfigureAwait(false);
         }
 
+        await using var permit = this.recovery is null ? null : await this.recovery.EnterAsync(scope, step switch
+        {
+            ExecutionTransaction.Request => RecoveryMutation.Ingress,
+            ExecutionTransaction.Admit => RecoveryMutation.Claim,
+            ExecutionTransaction.Outcome or ExecutionTransaction.Resume => RecoveryMutation.WorkflowWrite,
+            _ => throw new ArgumentOutOfRangeException(nameof(step)),
+        }, invocationId, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
         await using var session = this.documents.LightweightSession(
@@ -122,6 +144,11 @@ public sealed partial class WorkflowTransactions
             || server.SqlState is PostgresErrorCodes.StatementCompletionUnknown or PostgresErrorCodes.TransactionResolutionUnknown)
         {
             throw new WorkflowCommitUncertainException(step, invocationId, exception);
+        }
+
+        if (permit is not null)
+        {
+            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         if (incoming is not null)

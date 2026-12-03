@@ -1,0 +1,128 @@
+# PostgreSQL recovery operations
+
+Configure recovery against the exact candidate release. Assign an operator and a rollback owner. Record the deployment ID, configuration digest, PostgreSQL system identifier, three node identities and failure domains, external controller identity, writer and probe routes, and the approved recovery and retention limits in deployment evidence. The operator owns commands that close ingress, promote a database or reopen a writer route.
+
+## Configuration and preflight
+
+`eng/recovery/writer_control.py` reads an installation profile. Secrets stay in libpq service/password configuration and provider credential stores. Install trusted PostgreSQL tools matching the server major version on the recovery runner. Grant the observation roles the least privileges needed for `pg_stat_replication`, `pg_stat_wal_receiver`, `pg_catalog.pg_control_system()` and `pg_catalog.pg_control_checkpoint()` on their corresponding databases. Run both administrative and application-path probes from the networks that actually carry those sessions.
+
+```json
+{
+  "installation": "candidate",
+  "system_identifier": "7714951992454819870",
+  "writer_service": "writer_route",
+  "controller": ["/opt/installation/bin/recovery-controller"],
+  "nodes": [
+    {"id": "writer_a", "failure_domain": "zone_a", "service": "admin_writer_a"},
+    {"id": "standby_b", "failure_domain": "zone_b", "service": "admin_standby_b"},
+    {"id": "repair_c", "failure_domain": "zone_c", "service": "admin_repair_c"}
+  ]
+}
+```
+
+Use those node IDs for PostgreSQL `cluster_name` and standby replication `application_name`. Each writer requires `synchronous_commit=on` or `remote_apply` and `synchronous_standby_names='FIRST 1 (<designated standby id>)'`. Use `fsync=on` on all nodes and ensure the storage honors durable flush. Measure the application transaction policy for every role that produces an acknowledgment. Role and session overrides to `synchronous_commit` must be controlled for the candidate. PostgreSQL exposes this as a user-settable parameter, so observing a probe's setting by itself cannot prove what a separate session uses. No lossless recovery evidence can be based on asynchronous acknowledgment.
+
+Use a deployment provider and reverse proxy or database router with independent durable state. Revoke the former writer's platform power or storage permission and client credentials or network access. Terminate existing sessions and enforce the new epoch on reconnect. A database lock or merely changing DNS cannot establish a fence. Put the independent recovery catalog and ingress/effect evidence stores in failure domains that survive loss or rewind of the workload database. Their credentials and storage must also survive that event.
+
+```sh
+python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" check writer_a standby_b --epoch "$WRITER_EPOCH"
+```
+
+The command checks the designated primary and standby roles, database identity, distinct configured failure domains, named synchronous standby, and the actual routed writer. Validate configured domains against the installation inventory. Observe `SyncRep` and the independent producer while stopping the protection peer during the witnessed drill. Connections to the administrative probe are separate from application ingress.
+
+## External controller interface
+
+The profile names a trusted, installed executable. Each call passes one operation name as its final argument and sends a JSON request on standard input. On success the controller emits one JSON object. Record an independent, immutable, redacted evidence reference for each response. Nonzero exit, malformed observations or mismatched identity fail the gate. The deployment supplies the provider adapter behind this interface and verifies its behavior in the witnessed drill.
+
+Every write request carries `installation`, `operation`, `expected_epoch`, `former`, `writer`, `repair`, `required_timeline`, and `required_lsn`. Enforce a durable per-installation compare-and-swap and serialize operation ownership. Use the same exact inputs for retries. Prevent concurrent handovers from transferring ownership or reopening routes. Every response returns `installation`, `operation` for operation-scoped requests, nonnegative `epoch` and an `evidence` reference. State observations come from the controller and platform probes after the action has settled.
+
+| Operation | Required control and evidence |
+| --- | --- |
+| `observe` | Return `route` and `sole_writer`. Independently observe the exposure of application-routable writers. |
+| `close` | Close `route` and revoke inherited connections and credentials. Return `route: null` and `old_sessions_revoked: true` at the requested epoch. Close also handles a failed reconnect on the same operation and epoch. |
+| `fence` | Keep the route closed, permanently fence the former writer and advance the independent epoch by one. Return `route: null` and `former_fenced: true`. Verify denial from the application path and record provider fence receipt. |
+| `promote` | At the fenced epoch, promote only the nominated successor, with the new synchronous standby requirement in force. Keep the client route closed. Return `sole_writer: <writer>`, `former_fenced: true` and `route: null`. |
+| `observe-handover` | Confirm the exact operation and fenced epoch still own a sole promoted writer and closed route. Return the `sole_writer`, `former_fenced: true` and `route: null`. |
+| `repair` | Start or repair the read-only standby from the nominated writer. Keep the route closed at the same epoch. Never attach the fenced node as a writable old primary. |
+| `open` | At the same protected epoch atomically route application traffic, credentials and new connections only to the sole healthy protected writer. Repeat the relevant protection and fence checks at the transition. Return `sole_writer`, `route` and `former_fenced: true`. |
+| `observe-restore` | Echo the requested installation, restore instance, backup ID/digest, certified child history digest and exact cluster/timeline/LSN/name. Independently verify `writer_route_closed`, `source_denied` and `independent_read_only_media`. Return all three as true and attach the source-denial/evidence record. |
+| `observe-catalog` | Read the requested system and timeline from the independent catalog. Return `installation`, `system_identifier`, `backup_id`, `timeline`, `lsn`, UTC `recorded_at` and `retained_through`, with `independent`, `archive_continuous` and `inventory_verified` true for a certified point. Compute retention from the earliest expiry of its dependencies. |
+
+A provider adapter must verify promotion and route uniqueness despite a service restart and loss of the former site's networks. If a controller call times out, inspect its durable operation record before retrying. Reissue only the exact operation with its authoritative epoch. `reconnect` continues a verified closed handover after promotion if repair was interrupted. Keep producer, scheduler, worker, outbox and callback credentials gated separately until application reconciliation passes.
+
+```sh
+python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" handover writer_a standby_b repair_c \
+  --operation "$RECOVERY_OPERATION" --epoch "$WRITER_EPOCH" \
+  --required-timeline "$ACK_TIMELINE" --required-lsn "$ACK_LSN"
+python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" reconnect writer_a standby_b repair_c \
+  --operation "$RECOVERY_OPERATION" --epoch "$FENCED_EPOCH" \
+  --required-timeline "$ACK_TIMELINE" --required-lsn "$ACK_LSN"
+```
+
+Use the independent acknowledgment record of the known protected commit horizon on the original system and timeline. Quiesce the former route and settle writes before planned cutover. For sudden loss, identify all acknowledged operations and any operations with lost responses. Prove receipt sets and recover ambiguous operation IDs after the protected standby reconnects. The WAL check complements that inventory. Test that clients cannot receive new commit acknowledgments from the promoted writer until physical synchronous protection is restored.
+
+## Independent backup and restore
+
+Use a versioned, independently backed-up mount or provider adapter for each cluster's base and WAL archive. Protect archives from overwrite and deletion through the last usable recovery and rollback window, including standby timeline history files. On a POSIX mount that provides hard links and durable file and directory fsync, `archive_wal.py publish` stages writes and refuses an existing archive name with different bytes. Use a separately administered immutable store for candidate site loss. PostgreSQL should only mark an archive transfer successful after the mount or provider has met its independent durability contract. Ensure a writer cannot delete existing versions or their recovery keys. Set PostgreSQL `archive_mode=on` and an `archive_timeout` consistent with the approved point age. Pair that with independent catalog age monitoring, since a live archiver does not prove object/key completeness.
+
+```text
+archive_command = 'python3 /opt/strategos/recovery/archive_wal.py publish /archive/cluster-a "%f" "%p"'
+restore_command = 'python3 /opt/strategos/recovery/archive_wal.py restore /archive/cluster-a "%f" "%p"'
+```
+
+Run the base backup using a dedicated replication service pointing to the same cluster. The backup command reserves a new ID directory, streams WAL for the base, verifies `pg_verifybackup`, checks the PostgreSQL system ID and records the manifest digest and WAL ranges. Copy its verification receipt to the independent catalog. Retain incomplete copies with no valid receipt only for incident diagnosis and remove them under the storage owner policy. Use a restore topology with all required tablespaces published in the same backup lineage if the candidate uses external tablespaces.
+
+```sh
+python3 eng/recovery/backup_snapshot.py --store "$BASE_MOUNT" --backup-id "$BACKUP_ID" \
+  --service "$REPLICATION_SERVICE" --system-identifier "$SYSTEM_IDENTIFIER"
+python3 eng/recovery/restore_point.py --profile "$RECOVERY_PROFILE" --service "$RESTORE_SERVICE" \
+  --instance "$RESTORE_INSTANCE" --base "$RESTORE_BASE_PATH" --backup-id "$BACKUP_ID" \
+  --backup-manifest-sha256 "$BACKUP_MANIFEST_SHA256" --timeline "$RESTORE_TIMELINE" \
+  --target-lsn "$RESTORE_LSN" --target-name "$RESTORE_POINT"
+```
+
+Start a fresh PostgreSQL data directory copied from the selected verified base with read-only mounts for its base and WAL catalog copies. Block all access to the source, remove `standby.signal` and `primary_conninfo`, set the numeric `recovery_target_timeline`, and use `recovery.signal` plus `recovery_target_action=pause`. Set `recovery_target_name` for a recorded named point or configure `recovery_target_lsn` to match the catalog position and omit `--target-name`. Stop if required WAL is missing, the system or numeric timeline differs, or replay has not paused at the exact LSN. For a child timeline, also supply `--timeline-history-sha256` from its independently archived history. The restore role must be able to read that file from the isolated server's `pg_wal` using a trusted probe. The verifier compares the actual retained bytes and requires replay to have passed the requested timeline's fork. It also checks every verified base WAL range against the resulting ancestry. Configuring a child timeline can still let PostgreSQL pause at an ancestor point. Keep application credentials closed. `restore_point.py` only certifies the PostgreSQL portion and does not open ingress. [PostgreSQL timeline history](https://www.postgresql.org/docs/16/continuous-archiving.html#BACKUP-TIMELINES)
+
+Publish the joint point only after matching the restored backup manifest and verified archived WAL floor/ceiling to the independent catalog. Map the tool's `system_identifier`, `timeline`, `target_lsn` and `target_name` into catalog `target.systemIdentifier`, `target.timeline`, `target.logSequenceNumber` and `namedPoint`. Bind exact activation manifests, executables, schema readers, migrations, immutable object version/size/hash and recovery key version. Retain every dependency until at least the common point's effective retention expiry. Compare independently witnessed post-point ingress, receipts and effects, quarantine incomplete or ambiguous scopes, and verify eligible work and effects using original IDs and horizons before publishing new mutations. A paused claim is not settled work.
+
+Provision `PostgresRecoveryCatalog` on its own PostgreSQL system. Initialize the schema with an operator credential and the protected workload identity. Use a separate runtime credential with catalog `SELECT` and `INSERT` on the point and artifact receipt tables. The catalog credential needs permission to read `pg_control_system()`. The supervisor's workload credential also needs `pg_control_system()` and `pg_control_checkpoint()` to identify the protected system. The catalog rejects a database on the protected PostgreSQL system, including a physical replica with the same system identifier.
+
+Configure the supervisor with `WorkerArtifactRecovery` and an artifact adapter that resolves the worker's opaque location to an exact retained version, key and expiry. The registration path opens the independent version, checks its length and digest, then commits the receipt before recording it with the workload result. Supply the earliest verified retention expiry across the version and key. On restart the supervisor with recovery configured waits if the staged result has a missing or expired receipt. If lookup of a saved restore point succeeds, verify current artifact/key access and archive continuity again before resuming work.
+
+Connect the following check and the protected writer check to the installation's monitored execution. Alert on nonzero exit, age exceeding approved objectives, an unverified inventory, a stalled archive, or approaching common retention expiry. Retire old versions only after the independent catalog confirms they are unreachable from every retained restore and rollback point.
+
+```sh
+python3 eng/recovery/recovery_health.py --profile "$RECOVERY_PROFILE" \
+  --timeline "$WRITER_TIMELINE" --max-point-age-seconds "$APPROVED_POINT_AGE" --min-retention-remaining-seconds "$APPROVED_RETENTION"
+```
+
+## Local recovery controls
+
+The local tests use only owned disposable rootless Podman resources. The three simulated PostgreSQL nodes are in one pod and the fixture controller uses a process-local epoch and loopback route. Independent source deployment, externally protected sessions, sovereign storage and operator objectives belong to the candidate drill.
+
+```sh
+python3 -m unittest discover -s eng/tests -p test_recovery.py
+python3 eng/recovery/failover_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" --output "$NEW_FAILOVER_FIXTURE_DIRECTORY"
+python3 eng/recovery/pit_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" --output "$NEW_RESTORE_FIXTURE_DIRECTORY"
+```
+
+The PITR fixture requires Python `cryptography` and stores disposable keys in the output directory. Keep that directory private. The fixture tests isolate source and restore containers, inject unavailable required WAL, corrupt a base manifest, remove an exact object version and key, and verify that state remains read-only. Record candidate replay timing, proof of protection, object and key integrity, scope outcomes and independent operator evidence separately from fixture measurements.
+
+
+## Workflow rewind controls
+
+Provision `PostgresRecoveryRuntimeGate` with the workload data source, an operator-administered control cluster, and an `IRecoveryFenceAuthority` backed by the deployed routing and credential authority. The catalog and runtime controls may use the same independent infrastructure if it meets the installation's failure and retention policy. `InitializeAsync` rejects separate logical databases within the workload PostgreSQL system. Give the ordinary runtime control credential scope and epoch reads, permit insertion, and resolution of its permits. Reserve installation, fencing and scope reconciliation writes for the operator credential. Revoke old database, worker and callback credentials independently of the workload database. Epoch values are part of an issued host or worker credential and must never be refreshed opportunistically by a stale process.
+
+Use `AddStrategosRecoveryRuntime` with the issued epoch on each workflow host. It validates cluster independence and the issued epoch before listeners start. The workflow transaction boundary registers scoped starter, admission, continuation and outcome permits. Unscoped transactions remain paused during scoped recovery. Issue and enforce the same credential epoch at the provider start and effect-acceptance boundary. Validate incoming credential epochs through `RecoveryRuntimeSession.EnterCallbackAsync`. Apply the external fence to raw allocator callers, job adapters, Quartz, worker launches and callbacks before opening candidate ingress.
+
+`PauseClaimsAsync` stops issuing new mutation permits. Inspect `InFlight`, `Uncertain`, and `WritesSettled` separately. A committed operation whose caller died or lost its acknowledgment remains uncertain until independent evidence settles it. A new epoch requires a provider revocation receipt and the catalog identity plus immutable UTC cutoff for the selected restore point. `FenceAsync` atomically advances the external epoch and moves unresolved operations to review. Reissuing the exact fence receipt returns its recorded epoch. The epoch change cannot stop a request already in flight. Revoke the old credentials and sessions at the real sinks before certifying advance.
+
+Use `ReadUnsettledScopeAsync` for independent permit evidence. Resolve each exact permit ID, mutation boundary and original operation. An invocation can have several permits, such as a worker launch and a callback, whose outcomes require separate proof. `IRecoveryReconciliationAuthority` provides an inventory of required destinations, complete ingress, workload and destination enumeration through at least the independent fence time, restoration matches, and retained authority proofs. Use the original operation and effect IDs. `ReconcileScopeAsync` checks exact payload, timing, destination and proof against the restored Strategos effect journal in a repeatable-read snapshot. It retains unmatched effects as uncertain. Use `WorkflowEffectCase.Id` as the destination's idempotency identity and preserve the original absolute `FirstSendAt` and `ReplayUntil`. Derive the destination key with `RecoveryEffectDestination.Key` using the exact provider, account and adapter version from the authored effect. Indeterminate or incomplete enumerations, missing known operations and exclusions that end before the original effect horizon keep the scope quarantined. `ReconcileScopeAsync` records the evidence and allows only cleared scopes. A distinct verified scope can begin ingress and commit new transitions without releasing the quarantined scope. Keep the rest of the writer route closed until the independent provider adapters have verified scoped containment and the deployment operator signs off.
+
+## Assemble and seal the joint inventory
+
+Use `PostgresRecoveryCatalog` on a separate PostgreSQL system. Its `RegisterArtifactAsync` records the exact object version, decrypted size, digest and recoverable key after reading and checking the bytes. Record the resulting receipt before publishing a workload reference. Keep the restore point fenced until the workload and an independently restored snapshot can supply their full reference inventory. Include retained activation manifests, executable and image versions, schema readers, migration state, stored objects and keys. Each application reference domain must attest complete coverage, including empty domains. Cases with incomplete evidence need quarantine or a separately qualified migration.
+
+Supply the proposed and independently restored inventories to `SealAsync`, including the actual replay position and WAL coverage. The catalog compares both manifests and reference sets, streams the named versions, and rejects incompatible timeline, absent version or key, changed bytes, and expired retention. Supply the minimum verified retention across database backup, WAL, object versions and decryption keys. Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `recovery_health.py` and protect the catalog independently.
+
+The caller supplies the snapshot inventories and the storage and key custody adapters. Confirm that the exact candidate host supplies the full inventory, consumes catalog receipts, and enforces the external provider credential fence before opening ingress. The local power-loss and PITR fixtures exercise workload recovery and fault handling. Record deployment-equivalent proof in [Bifrost #218](https://github.com/lvlup-sw/bifrost/issues/218).

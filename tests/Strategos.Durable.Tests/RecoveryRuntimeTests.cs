@@ -1,0 +1,136 @@
+using Npgsql;
+using Strategos.Durable.Workflow.Recovery;
+
+namespace Strategos.Durable.Tests;
+
+/// <summary>Verifies rewind fencing with independently initialized PostgreSQL systems.</summary>
+[PostgresAllocatorTests.SkipIfNoAllocationDatabase]
+[RecoveryRuntimeTests.IndependentRecoveryRequired]
+public sealed class RecoveryRuntimeTests
+{
+    private const string WorkloadVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
+    private const string ControlVariable = "STRATEGOS_RECOVERY_CONTROL_TEST_CONN";
+    private const string RestorePointId = "approved-recovery-point";
+
+    /// <summary>Checks revocation, unsettled permits and quarantine through a replacement epoch.</summary>
+    [Test]
+    public async Task FencesStaleCallbacksAndAllowsOnlyReconciledScopes()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var original = await gate.InitializeAsync($"fixture-{Guid.NewGuid():N}");
+        await gate.VerifyHostAsync(original);
+        var old = new RecoveryRuntimeSession(gate, original);
+        var scope = new RecoveryScope("tenant", "unsettled");
+        var operation = Guid.NewGuid();
+        await using var launch = await old.EnterAsync(scope, RecoveryMutation.WorkerLaunch, operation);
+        await using var callback = await old.EnterAsync(scope, RecoveryMutation.Callback, operation);
+        var restore = DateTimeOffset.UtcNow.AddMinutes(-2);
+
+        var paused = await gate.PauseClaimsAsync(original);
+        await Assert.That(paused.Phase).IsEqualTo(RecoveryRuntimePhase.Paused);
+        await Assert.That(paused.InFlight).IsEqualTo(2);
+        await Assert.That(paused.WritesSettled).IsFalse();
+        await Assert.ThrowsAsync<RecoveryGateException>(() => old.EnterAsync(scope, RecoveryMutation.Claim, operation).AsTask());
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.FenceAsync(new(original, "unverified", RestorePointId, restore)));
+        var fence = new RecoveryFenceEvidence(original, "observed-fence", RestorePointId, restore);
+        var current = await gate.FenceAsync(fence);
+        await Assert.That(current.Value).IsEqualTo(original.Value + 1);
+        await Assert.That(await gate.FenceAsync(fence)).IsEqualTo(current);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => gate.VerifyHostAsync(original));
+        await gate.VerifyHostAsync(current);
+        await Assert.That((await gate.ReadStatusAsync(current)).Uncertain).IsEqualTo(2);
+        var unsettled = await gate.ReadUnsettledScopeAsync(current, scope);
+        await Assert.That(unsettled.All(item => item.OperationId == operation)).IsTrue();
+
+        var replacement = new RecoveryRuntimeSession(gate, current);
+        await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.EnterCallbackAsync(original, scope, operation).AsTask());
+        var census = new ReconciliationAuthority();
+        var through = await TimeAsync(control);
+        census.Evidence = new(current, scope, "unavailable-destination", RestorePointId, restore, through,
+            ["destination"], Enumerations(restore, through), [], []);
+        await Assert.That((await gate.ReconcileScopeAsync(current, scope, census)).Cleared).IsFalse();
+        await Assert.ThrowsAsync<RecoveryGateException>(() => replacement.EnterAsync(scope, RecoveryMutation.Ingress, operation).AsTask());
+
+        var unaffected = new RecoveryScope("tenant", "unaffected");
+        census.Evidence = new(current, unaffected, "complete-unaffected", RestorePointId, restore, through,
+            [], Enumerations(restore, through), [], []);
+        await Assert.That((await gate.ReconcileScopeAsync(current, unaffected, census)).Cleared).IsTrue();
+        await using (var accepted = await replacement.EnterAsync(unaffected, RecoveryMutation.Ingress, Guid.NewGuid()))
+        {
+            await accepted.RecordCommittedAsync();
+        }
+
+        var launchProof = Exclude(unsettled.Single(item => item.Mutation == RecoveryMutation.WorkerLaunch));
+        through = await TimeAsync(control);
+        census.Evidence = new(current, scope, "complete-launch-only", RestorePointId, restore, through,
+            [], Enumerations(restore, through), [launchProof], []);
+        await Assert.That((await gate.ReconcileScopeAsync(current, scope, census)).Cleared).IsFalse();
+        var callbackProof = Exclude((await gate.ReadUnsettledScopeAsync(current, scope)).Single());
+        await Assert.That(callbackProof.Mutation).IsEqualTo(RecoveryMutation.Callback);
+        through = await TimeAsync(control);
+        census.Evidence = new(current, scope, "complete-both", RestorePointId, restore, through,
+            [], Enumerations(restore, through), [launchProof, callbackProof], []);
+        await Assert.That((await gate.ReconcileScopeAsync(current, scope, census)).Cleared).IsTrue();
+        await Assert.That((await gate.ReadStatusAsync(current)).WritesSettled).IsTrue();
+    }
+
+    /// <summary>Rejects two logical databases initialized on the same PostgreSQL system.</summary>
+    [Test]
+    public async Task RejectsAnIndependentDatabaseOnTheWorkloadSystem()
+    {
+        var databaseName = $"recovery_fixture_{Guid.NewGuid():N}";
+        var original = Environment.GetEnvironmentVariable(WorkloadVariable)!;
+        await using var workload = NpgsqlDataSource.Create(original);
+        await using (var create = workload.CreateCommand($"CREATE DATABASE {databaseName}"))
+        {
+            await create.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            var other = new NpgsqlConnectionStringBuilder(original) { Database = databaseName };
+            await using var control = NpgsqlDataSource.Create(other.ConnectionString);
+            var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+            await Assert.ThrowsAsync<RecoveryGateException>(() => gate.InitializeAsync("same-cluster"));
+        }
+        finally
+        {
+            await using var delete = workload.CreateCommand($"DROP DATABASE {databaseName} WITH (FORCE)");
+            await delete.ExecuteNonQueryAsync();
+        }
+    }
+
+    private static RecoveryEnumeration[] Enumerations(DateTimeOffset after, DateTimeOffset through) =>
+        [new("ingress", after, through, true), new("workload", after, through, true)];
+
+    private static RecoveryMutationEvidence Exclude(RecoveryUnsettledMutation permit) =>
+        new(permit.OperationId, "independent-operation-exclusion", RecoveryEvidenceDisposition.Excluded, true, permit.PermitId, permit.Mutation);
+
+    private static async Task<DateTimeOffset> TimeAsync(NpgsqlDataSource dataSource)
+    {
+        await using var command = dataSource.CreateCommand("SELECT clock_timestamp()");
+        return new DateTimeOffset((DateTime)(await command.ExecuteScalarAsync())!);
+    }
+
+    private sealed class RevocationAuthority : IRecoveryFenceAuthority
+    {
+        public ValueTask<bool> VerifyRevocationAsync(RecoveryFenceEvidence evidence, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(evidence.EvidenceId == "observed-fence");
+    }
+
+    private sealed class ReconciliationAuthority : IRecoveryReconciliationAuthority
+    {
+        public RecoveryScopeEvidence Evidence { get; set; } = null!;
+
+        public ValueTask<RecoveryScopeEvidence> ReadScopeAsync(RecoveryEpoch epoch, RecoveryScope scope,
+            CancellationToken cancellationToken) => ValueTask.FromResult(this.Evidence);
+    }
+
+    internal sealed class IndependentRecoveryRequiredAttribute() : SkipAttribute("Set STRATEGOS_RECOVERY_CONTROL_TEST_CONN to an independent disposable PostgreSQL system")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext testContext) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ControlVariable)));
+    }
+}

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -32,8 +33,8 @@ public sealed partial class DurableCoordinator(
         }
 
         var id = WorkflowRunDocument.Key(run);
-        return transactions.ExecuteAsync(
-            ExecutionTransaction.Request, id, null,
+        return transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Request, id, null, new RecoveryScope(run.Tenant, run.Scope),
             (context, ct) => this.StartCoreAsync(context, id, run, initialState, inputs, ct), cancellationToken);
     }
 
@@ -48,8 +49,8 @@ public sealed partial class DurableCoordinator(
             return Task.FromResult(new ContinuationDecision(ContinuationDisposition.Reconcile, Reason: "Invalid outcome identity."));
         }
 
-        return transactions.ExecuteAsync(
-            ExecutionTransaction.Resume, invocation, incoming,
+        return transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Resume, invocation, incoming, new RecoveryScope(notice.Address.Tenant, notice.Address.Scope),
             (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken);
     }
 

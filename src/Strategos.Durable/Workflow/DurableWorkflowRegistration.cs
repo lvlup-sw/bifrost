@@ -17,6 +17,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -143,7 +144,8 @@ public static class DurableWorkflowRegistration
             services.GetRequiredService<IWolverineRuntime>(),
             services.GetRequiredService<ILogger<WorkflowTransactions>>(),
             services.GetRequiredService<TimeProvider>(),
-            services.GetService<ITransactionObserver>()));
+            services.GetService<ITransactionObserver>(),
+            services.GetService<RecoveryRuntimeSession>()));
 
         options.AutoBuildMessageStorageOnStartup = AutoCreate.None;
         options.UseRuntimeCompilation();
