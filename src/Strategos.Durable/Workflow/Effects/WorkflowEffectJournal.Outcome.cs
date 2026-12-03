@@ -1,0 +1,77 @@
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow.Effects;
+
+public sealed partial class WorkflowEffectJournal
+{
+    // The caller already holds the generation lock and staged this exact success.
+    internal static async Task<bool> BindSuccessfulOutcomeAsync(
+        WorkflowTransactionContext context, OutcomeNotification outcome, WorkflowEffectIntent expected, OutcomeStatus status,
+        CancellationToken cancellationToken)
+    {
+        var address = outcome.Address;
+        var tx = context.Transaction;
+        var id = Identity(address, expected.Key);
+        var saved = await ReadAsync(tx.Connection!, tx, address, id, false, cancellationToken).ConfigureAwait(false);
+        if (saved?.Case is not { WorkId: { } work, Observation: WorkflowEffectObservation.Applied } effect ||
+            work != outcome.WorkId || effect.Intent != expected)
+        {
+            return false;
+        }
+
+        if (status == OutcomeStatus.Duplicate)
+        {
+            // An outcome committed without a link cannot acquire one on replay.
+            return await ReadBoundAppliedCaseAsync(tx, outcome, cancellationToken).ConfigureAwait(false) == id;
+        }
+
+        await using var bind = Command(tx, """
+            INSERT INTO strategos_effects.outcome_effect
+                (tenant, scope, generation, invocation_id, work_id, outcome_revision, case_id, case_revision)
+            SELECT $1, $2, $3, $4, $5, $6, $7, $8
+            FROM strategos_effects.event
+            WHERE tenant = $1 AND case_id = $7 AND revision = $8 AND observation = $9
+            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, work, outcome.Revision,
+            id, effect.Revision, AppliedObservation);
+        if (await bind.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        {
+            return false;
+        }
+
+        await context.ObserveWriteAsync("outcome-effect-evidence", cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    internal static async Task<Guid?> ReadBoundAppliedCaseAsync(
+        NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken)
+    {
+        var address = proof.Address;
+        await using var query = Command(transaction, """
+            SELECT link.case_id FROM strategos_effects.outcome_effect AS link
+            JOIN strategos_effects.review_case AS effect
+              ON effect.tenant = link.tenant AND effect.case_id = link.case_id
+                AND effect.scope = link.scope AND effect.generation = link.generation
+                AND effect.invocation_id = link.invocation_id AND effect.work_id = link.work_id
+            JOIN strategos_effects.event AS observed
+              ON observed.tenant = link.tenant AND observed.case_id = link.case_id
+                AND observed.revision = link.case_revision
+            JOIN strategos_allocation.outcome AS receipt
+              ON receipt.tenant = link.tenant AND receipt.work_id = link.work_id AND receipt.revision = link.outcome_revision
+            WHERE link.tenant = $1 AND link.scope = $2 AND link.generation = $3 AND link.invocation_id = $4
+              AND link.work_id = $5 AND link.outcome_revision = $6 AND observed.observation = $7 AND receipt.outcome_kind = $8
+            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, proof.WorkId, proof.Revision,
+            AppliedObservation, (short)AllocationOutcomeKind.Succeeded);
+        return await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is Guid effect ? effect : null;
+    }
+}
+
+internal sealed class WorkflowOutcomeEffectEvidence : IDurableCompensationEvidence
+{
+    public async ValueTask<string?> FindAppliedEffectAsync(
+        NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken) =>
+        (await WorkflowEffectJournal.ReadBoundAppliedCaseAsync(transaction, proof, cancellationToken).ConfigureAwait(false))
+        ?.ToString("N");
+}

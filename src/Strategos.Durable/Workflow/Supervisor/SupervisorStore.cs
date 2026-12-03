@@ -5,13 +5,15 @@ using Marten;
 using Npgsql;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow.Supervisor;
 
-internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, SupervisorLimits limits)
+internal sealed class SupervisorStore(
+    WorkflowTransactions transactions, PostgresAllocator allocator, SupervisorLimits limits, IWorkerEffectPlan? effectPlan)
 {
     internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
         IReadOnlyCollection<HostActivationCheck>? roles = null) =>
@@ -87,12 +89,32 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     intent.InputSchema, intent.ResultSchema, input, now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout),
                     limits.LaunchSpend);
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
-                    SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero);
+                    SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
+                    CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
                 await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
                 return (SupervisorDisposition.Waiting, launch);
             }, cancellationToken);
+
+    private WorkflowEffectIntent? SelectCompensableEffect(IsolatedWorkerRequest request)
+    {
+        if (effectPlan?.SelectCompensableEffect(request) is not { } selected)
+        {
+            return null;
+        }
+
+        var plans = effectPlan.Describe(request);
+        if (selected.OccurrenceId != request.EffectId || plans is null ||
+            plans.Count is < 1 or > 500 || plans.Any(effect => effect.Key.OccurrenceId != request.EffectId) ||
+            plans.Select(effect => effect.Key).Distinct().Count() != plans.Count)
+        {
+            throw new InvalidOperationException("The compensable effect must come from the complete pinned launch effect plan.");
+        }
+
+        return plans.SingleOrDefault(effect => effect.Key == selected)
+            ?? throw new InvalidOperationException("The selected compensation occurrence was not authored by this activation.");
+    }
 
     internal Task<bool> HasAuthorityAsync(SupervisedClaim claim, Guid launchId, bool starting, CancellationToken cancellationToken) =>
         transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>

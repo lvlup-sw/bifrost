@@ -21,6 +21,13 @@ public sealed class AttemptSupervisor
     /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
     public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher,
         IWorkerArtifactVerifier artifacts, IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits)
+        : this(transactions, allocator, outcomes, launcher, artifacts, readers, effects, limits, effectPlan: null)
+    {
+    }
+
+    /// <summary>Composes a trusted supervisor with an optional activation-pinned effect plan for successful outcomes.</summary>
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher,
+        IWorkerArtifactVerifier artifacts, IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan)
     {
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
@@ -30,7 +37,7 @@ public sealed class AttemptSupervisor
         this.artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
         this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
         this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
-        this.store = new SupervisorStore(transactions, allocator, limits);
+        this.store = new SupervisorStore(transactions, allocator, limits, effectPlan);
         if (!launcher.EnforcesLaunchAuthority)
         {
             throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
@@ -243,8 +250,11 @@ public sealed class AttemptSupervisor
         var result = launch.ResultJson is { } json
             ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
             : null;
-        var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
-            .ConfigureAwait(false);
+        var recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
+            ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
+                .ConfigureAwait(false)
+            : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
+                .ConfigureAwait(false);
         return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
             ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }

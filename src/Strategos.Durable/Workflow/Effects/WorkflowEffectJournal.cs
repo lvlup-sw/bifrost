@@ -21,6 +21,7 @@ public sealed partial class WorkflowEffectJournal(
     private const short Admission = 0;
     private const short External = 1;
     private const short Transactional = 2;
+    private const short AppliedObservation = 3;
     private const string Fields = """
         kind, occurrence_id, item_key, destination, account, adapter_version, payload_digest, replay_ticks,
         first_send_at, replay_until, last_send_revision, created_at, revision, owner, observation, evidence,
@@ -34,22 +35,31 @@ public sealed partial class WorkflowEffectJournal(
         await using var migrate = Command(transaction, "SELECT pg_advisory_xact_lock(903188073508112117)");
         await migrate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await using var exists = Command(transaction, "SELECT to_regclass('strategos_effects.migration') IS NOT NULL");
-        if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+        bool initialized = await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+        await EnsureMigrationAsync(transaction, 1, "001_Effects.sql", initialized, cancellationToken).ConfigureAwait(false);
+        await EnsureMigrationAsync(transaction, 2, "002_OutcomeEffect.sql", true, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task EnsureMigrationAsync(
+        NpgsqlTransaction transaction, int version, string resource, bool historyExists, CancellationToken cancellationToken)
+    {
+        if (historyExists)
         {
-            await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_effects.migration WHERE version = 1)");
-            if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+            await using var applied = Command(transaction,
+                "SELECT EXISTS (SELECT 1 FROM strategos_effects.migration WHERE version = $1)", version);
+            if (await applied.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 return;
             }
         }
 
         await using var script = typeof(WorkflowEffectJournal).Assembly.GetManifestResourceStream(
-            "Strategos.Durable.Workflow.Effects.001_Effects.sql")
+            "Strategos.Durable.Workflow.Effects." + resource)
             ?? throw new InvalidOperationException("The effect migration resource is missing.");
         using var reader = new StreamReader(script);
         await using var migration = Command(transaction, await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
         await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var record = Command(transaction, "INSERT INTO strategos_effects.migration (version) VALUES (1)");
+        await using var record = Command(transaction, "INSERT INTO strategos_effects.migration (version) VALUES ($1)", version);
         await record.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -390,7 +400,7 @@ public sealed partial class WorkflowEffectJournal(
         {
             WorkflowEffectObservation.Unknown unknown => new(1, unknown.Reason),
             WorkflowEffectObservation.ProvenNotApplied proof when proof.SendRevision >= 0 => new(2, proof.Evidence, proof.SendRevision),
-            WorkflowEffectObservation.Applied applied => new(3, applied.Receipt),
+            WorkflowEffectObservation.Applied applied => new(AppliedObservation, applied.Receipt),
             _ => throw new ArgumentOutOfRangeException(nameof(observation)),
         };
         CheckText(evidence.Value, 512);
@@ -401,7 +411,7 @@ public sealed partial class WorkflowEffectJournal(
     {
         1 => new WorkflowEffectObservation.Unknown(evidence),
         2 when proofRevision is { } revision => new WorkflowEffectObservation.ProvenNotApplied(evidence, revision),
-        3 => new WorkflowEffectObservation.Applied(evidence),
+        AppliedObservation => new WorkflowEffectObservation.Applied(evidence),
         _ => throw new InvalidOperationException("The effect journal contains an invalid observation."),
     };
 

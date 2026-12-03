@@ -363,7 +363,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
-    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false)
+    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false, bool terminalFirst = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -392,7 +392,7 @@ public sealed partial class WorkflowCoordinatorTests
         else
         {
             flow.Dispatch("first", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                    .OnSuccess("durable.reduce", Reduce, "second"),
+                    .OnSuccess("durable.reduce", Reduce, terminalFirst ? null : "second"),
                     policy =>
                     {
                         policy.Compensate("reverse-write", "durable.compensate", Compensate);
@@ -400,10 +400,14 @@ public sealed partial class WorkflowCoordinatorTests
                         {
                             policy.Retry(2, TimeSpan.Zero);
                         }
-                    })
-                .Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                    .OnSuccess("durable.reduce", Reduce, "done"))
-                .End("done");
+                    });
+
+            if (!terminalFirst)
+            {
+                flow.Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                        .OnSuccess("durable.reduce", Reduce, "done"))
+                    .End("done");
+            }
         }
 
         var compiler = ServiceCompiler.Compile(definition.Build());
@@ -468,6 +472,14 @@ public sealed partial class WorkflowCoordinatorTests
         public void ProveEffect(OutcomeNotification notice) =>
             ((FixtureEvidence)scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()).Proof = notice;
 
+        public async Task<string?> ReadExactEffectAsync(OutcomeNotification proof)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var tx = await connection.BeginTransactionAsync();
+            return await scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()
+                .FindAppliedEffectAsync(tx, proof, CancellationToken.None);
+        }
+
         public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
         {
             using var documents = this.Documents.QuerySession();
@@ -524,12 +536,13 @@ public sealed partial class WorkflowCoordinatorTests
         public static async Task<Fixture> StartAsync(
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
-            bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, SupervisorPollingPolicy? polling = null)
+            bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
+            bool exactEvidence = false, SupervisorPollingPolicy? polling = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = Compile(fork, approvalTimeout, supervisedRetry);
+            var compiled = Compile(fork, approvalTimeout, supervisedRetry, terminalFirst);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
@@ -542,7 +555,11 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 options.Services.AddSingleton<ITransactionObserver>(fault);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
-                options.Services.AddSingleton<IDurableCompensationEvidence, FixtureEvidence>();
+                if (!exactEvidence)
+                {
+                    options.Services.AddSingleton<IDurableCompensationEvidence, FixtureEvidence>();
+                }
+
                 options.Services.AddSingleton(catalog);
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess, RemoteVisitAccess>();
                 options.Services.AddStrategosDurableRemoteJobAdmission();
@@ -695,14 +712,23 @@ public sealed partial class WorkflowCoordinatorTests
     private sealed class FaultObserver : ITransactionObserver
     {
         private ExecutionTransaction? cut;
+        private string? write;
 
-        public void Cut(ExecutionTransaction transaction) => this.cut = transaction;
+        public void Cut(ExecutionTransaction transaction, string? afterWrite = null)
+        {
+            this.cut = transaction;
+            this.write = afterWrite;
+        }
 
         public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
         {
-            if (checkpoint.Transaction == this.cut && checkpoint.Moment == TransactionMoment.BeforeCommit)
+            bool matchingPoint = this.write is null
+                ? checkpoint.Moment == TransactionMoment.BeforeCommit
+                : checkpoint.Moment == TransactionMoment.AfterWrite && checkpoint.Write == this.write;
+            if (checkpoint.Transaction == this.cut && matchingPoint)
             {
                 this.cut = null;
+                this.write = null;
                 throw new FixtureFault();
             }
 

@@ -11,6 +11,10 @@ public interface IWorkerEffectPlan
     /// <summary>Returns the exact expected effect intents, or null when the plan cannot be established.</summary>
     /// <remarks>Only a definitively effect-free job returns an empty manifest. The projection must be deterministic and local.</remarks>
     IReadOnlyCollection<WorkflowEffectIntent>? Describe(IsolatedWorkerRequest request);
+
+    /// <summary>Names the single occurrence explicitly selected by the pinned job for compensation.</summary>
+    /// <remarks>Null leaves the visit without a compensation binding. The projection must use the immutable activation and input.</remarks>
+    WorkflowEffectKey? SelectCompensableEffect(IsolatedWorkerRequest request) => null;
 }
 
 /// <summary>Permits a new attempt only after the effect journal proves the full deployed effect plan safe to retry.</summary>

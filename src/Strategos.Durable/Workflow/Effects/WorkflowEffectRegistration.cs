@@ -16,6 +16,7 @@ public static class WorkflowEffectRegistration
         ArgumentNullException.ThrowIfNull(protections);
         services.AddSingleton(new WorkflowEffectProtections(protections));
         services.TryAddScoped<DurableOutcomeWriter>();
+        services.TryAddScoped<IDurableCompensationEvidence, WorkflowOutcomeEffectEvidence>();
         services.TryAddScoped<IWorkflowPreAdmissionCloser>(provider =>
             new WorkflowPreAdmissionCloser((context, visit, ct) => provider.GetRequiredService<DurableDispatcher>()
                 .ReleasePendingInTransactionAsync(context, visit, ct)));
