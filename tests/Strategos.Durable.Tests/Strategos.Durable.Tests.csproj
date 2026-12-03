@@ -6,6 +6,7 @@
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <ProjectReference Include="..\..\src\Strategos.Durable\Strategos.Durable.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Agents\Strategos.Agents.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Testing\Strategos.Testing.csproj" />
   </ItemGroup>
 </Project>

@@ -252,7 +252,10 @@ public sealed partial class ProviderBoundDispatchTests
         services.AddSingleton<IActionDispatcher>(mutations);
         services.AddSingleton<IScopedOntologyToolAuthorizer>(currentGrants);
         services.AddSingleton<IScopedOntologyActionDispatcher>(new ScopedFixtureDispatcher(authority));
+        var visibility = new RowVisibility();
+        services.AddSingleton<IKnowledgeAccessPolicy>(visibility);
         services.AddKnowledgeQueries<RowVisibility>();
+        var knowledge = new KnowledgeQuery(graph, rows, visibility);
         ClaimsPrincipal current = Principal("north", "read", "act", "advanced");
         services.AddMcpServer()
             .AddScopedOntologyTools(
@@ -284,6 +287,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH-REVIEWER");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-SECOND");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("SOUTH-REVIEWER");
+            await AssertSameAgentReadAsync(knowledge, "north", "reviewer", response.StructuredContent.Value);
 
             var link = await client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { ["traverseLink"] = "Orders" });
             var linked = link.StructuredContent!.Value.GetRawText();
@@ -323,11 +327,13 @@ public sealed partial class ProviderBoundDispatchTests
             response = await client.CallToolAsync("ontology_query", args);
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH-SECOND");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
+            await AssertSameAgentReadAsync(knowledge, "north", "second", response.StructuredContent.Value);
 
             current = Principal("south", "read");
             response = await client.CallToolAsync("ontology_query", args);
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH-REVIEWER");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
+            await AssertSameAgentReadAsync(knowledge, "south", "reviewer", response.StructuredContent.Value);
 
             current = Principal("north", "read");
             ((ClaimsIdentity)current.Identity!).AddClaim(new Claim("sub", "conflicting-actor"));

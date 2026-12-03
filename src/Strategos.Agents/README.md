@@ -149,3 +149,5 @@ services.AddStrategosAgents()
 ## License
 
 MIT
+
+For trusted leased completion, bind `AgentFinalOutputConnector<TResult>` to the admitted attempt and supply a host publication delegate. The connector offers only a final typed candidate with its captured evidence references. A private runner can publish that candidate through its authenticated host protocol. The worker package has no direct dependency on durable execution, Knowledge or MCP.

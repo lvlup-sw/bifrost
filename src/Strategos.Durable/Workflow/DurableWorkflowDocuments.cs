@@ -8,6 +8,7 @@ using Marten;
 
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
 using Strategos.Services;
 
 namespace Strategos.Durable.Workflow;
@@ -67,6 +68,11 @@ public sealed record WorkflowResultDocument(
         string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
 }
 
+/// <summary>The authenticated actor and pinned inference evidence committed for an exact typed result.</summary>
+public sealed record WorkflowInferenceEvidenceDocument(
+    string Id, DispatchAddress Address, string ActivationId, ActivatedJobExecutable Executable,
+    string Digest, WorkerInferenceProvenance Provenance);
+
 /// <summary>A visit or outcome revision requiring reconciliation.</summary>
 public sealed record WorkflowReconciliationDocument(
     string Id,
@@ -95,6 +101,7 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowRunDocument>();
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();
+        options.Schema.For<WorkflowInferenceEvidenceDocument>();
         options.Schema.For<WorkflowReconciliationDocument>();
         options.Schema.For<WorkflowForkDocument>();
         options.Schema.For<WorkflowApprovalDocument>();

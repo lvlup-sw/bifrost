@@ -21,6 +21,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Strategos.Ontology.MCP.Hosting\Strategos.Ontology.MCP.Hosting.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Ontology.Npgsql\Strategos.Ontology.Npgsql.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Agents\Strategos.Agents.csproj" />
   </ItemGroup>
 
 </Project>

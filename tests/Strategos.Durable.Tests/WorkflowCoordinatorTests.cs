@@ -437,6 +437,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public DurableOutcomeWriter Writer => scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
 
+        public DurableInferenceCompletion Inference => scope.ServiceProvider.GetRequiredService<DurableInferenceCompletion>();
+
         public WorkflowEffectJournal Effects => scope.ServiceProvider.GetRequiredService<WorkflowEffectJournal>();
 
         public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
@@ -537,7 +539,7 @@ public sealed partial class WorkflowCoordinatorTests
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
             bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
-            bool exactEvidence = false, SupervisorPollingPolicy? polling = null)
+            bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -548,7 +550,7 @@ public sealed partial class WorkflowCoordinatorTests
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
                 bindings.Bindings, bindings.Readers,
                 [new ActivatedJobExecutable(worker.Key, worker.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema))],
-                JsonSerializer.SerializeToElement(new { }));
+                workerInference ?? JsonSerializer.SerializeToElement(new { }));
             var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings));
             var fault = new FaultObserver();
             var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
@@ -561,6 +563,11 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 options.Services.AddSingleton(catalog);
+                if (workerInference.HasValue)
+                {
+                    options.Services.AddStrategosDurableInference<FixtureInferenceAuthority>();
+                }
+
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess, RemoteVisitAccess>();
                 options.Services.AddStrategosDurableRemoteJobAdmission();
                 if (effects)

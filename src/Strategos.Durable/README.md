@@ -15,3 +15,9 @@ For deterministic fault injection, supply an `ITransactionObserver` from Strateg
 Call `UseStrategosDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddStrategosHostProfile`.
 
 Call `MigrateStrategosWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
+
+### Inference completion
+
+Register `AddStrategosDurableInference<TAuthority>()` in the trusted completion host. Its authority resolver reads the original authenticated actor from local admission state. Authenticate the publishing worker or verify its immutable artifact before calling `DurableInferenceCompletion.CommitAsync`. Supply the original claim and activation rather than accepting those fields from the candidate.
+
+Pin inference settings in the activation under `workerInference`, keyed by `job@version`. Set `model` to the approved model identity. For Knowledge-backed evidence, also set `indexVersion` and `retrievalProfile`, with `retrievalModel` for embedding-backed search. Evidence references identify immutable revisions and include their SHA-256 digests. The result transaction stores provenance and the typed result under the same work revision and publishes one outcome notification. A job with an inference pin requires evidence through this path. Isolated worker integration supplies the private authenticated artifact handoff and keeps dispatcher leases out of worker payloads.
