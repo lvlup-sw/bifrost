@@ -21,3 +21,6 @@ dotnet run --project samples/Strategos.EntityFrameworkCore --configuration Relea
 
 echo "--- Running the keyed Agent Framework sample"
 dotnet run --project samples/Strategos.AgentFramework --configuration Release
+
+echo "--- Running the typed multi-model router sample"
+dotnet run --project samples/MultiModelRouter --configuration Release
