@@ -103,7 +103,7 @@ public sealed partial class DurableCoordinator
         {
             var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct).ConfigureAwait(false);
             var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct).ConfigureAwait(false);
-            if (ticket is null || ticket.Run != run)
+            if (ticket is not null && ticket.Run != run)
             {
                 return new(null);
             }
@@ -114,11 +114,23 @@ public sealed partial class DurableCoordinator
                 return new(null);
             }
 
-            var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
-            var execution = this.RestoreExecution(document, ticket.DecidedAt ?? now);
-            if (!execution.Table.Nodes.TryGetValue(ticket.Node, out var node) || node.Kind != NodeKind.Approval)
+            string? approvalNode = ticket?.Node ?? document.NextNode;
+            bool isCurrent = active == run.Generation && document.CursorId == cursorId && document.NextNode == approvalNode;
+            if (ticket is null && (decision is null || !isCurrent))
             {
-                throw new InvalidOperationException("The approval cursor is missing from the pinned graph.");
+                return new(null);
+            }
+
+            var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var execution = this.RestoreExecution(document, ticket?.DecidedAt ?? now);
+            if (approvalNode is null || !execution.Table.Nodes.TryGetValue(approvalNode, out var node) || node.Kind != NodeKind.Approval)
+            {
+                return ticket is null ? new(null) : throw new InvalidOperationException("The approval cursor is missing from the pinned graph.");
+            }
+
+            if (ticket is null && node.Timeout is not null)
+            {
+                return new(null);
             }
 
             if (decision is not null &&
@@ -127,6 +139,8 @@ public sealed partial class DurableCoordinator
                 throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
             }
 
+            // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
+            ticket ??= new(cursorId, run, approvalNode, now, Deadline: null, WakeToken: null);
             if (ticket.Outcome is not null)
             {
                 if (decision is not null && ticket.DecisionId == decision.Id &&
@@ -141,7 +155,7 @@ public sealed partial class DurableCoordinator
                 return new(ticket, replayedIntent);
             }
 
-            if (active != run.Generation || document.CursorId != cursorId || document.NextNode != ticket.Node)
+            if (!isCurrent)
             {
                 return new(null);
             }

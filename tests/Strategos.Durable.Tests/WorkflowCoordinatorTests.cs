@@ -366,7 +366,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false, bool relaxed = false)
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -394,9 +394,10 @@ public sealed partial class WorkflowCoordinatorTests
                 .Dispatch("after", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                     .OnSuccess("durable.reduce", Reduce));
         }
-        else if (approvalTimeout is { } delay)
+        else if (approvalFirst || approvalTimeout.HasValue)
         {
-            flow.Approval("approval", "review.accept", "approved", "rejected", policy => policy.Timeout(delay))
+            flow.Approval("approval", "review.accept", "approved", "rejected",
+                approvalTimeout is { } delay ? policy => policy.Timeout(delay) : null)
                 .Dispatch("approved", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                     .OnSuccess("durable.reduce", Reduce))
                 .Dispatch("rejected", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
@@ -584,7 +585,7 @@ public sealed partial class WorkflowCoordinatorTests
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
-            IRemoteWorkflowVisitAccess? remoteAccess = null)
+            IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -601,7 +602,7 @@ public sealed partial class WorkflowCoordinatorTests
             var fault = new FaultObserver();
             var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
-                options.Services.AddSingleton<ITransactionObserver>(fault);
+                options.Services.AddSingleton(transactionObserver ?? fault);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 if (!exactEvidence)
                 {
