@@ -96,7 +96,7 @@ public enum ScheduleRegistrationOutcome
     /// <summary>The same immutable generation already exists.</summary>
     Duplicate,
 
-    /// <summary>The generation belongs to different immutable settings.</summary>
+    /// <summary>The immutable registration conflicts with the stored settings or the expected version is stale.</summary>
     Conflict,
 
     /// <summary>A newer generation already owns this schedule.</summary>
@@ -104,6 +104,9 @@ public enum ScheduleRegistrationOutcome
 
     /// <summary>The tenant or service cannot install another active calendar.</summary>
     Capacity,
+
+    /// <summary>There is no installed calendar to replace.</summary>
+    Missing,
 }
 
 /// <summary>An obligation claimed by a delivery process.</summary>
@@ -281,6 +284,10 @@ public interface IWorkflowScheduleOperations
     /// <summary>Lists installed calendars within one trusted tenant, after an optional exclusive key.</summary>
     ValueTask<IReadOnlyList<WorkflowScheduleState>> ReadSchedulesAsync(string service, string tenant,
         string? afterKey = null, int limit = 100, CancellationToken cancellationToken = default);
+
+    /// <summary>Installs a newer compiled generation only if it matches the live calendar's expected version.</summary>
+    ValueTask<ScheduleRegistrationOutcome> ReplaceAsync(ScheduleVersion expected, WorkflowSchedule replacement,
+        CancellationToken cancellationToken = default);
 
     /// <summary>Changes the current generation lifecycle using its exact optimistic version.</summary>
     ValueTask<ScheduleControlResult> ChangeLifecycleAsync(ScheduleScope scope, ScheduleVersion expected,

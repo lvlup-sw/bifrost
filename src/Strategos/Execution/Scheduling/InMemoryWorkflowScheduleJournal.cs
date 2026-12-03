@@ -26,7 +26,19 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
     }
 
     /// <inheritdoc />
-    public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default)
+    public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>
+        this.RegisterCoreAsync(schedule, null, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<ScheduleRegistrationOutcome> ReplaceAsync(ScheduleVersion expected, WorkflowSchedule replacement,
+        CancellationToken cancellationToken = default)
+    {
+        ScheduleOccurrenceCalculator.ValidateReplacement(replacement, expected);
+        return this.RegisterCoreAsync(replacement, expected, cancellationToken);
+    }
+
+    private ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var proposed = ScheduleOccurrenceCalculator.Initialize(schedule);
@@ -34,6 +46,16 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         lock (this.gate)
         {
             var exists = this.schedules.TryGetValue(schedule.Scope, out var current);
+            if (expected is { } version)
+            {
+                if (ScheduleOccurrenceCalculator.CheckReplacement(exists ? current.State : null, version) is { } rejection)
+                {
+                    return ValueTask.FromResult(rejection);
+                }
+
+                proposed = proposed with { Lifecycle = current.State.Lifecycle };
+            }
+
             if (exists)
             {
                 var generation = current.State.Schedule.Definition.Generation;

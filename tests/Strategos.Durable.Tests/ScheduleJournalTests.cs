@@ -319,6 +319,60 @@ public sealed class ScheduleJournalTests
     }
 
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReplacingACalendarRequiresItsExactVersionAndRetainsItsPause(bool durable)
+    {
+        await using var source = DataSource();
+        IWorkflowScheduleJournal journal;
+        if (durable)
+        {
+            var postgres = new PostgresWorkflowScheduleJournal(source);
+            await postgres.InitializeAsync();
+            journal = postgres;
+        }
+        else
+        {
+            journal = new InMemoryWorkflowScheduleJournal();
+        }
+
+        var operations = (IWorkflowScheduleOperations)journal;
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var original = ScheduleAt(now);
+        var replacement = original with
+        {
+            Anchor = now,
+            Definition = original.Definition with { Generation = 2, Cadence = CadenceDefinition.Once(now.AddMinutes(5)) },
+        };
+        var alternative = replacement with { Definition = replacement.Definition with { Cadence = CadenceDefinition.Once(now.AddMinutes(6)) } };
+        await Assert.That(await operations.ReplaceAsync(new(1, 0), replacement)).IsEqualTo(ScheduleRegistrationOutcome.Missing);
+        await Assert.That(await journal.RegisterAsync(original)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        var manual = await operations.TriggerAsync(original.Scope, new(1, 0), "before-update", now);
+        var staleWake = (await operations.ReadScheduleAsync(original.Scope))!.Wake!;
+        var paused = await operations.ChangeLifecycleAsync(original.Scope, new(1, 0), ScheduleControl.Pause);
+        await Assert.That(await operations.ReplaceAsync(new(1, 0), replacement)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
+
+        var version = new ScheduleVersion(1, paused.State!.Revision);
+        var updates = await Task.WhenAll(operations.ReplaceAsync(version, replacement).AsTask(),
+            operations.ReplaceAsync(version, alternative).AsTask());
+        await Assert.That(updates.Count(update => update == ScheduleRegistrationOutcome.Registered)).IsEqualTo(1);
+        await Assert.That(updates.Count(update => update == ScheduleRegistrationOutcome.Conflict)).IsEqualTo(1);
+        var updated = (await operations.ReadScheduleAsync(original.Scope))!;
+        var selected = updates[0] == ScheduleRegistrationOutcome.Registered ? replacement : alternative;
+        await Assert.That(updated.Schedule.Definition.Generation).IsEqualTo(2);
+        await Assert.That(updated.Lifecycle).IsEqualTo(ScheduleLifecycle.Paused);
+        await Assert.That(updated.NextAt).IsEqualTo(selected.Definition.Cadence.At!.Value);
+        await Assert.That(updated.Wake).IsNull();
+        await Assert.That(await journal.ReconcileAsync(staleWake, now)).IsEqualTo(0);
+        var oldReceipt = (await operations.ReadOccurrenceAsync(original.Scope, manual.OccurrenceId!))!;
+        await Assert.That(oldReceipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Superseded);
+        await Assert.That((await operations.TriggerAsync(original.Scope, new(1, 0), "before-update", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Duplicate);
+        await Assert.That((await operations.ChangeLifecycleAsync(original.Scope, new(2, updated.Revision), ScheduleControl.Resume)).Outcome)
+            .IsEqualTo(ScheduleControlOutcome.Updated);
+    }
+
+    [Test]
     public async Task SimultaneousDuplicateWakesAndAbortedCursorWriteEmitOneOccurrence()
     {
         await using var source = DataSource();

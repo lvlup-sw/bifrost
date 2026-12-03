@@ -204,12 +204,36 @@ public static class ScheduleOccurrenceCalculator
         return new(ScheduleControlOutcome.Updated, current with { Lifecycle = next, Revision = checked(current.Revision + 1) });
     }
 
+    /// <summary>Checks the expected version before replacing an installed calendar.</summary>
+    public static ScheduleRegistrationOutcome? CheckReplacement(WorkflowScheduleState? current, ScheduleVersion expected)
+    {
+        if (current is null || current.Lifecycle == ScheduleLifecycle.Removed)
+        {
+            return ScheduleRegistrationOutcome.Missing;
+        }
+
+        return current.Schedule.Definition.Generation != expected.Generation || current.Revision != expected.Revision
+            ? ScheduleRegistrationOutcome.Conflict : null;
+    }
+
     /// <summary>Requires a valid installed generation and control revision.</summary>
     public static void ValidateVersion(ScheduleVersion version)
     {
         PortablePlatform.ThrowIfLessThan(version.Generation, 1, nameof(version));
         PortablePlatform.ThrowIfGreaterThan(version.Generation, MaxGeneration, nameof(version));
         PortablePlatform.ThrowIfLessThan(version.Revision, 0, nameof(version));
+    }
+
+    /// <summary>Validates the expected version and the new generation before updating a calendar.</summary>
+    public static void ValidateReplacement(WorkflowSchedule replacement, ScheduleVersion expected)
+    {
+        PortablePlatform.ThrowIfNull(replacement, nameof(replacement));
+        PortablePlatform.ThrowIfNull(replacement.Definition, nameof(replacement));
+        ValidateVersion(expected);
+        if (replacement.Definition.Generation <= expected.Generation)
+        {
+            throw new ArgumentException("An updated schedule needs a newer compiled generation.", nameof(replacement));
+        }
     }
 
     /// <summary>Encodes the exact installed generation settings for same-generation conflict detection.</summary>

@@ -168,8 +168,19 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     }
 
     /// <inheritdoc />
-    public async ValueTask<ScheduleRegistrationOutcome> RegisterAsync(
-        WorkflowSchedule schedule, CancellationToken cancellationToken = default)
+    public ValueTask<ScheduleRegistrationOutcome> RegisterAsync(
+        WorkflowSchedule schedule, CancellationToken cancellationToken = default) => this.RegisterCoreAsync(schedule, null, cancellationToken);
+
+    /// <inheritdoc />
+    public ValueTask<ScheduleRegistrationOutcome> ReplaceAsync(ScheduleVersion expected, WorkflowSchedule replacement,
+        CancellationToken cancellationToken = default)
+    {
+        ScheduleOccurrenceCalculator.ValidateReplacement(replacement, expected);
+        return this.RegisterCoreAsync(replacement, expected, cancellationToken);
+    }
+
+    private async ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
+        CancellationToken cancellationToken)
     {
         var proposed = ScheduleOccurrenceCalculator.Initialize(schedule);
         var scope = proposed.Schedule.Scope;
@@ -182,6 +193,17 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        if (expected is { } version)
+        {
+            if (ScheduleOccurrenceCalculator.CheckReplacement(current, version) is { } rejection)
+            {
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return rejection;
+            }
+
+            proposed = proposed with { Lifecycle = current!.Lifecycle };
+        }
+
         if ((current is null || (current.Lifecycle == ScheduleLifecycle.Removed && current.Schedule.Definition.Generation < generation)) &&
             !await this.HasCalendarRoomAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false))
         {
@@ -201,7 +223,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         BindScope(register, scope);
         register.Parameters.AddWithValue(generation);
         register.Parameters.AddWithValue(fingerprint);
-        Timestamp(register, proposed.NextAt);
+        Timestamp(register, proposed.Wake?.DueAt);
         Json(register, JsonSerializer.Serialize(proposed, ScheduleJsonContext.Default.WorkflowScheduleState));
         if (await register.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
         {
