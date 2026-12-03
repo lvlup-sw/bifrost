@@ -127,12 +127,15 @@ public static partial class LocalExecutionRegistration
         return services;
     }
 
-    private sealed partial class LocalScheduleHost(LocalScheduleDelivery delivery, ILogger<LocalScheduleHost> logger) : BackgroundService
+    private sealed partial class LocalScheduleHost(LocalScheduleDelivery delivery, ILogger<LocalScheduleHost> logger,
+        LocalScheduleRestartPolicy? restart = null, TimeProvider? timeProvider = null) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-            do
+            var clock = restart is null ? TimeProvider.System : timeProvider ?? TimeProvider.System;
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
+            var restarts = new Queue<long>();
+            while (!stoppingToken.IsCancellationRequested)
             {
                 try
                 {
@@ -140,14 +143,52 @@ public static partial class LocalExecutionRegistration
                 }
                 catch (Exception error) when (!stoppingToken.IsCancellationRequested)
                 {
-                    LogScheduleRetry(logger, error.GetType().Name);
+                    string errorType = error.GetType().Name;
+                    if (restart is not null)
+                    {
+                        var now = clock.GetTimestamp();
+                        while (restarts.TryPeek(out long prior) && clock.GetElapsedTime(prior, now) > restart.Window)
+                        {
+                            restarts.Dequeue();
+                        }
+
+                        if (restarts.Count == restart.MaxRestartsInWindow)
+                        {
+                            LogScheduleStopped(logger, errorType, restart.MaxRestartsInWindow);
+                            return;
+                        }
+
+                        restarts.Enqueue(now);
+                        LogScheduleRetry(logger, errorType);
+                        if (restarts.Count == 1)
+                        {
+                            continue;
+                        }
+
+                        if (restart.Backoff > TimeSpan.Zero)
+                        {
+                            await Task.Delay(restart.Backoff, clock, stoppingToken).ConfigureAwait(false);
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        LogScheduleRetry(logger, errorType);
+                    }
+                }
+
+                if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+                {
+                    return;
                 }
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
         }
 
         [LoggerMessage(Level = LogLevel.Warning, Message = "Local scheduled delivery will retry recoverable claims after {ErrorType}")]
         private static partial void LogScheduleRetry(ILogger logger, string errorType);
+
+        [LoggerMessage(Level = LogLevel.Error, Message = "Local scheduled delivery stopped after {MaxRestarts} restarts with {ErrorType}")]
+        private static partial void LogScheduleStopped(ILogger logger, string errorType, int maxRestarts);
     }
 
     private sealed class LocalStartup(IServiceProvider services, DispatcherManifest manifest) : IHostedLifecycleService

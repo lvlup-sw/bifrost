@@ -60,3 +60,7 @@ public static partial class ProcessOrderWorkflow
 ## License
 
 MIT
+
+### Local schedule fault recovery
+
+A local host can register a `LocalScheduleRestartPolicy` singleton for its compiled schedule delivery loop. The first fault within a window retries immediately. Later faults use the configured backoff. A zero backoff uses the normal polling interval after the first restart. When the restart budget is exhausted, the schedule loop stops and writes an error. The loaded schedule cursor and delivery receipts remain available for inspection in the journal.

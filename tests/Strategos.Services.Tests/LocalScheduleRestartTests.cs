@@ -1,0 +1,154 @@
+using System.Text.Json;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Execution.Scheduling;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Services.Tests;
+
+public sealed class LocalScheduleRestartTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task HostedScheduleBoundsRepeatedFaultsAndCanStopDuringBackoff(bool stopEarly)
+    {
+        var anchor = DateTimeOffset.UnixEpoch;
+        var next = anchor.AddSeconds(1);
+        var backoff = TimeSpan.FromSeconds(7);
+        var clock = new BackoffClock(next, backoff);
+        var service = Service.Create("restart-proof");
+        var schema = new Schema<string>("restart.input");
+        var pool = service.Pool("reports");
+        var job = service.Job("report", 1, schema, schema).In(pool).Handler("report.worker");
+        service.Schedule("scheduled-report", 1, job,
+            CadenceDefinition.Custom("faulting-cadence", 1, "{}", TimeSpan.FromSeconds(1)))
+            .Input("project.request", Project);
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var typedJob = TypedJob<string, string>.From(job);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
+        var bindings = new LocalScheduleBindings(compiled.Dispatcher,
+            [LocalScheduleBinding.Create("scheduled-report", "project.request", typedJob, Project)]);
+        var logger = new StopSignal();
+        var cadence = new FaultingCadence(anchor, next);
+
+        var builder = Host.CreateApplicationBuilder();
+        builder.Logging.ClearProviders();
+        builder.Logging.AddProvider(logger);
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddSingleton(new LocalScheduleRestartPolicy(2, TimeSpan.FromMinutes(1), backoff));
+        builder.Services.AddStrategosScheduleCadence(_ => cadence);
+        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddStrategosLocalExecution(compiled, worker,
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(4, 2, 1, TimeSpan.Zero) }, schedules: bindings);
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var host = builder.Build();
+        await using var owner = (IAsyncDisposable)host;
+        var scope = new ScheduleScope("restart-proof", "tenant", "scheduled-report");
+        var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
+        await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, anchor,
+            TimeSpan.Zero, TimeSpan.FromMinutes(3)), ct);
+        await host.StartAsync(ct);
+        await clock.Armed.WaitAsync(ct);
+        await Assert.That(cadence.Faults).IsEqualTo(2);
+        if (stopEarly)
+        {
+            await host.StopAsync(ct);
+            clock.Advance(backoff);
+            await Assert.That(cadence.Faults).IsEqualTo(2);
+            await Assert.That(logger.Stopped.IsCompleted).IsFalse();
+            return;
+        }
+
+        clock.Advance(backoff - TimeSpan.FromSeconds(1));
+        await Assert.That(cadence.Faults).IsEqualTo(2);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await logger.Stopped.WaitAsync(ct);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        await Assert.That(cadence.Faults).IsEqualTo(3);
+        var history = host.Services.GetRequiredService<IWorkflowScheduleHistory>();
+        await Assert.That((await history.ReadHistoryAsync(scope, cancellationToken: ct)).Occurrences).IsEmpty();
+        await Assert.That((await journal.ReadDueAsync(scope.Service, clock.GetUtcNow(), 1, ct)).Single().DueAt).IsEqualTo(next);
+        await host.StopAsync(ct);
+    }
+
+    private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
+
+    private sealed class FaultingCadence(DateTimeOffset anchor, DateTimeOffset due) : IWorkflowScheduleCadence
+    {
+        private int faults;
+
+        public VersionedKey Key { get; } = new("faulting-cadence", 1);
+
+        public int Faults => Volatile.Read(ref this.faults);
+
+        public void Validate(JsonElement payload, TimeSpan minimumSpacing)
+        {
+        }
+
+        public DateTimeOffset? Next(JsonElement payload, DateTimeOffset exclusiveAfter)
+        {
+            if (exclusiveAfter == anchor)
+            {
+                return due;
+            }
+
+            Interlocked.Increment(ref this.faults);
+            throw new InvalidOperationException("Controlled schedule fault.");
+        }
+    }
+
+    private sealed class BackoffClock(DateTimeOffset now, TimeSpan backoff) : FakeTimeProvider(now)
+    {
+        private readonly TaskCompletionSource armed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Armed => this.armed.Task;
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            if (dueTime == backoff && period == Timeout.InfiniteTimeSpan)
+            {
+                this.armed.TrySetResult();
+            }
+
+            return timer;
+        }
+    }
+
+    private sealed class StopSignal : ILoggerProvider, ILogger
+    {
+        private readonly TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task Stopped => this.stopped.Task;
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel == LogLevel.Error;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name == "LogScheduleStopped")
+            {
+                this.stopped.TrySetResult();
+            }
+        }
+
+        public void Dispose()
+        {
+        }
+    }
+}
