@@ -43,7 +43,7 @@ internal static class RestoredEffectCensus
             SELECT case_id, invocation_id, destination, account, adapter_version, payload_digest,
                    first_send_at, replay_until, observation, evidence, proof_revision, last_send_revision, work_id, kind
               FROM strategos_effects.review_case
-             WHERE tenant = $1 AND scope = $2 AND kind IN (1, 2)
+             WHERE tenant = $1 AND scope = $2 AND kind IN (1, 2, 3)
              ORDER BY case_id
             """, snapshot.Connection, snapshot))
         {
@@ -64,7 +64,7 @@ internal static class RestoredEffectCensus
                     await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false),
                     await reader.GetFieldValueAsync<DateTimeOffset>(7, cancellationToken).ConfigureAwait(false), disposition,
                     await reader.IsDBNullAsync(9, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(9),
-                    reader.GetInt64(11), reader.GetGuid(12), reader.GetInt16(13) == 1));
+                    reader.GetInt64(11), reader.GetGuid(12), reader.GetInt16(13) is 1 or 3));
             }
         }
 

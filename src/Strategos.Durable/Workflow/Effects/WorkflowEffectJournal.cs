@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 
+using Marten;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -16,12 +17,13 @@ namespace Strategos.Durable.Workflow.Effects;
 /// <remarks>Only trusted, already-authorized adapters and operator hosts may use this service.</remarks>
 public sealed partial class WorkflowEffectJournal(
     NpgsqlDataSource dataSource, WorkflowTransactions transactions, PostgresAllocator allocator,
-    WorkflowEffectProtections protections, DurableOutcomeWriter outcomeWriter,
+    WorkflowEffectProtections protections, DurableOutcomeWriter outcomeWriter, IDocumentStore documents,
     IWorkflowPreAdmissionCloser? preAdmissionCloser = null)
 {
     private const short Admission = 0;
     private const short External = 1;
     private const short Transactional = 2;
+    private const short Publication = 3;
     private const short AppliedObservation = 3;
     private const string Fields = """
         kind, occurrence_id, item_key, destination, account, adapter_version, payload_digest, replay_ticks,
@@ -39,6 +41,7 @@ public sealed partial class WorkflowEffectJournal(
         bool initialized = await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
         await EnsureMigrationAsync(transaction, 1, "001_Effects.sql", initialized, cancellationToken).ConfigureAwait(false);
         await EnsureMigrationAsync(transaction, 2, "002_OutcomeEffect.sql", true, cancellationToken).ConfigureAwait(false);
+        await EnsureMigrationAsync(transaction, 3, "003_Publication.sql", true, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task EnsureMigrationAsync(
@@ -85,7 +88,7 @@ public sealed partial class WorkflowEffectJournal(
 
             const string savepoint = "effect_grant";
             await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-            var granted = await ReserveAsync(context, claim, intent, External, ct).ConfigureAwait(false);
+            var granted = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, External, ct).ConfigureAwait(false);
             if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
                 !await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {
@@ -177,7 +180,7 @@ public sealed partial class WorkflowEffectJournal(
 
             const string savepoint = "effect_transactional";
             await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-            var reserved = await ReserveAsync(context, claim, intent, Transactional, ct).ConfigureAwait(false);
+            var reserved = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, Transactional, ct).ConfigureAwait(false);
             if (reserved.Disposition != WorkflowEffectDisposition.SendAuthorized)
             {
                 return reserved;
@@ -267,21 +270,21 @@ public sealed partial class WorkflowEffectJournal(
     };
 
     private static async Task<WorkflowEffectResult> ReserveAsync(
-        WorkflowTransactionContext context, WorkflowEffectClaim claim, WorkflowEffectIntent intent, short kind, CancellationToken ct)
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, Guid? leaseId,
+        WorkflowEffectIntent intent, short kind, CancellationToken ct)
     {
-        var address = claim.Address;
         var id = Identity(address, intent.Key);
         var transaction = context.Transaction;
         var existing = await ReadAsync(transaction.Connection!, transaction, address, id, true, ct).ConfigureAwait(false);
         if (existing is not null)
         {
             var value = existing.Case;
-            if (existing.Kind != kind || value.Intent != intent || value.WorkId != claim.WorkId)
+            if (existing.Kind != kind || value.Intent != intent || value.WorkId != workId)
             {
                 return new(WorkflowEffectDisposition.Conflict, value);
             }
 
-            if (kind != External || value.Observation is not WorkflowEffectObservation.ProvenNotApplied proof ||
+            if (kind is not (External or Publication) || value.Observation is not WorkflowEffectObservation.ProvenNotApplied proof ||
                 proof.SendRevision != value.LastSendRevision)
             {
                 return new(WorkflowEffectDisposition.Existing, value);
@@ -300,7 +303,7 @@ public sealed partial class WorkflowEffectJournal(
             }
 
             var next = value with { Revision = revision, LastSendRevision = revision, Observation = null };
-            await RecordEventAsync(context, next, claim.LeaseId, ct).ConfigureAwait(false);
+            await RecordEventAsync(context, next, leaseId, ct).ConfigureAwait(false);
             return new(WorkflowEffectDisposition.SendAuthorized, next);
         }
 
@@ -311,12 +314,12 @@ public sealed partial class WorkflowEffectJournal(
                  destination, account, adapter_version, payload_digest, replay_ticks, first_send_at, replay_until, last_send_revision)
             SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, value,
                    value + $15, 1 FROM instant
-            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, id, claim.WorkId, kind,
+            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, id, workId, kind,
             intent.Key.OccurrenceId, intent.Key.ItemKey, intent.Destination.Name, intent.Destination.Account,
             intent.Destination.AdapterVersion, intent.PayloadDigest, intent.ReplayWindow.Ticks, intent.ReplayWindow);
         await insert.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         var created = (await ReadAsync(transaction.Connection!, transaction, address, id, true, ct).ConfigureAwait(false))!.Case;
-        await RecordEventAsync(context, created, claim.LeaseId, ct).ConfigureAwait(false);
+        await RecordEventAsync(context, created, leaseId, ct).ConfigureAwait(false);
         return new(WorkflowEffectDisposition.SendAuthorized, created);
     }
 
@@ -429,6 +432,11 @@ public sealed partial class WorkflowEffectJournal(
     private static void Validate(WorkflowEffectClaim claim, WorkflowEffectIntent intent)
     {
         Validate(claim);
+        Validate(intent);
+    }
+
+    private static void Validate(WorkflowEffectIntent intent)
+    {
         ArgumentNullException.ThrowIfNull(intent);
         ArgumentNullException.ThrowIfNull(intent.Key);
         ArgumentNullException.ThrowIfNull(intent.Destination);

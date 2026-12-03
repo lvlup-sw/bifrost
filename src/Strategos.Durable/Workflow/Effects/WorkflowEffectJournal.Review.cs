@@ -142,7 +142,7 @@ public sealed partial class WorkflowEffectJournal
 
             var tx = context.Transaction;
             var saved = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct).ConfigureAwait(false);
-            if (saved is null)
+            if (saved is null || saved.Kind == Publication)
             {
                 return new(WorkflowEffectDisposition.Ineligible);
             }

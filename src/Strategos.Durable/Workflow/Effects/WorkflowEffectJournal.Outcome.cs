@@ -16,7 +16,8 @@ public sealed partial class WorkflowEffectJournal
         var tx = context.Transaction;
         var id = Identity(address, expected.Key);
         var saved = await ReadAsync(tx.Connection!, tx, address, id, false, cancellationToken).ConfigureAwait(false);
-        if (saved?.Case is not { WorkId: { } work, Observation: WorkflowEffectObservation.Applied } effect ||
+        if (saved is null || saved.Kind is not (External or Transactional) ||
+            saved.Case is not { WorkId: { } work, Observation: WorkflowEffectObservation.Applied } effect ||
             work != outcome.WorkId || effect.Intent != expected)
         {
             return false;

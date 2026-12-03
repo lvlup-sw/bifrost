@@ -2,38 +2,44 @@ using Npgsql;
 
 using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution.Continuation;
 
 namespace Strategos.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [Arguments(false)]
+    [Arguments(true)]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
-    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload()
+    public async Task ProtectedExternalSendSurvivesAnOmissionFromBothTheProviderCensusAndRestoredWorkload(bool publication)
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"effect-sends-{Guid.NewGuid():N}");
-        await using var fixture = await Fixture.StartAsync(effects: true, recovery: new(gate, epoch));
-        var (_, claim) = await StartEffectVisitAsync(fixture);
-        var scope = new RecoveryScope(claim.Address.Tenant, claim.Address.Scope);
+        await using var fixture = await Fixture.StartAsync(effects: true, terminalFirst: publication, recovery: new(gate, epoch));
+        var anchor = publication ? await FinishPublicationSourceAsync(fixture, fixture.NewRun()) : null;
+        var claim = publication ? null : (await StartEffectVisitAsync(fixture)).Claim;
+        DispatchAddress address = anchor?.Outcome.Address ?? claim!.Address;
+        Guid workId = anchor?.Outcome.WorkId ?? claim!.WorkId;
+        var scope = new RecoveryScope(address.Tenant, address.Scope);
         var restore = await ReadControlClockAsync();
         var effect = NewEffect("protected-rewind") with { ReplayWindow = TimeSpan.FromMinutes(5) };
 
-        var first = await fixture.Effects.AuthorizeExternalAsync(claim, effect);
+        var first = await AuthorizeAsync();
         await Assert.That(first.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
         var original = first.Case!;
-        await Assert.That((await fixture.Effects.AuthorizeExternalAsync(claim, effect)).Disposition)
+        await Assert.That((await AuthorizeAsync()).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Existing);
-        var excluded = await fixture.Effects.ObserveAsync(claim, original.Id, original.Revision, Exclude(original));
+        var excluded = await ObserveAsync(original, Exclude(original));
         await Assert.That(excluded.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
-        var retry = await fixture.Effects.AuthorizeExternalAsync(claim, effect);
+        var retry = await AuthorizeAsync();
         await Assert.That(retry.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
         var latest = retry.Case!;
         await Assert.That(latest.FirstSendAt).IsEqualTo(original.FirstSendAt);
         await Assert.That(latest.ReplayUntil).IsEqualTo(original.ReplayUntil);
-        var applied = await fixture.Effects.ObserveAsync(claim, latest.Id, latest.Revision, Applied(latest));
+        var applied = await ObserveAsync(latest, Applied(latest));
         await Assert.That(applied.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
 
         await using var query = control.CreateCommand("""
@@ -44,7 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
             """);
         query.Parameters.AddWithValue(epoch.Installation);
         query.Parameters.AddWithValue(latest.Id);
-        query.Parameters.AddWithValue(claim.WorkId);
+        query.Parameters.AddWithValue(workId);
         query.Parameters.AddWithValue(original.FirstSendAt!.Value);
         query.Parameters.AddWithValue(original.ReplayUntil!.Value);
         var revisions = (long[])(await query.ExecuteScalarAsync())!;
@@ -54,7 +60,7 @@ public sealed partial class WorkflowCoordinatorTests
         const string restorePoint = "protected-effect-restore";
         var replacement = await gate.FenceAsync(new(epoch, "effect-revoked", restorePoint, restore));
         var destination = RecoveryEffectDestination.Key(EffectDestination.Name, EffectDestination.Account, EffectDestination.AdapterVersion);
-        var proof = new RecoveryEffectEvidence(latest.Id, claim.Address.InvocationId, destination, effect.PayloadDigest,
+        var proof = new RecoveryEffectEvidence(latest.Id, address.InvocationId, destination, effect.PayloadDigest,
             original.FirstSendAt, original.ReplayUntil, Applied(latest).Receipt, RecoveryEvidenceDisposition.Applied, null, true);
         await Assert.That((await ReconcileAsync("matching", proof)).Cleared).IsTrue();
 
@@ -67,14 +73,23 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(stale.Reasons).Contains($"Independently authorized external effect {latest.Id:N} is missing or stale in the restored journal.");
 
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            WITH events AS (DELETE FROM strategos_effects.event WHERE tenant = $1 AND case_id = $2)
+            WITH events AS (DELETE FROM strategos_effects.event WHERE tenant = $1 AND case_id = $2),
+                 publications AS (DELETE FROM strategos_effects.publication_anchor WHERE tenant = $1 AND case_id = $2)
             DELETE FROM strategos_effects.review_case WHERE tenant = $1 AND case_id = $2 RETURNING case_id
             """, scope.Tenant, latest.Id);
         var missing = await ReconcileAsync("missing-send", null);
         await Assert.That(missing.Cleared).IsFalse();
         await Assert.That(missing.Reasons).Contains($"Independently authorized external effect {latest.Id:N} is missing or stale in the restored journal.");
         await Assert.ThrowsAsync<RecoveryGateException>(() =>
-            new RecoveryRuntimeSession(gate, replacement).EnterAsync(scope, RecoveryMutation.Claim, claim.Address.InvocationId).AsTask());
+            new RecoveryRuntimeSession(gate, replacement).EnterAsync(scope, RecoveryMutation.Claim, address.InvocationId).AsTask());
+
+        Task<WorkflowEffectResult> AuthorizeAsync() => anchor is null
+            ? fixture.Effects.AuthorizeExternalAsync(claim!, effect)
+            : fixture.Effects.AuthorizePublicationAsync(anchor, effect);
+
+        Task<WorkflowEffectResult> ObserveAsync(WorkflowEffectCase current, WorkflowEffectObservation observation) => anchor is null
+            ? fixture.Effects.ObserveAsync(claim!, current.Id, current.Revision, observation)
+            : fixture.Effects.ObservePublicationAsync(anchor, current.Id, current.Revision, observation);
 
         async Task<DateTimeOffset> ReadControlClockAsync()
         {
@@ -93,7 +108,7 @@ public sealed partial class WorkflowCoordinatorTests
 
             return await gate.ReconcileScopeAsync(replacement, scope, new EffectReconciliationAuthority(new(
                 replacement, scope, id, restorePoint, restore, through, destinationProof is null ? [] : [destination], enumerations,
-                destinationProof is null ? [] : [new(claim.Address.InvocationId, "matching-operation", RecoveryEvidenceDisposition.Applied, true)],
+                destinationProof is null ? [] : [new(address.InvocationId, "matching-operation", RecoveryEvidenceDisposition.Applied, true)],
                 destinationProof is null ? [] : [destinationProof])));
         }
     }

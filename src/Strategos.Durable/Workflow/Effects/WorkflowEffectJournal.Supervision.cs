@@ -13,9 +13,9 @@ public sealed partial class WorkflowEffectJournal
         var address = claim.Address;
         await using var query = Command(context.Transaction, $"""
             SELECT {Fields} FROM strategos_effects.review_case
-            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind <> $5
-            ORDER BY case_id LIMIT $6
-            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, Admission, expectedCount + 1);
+            WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6)
+            ORDER BY case_id LIMIT $7
+            """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, expectedCount + 1);
         await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         var cases = new List<WorkflowEffectCase>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))

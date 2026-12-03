@@ -15,6 +15,9 @@ public sealed record WorkflowEffectIntent(
 /// <summary>The admitted visit and live worker fence.</summary>
 public sealed record WorkflowEffectClaim(DispatchAddress Address, Guid WorkId, Guid LeaseId);
 
+/// <summary>The exact successful terminal workflow and committed typed dispatch outcome that owns a publication.</summary>
+public sealed record WorkflowPublicationAnchor(WorkflowRunIdentity Run, long WorkflowRevision, OutcomeNotification Outcome);
+
 /// <summary>The state of an external write as observed through its trusted destination.</summary>
 public abstract record WorkflowEffectObservation
 {
@@ -55,6 +58,9 @@ public enum WorkflowEffectDisposition
 
     /// <summary>The tenant, generation, worker fence or proof cannot authorize the action.</summary>
     Ineligible,
+
+    /// <summary>An earlier generation has an unresolved authorized send to this destination and account.</summary>
+    BlockedByPriorPublication,
 }
 
 /// <summary>Returns the disposition and, when authorized, the durable case.</summary>
