@@ -11,6 +11,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private long admissionSequence;
     private int pending;
     private int active;
+    private int concurrencyTarget = limits.Concurrency;
     private bool stopped;
 
     internal RelaxedDispatchTopology? Topology => topology;
@@ -76,11 +77,36 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    internal LocalPoolConcurrency ReadConcurrency()
+    {
+        lock (this.gate)
+        {
+            return new(this.concurrencyTarget, this.active, limits.Concurrency);
+        }
+    }
+
+    internal void SetConcurrencyTarget(int target)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(target);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(target, limits.Concurrency);
+        lock (this.gate)
+        {
+            if (this.stopped)
+            {
+                throw new InvalidOperationException("The local pool has stopped accepting concurrency changes.");
+            }
+
+            this.concurrencyTarget = target;
+            this.SelectWork();
+        }
+    }
+
     internal ValueTask Stop()
     {
         lock (this.gate)
         {
             this.stopped = true;
+            this.SelectWork();
             this.SignalDrained();
             return new(this.drained.Task);
         }
@@ -109,7 +135,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     // The typed handler can execute arbitrary service code. Run it outside the admission lock.
     private void SelectWork()
     {
-        while (this.active < limits.Concurrency && this.turns.First is { Value: var tenant })
+        int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
+        while (this.active < available && this.turns.First is { Value: var tenant })
         {
             this.turns.RemoveFirst();
             tenant.Turn = null;

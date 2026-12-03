@@ -141,19 +141,31 @@ public sealed class LocalDispatcher : IAsyncDisposable
     }
 
     /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
-    public RelaxedDispatchTopology? GetRelaxedTopology(string pool)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
-        return this.pools.TryGetValue(pool, out var queue)
-            ? queue.Topology
-            : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
-    }
+    public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this.RequirePool(pool).Topology;
+
+    /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
+    public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
+
+    /// <summary>Sets the active concurrency target for the exact compiled local pool.</summary>
+    /// <param name="pool">The compiled pool key.</param>
+    /// <param name="target">The target from zero through the configured ceiling.</param>
+    /// <remarks>Only the trusted local host should call this method. Lowering the target lets active work finish and
+    /// leaves pending work queued. A zero target holds queued attempts until increased or the dispatcher drains.</remarks>
+    public void SetPoolConcurrencyTarget(string pool, int target) => this.RequirePool(pool).SetConcurrencyTarget(target);
 
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
     {
         await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
+    }
+
+    private LocalPool RequirePool(string pool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        return this.pools.TryGetValue(pool, out var queue)
+            ? queue
+            : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
     }
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)

@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -86,18 +87,35 @@ await using var local = new LocalDispatcher(dispatcher, bindings, compiled.Diges
         ["keyed"] = new(4, 4, 2, TimeSpan.Zero) { FairnessKey = new(2, 1) },
     }, clock, capabilities: null, schedules: deliveryBindings,
     fairness: [LocalFairnessBinding.Create("keyed", "probe.key", RuntimeProbe.Schema, RuntimeProbe.KeyOf)]);
+local.SetPoolConcurrencyTarget("probe", 0);
 var first = local.TryDispatch(direct, Request("busy", "first"));
 try
 {
+    Check(first.Outcome == LocalAdmissionOutcome.Accepted && local.ReadPoolConcurrency("probe") == new LocalPoolConcurrency(0, 0, 1),
+        "The installed dispatcher did not queue work with its concurrency target at zero.");
+    local.SetPoolConcurrencyTarget("probe", 1);
     await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
     var second = local.TryDispatch(scheduled, Request("quiet", "second"));
     Check(second.Outcome == LocalAdmissionOutcome.Accepted, "An independent tenant could not enter the pending queue.");
     Check(local.TryDispatch(scheduled, Request("other", "third")).Outcome == LocalAdmissionOutcome.PoolFull,
         "The local dispatcher exceeded its pending limit.");
+    local.SetPoolConcurrencyTarget("probe", 0);
+    Check(local.ReadPoolConcurrency("probe") == new LocalPoolConcurrency(0, 1, 1),
+        "Lowering the active target did not allow the original worker slot to drain.");
     release.TrySetResult();
-    Check(await first.Ticket!.Completion.WaitAsync(TimeSpan.FromSeconds(10)) == "first" &&
-        await second.Ticket!.Completion.WaitAsync(TimeSpan.FromSeconds(10)) == "scheduled:second",
-        "Versioned jobs with one CLR type did not use their own typed handlers.");
+    Check(await first.Ticket!.Completion.WaitAsync(TimeSpan.FromSeconds(10)) == "first",
+        "The retiring slot did not complete its original typed job.");
+    using var retirement = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+    while (local.ReadPoolConcurrency("probe").Active != 0)
+    {
+        await Task.Delay(1, retirement.Token);
+    }
+
+    Check(!second.Ticket!.Completion.IsCompleted, "The retiring slot ran queued work after the target reached zero.");
+    local.SetPoolConcurrencyTarget("probe", 1);
+    Check(await second.Ticket.Completion.WaitAsync(TimeSpan.FromSeconds(10)) == "scheduled:second",
+        "The installed dispatcher lost queued work when the active target increased.");
+    Console.WriteLine("Installed Bifrost local scale-up and worker retirement passed.");
 }
 finally
 {

@@ -17,6 +17,12 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
     public int? RelaxedStripeCount { get; init; }
 }
 
+/// <summary>A snapshot of one local pool's active worker slots.</summary>
+/// <param name="Target">The requested maximum concurrent attempts while accepting work.</param>
+/// <param name="Active">The slots already assigned to attempts, including attempts draining after a reduction.</param>
+/// <param name="Ceiling">The configured upper bound on the target.</param>
+public readonly record struct LocalPoolConcurrency(int Target, int Active, int Ceiling);
+
 /// <summary>Limits waiting and running work for one fairness key within a tenant.</summary>
 /// <param name="Pending">The maximum jobs waiting for one key.</param>
 /// <param name="Concurrency">The maximum concurrent handlers for one key.</param>
