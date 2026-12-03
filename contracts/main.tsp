@@ -89,6 +89,28 @@ model JobStatusV1 {
   revision: NonnegativeInteger;
 }
 
+enum JobAttemptEventKindV1 {
+  claimed,
+  expired,
+}
+
+@doc("A recorded lease grant or the expiration observed when a worker replaces it.")
+model JobAttemptEventV1 {
+  sequence: SequenceNumber;
+  attempt: SequenceNumber;
+  kind: JobAttemptEventKindV1;
+  recordedAt: UtcInstant;
+}
+
+@doc("A bounded page of tracked attempt activity for one retained admission.")
+model JobAttemptHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  @maxItems(200)
+  entries: JobAttemptEventV1[];
+  nextAfter?: SequenceNumber;
+}
+
 @doc("The externally visible facts of a committed outcome revision.")
 model JobOutcomeHistoryEntryV1 {
   revision: SequenceNumber;

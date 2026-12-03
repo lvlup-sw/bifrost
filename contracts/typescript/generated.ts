@@ -25,6 +25,22 @@ export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
 
 export type Identifier = string;
 
+export type JobAttemptEventKindV1 = "claimed" | "expired";
+
+export interface JobAttemptEventV1 {
+  readonly sequence: SequenceNumber;
+  readonly attempt: SequenceNumber;
+  readonly kind: JobAttemptEventKindV1;
+  readonly recordedAt: UtcInstant;
+}
+
+export interface JobAttemptHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly entries: ReadonlyArray<JobAttemptEventV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
 export interface JobKeyV1 {
   readonly service: Identifier;
   readonly job: Identifier;
@@ -118,6 +134,9 @@ export interface WireTypes {
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
   readonly HostRoleV1: HostRoleV1;
+  readonly JobAttemptEventKindV1: JobAttemptEventKindV1;
+  readonly JobAttemptEventV1: JobAttemptEventV1;
+  readonly JobAttemptHistoryV1: JobAttemptHistoryV1;
   readonly JobKeyV1: JobKeyV1;
   readonly JobOutcomeHistoryEntryV1: JobOutcomeHistoryEntryV1;
   readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
@@ -134,6 +153,9 @@ export const schemaIds = {
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
+  JobAttemptEventKindV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json",
+  JobAttemptEventV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV1.json",
+  JobAttemptHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV1.json",
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
   JobOutcomeHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
   JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
@@ -244,6 +266,73 @@ export const schemaDocuments = {
     "type": "string",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
     "description": "Logical identifier. Opaque and case-sensitive."
+  },
+  "JobAttemptEventKindV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json",
+    "type": "string",
+    "enum": [
+      "claimed",
+      "expired"
+    ]
+  },
+  "JobAttemptEventV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV1.json",
+    "type": "object",
+    "properties": {
+      "sequence": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "attempt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "kind": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "sequence",
+      "attempt",
+      "kind",
+      "recordedAt"
+    ],
+    "description": "A recorded lease grant or the expiration observed when a worker replaces it.",
+    "additionalProperties": false
+  },
+  "JobAttemptHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "entries"
+    ],
+    "description": "A bounded page of tracked attempt activity for one retained admission.",
+    "additionalProperties": false
   },
   "JobKeyV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

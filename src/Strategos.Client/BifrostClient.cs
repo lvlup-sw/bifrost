@@ -133,6 +133,26 @@ public sealed class BifrostClient
             : throw new HttpRequestException("The server returned outcomes for a different or invalid admission.");
     }
 
+    /// <summary>Reads tracked lease activity after the exclusive attempt-event sequence for retained, authorized work.</summary>
+    public async Task<JobAttemptHistoryV1?> FindAttemptHistoryByWorkIdAsync(JobKeyV1 job, Guid workId,
+        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
+    {
+        ValidateWorkId(job, workId);
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "Attempt history requires a bounded page and sequence cursor.");
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobAttemptHistoryV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
+            ? page
+            : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
+    }
+
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)
     {
         ArgumentNullException.ThrowIfNull(job);

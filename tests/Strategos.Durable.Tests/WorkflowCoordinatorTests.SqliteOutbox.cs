@@ -110,6 +110,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(fixture.RemoteStatus);
         builder.Services.AddSingleton(fixture.RemoteStatusByWorkId);
         builder.Services.AddSingleton(fixture.RemoteOutcomeHistory);
+        builder.Services.AddSingleton(fixture.RemoteAttemptHistory);
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);

@@ -465,6 +465,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobOutcomeHistory RemoteOutcomeHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobOutcomeHistory>();
 
+        public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -539,8 +541,17 @@ public sealed partial class WorkflowCoordinatorTests
         public Task<AllocationOutcomeReceipt?> FindOutcomeAsync(string tenant, Guid work, long revision) =>
             this.ReadAllocationAsync((owner, tx) => owner.FindOutcomeAsync(tx, tenant, work, revision));
 
-        public Task<AllocationLease?> ClaimAsync(string tenant, Guid work) =>
-            this.ReadAllocationAsync((owner, tx) => owner.ClaimAsync(tx, tenant, work, TimeSpan.FromMinutes(1)));
+        public Task<AllocationLease?> ClaimAsync(string tenant, Guid work, TimeSpan? duration = null) =>
+            this.ReadAllocationAsync((owner, tx) => owner.ClaimAsync(tx, tenant, work, duration ?? TimeSpan.FromMinutes(1)));
+
+        public async Task<AllocationLease?> RollBackClaimAsync(string tenant, Guid work)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            var lease = await new PostgresAllocator().ClaimAsync(transaction, tenant, work, TimeSpan.FromMinutes(1));
+            await transaction.RollbackAsync();
+            return lease;
+        }
 
         public Task<bool> PruneReceiptAsync(string tenant, Guid work) =>
             this.ReadAllocationAsync((owner, tx) => owner.PruneReceiptAsync(tx, tenant, work));

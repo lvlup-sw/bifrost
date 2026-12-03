@@ -364,5 +364,17 @@
     "contract": "JobOutcomeHistoryV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":{\"revision\":1,\"outcome\":\"reviewRequired\",\"recordedAt\":\"2028-02-29T12:03:09Z\"},\"nextAfter\":1}"
+  },
+  {
+    "name": "tracked attempt history page",
+    "contract": "JobAttemptHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\"}]}"
+  },
+  {
+    "name": "attempt history refuses fence details",
+    "contract": "JobAttemptHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\",\"leaseId\":\"private\"}]}"
   }
 ]

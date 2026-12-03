@@ -1,0 +1,92 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Strategos.Durable.Allocation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task AuthorizedAttemptHistoryRecordsRealGrantsAndOnlyObservedExpirations()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var ct = timeout.Token;
+        var compiled = Compile();
+        await using var fixture = await Fixture.StartAsync(service: compiled,
+            allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+        var run = fixture.NewRun();
+        var visit = (await fixture.Coordinator.StartAsync(run, Json(13), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var request = ToWire(visit);
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
+        using var producer = Auth("producer-fixture");
+        using var otherActor = Auth("other-actor-fixture");
+        using var otherTenant = Auth("other-tenant-fixture");
+        var client = new BifrostClient(producer);
+        var receipt = await client.SubmitAsync(request, ct);
+        var work = Guid.ParseExact(receipt.WorkId, "N");
+        await Assert.That(await fixture.RollBackClaimAsync(run.Tenant, work)).IsNotNull();
+        var before = (await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!;
+        await Assert.That(before.Receipt).IsEqualTo(receipt);
+        await Assert.That(before.Entries).IsEmpty();
+
+        var oldLease = (await fixture.ClaimAsync(run.Tenant, work, TimeSpan.FromMicroseconds(1)))!;
+        var claimed = (await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, cancellationToken: ct))!;
+        await Assert.That(claimed.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV1.Claimed);
+        var replacement = (await fixture.ClaimAsync(run.Tenant, work))!;
+        await Assert.That(replacement.LeaseId).IsNotEqualTo(oldLease.LeaseId);
+        await Assert.That(await fixture.ClaimAsync(run.Tenant, work)).IsNull();
+        var first = (await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, limit: 2, cancellationToken: ct))!;
+        await Assert.That(first.Receipt).IsEqualTo(receipt);
+        await Assert.That(first.Entries.Select(item => item.Sequence)).IsEquivalentTo([1L, 2L]);
+        await Assert.That(first.Entries.Select(item => item.Attempt).SequenceEqual([1L, 1L])).IsTrue();
+        await Assert.That(first.Entries.Select(item => item.Kind)
+            .SequenceEqual([JobAttemptEventKindV1.Claimed, JobAttemptEventKindV1.Expired])).IsTrue();
+        await Assert.That(first.NextAfter).IsEqualTo(2L);
+        var last = (await client.FindAttemptHistoryByWorkIdAsync(request.Job, work, first.NextAfter!.Value, 2, ct))!;
+        await Assert.That(last.Entries.Single().Sequence).IsEqualTo(3L);
+        await Assert.That(last.Entries.Single().Attempt).IsEqualTo(2L);
+        await Assert.That(last.Entries.Single().Kind).IsEqualTo(JobAttemptEventKindV1.Claimed);
+        await Assert.That(last.NextAfter).IsNull();
+
+        using (var response = await producer.GetAsync(PathFor(work), ct))
+        {
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            await Assert.That(json.RootElement.GetProperty("entries").EnumerateArray().All(item =>
+                item.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
+                    .SequenceEqual(["attempt", "kind", "recordedAt", "sequence"]))).IsTrue();
+        }
+
+        await Refused(otherActor, work);
+        await Refused(otherTenant, work);
+        await Refused(producer, Guid.NewGuid());
+        var outcome = await fixture.Writer.CompleteAsync(visit.Address, work, replacement.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(22)), ct);
+        await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+        await Assert.That(await fixture.PruneReceiptAsync(run.Tenant, work)).IsTrue();
+        await Refused(producer, work);
+
+        HttpClient Auth(string token)
+        {
+            var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return http;
+        }
+
+        string PathFor(Guid id) => $"bifrost/v1/jobs/by-work/{request.Job.Service}/{request.Job.Job}/{request.Job.Version}/{id:N}/attempts";
+
+        async Task Refused(HttpClient http, Guid id)
+        {
+            using var response = await http.GetAsync(PathFor(id), ct);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+            await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+        }
+    }
+}

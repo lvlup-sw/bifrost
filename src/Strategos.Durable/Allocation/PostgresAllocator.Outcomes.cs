@@ -29,12 +29,33 @@ public sealed partial class PostgresAllocator
         await using var claim = Command(
             transaction,
             """
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            UPDATE strategos_allocation.intent i SET lease_id = $3, lease_expires_at = timing.now + $4
-            FROM timing
-            WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND outcome_kind IS NULL
-                AND (lease_expires_at IS NULL OR lease_expires_at <= timing.now)
-            RETURNING lease_expires_at, payload
+            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now),
+            eligible AS MATERIALIZED (
+                SELECT i.lease_id AS prior_lease, timing.now
+                FROM strategos_allocation.intent i CROSS JOIN timing
+                WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
+                    AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
+            ), claimed AS (
+                UPDATE strategos_allocation.intent i SET lease_id = $3, lease_expires_at = eligible.now + $4
+                FROM eligible
+                WHERE i.tenant = $1 AND i.work_id = $2
+                RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now
+            ), tracked AS (
+                SELECT c.now, a.lease_fingerprint IS NOT NULL AND a.lease_fingerprint = sha256(uuid_send(c.prior_lease)) AS observed_expiration,
+                    coalesce(a.sequence, 0) AS sequence, coalesce(a.attempt, 0) AS attempt
+                FROM claimed c LEFT JOIN LATERAL (
+                    SELECT sequence, attempt, lease_fingerprint FROM strategos_allocation.attempt_event
+                    WHERE tenant = $1 AND work_id = $2
+                    ORDER BY sequence DESC LIMIT 1
+                ) a ON true
+            ), journal AS (
+                INSERT INTO strategos_allocation.attempt_event (tenant, work_id, sequence, attempt, kind, recorded_at, lease_fingerprint)
+                SELECT $1, $2, sequence + 1, attempt, 2, now, NULL::bytea FROM tracked WHERE observed_expiration
+                UNION ALL
+                SELECT $1, $2, sequence + CASE WHEN observed_expiration THEN 2 ELSE 1 END, attempt + 1, 1, now, sha256(uuid_send($3))
+                FROM tracked
+            )
+            SELECT lease_expires_at, payload FROM claimed
             """,
             tenant, workId, leaseId, duration, scope.Generation);
         AllocationLease result;

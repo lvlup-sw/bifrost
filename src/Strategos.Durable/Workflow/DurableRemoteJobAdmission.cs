@@ -40,13 +40,14 @@ public static class DurableRemoteJobRegistration
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobOutcomeHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IRemoteJobAttemptHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 }
 
 internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access)
-    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory
+    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -103,6 +104,31 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             .ConfigureAwait(false);
         return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
             [.. page.Entries.Select(item => new JobOutcomeHistoryEntryV1(item.Revision, ToWireOutcome(item.Kind), item.RecordedAt))],
+            page.NextAfter);
+    }
+
+    public async ValueTask<JobAttemptHistoryV1?> FindAttemptHistoryAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, long after, int limit, CancellationToken cancellationToken = default)
+    {
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit), "Attempt history requires a bounded page and sequence cursor.");
+        }
+
+        var visit = await this.ResolveWorkAsync(principal, job, workId, cancellationToken).ConfigureAwait(false);
+        if (visit is null)
+        {
+            return null;
+        }
+
+        var intent = visit.Visit.Intent;
+        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        var page = await PostgresAllocator.FindAttemptHistoryAsync(transaction, intent, visit.Route.Pool, workId, after, limit, cancellationToken)
+            .ConfigureAwait(false);
+        return page is null ? null : new(1, Receipt(job, intent, page.Receipt),
+            [.. page.Entries.Select(item => new JobAttemptEventV1(item.Sequence, item.Attempt,
+                item.Kind == 1 ? JobAttemptEventKindV1.Claimed : JobAttemptEventKindV1.Expired, item.RecordedAt))],
             page.NextAfter);
     }
 

@@ -38,6 +38,31 @@ public enum HostRoleV1
     Worker,
 }
 
+/// <summary>Allowed JobAttemptEventKindV1 wire values.</summary>
+public enum JobAttemptEventKindV1
+{
+    /// <summary>Wire value claimed.</summary>
+    [JsonStringEnumMemberName("claimed")]
+    Claimed,
+    /// <summary>Wire value expired.</summary>
+    [JsonStringEnumMemberName("expired")]
+    Expired,
+}
+
+/// <summary>A recorded lease grant or the expiration observed when a worker replaces it.</summary>
+public sealed record JobAttemptEventV1(
+    long Sequence,
+    long Attempt,
+    JobAttemptEventKindV1 Kind,
+    DateTimeOffset RecordedAt);
+
+/// <summary>A bounded page of tracked attempt activity for one retained admission.</summary>
+public sealed record JobAttemptHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobAttemptEventV1[] Entries,
+    long? NextAfter = null);
+
 /// <summary>Names a job independently of CLR and TypeScript type names.</summary>
 public sealed record JobKeyV1(
     string Service,
@@ -167,6 +192,9 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(ArtifactRefV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(HostRoleV1))]
+[JsonSerializable(typeof(JobAttemptEventKindV1))]
+[JsonSerializable(typeof(JobAttemptEventV1))]
+[JsonSerializable(typeof(JobAttemptHistoryV1))]
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]

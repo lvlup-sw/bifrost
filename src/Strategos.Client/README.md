@@ -7,3 +7,5 @@ Use `FindStatusAsync(originalRequest)` to read state for a retained admission fr
 Use `FindStatusByWorkIdAsync(job, workId)` when an application retains the allocated ID and exact versioned job key. This sends a read-only authenticated request. The host uses the current caller's tenant and permission to inspect the original visit. Missing, pruned, and inaccessible work return null.
 
 Use `FindOutcomeHistoryByWorkIdAsync(job, workId, after, limit)` to read a page of committed outcomes for retained work. Start with `after = 0`. If the response has `NextAfter`, pass it as the exclusive cursor for the next page. The default page size is 50 and the maximum is 200. Each entry contains the revision, outcome kind, and committed timestamp.
+
+Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked claim activity for retained work. Attempt history has its own exclusive cursor, starting at zero. An expiration is recorded when a later successful claim observes that a tracked lease expired. Use outcome history for committed results.
