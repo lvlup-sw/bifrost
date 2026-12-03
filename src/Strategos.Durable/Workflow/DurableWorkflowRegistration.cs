@@ -18,6 +18,7 @@ using Npgsql;
 
 using Strategos.Durable.Allocation;
 using Strategos.Execution;
+using Strategos.Services.Compilation;
 
 using Wolverine;
 using Wolverine.Postgresql;
@@ -52,7 +53,7 @@ public static class DurableWorkflowRegistration
         ValidateSchema(documentSchema);
         ValidateSchema(messageSchema);
         ValidateSchema(queueSchema);
-        if (options.Services.Any(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource)))
+        if (UsesWorkflowStorage(options.Services))
         {
             throw new InvalidOperationException("Configure durable workflow storage once per host.");
         }
@@ -85,6 +86,24 @@ public static class DurableWorkflowRegistration
         return options;
     }
 
+    /// <summary>Adds startup preflight for a coordinator, dispatcher or worker on the durable backend.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="activation">The role manifest and actual host registrations.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions AddStrategosDurableRole(
+        this WolverineOptions options, HostActivationCheck activation)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(activation);
+        if (!UsesWorkflowStorage(options.Services))
+        {
+            throw new InvalidOperationException("Configure Strategos durable workflow storage before adding a role.");
+        }
+
+        options.Services.AddStrategosHostPreflight(activation with { RequiredMode = HostExecutionMode.Durable });
+        return options;
+    }
+
     /// <summary>Applies the schemas explicitly before starting durable listeners.</summary>
     /// <param name="services">The built host's service provider.</param>
     /// <param name="cancellationToken">Cancellation between schema operations.</param>
@@ -113,6 +132,9 @@ public static class DurableWorkflowRegistration
         await transport.ConfigureAsync(runtime).ConfigureAwait(false);
         await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate).ConfigureAwait(false);
     }
+
+    private static bool UsesWorkflowStorage(IServiceCollection services) =>
+        services.Any(service => ReferenceEquals(service.ServiceKey, WorkflowDataSource));
 
     private static NpgsqlDataSource DataSource(IServiceProvider services) =>
         services.GetRequiredKeyedService<NpgsqlDataSource>(WorkflowDataSource);
