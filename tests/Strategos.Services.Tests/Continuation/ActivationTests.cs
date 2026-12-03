@@ -44,6 +44,26 @@ public sealed class ActivationTests
         await Assert.That(catalog.Find(first.Identity)?.Manifest.Identity).IsEqualTo(first.Identity);
     }
 
+    /// <summary>Reordering matching alternatives changes the graph, activation, and selected edge.</summary>
+    /// <returns>The asynchronous test.</returns>
+    [Test]
+    public async Task BranchPriorityChangesGraphAndActivationIdentity()
+    {
+        var original = CompileBranch(reverse: false);
+        var replacement = CompileBranch(reverse: true);
+        var portable = ServiceCompiler.CompileJson(replacement.PortableJson).Service!;
+        var current = Load(original, Reduce);
+        var changed = Load(replacement, Reduce);
+        var loadedPortable = Load(portable, Reduce);
+
+        await Assert.That(replacement.Digest).IsNotEqualTo(original.Digest);
+        await Assert.That(changed.Manifest.Identity).IsNotEqualTo(current.Manifest.Identity);
+        await Assert.That(portable.Digest).IsEqualTo(replacement.Digest);
+        await Assert.That(loadedPortable.Manifest.Identity).IsEqualTo(changed.Manifest.Identity);
+        await Assert.That(current.FindWorkflow(Workflow)!.SelectBranch("choose", _ => true).Target).IsEqualTo("first");
+        await Assert.That(loadedPortable.FindWorkflow(Workflow)!.SelectBranch("choose", _ => true).Target).IsEqualTo("second");
+    }
+
     /// <summary>Runs identical C# and portable JSON transition traces using recorded facts and distinct clocks.</summary>
     /// <returns>The asynchronous test.</returns>
     [Test]
@@ -78,6 +98,26 @@ public sealed class ActivationTests
             .Deadline("fixture.deadline", Deadline)
             .OnSuccess("fixture.reducer", reducer)
             .OnFailure("fixture.failure", Fail));
+        return ServiceCompiler.Compile(builder.Build()).Service!;
+    }
+
+    private static CompiledService CompileBranch(bool reverse)
+    {
+        var builder = Strategos.Builders.Service.Create("activation-fixture");
+        string[] priorities = reverse ? ["second", "first"] : ["first", "second"];
+        builder.Workflow(Workflow.Name, Workflow.Version, new Schema<string>("fixture.value"))
+            .Branch("choose", branch =>
+            {
+                foreach (string target in priorities)
+                {
+                    branch.When(target, $"fixture.{target}", Always, target);
+                }
+
+                branch.Otherwise("fallback");
+            })
+            .End("first")
+            .End("second")
+            .End("fallback");
         return ServiceCompiler.Compile(builder.Build()).Service!;
     }
 
@@ -119,6 +159,8 @@ public sealed class ActivationTests
     private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private static string Request(string state) => state;
+
+    private static bool Always(string _) => true;
 
     private static DateTimeOffset Deadline(string _) => CapturedAt;
 
