@@ -96,7 +96,7 @@ public static class OntologyServerToolFactory
                         + "equality such as Symbol == 'AAPL'. Use Properties for ordinary results. Use LinkedObjects with one "
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
-                        + "Use traverseLink and cursor for structural reads. For a host-enabled semanticQuery, optional topK "
+                        + "Pass nextCursor as cursor with the same structural query and caller. For a host-enabled semanticQuery, optional topK "
                         + "can lower the host's ranked result limit.",
                 }
                 : descriptor;
@@ -199,7 +199,7 @@ public static class OntologyServerToolFactory
             string? cursor = null,
             int? topK = null,
             CancellationToken ct = default) =>
-            context.Services?.GetService<KnowledgeScope>() is not null
+            context.Services?.GetService<ScopedQueryCursorBinding>() is not null
                 ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, ct)
                 : throw new McpProtocolException("Scoped queries require an authorized scope.", McpErrorCode.InvalidParams);
 
@@ -248,6 +248,14 @@ public static class OntologyServerToolFactory
             }
         }
 
+        var cursorBinding = context.Services?.GetService<ScopedQueryCursorBinding>();
+        ScopedQueryShape? queryShape = null;
+        if (cursorBinding is not null && cursor is not null)
+        {
+            queryShape = CreateQueryShape();
+            cursor = OntologyQueryTool.EncodeCursor(cursorBinding.Unprotect(queryShape, cursor));
+        }
+
         var tool = new OntologyQueryTool(
             graph,
             constrainedRead ?? ResolveObjectSetProvider(context),
@@ -257,9 +265,21 @@ public static class OntologyServerToolFactory
 
         var result = await tool.QueryAsync(objectType, domain, filter, traverseLink,
             constrainedRead is null ? interfaceName : null, include, semanticQuery, cursor, ct);
-        return constrainedRead is not null && result is QueryResult structural
-            ? structural with { InterfaceName = interfaceName }
-            : result;
+        if (result is not QueryResult structural ||
+            (constrainedRead is null && (cursorBinding is null || structural.NextCursor is null)))
+        {
+            return result;
+        }
+
+        return structural with
+        {
+            InterfaceName = interfaceName,
+            NextCursor = cursorBinding is not null && structural.NextCursor is { } next
+                ? cursorBinding.Protect(queryShape ?? CreateQueryShape(), OntologyQueryTool.DecodeCursorOffset(next))
+                : structural.NextCursor,
+        };
+
+        ScopedQueryShape CreateQueryShape() => new(objectType, domain, filter, traverseLink, interfaceName, include);
     }
 
     private static Delegate ActionHandler(OntologyGraph graph) =>

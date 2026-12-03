@@ -155,13 +155,13 @@ public sealed class OntologyQueryTool
         };
     }
 
-    private static string EncodeCursor(int offset) =>
+    internal static string EncodeCursor(int offset) =>
         Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
             CursorPrefix + offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
 
     // A null, blank or malformed cursor reads the first page; the cursor only ever
     // carries an offset, so a tampered value can move the page window but not widen it.
-    private static int DecodeCursorOffset(string? cursor)
+    internal static int DecodeCursorOffset(string? cursor)
     {
         if (cursor is null || cursor.Length > MaxEncodedCursorLength || string.IsNullOrWhiteSpace(cursor))
         {

@@ -27,6 +27,8 @@ public sealed record TestOrder
     public decimal Amount { get; init; }
 }
 
+public sealed record PageDocument(string Id, string Tenant, string Owner, string Category);
+
 public sealed record TestPositionOrder(string Id, string Tenant, string Owner, TestPosition Position, TestOrder Order, string Note);
 
 public sealed record TestPositionPeer(string Id, string Tenant, string Owner, TestPosition From, TestPosition To, string Note);
@@ -113,6 +115,12 @@ public sealed class TestTradingDomainOntology : DomainOntology
             {
                 map.Via(order => order.OrderId, details => details.OrderId);
             });
+        });
+
+        builder.Object<PageDocument>(obj =>
+        {
+            obj.Key(row => row.Id);
+            obj.Property(row => row.Category);
         });
 
         builder.Association<TestPositionOrder>("TestPositionOrder", association =>

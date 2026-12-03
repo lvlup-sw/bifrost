@@ -104,6 +104,7 @@ public static class OntologyMcpServerBuilderExtensions
         ArgumentNullException.ThrowIfNull(bindServices);
 
         var grants = requiredGrants.ToFrozenDictionary(StringComparer.Ordinal);
+        var cursorKey = new ScopedQueryCursorKey();
         var tools = OntologyServerToolFactory.CreateServerTools(graph, scoped: true)
             .Where(tool => grants.ContainsKey(tool.ProtocolTool.Name))
             .ToFrozenDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
@@ -147,7 +148,7 @@ public static class OntologyMcpServerBuilderExtensions
             }
 
             var originalServices = request.Services;
-            request.Services = binding.ForTool(grants[parameters.Name]);
+            request.Services = binding.ForTool(grants[parameters.Name], cursorKey);
             try
             {
                 var result = await tool.InvokeAsync(request, cancellationToken);
@@ -234,8 +235,9 @@ public static class OntologyMcpServerBuilderExtensions
 
         [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
         [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
-        public IServiceProvider ForTool(string grant) =>
-            new ScopedToolServices(scope, sets, actions is null || sets is null ? null : new ScopedAction(this, grant));
+        public IServiceProvider ForTool(string grant, ScopedQueryCursorKey cursorKey) =>
+            new ScopedToolServices(scope, sets, actions is null || sets is null ? null : new ScopedAction(this, grant),
+                new ScopedQueryCursorBinding(cursorKey, scope, graph.Version, grant));
 
         private sealed class ScopedAction(ScopedToolBinding binding, string grant) : IActionDispatcher
         {
@@ -261,7 +263,8 @@ public static class OntologyMcpServerBuilderExtensions
         }
     }
 
-    private sealed class ScopedToolServices(KnowledgeScope scope, ScopedInboundObjectSets? sets, IActionDispatcher? dispatcher)
+    private sealed class ScopedToolServices(
+        KnowledgeScope scope, ScopedInboundObjectSets? sets, IActionDispatcher? dispatcher, ScopedQueryCursorBinding cursorBinding)
         : IServiceProvider, IActionPrincipalResolver
     {
         public object? GetService(Type serviceType)
@@ -279,6 +282,11 @@ public static class OntologyMcpServerBuilderExtensions
             if (serviceType == typeof(IObjectSetProvider))
             {
                 return sets;
+            }
+
+            if (serviceType == typeof(ScopedQueryCursorBinding))
+            {
+                return cursorBinding;
             }
 
             return serviceType == typeof(IActionDispatcher) ? dispatcher : null;

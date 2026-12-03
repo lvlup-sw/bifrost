@@ -251,6 +251,13 @@ public sealed partial class ProviderBoundDispatchTests
             await rows.StoreAsync("TestOrder", new TestOrder { OrderId = id, Tenant = "north", Owner = "reviewer" });
             await rows.RelateAsync("TestPosition", "P-4", "Orders", "TestOrder", id);
         }
+
+        await rows.StoreBatchAsync("PageDocument", Enumerable.Range(0, 105)
+            .Select(index => new PageDocument($"page-{index:D3}", "north", "reviewer", "primary"))
+            .Append(new PageDocument("page-other-tenant", "south", "reviewer", "primary"))
+            .Append(new PageDocument("page-other-actor", "north", "second", "primary"))
+            .Append(new PageDocument("page-other-filter", "north", "reviewer", "secondary"))
+            .ToArray());
     }
 
     private static async Task VerifyScopedCatalogAsync(
@@ -332,6 +339,26 @@ public sealed partial class ProviderBoundDispatchTests
             await VerifyScopedInterfaceAsync(client, args, visibility);
             await VerifyScopedLinkedInclusionAsync(client, args, visibility, currentGrants);
             await VerifyScopedTopKAsync(client, args, searchMode);
+
+            var continuation = await VerifyScopedContinuationAsync(client);
+            var originalCaller = current;
+            try
+            {
+                current = ScopedPrincipal("north", "second", "read", "act", "advanced");
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                current = Principal("south", "read", "act", "advanced");
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                current = Principal("north", "read");
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                current = originalCaller;
+                currentGrants.Revoked = "read";
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+            }
+            finally
+            {
+                currentGrants.Revoked = null;
+                current = originalCaller;
+            }
 
             var search = await client.CallToolAsync("ontology_query",
                 new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-REVIEWER", ["topK"] = 1 });
@@ -428,6 +455,30 @@ public sealed partial class ProviderBoundDispatchTests
                 await disposable.DisposeAsync();
             }
         }
+    }
+
+    private static async Task<Dictionary<string, object?>> VerifyScopedContinuationAsync(McpClient client)
+    {
+        var query = new Dictionary<string, object?>
+            { ["objectType"] = "PageDocument", ["domain"] = "trading", ["filter"] = "Category == 'primary'" };
+        var first = (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value;
+        await Assert.That(first.GetProperty("truncated").GetBoolean()).IsTrue();
+        await Assert.That(first.GetProperty("items").GetArrayLength()).IsEqualTo(100);
+        var cursor = first.GetProperty("nextCursor").GetString();
+        await Assert.That(string.IsNullOrEmpty(cursor)).IsFalse();
+
+        var continuation = new Dictionary<string, object?>(query) { ["cursor"] = cursor };
+        var second = (await client.CallToolAsync("ontology_query", continuation)).StructuredContent!.Value;
+        await Assert.That(second.GetProperty("items").GetArrayLength()).IsEqualTo(5);
+        await Assert.That(second.TryGetProperty("nextCursor", out _)).IsFalse();
+
+        var ids = first.GetProperty("items").EnumerateArray().Concat(second.GetProperty("items").EnumerateArray())
+            .Select(item => item.GetProperty("id").GetString()!);
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 105).Select(index => $"page-{index:D3}"));
+
+        await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(continuation) { ["filter"] = "Category == 'secondary'" }).AsTask());
+        return continuation;
     }
 
     private static async Task VerifyScopedInterfaceAsync(
@@ -722,6 +773,12 @@ public sealed partial class ProviderBoundDispatchTests
             if (typeof(T) == typeof(TestPositionOrder))
             {
                 Expression<Func<TestPositionOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                return (Expression<Func<T, bool>>)(object)filter;
+            }
+
+            if (typeof(T) == typeof(PageDocument))
+            {
+                Expression<Func<PageDocument, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
                 return (Expression<Func<T, bool>>)(object)filter;
             }
 

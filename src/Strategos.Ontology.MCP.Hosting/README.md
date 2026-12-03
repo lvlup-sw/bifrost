@@ -67,7 +67,12 @@ for that tenant and actor. The scoped catalog requires
 Register the shared `KnowledgeQuery` with `AddKnowledgeQueries<TPolicy>()` and
 the same graph passed to the MCP catalog. `ontology_query` supports bounded
 structural reads and a named direct link. Knowledge applies its tenant and actor
-policy to the root and every returned link target before paging.
+policy to the root and every returned link target before paging. Pass
+`nextCursor` back as `cursor` with identical query arguments and the same
+authenticated caller. The scoped catalog protects continuations for its
+own host lifetime and reapplies the live grant and Knowledge policy on
+each page. Restart at the first page after replacing the host. These are
+offset pages over current results, so concurrent changes can shift pages.
 
 To expose `ontology_action`, also register `IScopedOntologyActionDispatcher`.
 Both explicit-ID and batch calls check Knowledge visibility. The host dispatcher
