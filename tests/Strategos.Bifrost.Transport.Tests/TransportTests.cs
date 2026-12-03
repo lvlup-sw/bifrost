@@ -381,7 +381,7 @@ public sealed class TransportTests
             }
         }
 
-        private static (string Tenant, string Actor, string Service, string Operation) Key(JobHttpPrincipal caller, JobRequestV1 request) =>
+        private static (string Tenant, string Actor, string Service, string Operation) Key(RemoteJobPrincipal caller, JobRequestV1 request) =>
             (caller.TenantId, caller.ActorId, request.Job.Service, request.OperationKey);
 
         private RemoteJobAdmission? Lookup(RemoteJobPrincipal principal, JobRequestV1 request)

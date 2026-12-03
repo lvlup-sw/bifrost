@@ -151,11 +151,7 @@ public static class OntologyMcpServerBuilderExtensions
             try
             {
                 var result = await tool.InvokeAsync(request, cancellationToken);
-                if (result.ResultType != OntologyServerToolFactory.CompletedResultType)
-                {
-                    throw new McpProtocolException("Tool returned an unsupported response.", McpErrorCode.InternalError);
-                }
-
+                result.ResultType ??= OntologyServerToolFactory.CompletedResultType;
                 return result;
             }
             finally
