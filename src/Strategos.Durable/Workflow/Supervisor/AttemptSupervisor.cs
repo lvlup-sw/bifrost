@@ -4,6 +4,7 @@ using Bifrost.Contracts;
 
 using Strategos.Durable.Allocation;
 using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow.Supervisor;
 
@@ -43,6 +44,10 @@ public sealed class AttemptSupervisor
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
         return this.store.ClaimAsync(address, workId, cancellationToken);
     }
+
+    internal Task<SupervisedClaim?> ClaimCompatibleAsync(SupervisionCandidate candidate,
+        IReadOnlyCollection<HostActivationCheck> roles, CancellationToken cancellationToken) =>
+        this.store.ClaimAsync(candidate.Address, candidate.WorkId, cancellationToken, roles);
 
     /// <summary>Verifies the runner's exact work, launch and lease against the durable reservation.</summary>
     public Task<bool> VerifyLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)

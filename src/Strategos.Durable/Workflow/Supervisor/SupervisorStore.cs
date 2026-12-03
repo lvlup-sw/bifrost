@@ -7,12 +7,14 @@ using Npgsql;
 using Strategos.Durable.Allocation;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
 
 namespace Strategos.Durable.Workflow.Supervisor;
 
 internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, SupervisorLimits limits)
 {
-    internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken) =>
+    internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken,
+        IReadOnlyCollection<HostActivationCheck>? roles = null) =>
         transactions.ExecuteAsync<SupervisedClaim?>(ExecutionTransaction.Admit, address.InvocationId, null, async (context, ct) =>
         {
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
@@ -21,6 +23,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId ||
                 visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
                 visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
+            {
+                return null;
+            }
+
+            var run = visit.Visit.Intent.Run;
+            if (roles is not null && !roles.Any(role => role.GraphDigest == run.GraphDigest &&
+                    (role.ActivationId is null || role.ActivationId == run.ActivationId)))
             {
                 return null;
             }

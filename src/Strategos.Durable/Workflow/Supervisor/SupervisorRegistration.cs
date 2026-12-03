@@ -33,13 +33,34 @@ public static class SupervisorRegistration
         return options;
     }
 
+    /// <summary>Enables bounded automatic polling of eligible work in the registered dispatcher pools.</summary>
+    public static WolverineOptions UseStrategosWorkflowSupervisor(this WolverineOptions options, SupervisorPollingPolicy polling)
+    {
+        ArgumentNullException.ThrowIfNull(polling);
+        options.UseStrategosWorkflowSupervisor();
+        if (options.Services.Any(service => service.ServiceType == typeof(SupervisorPollingPolicy)))
+        {
+            throw new InvalidOperationException("Register supervisor polling once per dispatcher host.");
+        }
+
+        options.Services.AddSingleton(polling);
+        options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
+        return options;
+    }
+
     private sealed class SupervisorStartup(IServiceScopeFactory scopes) : IHostedLifecycleService
     {
         public async Task StartingAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
-            _ = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+            var services = scope.ServiceProvider;
+            _ = services.GetRequiredService<AttemptSupervisor>();
+            if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
+                polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)
+            {
+                throw new InvalidOperationException("The supervisor polling interval must be less than half its heartbeat lease.");
+            }
         }
 
         public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;

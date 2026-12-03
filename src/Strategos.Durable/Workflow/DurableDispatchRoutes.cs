@@ -44,6 +44,9 @@ public sealed class DurableDispatchRoutes
         });
     }
 
+    internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
+        .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
+
     internal DurableJobRoute Require(DispatchIntent intent) =>
         this.routes.TryGetValue((intent.Run.GraphDigest, intent.Job), out var route)
             ? route

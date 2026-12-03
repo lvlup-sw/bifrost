@@ -179,14 +179,33 @@ public sealed partial class WorkflowCoordinatorTests
             new(new WorkflowEffectKey(effect, item), EffectDestination, Digest(item), TimeSpan.FromMinutes(5));
     }
 
+    [Test]
+    public async Task ConfiguredDispatcherAutomaticallyPollsTheExistingDurableAdmission()
+    {
+        var runner = new SupervisorRunner();
+        var limits = NewSupervisorLimits();
+        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var launch = await fixture.WaitForAsync("automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
+        var work = (await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.WorkId!.Value;
+        runner.Succeed(launch, 27);
+        var recorded = await fixture.WaitForAsync("automatic committed outcome", async () =>
+            (await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded
+                ? launch : null);
+        await Assert.That(recorded).IsEqualTo(launch);
+        await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
+    }
+
     private static SupervisorLimits NewSupervisorLimits() =>
         new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
 
     private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture)
     {
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
@@ -237,6 +256,11 @@ public sealed partial class WorkflowCoordinatorTests
             this.Observe(launchId, new(IsolatedWorkerState.Stopped, ActualSpend: 1));
             return this.LookupAsync(launchId, cancellationToken);
         }
+
+        public Guid? LaunchFor(DispatchAddress address) => this.launches.Values
+            .FirstOrDefault(value => value.Request.Address == address).Request?.LaunchId;
+
+        public int CountFor(DispatchAddress address) => this.launches.Values.Count(value => value.Request.Address == address);
 
         public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 
