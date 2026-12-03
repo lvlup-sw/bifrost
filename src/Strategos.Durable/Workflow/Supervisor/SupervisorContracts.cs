@@ -1,0 +1,175 @@
+using System.Text.Json;
+
+using Bifrost.Contracts;
+
+using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+/// <summary>Independent deployment limits for isolated job execution.</summary>
+public sealed record SupervisorLimits
+{
+    /// <summary>Configures a durable shared budget and its independent limits.</summary>
+    public SupervisorLimits(string budget, int cpuSlots, int providerPermits, long spendLimit, long launchSpend,
+        int waitSlots, TimeSpan externalWait, TimeSpan heartbeatLease, TimeSpan executionTimeout)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(budget);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(cpuSlots);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(providerPermits);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(spendLimit);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(launchSpend);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(launchSpend, spendLimit);
+        ArgumentOutOfRangeException.ThrowIfNegative(waitSlots);
+        ArgumentOutOfRangeException.ThrowIfLessThan(externalWait, TimeSpan.FromMicroseconds(1));
+        ArgumentOutOfRangeException.ThrowIfLessThan(heartbeatLease, TimeSpan.FromMicroseconds(1));
+        ArgumentOutOfRangeException.ThrowIfLessThan(executionTimeout, TimeSpan.FromMicroseconds(1));
+
+        this.Budget = budget;
+        this.CpuSlots = cpuSlots;
+        this.ProviderPermits = providerPermits;
+        this.SpendLimit = spendLimit;
+        this.LaunchSpend = launchSpend;
+        this.WaitSlots = waitSlots;
+        this.ExternalWait = externalWait;
+        this.HeartbeatLease = heartbeatLease;
+        this.ExecutionTimeout = executionTimeout;
+    }
+
+    /// <summary>The deployment-defined accounting period and provider.</summary>
+    public string Budget { get; }
+
+    /// <summary>The maximum admitted CPU workers.</summary>
+    public int CpuSlots { get; }
+
+    /// <summary>The maximum in-flight provider operations, including external waits.</summary>
+    public int ProviderPermits { get; }
+
+    /// <summary>The provider spend allowance in deployment-defined integer units.</summary>
+    public long SpendLimit { get; }
+
+    /// <summary>The spend authorization for one launch.</summary>
+    public long LaunchSpend { get; }
+
+    /// <summary>The maximum simultaneous waits that can release a CPU slot.</summary>
+    public int WaitSlots { get; }
+
+    /// <summary>The maximum duration of one external wait.</summary>
+    public TimeSpan ExternalWait { get; }
+
+    /// <summary>The heartbeat duration reserved for the trusted supervisor.</summary>
+    public TimeSpan HeartbeatLease { get; }
+
+    /// <summary>The deployment default for jobs that omit an execution timeout.</summary>
+    public TimeSpan ExecutionTimeout { get; }
+}
+
+/// <summary>The existing dispatcher claim and its exact durable workflow visit.</summary>
+public sealed record SupervisedClaim(DispatchAddress Address, Guid WorkId, Guid LeaseId);
+
+/// <summary>The isolated worker payload. The runner resolves the executable to a restricted deployment identity.</summary>
+public sealed record IsolatedWorkerRequest(
+    Guid LaunchId, DispatchAddress Address, Guid EffectId, string ActivationId,
+    ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
+    DateTimeOffset ExecutionDeadline, long SpendLimit);
+
+/// <summary>The provider's authoritative state for the specified launch.</summary>
+public enum IsolatedWorkerState
+{
+    /// <summary>The provider confirmed that no launch has started under this id.</summary>
+    Missing,
+
+    /// <summary>The provider cannot establish whether the launch exists.</summary>
+    Unknown,
+
+    /// <summary>A CPU worker is active.</summary>
+    Running,
+
+    /// <summary>The worker released its CPU and is waiting for its existing provider operation.</summary>
+    ExternalWait,
+
+    /// <summary>The worker terminated with a candidate immutable result.</summary>
+    Succeeded,
+
+    /// <summary>The worker terminated without a successful result.</summary>
+    Failed,
+
+    /// <summary>The runner confirmed termination and prevents delayed starts for this id.</summary>
+    Stopped,
+}
+
+/// <summary>The wire reference and immutable provider object version for the candidate result bytes.</summary>
+public sealed record WorkerResultArtifact(ArtifactRefV1 Reference, string ObjectVersion);
+
+/// <summary>The runner's observations, including its independent provenance for terminal results.</summary>
+public sealed record IsolatedWorkerObservation(
+    IsolatedWorkerState State, long? ActualSpend = null, WorkerResultArtifact? Artifact = null,
+    JsonElement Result = default, string? ActivationId = null, string? ExecutableDigest = null);
+
+/// <summary>Controls isolated launches by durable caller-supplied id.</summary>
+public interface IIsolatedWorkerLauncher
+{
+    /// <summary>Whether the runner enforces the activation, the current supervisor fence, deadline, and restricted identity at acceptance.</summary>
+    bool EnforcesLaunchAuthority { get; }
+
+    /// <summary>Reads the existing launch. An ambiguous lookup returns Unknown.</summary>
+    ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken);
+
+    /// <summary>Starts or recovers one launch. The runner verifies the authority at acceptance and never includes it in worker input.</summary>
+    ValueTask<IsolatedWorkerObservation> StartAsync(
+        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken);
+
+    /// <summary>Stops the launch and records a tombstone so delayed starts cannot create it later.</summary>
+    ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken);
+}
+
+/// <summary>A runner response was lost after a launch or termination may have started.</summary>
+public sealed class WorkerLaunchUncertainException(string message, Exception? innerException = null) : Exception(message, innerException);
+
+/// <summary>Verifies the exact stored object version, digest, provenance, and typed JSON of a worker result.</summary>
+public interface IWorkerArtifactVerifier
+{
+    /// <summary>Returns true only when the versioned artifact bytes match the pinned launch and result.</summary>
+    ValueTask<bool> VerifyAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact,
+        JsonElement result, CancellationToken cancellationToken);
+}
+
+/// <summary>Determines whether another procedure may reuse the same stable effect identity.</summary>
+public enum WorkerEffectDecision
+{
+    /// <summary>The first worker's effect can safely be attempted with the same identity.</summary>
+    SafeToRetry,
+
+    /// <summary>The external effect occurred and requires authorized reconciliation.</summary>
+    Occurred,
+
+    /// <summary>The outcome of the external effect is unknown.</summary>
+    Unknown,
+}
+
+/// <summary>Reads authoritative application-effect evidence before another launch is eligible.</summary>
+public interface IWorkerEffectReconciler
+{
+    /// <summary>Reconciles the stable effect identity after a confirmed worker termination.</summary>
+    ValueTask<WorkerEffectDecision> ReconcileAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken);
+}
+
+/// <summary>The authoritative next action after a supervisor poll.</summary>
+public enum SupervisorDisposition
+{
+    /// <summary>Observe the existing claim again.</summary>
+    Waiting,
+
+    /// <summary>Keep the existing claim while a launch budget is unavailable.</summary>
+    Throttled,
+
+    /// <summary>The supplied workflow or lease fence no longer owns progress.</summary>
+    LeaseLost,
+
+    /// <summary>The result entered the normal leased outcome transaction.</summary>
+    Committed,
+}
+
+/// <summary>A poll result with the saved launch identity when available.</summary>
+public sealed record SupervisorResult(SupervisorDisposition Disposition, Guid? LaunchId = null);

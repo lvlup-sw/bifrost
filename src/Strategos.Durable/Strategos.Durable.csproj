@@ -12,6 +12,7 @@
     <PackageReference Include="Npgsql" />
     <PackageReference Include="WolverineFx.Postgresql" />
     <PackageReference Include="WolverineFx.RuntimeCompilation" />
+    <ProjectReference Include="..\..\contracts\Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Strategos\Strategos.csproj" />
   </ItemGroup>
 </Project>

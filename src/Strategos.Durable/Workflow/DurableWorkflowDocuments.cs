@@ -6,6 +6,7 @@ using System.Text.Json;
 
 using Marten;
 
+using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
 
@@ -97,6 +98,8 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowApprovalDocument>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();
+        options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
+        options.Schema.For<WorkflowSupervisorBudget>();
     }
 
     internal static async Task OpenCaseAsync(

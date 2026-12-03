@@ -1,0 +1,246 @@
+using System.Text.Json;
+
+using Bifrost.Contracts;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+/// <summary>Owns provider calls, launch reconciliation, heartbeat and fenced outcome publication.</summary>
+public sealed class AttemptSupervisor
+{
+    private readonly SupervisorStore store;
+    private readonly DurableOutcomeWriter outcomes;
+    private readonly IIsolatedWorkerLauncher launcher;
+    private readonly IWorkerArtifactVerifier artifacts;
+    private readonly IDurableResultReader readers;
+    private readonly IWorkerEffectReconciler effects;
+
+    /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher,
+        IWorkerArtifactVerifier artifacts, IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(transactions);
+        ArgumentNullException.ThrowIfNull(allocator);
+        ArgumentNullException.ThrowIfNull(limits);
+        this.outcomes = outcomes ?? throw new ArgumentNullException(nameof(outcomes));
+        this.launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        this.artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
+        this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
+        this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
+        this.store = new SupervisorStore(transactions, allocator, limits);
+        if (!launcher.EnforcesLaunchAuthority)
+        {
+            throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
+        }
+    }
+
+    /// <summary>Claims one admitted visit through the existing allocator, or returns null while another supervisor owns it.</summary>
+    public Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
+        return this.store.ClaimAsync(address, workId, cancellationToken);
+    }
+
+    /// <summary>Verifies the runner's exact work, launch and lease against the durable reservation.</summary>
+    public Task<bool> VerifyLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.HasLaunchAuthorityAsync(claim, launchId, cancellationToken);
+    }
+
+    /// <summary>Renews the supplied dispatcher claim and advances its single existing launch.</summary>
+    public async Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        var (disposition, launch) = await this.store.BeginAsync(claim, cancellationToken).ConfigureAwait(false);
+        if (disposition != SupervisorDisposition.Waiting || launch is null)
+        {
+            return new(disposition, launch?.Id);
+        }
+
+        if (launch.Phase == SupervisorLaunchPhase.Closed)
+        {
+            return await this.FinishAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            return await this.AdvanceLaunchAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+        catch (WorkerLaunchUncertainException)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+    }
+
+    private async Task<SupervisorResult> AdvanceLaunchAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        var now = await this.store.ClockAsync(claim, cancellationToken).ConfigureAwait(false);
+        if (now is null)
+        {
+            return new(SupervisorDisposition.LeaseLost, launch.Id);
+        }
+
+        if (now >= launch.Request.ExecutionDeadline || now >= launch.WaitUntil)
+        {
+            return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+        if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
+        {
+            if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+            {
+                return new(SupervisorDisposition.Waiting, launch.Id);
+            }
+
+            // The runner verifies this fence at acceptance and persists the caller-supplied ID exactly once.
+            seen = await this.launcher.StartAsync(launch.Request, claim, cancellationToken).ConfigureAwait(false);
+        }
+
+        switch (seen.State)
+        {
+            case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
+                // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
+                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.ExternalWait:
+                if (!await this.store.WaitAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+                {
+                    return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+                }
+
+                break;
+            case IsolatedWorkerState.Succeeded:
+                return await this.CompleteAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.Failed:
+                // Require a provider tombstone before a new attempt can reuse the stable effect identity.
+                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.Stopped:
+                return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new(SupervisorDisposition.Waiting, launch.Id);
+    }
+
+    private async Task<SupervisorResult> CompleteAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
+        IsolatedWorkerObservation seen, CancellationToken cancellationToken)
+    {
+        if (seen.ActualSpend is not { } spend)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var request = launch.Request;
+        var artifact = seen.Artifact;
+        bool verified = seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
+            artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
+            await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken).ConfigureAwait(false);
+        var closed = await this.store.CloseAsync(claim, launch.Id, spend,
+            verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired,
+            verified ? null : "Isolated worker result evidence failed verification.",
+            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, false, cancellationToken).ConfigureAwait(false);
+        return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<SupervisorResult> StopAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        if (await this.store.ClockAsync(claim, cancellationToken).ConfigureAwait(false) is null)
+        {
+            return new(SupervisorDisposition.LeaseLost, launch.Id);
+        }
+
+        var seen = await this.launcher.StopAsync(launch.Id, claim, cancellationToken).ConfigureAwait(false);
+        return seen.State == IsolatedWorkerState.Stopped
+            ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false)
+            : new(SupervisorDisposition.Waiting, launch.Id);
+    }
+
+    private async Task<SupervisorResult> RecordStoppedAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, IsolatedWorkerObservation seen, CancellationToken cancellationToken)
+    {
+        if (seen.ActualSpend is not { } spend)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var decision = await this.effects.ReconcileAsync(launch.Request, cancellationToken).ConfigureAwait(false);
+        bool safe = decision == WorkerEffectDecision.SafeToRetry;
+        var closed = await this.store.CloseAsync(claim, launch.Id, spend,
+            safe ? AllocationOutcomeKind.Failed : AllocationOutcomeKind.ReviewRequired,
+            safe ? "Isolated worker stopped before producing a successful result." : "Isolated worker effect requires reconciliation.",
+            null, null, safe, cancellationToken).ConfigureAwait(false);
+        return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch, CancellationToken cancellationToken)
+    {
+        if (launch is null)
+        {
+            return new(SupervisorDisposition.LeaseLost);
+        }
+
+        if (launch.RetryAt is not null)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var outcome = new AllocationOutcome(launch.Outcome!.Value, Reason: launch.Reason);
+        var result = launch.ResultJson is { } json
+            ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
+            : null;
+        var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
+            .ConfigureAwait(false);
+        return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
+            ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+    }
+
+    private bool IsValidResult(IsolatedWorkerRequest request, JsonElement result)
+    {
+        if (result.ValueKind == JsonValueKind.Undefined)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var json = JsonDocument.Parse(result.GetRawText(), new JsonDocumentOptions { AllowDuplicateProperties = false });
+            return this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, json.RootElement);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidArtifact(WorkerResultArtifact artifact)
+    {
+        if (string.IsNullOrWhiteSpace(artifact.ObjectVersion))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = WireJson.Serialize(artifact.Reference);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static void ValidateClaim(SupervisedClaim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(claim.Address);
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.WorkId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+    }
+}

@@ -15,6 +15,7 @@ using Strategos.Builders;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -429,6 +430,25 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
 
+        public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+
+        public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
+            new(scope.ServiceProvider.GetRequiredService<WorkflowTransactions>(),
+                scope.ServiceProvider.GetRequiredService<PostgresAllocator>(), this.Writer, runner, runner,
+                scope.ServiceProvider.GetRequiredService<IDurableResultReader>(), runner, limits);
+
+        public async Task ExpireLeaseAsync(SupervisedClaim claim)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand(
+                "UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' " +
+                "WHERE tenant = $1 AND work_id = $2 AND lease_id = $3", connection);
+            command.Parameters.AddWithValue(claim.Address.Tenant);
+            command.Parameters.AddWithValue(claim.WorkId);
+            command.Parameters.AddWithValue(claim.LeaseId);
+            await command.ExecuteNonQueryAsync();
+        }
+
         public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
 
         public FaultObserver Fault { get; } = fault;
@@ -493,8 +513,9 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         public static async Task<Fixture> StartAsync(
-            bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null,
-            WorkflowPendingLimits? pending = null, bool effects = false)
+            bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
+            SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
+            bool effects = false)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -521,8 +542,19 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
-                    [new(compiled.Digest, worker.Key, pool, fork ? new(2, 2) : new(1, 1)) { Pending = pending ?? new(64, 16) }]));
-                if (listen)
+                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16) }]));
+                if (supervisedRunner is not null)
+                {
+                    options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner);
+                    options.Services.AddSingleton<IWorkerArtifactVerifier>(supervisedRunner);
+                    options.Services.AddSingleton<IWorkerEffectReconciler>(supervisedRunner);
+                    options.Services.AddSingleton(supervisedLimits!);
+                    options.UseStrategosDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
+                        Check(RoleArtifacts.Requirements(compiled.Coordinator)),
+                        Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
+                    options.UseStrategosWorkflowSupervisor();
+                }
+                else if (listen)
                 {
                     options.UseStrategosDurableWorkflow(
                         connection, schema + "doc", schema + "msg", schema + "queue",

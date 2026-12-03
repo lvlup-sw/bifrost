@@ -1,0 +1,202 @@
+using System.Text.Json;
+
+using Marten;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+internal sealed class SupervisorStore(WorkflowTransactions transactions, PostgresAllocator allocator, SupervisorLimits limits)
+{
+    internal Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync<SupervisedClaim?>(ExecutionTransaction.Admit, address.InvocationId, null, async (context, ct) =>
+        {
+            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
+                .ConfigureAwait(false);
+            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+            if (observed is null || observed.ActiveGeneration != address.Generation || observed.WorkId != workId ||
+                visit?.Visit.Intent.Address != address || visit.Visit.WorkId != workId ||
+                visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
+            {
+                return null;
+            }
+
+            var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, workId, limits.HeartbeatLease, ct)
+                .ConfigureAwait(false);
+            return lease is null ? null : new SupervisedClaim(address, workId, lease.LeaseId);
+        }, cancellationToken);
+
+    internal Task<(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch)> BeginAsync(
+        SupervisedClaim claim, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync<(SupervisorDisposition, WorkflowSupervisorLaunch?)>(
+            ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+            {
+                var now = await RenewAsync(context, claim, limits.HeartbeatLease, ct).ConfigureAwait(false);
+                var visit = now is null ? null : await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct)
+                    .ConfigureAwait(false);
+                if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
+                    visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
+                {
+                    return (SupervisorDisposition.LeaseLost, null);
+                }
+
+                var intent = visit.Visit.Intent;
+                if (intent.Run.ActivationId is not { } activation || intent.Executable is not { } executable ||
+                    intent.Job != executable.Job)
+                {
+                    throw new InvalidOperationException("Isolated execution requires the pinned job activation and readers.");
+                }
+
+                var last = await context.Documents.Query<WorkflowSupervisorLaunch>()
+                    .Where(entry => entry.WorkId == claim.WorkId).OrderByDescending(entry => entry.Number).FirstOrDefaultAsync(ct)
+                    .ConfigureAwait(false);
+                if (last is not null && last.Request.Address != claim.Address)
+                {
+                    throw new InvalidOperationException("The launch belongs to another workflow visit.");
+                }
+
+                if (last is not null && (last.RetryAt is null || last.RetryAt > now))
+                {
+                    return (SupervisorDisposition.Waiting, last);
+                }
+
+                var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+                if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
+                    budget.Spend > limits.SpendLimit - limits.LaunchSpend)
+                {
+                    return (SupervisorDisposition.Throttled, last);
+                }
+
+                Guid id = Guid.NewGuid();
+                var effect = last?.Request.EffectId ?? Guid.NewGuid();
+                var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
+                var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
+                    intent.InputSchema, intent.ResultSchema, input, now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout),
+                    limits.LaunchSpend);
+                var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
+                    SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero);
+                context.Documents.Insert(launch);
+                context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
+                await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
+                return (SupervisorDisposition.Waiting, launch);
+            }, cancellationToken);
+
+    internal Task<bool> HasLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+        {
+            var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            return now is not null && launch?.Request.Address == claim.Address && launch.WorkId == claim.WorkId &&
+                launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline;
+        }, cancellationToken);
+
+    internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null,
+            (context, ct) => RenewAsync(context, claim, null, ct), cancellationToken);
+
+    internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
+        {
+            var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
+            {
+                return false;
+            }
+
+            if (launch.Phase == SupervisorLaunchPhase.ExternalWait)
+            {
+                return now < launch.WaitUntil;
+            }
+
+            var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+            if (budget.Waits >= limits.WaitSlots)
+            {
+                return false;
+            }
+
+            var due = now!.Value.Add(limits.ExternalWait);
+            var until = due < launch.Request.ExecutionDeadline ? due : launch.Request.ExecutionDeadline;
+            context.Documents.Store(launch with { Phase = SupervisorLaunchPhase.ExternalWait, WaitUntil = until });
+            context.Documents.Store(budget with { Cpu = budget.Cpu - 1, Waits = budget.Waits + 1 });
+            await context.ObserveWriteAsync("supervisor-external-wait", ct).ConfigureAwait(false);
+            return true;
+        }, cancellationToken);
+
+    internal Task<WorkflowSupervisorLaunch?> CloseAsync(
+        SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
+        WorkerResultArtifact? artifact, string? resultJson, bool canRetry, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
+        {
+            var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+            var launch = now is null ? null : await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            if (launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId || launch.Budget != limits.Budget)
+            {
+                return null;
+            }
+
+            if (launch.Phase == SupervisorLaunchPhase.Closed)
+            {
+                return launch;
+            }
+
+            var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+            if (actualSpend < 0 || actualSpend > launch.Request.SpendLimit)
+            {
+                throw new InvalidOperationException("The runner's confirmed spend exceeded the immutable launch budget.");
+            }
+
+            if (outcome == AllocationOutcomeKind.Succeeded && now >= launch.Request.ExecutionDeadline)
+            {
+                outcome = AllocationOutcomeKind.ReviewRequired;
+                reason = "Worker success was not verified before the execution deadline.";
+                artifact = null;
+                resultJson = null;
+            }
+
+            bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
+            var closed = launch with
+            {
+                Phase = SupervisorLaunchPhase.Closed,
+                RetryAt = canRetry && launch.Number < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null,
+                ActualSpend = actualSpend,
+                Outcome = outcome,
+                Reason = reason,
+                Artifact = artifact,
+                ResultJson = resultJson,
+            };
+            context.Documents.Store(closed);
+            context.Documents.Store(budget with
+            {
+                Cpu = budget.Cpu - (externalWait ? 0 : 1),
+                Providers = budget.Providers - 1,
+                Waits = budget.Waits - (externalWait ? 1 : 0),
+                Spend = budget.Spend - launch.Request.SpendLimit + actualSpend,
+            });
+            await context.ObserveWriteAsync("supervisor-launch-closed", ct).ConfigureAwait(false);
+            return closed;
+        }, cancellationToken);
+
+    private async Task<WorkflowSupervisorBudget> LockBudgetAsync(WorkflowTransactionContext context, CancellationToken ct)
+    {
+        await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76331))",
+            context.Transaction.Connection, context.Transaction);
+        mutex.Parameters.AddWithValue(limits.Budget);
+        await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        var budget = await context.Documents.LoadAsync<WorkflowSupervisorBudget>(limits.Budget, ct).ConfigureAwait(false);
+        if (budget is not null && budget.Limits != limits)
+        {
+            throw new InvalidOperationException("The shared supervisor budget already has different pinned limits.");
+        }
+
+        return budget ?? new WorkflowSupervisorBudget(limits.Budget, limits);
+    }
+
+    private static Task<DateTimeOffset?> RenewAsync(
+        WorkflowTransactionContext context, SupervisedClaim claim, TimeSpan? duration, CancellationToken cancellationToken) =>
+        PostgresAllocator.RenewSupervisedLeaseAsync(context.Transaction, claim.Address, claim.WorkId, claim.LeaseId, duration, cancellationToken);
+}

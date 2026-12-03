@@ -1,0 +1,19 @@
+using Strategos.Durable.Allocation;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+internal enum SupervisorLaunchPhase
+{
+    Reserved,
+    ExternalWait,
+    Closed,
+}
+
+internal sealed record WorkflowSupervisorLaunch(
+    Guid Id, Guid WorkId, string Budget, int Number, IsolatedWorkerRequest Request, SupervisorLaunchPhase Phase,
+    int MaxAttempts, TimeSpan RetryDelay, DateTimeOffset? WaitUntil = null, DateTimeOffset? RetryAt = null,
+    long? ActualSpend = null, AllocationOutcomeKind? Outcome = null, string? Reason = null,
+    WorkerResultArtifact? Artifact = null, string? ResultJson = null);
+
+internal sealed record WorkflowSupervisorBudget(
+    string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);
