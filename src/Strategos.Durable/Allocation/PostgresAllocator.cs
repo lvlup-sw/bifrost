@@ -26,19 +26,22 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         await using var migrationLock = Command(transaction, "SELECT pg_advisory_xact_lock(879029934981130682)");
         await migrationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (await HasCurrentSchemaAsync(transaction, cancellationToken).ConfigureAwait(false))
+        await using var versions = Command(transaction, """
+            CREATE SCHEMA IF NOT EXISTS strategos_allocation;
+            CREATE TABLE IF NOT EXISTS strategos_allocation.migration (version integer PRIMARY KEY);
+            """);
+        await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var claim = Command(transaction, """
+            INSERT INTO strategos_allocation.migration (version) VALUES (2)
+            ON CONFLICT DO NOTHING RETURNING version
+            """);
+        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not 2)
         {
             return;
         }
 
         await ApplyMigrationAsync(transaction, "001_Allocation", cancellationToken).ConfigureAwait(false);
-        await using var versions = Command(transaction, """
-            CREATE TABLE IF NOT EXISTS strategos_allocation.migration (version integer PRIMARY KEY)
-            """);
-        await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(transaction, "002_RetentionAndSupersession", cancellationToken).ConfigureAwait(false);
-        await using var record = Command(transaction, "INSERT INTO strategos_allocation.migration (version) VALUES (2)");
-        await record.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<bool> HasCurrentSchemaAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
