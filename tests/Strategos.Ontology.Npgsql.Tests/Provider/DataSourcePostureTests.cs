@@ -1,4 +1,5 @@
 using System.Reflection;
+using Microsoft.Extensions.DependencyInjection;
 using global::Npgsql;
 using Strategos.Ontology.Configuration;
 
@@ -49,17 +50,14 @@ public class DataSourcePostureTests
         var options = new OntologyOptions();
         options.UsePgVector("Host=localhost;Database=strategos;Username=u;Password=p");
 
-        var services = new global::Microsoft.Extensions.DependencyInjection.ServiceCollection();
+        var services = new ServiceCollection();
         foreach (var registration in options.ServiceRegistrations)
         {
             registration(services);
         }
 
-        var dataSource = services
-            .Where(d => d.ServiceType == typeof(NpgsqlDataSource))
-            .Select(d => d.ImplementationInstance)
-            .OfType<NpgsqlDataSource>()
-            .Single();
+        await using var host = services.BuildServiceProvider();
+        var dataSource = host.GetRequiredService<NpgsqlDataSource>();
 
         // The built data source's connection string carries a non-zero
         // Max Auto Prepare (auto-prepare enabled).

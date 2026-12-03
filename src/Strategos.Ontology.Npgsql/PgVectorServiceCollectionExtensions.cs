@@ -79,7 +79,7 @@ public static class PgVectorServiceCollectionExtensions
                 dataSourceBuilder.ConnectionStringBuilder.MaxAutoPrepare = DefaultMaxAutoPrepare;
             }
 
-            services.AddSingleton(dataSourceBuilder.Build());
+            services.AddSingleton(_ => dataSourceBuilder.Build());
 
             services.AddSingleton<PgVectorObjectSetProvider>(sp => CreateProvider(sp));
             services.AddSingleton<IObjectSetProvider>(sp => sp.GetRequiredService<PgVectorObjectSetProvider>());

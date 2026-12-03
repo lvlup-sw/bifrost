@@ -1,6 +1,9 @@
 using global::Npgsql;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
+using Strategos.Ontology.Configuration;
+using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Tests.Knowledge;
@@ -20,21 +23,27 @@ public sealed class ScopedKnowledgeNpgsqlTests
         await create.ExecuteNonQueryAsync();
         try
         {
-            var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
-            dataSourceBuilder.UseVector();
-            await using var source = dataSourceBuilder.Build();
-            var graph = ScopedKnowledgeFixture.Graph();
-            var provider = new PgVectorObjectSetProvider(
-                source,
-                new ScopedKnowledgeFixture.Embedding(),
-                Options.Create(new PgVectorOptions { Schema = schema, IterativeScan = new() { Mode = IterativeScanMode.StrictOrder } }),
-                NullLogger<PgVectorObjectSetProvider>.Instance,
-                graph);
-            await provider.EnsureAllSchemasAsync();
-            await ScopedKnowledgeFixture.SeedAsync(provider);
+            var services = new ServiceCollection();
+            services.AddSingleton<IEmbeddingProvider>(new ScopedKnowledgeFixture.Embedding());
+            services.AddSingleton<ILogger<PgVectorObjectSetProvider>>(NullLogger<PgVectorObjectSetProvider>.Instance);
+            services.AddOntology(options => options
+                .AddDomain<ScopedKnowledgeFixture.DocumentOntology>()
+                .UsePgVector(connectionString!));
+            services.Configure<PgVectorOptions>(options =>
+            {
+                options.Schema = schema;
+                options.IterativeScan = new() { Mode = IterativeScanMode.StrictOrder };
+            });
+            services.AddKnowledgeQueries<ScopedKnowledgeFixture.Visibility>();
 
-            var policy = new ScopedKnowledgeFixture.Visibility();
-            var query = new KnowledgeQuery(graph, provider, policy);
+            await using var host = services.BuildServiceProvider();
+            await using var scope = host.CreateAsyncScope();
+            var provider = scope.ServiceProvider.GetRequiredService<PgVectorObjectSetProvider>();
+            await provider.EnsureAllSchemasAsync();
+            await ScopedKnowledgeFixture.SeedAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>());
+
+            var policy = scope.ServiceProvider.GetRequiredService<IKnowledgeAccessPolicy>();
+            var query = scope.ServiceProvider.GetRequiredService<KnowledgeQuery>();
             await ScopedKnowledgeFixture.VerifyAsync(query);
 
             // Regression for the existing optional ANN path: an out-of-scope nearest

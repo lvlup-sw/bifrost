@@ -94,7 +94,7 @@ public static class ScopedKnowledgeFixture
     public static OntologyGraph Graph() =>
         new OntologyGraphBuilder().AddDomain<DocumentOntology>().Build();
 
-    private sealed class DocumentOntology : DomainOntology
+    public sealed class DocumentOntology : DomainOntology
     {
         public override string DomainName => Subject.DomainName;
 
