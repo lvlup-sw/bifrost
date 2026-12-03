@@ -363,7 +363,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
-    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null)
+    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -393,7 +393,14 @@ public sealed partial class WorkflowCoordinatorTests
         {
             flow.Dispatch("first", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                     .OnSuccess("durable.reduce", Reduce, "second"),
-                    policy => policy.Compensate("reverse-write", "durable.compensate", Compensate))
+                    policy =>
+                    {
+                        policy.Compensate("reverse-write", "durable.compensate", Compensate);
+                        if (supervisedRetry)
+                        {
+                            policy.Retry(2, TimeSpan.Zero);
+                        }
+                    })
                 .Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                     .OnSuccess("durable.reduce", Reduce, "done"))
                 .End("done");
@@ -515,12 +522,12 @@ public sealed partial class WorkflowCoordinatorTests
         public static async Task<Fixture> StartAsync(
             bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null,
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
-            bool effects = false)
+            bool effects = false, bool supervisedRetry = false)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = Compile(fork, approvalTimeout);
+            var compiled = Compile(fork, approvalTimeout, supervisedRetry);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 using Bifrost.Contracts;
 
@@ -103,7 +104,7 @@ public sealed record WorkerResultArtifact(ArtifactRefV1 Reference, string Object
 
 /// <summary>The runner's observations, including its independent provenance for terminal results.</summary>
 public sealed record IsolatedWorkerObservation(
-    IsolatedWorkerState State, long? ActualSpend = null, WorkerResultArtifact? Artifact = null,
+    [property: JsonRequired] IsolatedWorkerState State, long? ActualSpend = null, WorkerResultArtifact? Artifact = null,
     JsonElement Result = default, string? ActivationId = null, string? ExecutableDigest = null);
 
 /// <summary>Controls isolated launches by durable caller-supplied id.</summary>
@@ -122,6 +123,9 @@ public interface IIsolatedWorkerLauncher
     /// <summary>Stops the launch and records a tombstone so delayed starts cannot create it later.</summary>
     ValueTask<IsolatedWorkerObservation> StopAsync(
         Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken);
+
+    /// <summary>Stops an irreversibly fenced launch and confirms it cannot start later.</summary>
+    ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken);
 }
 
 /// <summary>A runner response was lost after a launch or termination may have started.</summary>

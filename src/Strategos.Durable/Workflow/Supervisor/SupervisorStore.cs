@@ -85,13 +85,57 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return (SupervisorDisposition.Waiting, launch);
             }, cancellationToken);
 
-    internal Task<bool> HasLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
+    internal Task<bool> HasAuthorityAsync(SupervisedClaim claim, Guid launchId, bool starting, CancellationToken cancellationToken) =>
         transactions.ExecuteAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
             return now is not null && launch?.Request.Address == claim.Address && launch.WorkId == claim.WorkId &&
-                launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline;
+                launch.Phase != SupervisorLaunchPhase.Closed &&
+                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline));
+        }, cancellationToken);
+
+    internal Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync<IReadOnlyList<WorkflowSupervisorLaunch>>(ExecutionTransaction.Outcome, Guid.NewGuid(), null,
+            async (context, ct) =>
+            {
+                var budget = limits.Budget;
+                return await context.Documents.Query<WorkflowSupervisorLaunch>()
+                    .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
+                    .Take(limits.ProviderPermits).ToListAsync(ct).ConfigureAwait(false);
+            }, cancellationToken);
+
+    internal Task<bool> IsRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Outcome, launchId, null, async (context, ct) =>
+        {
+            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            return launch is not null && await this.IsRetiredAsync(context, launch, ct).ConfigureAwait(false);
+        }, cancellationToken);
+
+    internal Task<bool> SettleRetiredAsync(Guid launchId, long actualSpend, CancellationToken cancellationToken) =>
+        transactions.ExecuteAsync(ExecutionTransaction.Outcome, launchId, null, async (context, ct) =>
+        {
+            var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            if (launch is null || !await this.IsRetiredAsync(context, launch, ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+            launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
+            if (launch is null || launch.Phase == SupervisorLaunchPhase.Closed)
+            {
+                return false;
+            }
+
+            StoreClosure(context, budget, launch, launch with
+            {
+                Phase = SupervisorLaunchPhase.Closed,
+                ActualSpend = actualSpend,
+                Reason = "The retired launch was stopped by the supervisor.",
+            }, actualSpend);
+            await context.ObserveWriteAsync("supervisor-retired-launch-closed", ct).ConfigureAwait(false);
+            return true;
         }, cancellationToken);
 
     internal Task<DateTimeOffset?> ClockAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
@@ -145,11 +189,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             }
 
             var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
-            if (actualSpend < 0 || actualSpend > launch.Request.SpendLimit)
-            {
-                throw new InvalidOperationException("The runner's confirmed spend exceeded the immutable launch budget.");
-            }
-
             if (outcome == AllocationOutcomeKind.Succeeded && now >= launch.Request.ExecutionDeadline)
             {
                 outcome = AllocationOutcomeKind.ReviewRequired;
@@ -158,7 +197,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 resultJson = null;
             }
 
-            bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
@@ -169,17 +207,44 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Artifact = artifact,
                 ResultJson = resultJson,
             };
-            context.Documents.Store(closed);
-            context.Documents.Store(budget with
-            {
-                Cpu = budget.Cpu - (externalWait ? 0 : 1),
-                Providers = budget.Providers - 1,
-                Waits = budget.Waits - (externalWait ? 1 : 0),
-                Spend = budget.Spend - launch.Request.SpendLimit + actualSpend,
-            });
+            StoreClosure(context, budget, launch, closed, actualSpend);
             await context.ObserveWriteAsync("supervisor-launch-closed", ct).ConfigureAwait(false);
             return closed;
         }, cancellationToken);
+
+    private async Task<bool> IsRetiredAsync(
+        WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        if (launch.Budget != limits.Budget || launch.Phase == SupervisorLaunchPhase.Closed)
+        {
+            return false;
+        }
+
+        var address = launch.Request.Address;
+        var work = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
+            cancellationToken).ConfigureAwait(false);
+        return work is not null && work.WorkId == launch.WorkId && work.VisitGeneration == address.Generation &&
+            (work.ActiveGeneration > address.Generation || work.CurrentOutcome is not null);
+    }
+
+    private static void StoreClosure(WorkflowTransactionContext context, WorkflowSupervisorBudget budget,
+        WorkflowSupervisorLaunch launch, WorkflowSupervisorLaunch closed, long actualSpend)
+    {
+        if (actualSpend < 0 || actualSpend > launch.Request.SpendLimit)
+        {
+            throw new InvalidOperationException("The runner's confirmed spend exceeded the immutable launch budget.");
+        }
+
+        bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
+        context.Documents.Store(closed);
+        context.Documents.Store(budget with
+        {
+            Cpu = budget.Cpu - (externalWait ? 0 : 1),
+            Providers = budget.Providers - 1,
+            Waits = budget.Waits - (externalWait ? 1 : 0),
+            Spend = budget.Spend - launch.Request.SpendLimit + actualSpend,
+        });
+    }
 
     private async Task<WorkflowSupervisorBudget> LockBudgetAsync(WorkflowTransactionContext context, CancellationToken ct)
     {

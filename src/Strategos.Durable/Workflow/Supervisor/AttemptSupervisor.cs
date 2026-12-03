@@ -49,7 +49,54 @@ public sealed class AttemptSupervisor
     {
         ValidateClaim(claim);
         ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
-        return this.store.HasLaunchAuthorityAsync(claim, launchId, cancellationToken);
+        return this.store.HasAuthorityAsync(claim, launchId, starting: true, cancellationToken);
+    }
+
+    /// <summary>Verifies the current trusted lease before the runner accepts a stop request.</summary>
+    public Task<bool> VerifyStopAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.HasAuthorityAsync(claim, launchId, starting: false, cancellationToken);
+    }
+
+    /// <summary>Checks whether the launch's generation or work has been permanently retired.</summary>
+    public Task<bool> VerifyRetirementAuthorityAsync(Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.IsRetiredAsync(launchId, cancellationToken);
+    }
+
+    /// <summary>Reconciles open launches after their work has permanently lost eligibility.</summary>
+    /// <remarks>Expired leases remain available for takeover. Ambiguous stop results retain their capacity and spend.</remarks>
+    public async Task<int> SweepRetiredAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        int settled = 0;
+        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (!await this.VerifyRetirementAuthorityAsync(launch.Id, cancellationToken).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            try
+            {
+                var stopped = await this.launcher.StopRetiredAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+                if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
+                    await this.store.SettleRetiredAsync(launch.Id, spend, cancellationToken).ConfigureAwait(false) &&
+                    ++settled == limit)
+                {
+                    break;
+                }
+            }
+            catch (WorkerLaunchUncertainException)
+            {
+                // The durable reservation remains for a later observation.
+            }
+        }
+
+        return settled;
     }
 
     /// <summary>Renews the supplied dispatcher claim and advances its single existing launch.</summary>
@@ -150,7 +197,7 @@ public sealed class AttemptSupervisor
     private async Task<SupervisorResult> StopAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
-        if (await this.store.ClockAsync(claim, cancellationToken).ConfigureAwait(false) is null)
+        if (!await this.VerifyStopAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
         {
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }

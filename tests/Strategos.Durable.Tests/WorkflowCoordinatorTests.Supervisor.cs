@@ -76,6 +76,58 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(runner.StartCount).IsEqualTo(2);
     }
 
+    [Test]
+    public async Task SupersessionReclaimsTheRetiredLaunchOnlyAfterTheRunnerStopsIt()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var run = fixture.NewRun();
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(2), window))!;
+        var admission = await fixture.Dispatcher.AdmitAsync(new(intent.Address));
+        var claim = (await supervisor.ClaimAsync(intent.Address, admission.Receipt!.WorkId))!;
+        var started = await supervisor.AdvanceAsync(claim);
+        await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
+        await fixture.ExpireLeaseAsync(claim);
+        await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
+
+        var replacement = (await fixture.Coordinator.StartAsync(run with { Generation = run.Generation + 1 }, Json(2), window))!;
+        var next = await fixture.Dispatcher.AdmitAsync(new(replacement.Address));
+        var nextClaim = (await supervisor.ClaimAsync(replacement.Address, next.Receipt!.WorkId))!;
+        await Assert.That((await supervisor.AdvanceAsync(nextClaim)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        await Assert.That(await supervisor.VerifyRetirementAuthorityAsync(started.LaunchId!.Value)).IsTrue();
+        await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(1);
+        await Assert.That(await supervisor.SweepRetiredAsync(1)).IsEqualTo(0);
+        await Assert.That((await supervisor.AdvanceAsync(nextClaim)).LaunchId).IsNotEqualTo(started.LaunchId);
+        await Assert.That(runner.StartCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task ExactReconciledRetryUsesTheSameEffectIdentityAndSeparateLaunch()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, supervisedRetry: true);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var original = await supervisor.AdvanceAsync(claim);
+        runner.Fail(original.LaunchId!.Value);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
+        var next = await supervisor.AdvanceAsync(claim);
+        await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
+        await Assert.That(runner.EffectIdFor(next.LaunchId!.Value)).IsEqualTo(runner.EffectIdFor(original.LaunchId.Value));
+        runner.Fail(next.LaunchId.Value);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That(runner.StartCount).IsEqualTo(2);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
+            .IsEqualTo(AllocationOutcomeKind.Failed);
+    }
+
     private static SupervisorLimits NewSupervisorLimits() =>
         new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
@@ -84,7 +136,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var work = await fixture.WaitForAsync(async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
+        var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
 
@@ -95,6 +147,8 @@ public sealed partial class WorkflowCoordinatorTests
         public bool EnforcesLaunchAuthority => true;
 
         public bool LoseResponse { get; init; } = true;
+
+        public WorkerEffectDecision EffectDecision { get; init; } = WorkerEffectDecision.Unknown;
 
         public Func<SupervisedClaim, Guid, CancellationToken, Task<bool>> VerifyAuthority { get; set; } = null!;
 
@@ -124,11 +178,16 @@ public sealed partial class WorkflowCoordinatorTests
             return this.launches[request.LaunchId].Observation;
         }
 
-        public ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken)
+        public ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
+            this.StopRetiredAsync(launchId, cancellationToken);
+
+        public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
         {
             this.Observe(launchId, new(IsolatedWorkerState.Stopped, ActualSpend: 1));
             return this.LookupAsync(launchId, cancellationToken);
         }
+
+        public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 
         public void Wait(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.ExternalWait));
 
@@ -154,7 +213,7 @@ public sealed partial class WorkflowCoordinatorTests
         public ValueTask<WorkerEffectDecision> ReconcileAsync(IsolatedWorkerRequest request, CancellationToken cancellationToken)
         {
             this.Reconciled++;
-            return ValueTask.FromResult(WorkerEffectDecision.Unknown);
+            return ValueTask.FromResult(this.EffectDecision);
         }
 
         private void Observe(Guid launchId, IsolatedWorkerObservation observation) =>
