@@ -314,12 +314,24 @@ public sealed partial class DurableCoordinator(
         var route = routes.Require(intent);
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(intent, route),
             route.Pending, route.Priority, cancellationToken).ConfigureAwait(false);
+        await StageWorkflowVisitAsync(context,
+            new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm),
+            outcome, recordedAt, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task StageWorkflowVisitAsync(
+        WorkflowTransactionContext context, WorkflowVisitDocument document, IntentStatus outcome,
+        DateTimeOffset recordedAt, CancellationToken cancellationToken)
+    {
         if (outcome is IntentStatus.Conflict or IntentStatus.PendingOverloaded)
         {
             bool overloaded = outcome == IntentStatus.PendingOverloaded;
-            context.Documents.Insert(new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingReview),
-                route, ForkArm: arm, PendingOverloaded: overloaded));
-            await DurableWorkflowDocuments.OpenCaseAsync(context, intent.Address, 0,
+            context.Documents.Insert(document with
+            {
+                Visit = document.Visit with { Phase = DispatchPhase.AwaitingReview },
+                PendingOverloaded = overloaded,
+            });
+            await DurableWorkflowDocuments.OpenCaseAsync(context, document.Visit.Intent.Address, 0,
                 overloaded ? "pending-admission-overloaded" : "operation-key-collision", recordedAt, cancellationToken).ConfigureAwait(false);
             return;
         }
@@ -329,9 +341,8 @@ public sealed partial class DurableCoordinator(
             throw new InvalidOperationException("A new workflow visit needs a fresh allocator intent under its active generation.");
         }
 
-        context.Documents.Insert(new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission),
-            route, ForkArm: arm, PendingReserved: true));
-        await context.Outbox.SendAsync(new DurableAdmissionMessage(intent.Address)).ConfigureAwait(false);
+        context.Documents.Insert(document with { PendingReserved = true });
+        await context.Outbox.SendAsync(new DurableAdmissionMessage(document.Visit.Intent.Address)).ConfigureAwait(false);
         await context.ObserveWriteAsync("admission-wake", cancellationToken).ConfigureAwait(false);
     }
 

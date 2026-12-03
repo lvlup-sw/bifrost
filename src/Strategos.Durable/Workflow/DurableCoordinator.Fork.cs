@@ -18,7 +18,11 @@ public sealed record WorkflowForkArmState(
 /// <summary>Holds branches in declared order until every arm reaches a terminal disposition.</summary>
 public sealed record WorkflowForkDocument(
     Guid Id, WorkflowRunIdentity Run, string Fork, string Join, JsonElement Seed,
-    ImmutableArray<WorkflowForkArmState> Arms, bool Joined = false);
+    ImmutableArray<WorkflowForkArmState> Arms, bool Joined = false)
+{
+    /// <summary>Whether every initial dispatch was parked before any sibling reserved capacity.</summary>
+    public bool AdmissionParked { get; init; }
+}
 
 public sealed partial class DurableCoordinator
 {
@@ -85,11 +89,23 @@ public sealed partial class DurableCoordinator
                 continue;
             }
 
+            var visits = intents.Select(pair => new WorkflowVisitDocument(pair.Intent.InvocationId,
+                new DispatchVisit(pair.Intent, DispatchPhase.AwaitingAdmission), routes.Require(pair.Intent), ForkArm: pair.Arm)).ToArray();
+            var reservation = await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)
+                .ConfigureAwait(false);
+            frame = frame with { AdmissionParked = reservation != PendingBatchReservation.Reserved };
             context.Documents.Insert(frame);
             await context.ObserveWriteAsync("workflow-fork", cancellationToken).ConfigureAwait(false);
-            foreach (var (intent, arm) in intents.OrderBy(entry => routes.Require(entry.Intent).Pool, StringComparer.Ordinal))
+            var status = reservation switch
             {
-                await this.StoreIntentAsync(context, intent, recordedAt, cancellationToken, arm).ConfigureAwait(false);
+                PendingBatchReservation.Reserved => IntentStatus.Recorded,
+                PendingBatchReservation.Full => IntentStatus.PendingOverloaded,
+                PendingBatchReservation.Conflict => IntentStatus.Conflict,
+                _ => throw new InvalidOperationException("An initial fork reservation cannot be expired as a recovery."),
+            };
+            foreach (var visit in visits)
+            {
+                await StageWorkflowVisitAsync(context, visit, status, recordedAt, cancellationToken).ConfigureAwait(false);
             }
 
             return new CursorEntry(cursor, id, FirstIntent: intents[0].Intent);

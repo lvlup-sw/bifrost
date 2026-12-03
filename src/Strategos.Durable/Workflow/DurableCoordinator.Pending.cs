@@ -62,7 +62,7 @@ public sealed partial class DurableCoordinator
 
                 var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
                     WorkflowReconciliationDocument.Key(address.InvocationId, 0), ct).ConfigureAwait(false);
-                if (reconciliation is null || reconciliation.Reason != "pending-admission-overloaded")
+                if (reconciliation is null || reconciliation.Address != address || reconciliation.Reason != "pending-admission-overloaded")
                 {
                     return DurablePendingRecovery.Unavailable;
                 }
@@ -86,37 +86,154 @@ public sealed partial class DurableCoordinator
                     return DurablePendingRecovery.Unavailable;
                 }
 
-                var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
-                if (now >= visit.Visit.Intent.AdmissionDeadline)
+                if (visit.ForkArm is { } forkArm &&
+                    await context.Documents.LoadAsync<WorkflowForkDocument>(forkArm.Fork, ct).ConfigureAwait(false) is
+                        { AdmissionParked: true } frame)
                 {
-                    return DurablePendingRecovery.Expired;
+                    return await this.RecoverForkAdmissionAsync(context, frame, current, actor, ct).ConfigureAwait(false);
                 }
 
-                var status = await allocator.RecordWorkflowIntentAsync(context.Transaction,
-                    DurableDispatchRoutes.Request(visit.Visit.Intent, visit.Route), visit.Route.Pending, visit.Route.Priority, ct)
-                    .ConfigureAwait(false);
-                if (status == IntentStatus.PendingOverloaded)
-                {
-                    return DurablePendingRecovery.Full;
-                }
-
-                if (status != IntentStatus.Recorded)
-                {
-                    return DurablePendingRecovery.Unavailable;
-                }
-
-                var token = Guid.NewGuid();
-                context.Documents.Store(visit with
-                {
-                    Visit = visit.Visit with { Phase = DispatchPhase.AwaitingAdmission },
-                    WakeToken = token,
-                    PendingReserved = true,
-                    PendingOverloaded = false,
-                });
-                context.Documents.Store(reconciliation with { RecoveredBy = actor, RecoveredAt = now });
-                await context.Outbox.SendAsync(new DurableAdmissionMessage(address, WakeToken: token)).ConfigureAwait(false);
-                await context.ObserveWriteAsync("pending-admission-recovered", ct).ConfigureAwait(false);
-                return DurablePendingRecovery.Queued;
+                return await this.RecoverParkedVisitsAsync(context, [(visit, reconciliation)], actor, ct).ConfigureAwait(false);
             }, cancellationToken);
+    }
+
+    private async Task<DurablePendingRecovery> RecoverForkAdmissionAsync(
+        WorkflowTransactionContext context, WorkflowForkDocument frame, WorkflowRunDocument run, string actor,
+        CancellationToken cancellationToken)
+    {
+        if (frame.Run != run.Run || frame.Joined || frame.Fork != run.NextNode)
+        {
+            return DurablePendingRecovery.Unavailable;
+        }
+
+        var entries = new List<(WorkflowVisitDocument Visit, WorkflowReconciliationDocument Case)>(frame.Arms.Length);
+        for (var index = 0; index < frame.Arms.Length; index++)
+        {
+            var arm = frame.Arms[index];
+            if (arm.Invocation is not { } invocation)
+            {
+                continue;
+            }
+
+            var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false);
+            var reconciliation = await context.Documents.LoadAsync<WorkflowReconciliationDocument>(
+                WorkflowReconciliationDocument.Key(invocation, 0), cancellationToken).ConfigureAwait(false);
+            if (visit?.ForkArm != new WorkflowForkArmAddress(frame.Id, index) || visit.Visit.Intent.Run != frame.Run ||
+                visit.Visit.Intent.CursorId != arm.Cursor || visit.Visit.Intent.Node != arm.Node || !visit.PendingOverloaded ||
+                visit.Visit is not { Phase: DispatchPhase.AwaitingReview, WorkId: null } ||
+                reconciliation is not { Reason: "pending-admission-overloaded", RecoveredAt: null } ||
+                reconciliation.Address != visit.Visit.Intent.Address)
+            {
+                return DurablePendingRecovery.Unavailable;
+            }
+
+            entries.Add((visit, reconciliation));
+        }
+
+        if (entries.Count == 0)
+        {
+            return DurablePendingRecovery.Unavailable;
+        }
+
+        var result = await this.RecoverParkedVisitsAsync(context, entries, actor, cancellationToken).ConfigureAwait(false);
+        if (result == DurablePendingRecovery.Queued)
+        {
+            context.Documents.Store(frame with { AdmissionParked = false });
+        }
+
+        return result;
+    }
+
+    private async Task<DurablePendingRecovery> RecoverParkedVisitsAsync(
+        WorkflowTransactionContext context,
+        IReadOnlyList<(WorkflowVisitDocument Visit, WorkflowReconciliationDocument Case)> entries,
+        string actor, CancellationToken cancellationToken)
+    {
+        var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        if (entries.Any(entry => entry.Visit.Visit.Intent.AdmissionDeadline <= now))
+        {
+            return DurablePendingRecovery.Expired;
+        }
+
+        var reservation = await this.ReservePendingBatchAsync(context, entries.Select(entry => entry.Visit).ToArray(),
+            recovering: true, cancellationToken).ConfigureAwait(false);
+        if (reservation != PendingBatchReservation.Reserved)
+        {
+            return reservation switch
+            {
+                PendingBatchReservation.Full => DurablePendingRecovery.Full,
+                PendingBatchReservation.Expired => DurablePendingRecovery.Expired,
+                _ => DurablePendingRecovery.Unavailable,
+            };
+        }
+
+        now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+        foreach (var (visit, reconciliation) in entries)
+        {
+            var token = Guid.NewGuid();
+            context.Documents.Store(visit with
+            {
+                Visit = visit.Visit with { Phase = DispatchPhase.AwaitingAdmission },
+                WakeToken = token,
+                PendingReserved = true,
+                PendingOverloaded = false,
+            });
+            context.Documents.Store(reconciliation with { RecoveredBy = actor, RecoveredAt = now });
+            await context.Outbox.SendAsync(new DurableAdmissionMessage(visit.Visit.Intent.Address, WakeToken: token)).ConfigureAwait(false);
+        }
+
+        await context.ObserveWriteAsync("pending-admission-recovered", cancellationToken).ConfigureAwait(false);
+        return DurablePendingRecovery.Queued;
+    }
+
+    private async Task<PendingBatchReservation> ReservePendingBatchAsync(
+        WorkflowTransactionContext context, IReadOnlyList<WorkflowVisitDocument> visits, bool recovering,
+        CancellationToken cancellationToken)
+    {
+        // Reserve SQL capacity for every sibling before staging any visit documents or admission wakes.
+        const string reservation = "strategos_workflow_pending_batch";
+        await context.Transaction.SaveAsync(reservation, cancellationToken).ConfigureAwait(false);
+        var result = PendingBatchReservation.Reserved;
+        foreach (var visit in visits.OrderBy(visit => visit.Route.Pool, StringComparer.Ordinal))
+        {
+            var status = await allocator.RecordWorkflowIntentAsync(context.Transaction,
+                DurableDispatchRoutes.Request(visit.Visit.Intent, visit.Route), visit.Route.Pending, visit.Route.Priority, cancellationToken)
+                .ConfigureAwait(false);
+            if (status != IntentStatus.Recorded)
+            {
+                result = status switch
+                {
+                    IntentStatus.PendingOverloaded => PendingBatchReservation.Full,
+                    IntentStatus.Conflict => PendingBatchReservation.Conflict,
+                    _ => throw new InvalidOperationException("A parked workflow entry requires its original active generation and fresh reservations."),
+                };
+                break;
+            }
+        }
+
+        if (recovering)
+        {
+            var now = await DatabaseNowAsync(context, cancellationToken).ConfigureAwait(false);
+            if (visits.Any(visit => visit.Visit.Intent.AdmissionDeadline <= now))
+            {
+                result = PendingBatchReservation.Expired;
+            }
+        }
+
+        if (result != PendingBatchReservation.Reserved)
+        {
+            await context.Transaction.RollbackAsync(reservation, cancellationToken).ConfigureAwait(false);
+        }
+
+        await context.Transaction.ReleaseAsync(reservation, cancellationToken).ConfigureAwait(false);
+        return result;
+    }
+
+    private enum PendingBatchReservation
+    {
+        Reserved,
+        Full,
+        Conflict,
+        Expired,
     }
 }

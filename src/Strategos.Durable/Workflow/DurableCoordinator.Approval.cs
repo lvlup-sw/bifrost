@@ -27,7 +27,11 @@ public enum DurableApprovalOutcome
 public sealed record WorkflowApprovalDocument(
     Guid Id, WorkflowRunIdentity Run, string Node, DateTimeOffset OpenedAt, DateTimeOffset? Deadline,
     Guid? WakeToken, DurableApprovalOutcome? Outcome = null, Guid? DecisionId = null,
-    string? Actor = null, DateTimeOffset? DecidedAt = null);
+    string? Actor = null, DateTimeOffset? DecidedAt = null)
+{
+    /// <summary>The original first successor intent issued by this winning decision.</summary>
+    public Guid? SuccessorInvocation { get; init; }
+}
 
 /// <summary>An authenticated operator's stable decision request.</summary>
 public sealed record WorkflowApprovalDecision(
@@ -131,7 +135,10 @@ public sealed partial class DurableCoordinator
                     throw new InvalidOperationException("The approval decision identity already has different evidence.");
                 }
 
-                return new(ticket);
+                var replayedIntent = ticket.DecisionId == (decision?.Id ?? wakeToken) && ticket.SuccessorInvocation is { } invocation
+                    ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(invocation, ct).ConfigureAwait(false))?.Visit.Intent
+                    : null;
+                return new(ticket, replayedIntent);
             }
 
             if (active != run.Generation || document.CursorId != cursorId || document.NextNode != ticket.Node)
@@ -170,6 +177,7 @@ public sealed partial class DurableCoordinator
                 DecidedAt = now,
                 DecisionId = decision?.Id ?? wakeToken,
                 Actor = decision?.Actor,
+                SuccessorInvocation = entry.FirstIntent?.InvocationId,
             };
             context.Documents.Store(ticket);
             var advanced = document with
@@ -177,6 +185,7 @@ public sealed partial class DurableCoordinator
                 State = entry.Cursor.State,
                 NextNode = entry.Cursor.Node,
                 CursorId = entry.CursorId,
+                FirstInvocation = document.FirstInvocation ?? entry.FirstIntent?.InvocationId,
                 CurrentInvocation = entry.SingleIntent?.InvocationId,
                 LoopIterations = entry.Cursor.Iterations,
                 Revision = checked(document.Revision + 1),
