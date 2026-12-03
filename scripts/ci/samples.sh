@@ -10,3 +10,8 @@ for project in "${projects[@]}"; do
   echo "--- Building and testing $project"
   dotnet run --project "$project" --configuration Release
 done
+
+for project in samples/OrderExport/OrderExport.csproj samples/Strategos.PrAssurance/Strategos.PrAssurance.csproj; do
+  echo "--- Checking service definitions in $project"
+  dotnet run --project "$project" --configuration Release -- --check-definition
+done
