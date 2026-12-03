@@ -37,6 +37,13 @@ public sealed partial class ProviderBoundDispatchTests
         ServiceCollection services)
     {
         var provider = services.BuildServiceProvider();
+        var (client, disposables, run) = await ConnectAsync(provider);
+        return (client, [.. disposables, provider], run);
+    }
+
+    private static async Task<(McpClient Client, IAsyncDisposable[] Disposables, Task ServerRun)> ConnectAsync(
+        IServiceProvider provider)
+    {
         var serverOptions = provider.GetRequiredService<IOptions<McpServerOptions>>().Value;
 
         var clientToServer = new Pipe();
@@ -63,7 +70,7 @@ public sealed partial class ProviderBoundDispatchTests
 
         var client = await McpClient.CreateAsync(clientTransport);
 
-        return (client, [client, server, serverTransport, provider], serverRun);
+        return (client, [client, server, serverTransport], serverRun);
     }
 
     [Test]
@@ -220,6 +227,70 @@ public sealed partial class ProviderBoundDispatchTests
         var rows = new InMemoryObjectSetProvider(graph, new FixtureEmbedding());
         await SeedScopedRowsAsync(rows);
         await VerifyScopedCatalogAsync(graph, rows, searchMode);
+    }
+
+    [Test]
+    public async Task ScopedContinuationSurvivesNewSessionsWithinItsCatalog()
+    {
+        var graph = TestOntologyGraphFactory.CreateTradingGraph();
+        var rows = new InMemoryObjectSetProvider(graph);
+        await SeedScopedRowsAsync(rows);
+        await using var originalCatalog = Catalog();
+        await using var replacementCatalog = Catalog();
+
+        var (first, firstConnection, _) = await ConnectAsync(originalCatalog);
+        Dictionary<string, object?> continuation;
+        try
+        {
+            continuation = await VerifyScopedContinuationAsync(first);
+        }
+        finally
+        {
+            foreach (var disposable in firstConnection)
+            {
+                await disposable.DisposeAsync();
+            }
+        }
+
+        var (sameCatalog, secondConnection, _) = await ConnectAsync(originalCatalog);
+        var connections = new List<IAsyncDisposable>(secondConnection);
+        try
+        {
+            var (differentCatalog, thirdConnection, _) = await ConnectAsync(replacementCatalog);
+            connections.AddRange(thirdConnection);
+            var page = (await sameCatalog.CallToolAsync("ontology_query", continuation)).StructuredContent!.Value;
+            await Assert.That(page.GetProperty("items").GetArrayLength()).IsEqualTo(5);
+            await Assert.ThrowsAsync<McpProtocolException>(() => differentCatalog.CallToolAsync("ontology_query", continuation).AsTask());
+            var restart = new Dictionary<string, object?>(continuation);
+            restart.Remove("cursor");
+            var restartedPage = (await differentCatalog.CallToolAsync("ontology_query", restart)).StructuredContent!.Value;
+            await Assert.That(restartedPage.GetProperty("items").GetArrayLength()).IsEqualTo(100);
+        }
+        finally
+        {
+            foreach (var disposable in connections)
+            {
+                await disposable.DisposeAsync();
+            }
+        }
+
+        ServiceProvider Catalog()
+        {
+            var services = new ServiceCollection();
+            services.AddSingleton(graph);
+            services.AddSingleton<IObjectSetProvider>(rows);
+            services.AddSingleton<IScopedOntologyToolAuthorizer, LiveGrants>();
+            services.AddKnowledgeQueries<RowVisibility>();
+            services.AddMcpServer()
+                .AddScopedOntologyTools(graph, new Dictionary<string, string> { ["ontology_query"] = "read" },
+                    static (provider, _, _) => provider)
+                .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+                {
+                    request.User = Principal("north", "read");
+                    return next(request, token);
+                }));
+            return services.BuildServiceProvider();
+        }
     }
 
     private static async Task SeedScopedRowsAsync(IObjectSetWriter rows)

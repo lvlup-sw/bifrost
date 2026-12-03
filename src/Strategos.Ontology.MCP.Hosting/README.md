@@ -71,8 +71,9 @@ policy to the root and every returned link target before paging. Pass
 `nextCursor` back as `cursor` with identical query arguments and the same
 authenticated caller. The scoped catalog protects continuations for its
 own host lifetime and reapplies the live grant and Knowledge policy on
-each page. Restart at the first page after replacing the host. These are
-offset pages over current results, so concurrent changes can shift pages.
+each page. New sessions in the same catalog can continue. An independently
+registered replica or restarted host needs a first-page request. These
+are offset pages over current results, so concurrent changes can shift pages.
 
 To expose `ontology_action`, also register `IScopedOntologyActionDispatcher`.
 Both explicit-ID and batch calls check Knowledge visibility. The host dispatcher
