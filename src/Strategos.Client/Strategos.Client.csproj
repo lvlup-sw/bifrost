@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Client</PackageId>
+    <Description>Typed HTTP client for Bifrost service jobs.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lvlup-sw/strategos</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/strategos</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <Compile Include="../Shared/BifrostTransport/JobHttpProtocol.cs" Link="JobHttpProtocol.cs" />
+  </ItemGroup>
+</Project>

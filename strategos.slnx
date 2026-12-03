@@ -4,6 +4,14 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
+  <Folder Name="/contracts/" />
+  <Folder Name="/src/">
+    <Project Path="src/Strategos.AspNetCore/Strategos.AspNetCore.csproj" />
+    <Project Path="src/Strategos.Client/Strategos.Client.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj" />
+  </Folder>
   <Project Path="contracts/Bifrost.Contracts.csproj" />
   <Project Path="src/Strategos.Agents.Mcp/Strategos.Agents.Mcp.csproj" />
   <Project Path="src/Strategos.Agents/Strategos.Agents.csproj" />
