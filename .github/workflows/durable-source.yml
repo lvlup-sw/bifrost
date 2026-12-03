@@ -46,6 +46,11 @@ jobs:
           dotnet-quality: 'preview'
       - name: Build Strategos
         run: dotnet build strategos.slnx --configuration Release
+      - name: Verify local dispatch, schedules, and scoped SQLite
+        run: |
+          set -euo pipefail
+          dotnet tests/Strategos.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
+          dotnet samples/Strategos.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
