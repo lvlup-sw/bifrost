@@ -75,6 +75,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.allocator.InitializeAsync(transaction, cancellationToken).ConfigureAwait(false);
+        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(811573072998744127)", connection, transaction);
+        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await using var existing = new NpgsqlCommand(
             "SELECT to_regclass('strategos_schedule.migration') IS NOT NULL", connection, transaction);
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
@@ -88,8 +90,6 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             }
         }
 
-        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(811573072998744127)", connection, transaction);
-        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await using var versions = new NpgsqlCommand("""
             CREATE SCHEMA IF NOT EXISTS strategos_schedule;
             CREATE TABLE IF NOT EXISTS strategos_schedule.migration (version integer PRIMARY KEY);

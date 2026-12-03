@@ -19,6 +19,7 @@ using Npgsql;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Durable.Workflow.Supervisor.Runner;
+using Strategos.Execution;
 using Strategos.WorkerRunner.Hosting;
 
 namespace Strategos.Durable.Tests;
@@ -32,9 +33,16 @@ public sealed partial class WorkflowCoordinatorTests
         var capture = new SupervisorRunner { CaptureOnly = true };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits());
         capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
-        var claim = await StartSupervisedAsync(fixture);
+        var run = fixture.NewRun();
+        var principal = new RemoteJobPrincipal(run.Tenant, "authorized-worker-actor");
+        var intent = (await fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2),
+            Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var work = await fixture.WaitForAsync("runner authenticated admission",
+            async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+        var claim = (await fixture.Supervisor.ClaimAsync(intent.Address, work))!;
         await fixture.Supervisor.AdvanceAsync(claim);
         var request = capture.CapturedRequest!;
+        await Assert.That(request.IngressActor).IsEqualTo(principal.ActorId);
         await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
         await TrustedWorkerRunner.MigrateAsync(runnerStore);
         var backend = new RunnerIsolationBackend(runnerStore);
@@ -77,6 +85,8 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(IsolatedWorkerState.Missing);
         await Assert.That((await client.StartAsync(request with { Input = Json(999) }, claim, CancellationToken.None)).State)
             .IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That((await client.StartAsync(request with { IngressActor = "substituted-worker-actor" }, claim, CancellationToken.None)).State)
+            .IsEqualTo(IsolatedWorkerState.Unknown);
         await Assert.That(backend.Actions).IsEqualTo(0);
         using var mismatchedPath = await http.PutAsJsonAsync($"launches/{Guid.NewGuid():N}", new WorkerLaunchCommand(request, claim),
             SupervisorWireContext.Default.WorkerLaunchCommand);
@@ -111,6 +121,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    [NotInParallel]
     public async Task ProtectedRunnerCommitsAcceptanceOnlyInItsIndependentLedger()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
@@ -118,8 +129,14 @@ public sealed partial class WorkflowCoordinatorTests
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"native-runner-{Guid.NewGuid():N}");
         var recovery = new RecoveryRuntimeSession(gate, epoch);
+        var artifactAuthority = new SupervisorArtifactAuthority(keyAvailable: true);
+        var artifactCatalog = new PostgresRecoveryCatalog(control, new(artifactAuthority));
+        await using var systemQuery = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
+        var systemId = (string)(await systemQuery.ExecuteScalarAsync())!;
+        await artifactCatalog.InitializeAsync(new RecoveryPosition(systemId, 1, "0/0"));
         var capture = new SupervisorRunner { CaptureOnly = true, ExpectedRecoveryEpoch = epoch };
-        await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits(), recovery: recovery);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits(),
+            recovery: recovery, recoveryCatalog: artifactCatalog, recoveryArtifacts: artifactAuthority);
         capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
         await fixture.Supervisor.AdvanceAsync(claim);
