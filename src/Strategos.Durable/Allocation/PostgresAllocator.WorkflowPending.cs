@@ -7,6 +7,8 @@ namespace Strategos.Durable.Allocation;
 /// <summary>Bounds pending workflow admission separately from live worker capacity.</summary>
 public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant);
 
+internal readonly record struct ScheduledPendingIdentity(string Tenant, string Scope, long Generation, Guid InvocationId, string OperationKey);
+
 public sealed partial class PostgresAllocator
 {
     internal async Task<IntentStatus> RecordWorkflowIntentAsync(
@@ -27,8 +29,11 @@ public sealed partial class PostgresAllocator
 
         if (adoptExisting)
         {
-            await using var deadline = Command(transaction, "SELECT clock_timestamp() >= $1", request.Deadline.ToUniversalTime());
-            if (await deadline.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+            await using var closed = Command(transaction, """
+                SELECT clock_timestamp() >= $1 OR work_id IS NOT NULL OR pruned_at IS NOT NULL
+                FROM strategos_allocation.intent WHERE tenant = $2 AND invocation_id = $3
+                """, request.Deadline.ToUniversalTime(), request.Tenant, request.InvocationId);
+            if (await closed.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
                 return recorded;
@@ -115,6 +120,28 @@ public sealed partial class PostgresAllocator
     {
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task CloseScheduledPendingAsync(NpgsqlTransaction transaction,
+        IReadOnlyList<ScheduledPendingIdentity> scheduled, CancellationToken cancellationToken)
+    {
+        if (scheduled.Count == 0)
+        {
+            return;
+        }
+
+        // The caller holds the occurrence locks, so a late delivery cannot reserve these rows again.
+        await using var close = Command(transaction, """
+            DELETE FROM strategos_allocation.workflow_pending AS p
+            USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
+                AS occurrence(tenant, scope, generation, invocation, operation)
+            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id AND i.fairness_key IS NOT NULL
+                AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
+                AND i.invocation_id = occurrence.invocation AND i.operation_key = occurrence.operation
+            """, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
+            scheduled.Select(item => item.Generation).ToArray(), scheduled.Select(item => item.InvocationId).ToArray(),
+            scheduled.Select(item => item.OperationKey).ToArray());
+        await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ReleaseWorkflowPendingAsync(

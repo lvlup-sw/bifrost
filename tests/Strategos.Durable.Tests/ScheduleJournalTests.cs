@@ -15,7 +15,7 @@ using Strategos.Testing;
 namespace Strategos.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-public sealed class ScheduleJournalTests
+public sealed partial class ScheduleJournalTests
 {
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(1);

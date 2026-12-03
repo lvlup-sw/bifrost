@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -45,10 +46,18 @@ public sealed class ScheduleProjection
 public sealed class PostgresScheduleBindings
 {
     private readonly FrozenDictionary<string, Binding> bindings;
+    private readonly DurableDispatchRoutes routes;
 
     /// <summary>Requires an exact versioned route and typed named projection for each compiled schedule.</summary>
     public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest,
         IEnumerable<ScheduleProjection> projections, IEnumerable<DurableJobRoute> routes)
+        : this(manifest, graphDigest, projections, routes, [])
+    {
+    }
+
+    /// <summary>Requires the exact compiled occurrence projection, routes and their typed fairness projections.</summary>
+    public PostgresScheduleBindings(DispatcherManifest manifest, string graphDigest,
+        IEnumerable<ScheduleProjection> projections, IEnumerable<DurableJobRoute> routes, IEnumerable<DurableFairnessBinding> fairness)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(projections);
@@ -62,11 +71,11 @@ public sealed class PostgresScheduleBindings
         this.GraphDigest = graphDigest;
         var byHandler = projections.ToFrozenDictionary(projection => projection.Id, StringComparer.Ordinal);
         var byJob = manifest.Jobs.ToFrozenDictionary(job => job.Key);
-        var byRoute = new DurableDispatchRoutes([manifest], routes);
+        this.routes = new DurableDispatchRoutes([manifest], routes, fairness);
         this.bindings = manifest.Schedules.ToFrozenDictionary(schedule => schedule.Key, schedule =>
         {
             if (!byJob.TryGetValue(schedule.Job, out var job) ||
-                byRoute.Find(graphDigest, schedule.Job) is not { } route ||
+                this.routes.Find(graphDigest, schedule.Job) is not { } route ||
                 schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } contract ||
                 !byHandler.TryGetValue(contract.Id, out var projection) || projection.Output != job.InputSchema ||
                 contract.OutputSchema != projection.Output)
@@ -83,6 +92,26 @@ public sealed class PostgresScheduleBindings
 
     /// <summary>The exact dispatcher graph supplying the projected job definitions.</summary>
     public string GraphDigest { get; }
+
+    /// <summary>Delivers one protected occurrence using the registered input and fairness projections.</summary>
+    public async Task<AdmissionResult?> DeliverAsync(PostgresWorkflowScheduleJournal journal, ScheduleDeliveryClaim claim,
+        DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(journal);
+        ArgumentNullException.ThrowIfNull(claim);
+        var occurrence = claim.Occurrence;
+        if (this.Resolve(occurrence) is not { } binding)
+        {
+            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, now, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return null;
+        }
+
+        var input = binding.Projection.Project(occurrence.Projection);
+        var key = binding.Route.Limits.FairnessKey is null ? null :
+            this.routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
+        return await journal.AdmitBoundAsync(claim, binding.Route, input, key, now, retryDelay, cancellationToken).ConfigureAwait(false);
+    }
 
     internal Binding? Resolve(WorkflowOccurrence occurrence) =>
         this.Service == occurrence.Scope.Service && this.GraphDigest == occurrence.GraphDigest &&
@@ -190,16 +219,14 @@ public static partial class PostgresScheduleRegistration
                         }
 
                         var occurrence = claim.Occurrence;
-                        var binding = bindings.GetValueOrDefault(occurrence.GraphDigest)?.Resolve(occurrence);
-                        if (binding is null)
+                        if (bindings.TryGetValue(occurrence.GraphDigest, out var binding))
                         {
-                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: stoppingToken)
+                            await binding.DeliverAsync(journal, claim, this.clock.GetUtcNow(), options.RetryDelay, stoppingToken)
                                 .ConfigureAwait(false);
                         }
                         else
                         {
-                            var input = binding.Projection.Project(occurrence.Projection);
-                            await journal.AdmitAsync(claim, binding.Route, input, this.clock.GetUtcNow(), options.RetryDelay, stoppingToken)
+                            await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: stoppingToken)
                                 .ConfigureAwait(false);
                         }
                     }

@@ -54,11 +54,21 @@ public sealed partial class PostgresWorkflowScheduleJournal
             )
             UPDATE strategos_schedule.occurrence AS o SET disposition = 2, lease_token = NULL, lease_expires_at = NULL
             FROM expired WHERE o.id = expired.id
+            RETURNING o.service, o.tenant, o.schedule_key, o.generation, o.id
             """, connection, transaction);
         expire.Parameters.AddWithValue(service);
         Timestamp(expire, now);
         BindGraphs(expire, graphDigests);
-        await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        var expired = new List<ScheduledPendingIdentity>();
+        await using (var rows = await expire.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                expired.Add(PendingIdentity(new(rows.GetString(0), rows.GetString(1), rows.GetString(2)), rows.GetInt64(3), rows.GetString(4)));
+            }
+        }
+
+        await PostgresAllocator.CloseScheduledPendingAsync(transaction, expired, cancellationToken).ConfigureAwait(false);
 
         await using var claim = new NpgsqlCommand(
             """
@@ -102,6 +112,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return false;
         }
 
+        if (retry is null || retry >= claim.Occurrence.AdmissionDeadline)
+        {
+            var occurrence = claim.Occurrence;
+            await CloseScheduledPendingAsync(transaction, occurrence.Scope, occurrence.Generation, occurrence.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return true;
@@ -115,8 +132,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
     /// <param name="retryDelay">Delay before offering this exact occurrence again if the pool is full.</param>
     /// <param name="cancellationToken">Cancellation for the transactional delivery.</param>
     /// <returns>The admission disposition, or null if the generation or lease no longer owns the occurrence.</returns>
-    public async Task<AdmissionResult?> AdmitAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
-        DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)
+    public Task<AdmissionResult?> AdmitAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
+        DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default) =>
+        this.AdmitBoundAsync(claim, route, payload, fairnessKey: null, now, retryDelay, cancellationToken);
+
+    internal async Task<AdmissionResult?> AdmitBoundAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
+        string? fairnessKey, DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(route);
@@ -127,11 +148,16 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
         }
 
+        if ((route.Limits.FairnessKey is null) != (fairnessKey is null))
+        {
+            throw new ArgumentException("A keyed schedule requires its registered fairness projection.", nameof(route));
+        }
+
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var id = OperationId(occurrence.Id);
         var scope = GetRecoveryScope(occurrence.Scope);
         var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, id,
-            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline);
+            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline) { FairnessKey = fairnessKey };
 
         await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -142,15 +168,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        var intent = await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-        var admission = intent switch
-        {
-            IntentStatus.Recorded or IntentStatus.Duplicate => await this.allocator.AdmitAsync(transaction, request, route.Limits,
-                cancellationToken).ConfigureAwait(false),
-            IntentStatus.Conflict => new(AdmissionStatus.Conflict),
-            IntentStatus.Superseded => new(AdmissionStatus.Superseded),
-            _ => new(AdmissionStatus.UnknownInvocation),
-        };
+        var admission = await this.AdmitOccurrenceAsync(transaction, request, route, cancellationToken).ConfigureAwait(false);
         if (admission.Receipt is not null)
         {
             await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-receipt", cancellationToken).ConfigureAwait(false);
@@ -165,11 +183,48 @@ public sealed partial class PostgresWorkflowScheduleJournal
         };
         var retry = disposition == ScheduleSettlement.Deferred
             ? ScheduleDeliveryRules.ExpireAt(now, retryDelay) : (DateTimeOffset?)null;
+        if (fairnessKey is not null && (retry is null || retry >= occurrence.AdmissionDeadline))
+        {
+            await CloseScheduledPendingAsync(transaction, occurrence.Scope, occurrence.Generation, occurrence.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
             .ConfigureAwait(false);
         await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return admission;
+    }
+
+    private async Task<AdmissionResult> AdmitOccurrenceAsync(NpgsqlTransaction transaction, AllocationRequest request,
+        DurableJobRoute route, CancellationToken cancellationToken)
+    {
+        var fairness = route.Limits.FairnessKey;
+        var intent = fairness is null
+            ? await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false)
+            : await this.allocator.RecordWorkflowIntentAsync(transaction, request, route.Pending, route.Priority, fairness,
+                cancellationToken, adoptExisting: true).ConfigureAwait(false);
+        return intent switch
+        {
+            IntentStatus.Recorded or IntentStatus.Duplicate when fairness is null =>
+                await this.allocator.AdmitAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
+            IntentStatus.Recorded or IntentStatus.Duplicate =>
+                await this.allocator.AdmitWorkflowAsync(transaction, request, route.Limits, cancellationToken).ConfigureAwait(false),
+            IntentStatus.PendingOverloaded => new(AdmissionStatus.Full),
+            IntentStatus.Conflict => new(AdmissionStatus.Conflict),
+            IntentStatus.Superseded => new(AdmissionStatus.Superseded),
+            _ => new(AdmissionStatus.UnknownInvocation),
+        };
+    }
+
+    private static Task CloseScheduledPendingAsync(NpgsqlTransaction transaction,
+        ScheduleScope schedule, long generation, string id, CancellationToken cancellationToken) =>
+        PostgresAllocator.CloseScheduledPendingAsync(transaction, [PendingIdentity(schedule, generation, id)], cancellationToken);
+
+    private static ScheduledPendingIdentity PendingIdentity(ScheduleScope schedule, long generation, string id)
+    {
+        var scope = GetRecoveryScope(schedule);
+        return new(scope.Tenant, scope.Scope, generation, OperationId(id), id);
     }
 
     private static async Task<bool> LockClaimAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,

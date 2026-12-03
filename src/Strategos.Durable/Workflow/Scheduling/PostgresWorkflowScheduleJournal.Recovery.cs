@@ -199,6 +199,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
+        if (expire)
+        {
+            await CloseScheduledPendingAsync(transaction, candidate.Scope, candidate.Generation, candidate.Id, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return body;
     }

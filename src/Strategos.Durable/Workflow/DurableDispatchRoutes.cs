@@ -129,12 +129,15 @@ public sealed class DurableDispatchRoutes
     {
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
             ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
-        var key = this.fairness.GetValueOrDefault((intent.Run.GraphDigest, intent.Job))?.Select(intent.InputBytes.AsSpan());
+        var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
         return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm)
         {
             FairnessKey = key,
         };
     }
+
+    internal string? ProjectFairnessKey(string graphDigest, VersionedKey job, ReadOnlySpan<byte> input) =>
+        this.fairness.GetValueOrDefault((graphDigest, job))?.Select(input);
 
     internal DurableJobRoute? Find(string graphDigest, VersionedKey job) => this.routes.GetValueOrDefault((graphDigest, job));
 
