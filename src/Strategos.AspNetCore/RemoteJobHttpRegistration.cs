@@ -1,3 +1,4 @@
+using Bifrost.Contracts;
 using Strategos.Execution;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
