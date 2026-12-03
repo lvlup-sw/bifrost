@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- The PostgreSQL provider applies every filter on a link traversal to the hop it
+  follows, so a relation precondition matches only the calling principal. The relation
+  resolver also counts a returned row only when its id is the caller's. An interface
+  narrow over a hop is refused instead of ignored.
 
 ### Fixed
 

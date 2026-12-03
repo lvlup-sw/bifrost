@@ -62,6 +62,25 @@ internal static class ExpressionTranslator
         };
     }
 
+    /// <summary>
+    /// Translates a single filter predicate into a SQL boolean expression whose
+    /// JSONB accessors read <c>{qualifier}.data</c>, appending its bound values to
+    /// <paramref name="parameters"/> (numbering continues from the list's count).
+    /// Used by the traversal lowering to constrain a specific joined vertex.
+    /// </summary>
+    [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
+    internal static string TranslatePredicate(
+        LambdaExpression predicate,
+        List<SqlParameter> parameters,
+        string qualifier)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(parameters);
+        ArgumentException.ThrowIfNullOrWhiteSpace(qualifier);
+
+        return TranslateLambda(predicate, parameters, $"{qualifier}.");
+    }
+
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static TranslationResult TranslateFilter(FilterExpression filter)
     {
@@ -70,7 +89,7 @@ internal static class ExpressionTranslator
 
         // Start with source parameters so the current filter's parameter numbering continues from there.
         var parameters = new List<SqlParameter>(sourceResult.Parameters);
-        var whereClause = TranslateLambda(filter.Predicate, parameters);
+        var whereClause = TranslateLambda(filter.Predicate, parameters, string.Empty);
 
         // If the source had a WHERE clause, chain them with AND.
         if (sourceResult.WhereClause is not null)
@@ -82,30 +101,38 @@ internal static class ExpressionTranslator
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
-    private static string TranslateLambda(LambdaExpression lambda, List<SqlParameter> parameters)
+    private static string TranslateLambda(LambdaExpression lambda, List<SqlParameter> parameters, string columnPrefix)
     {
-        return TranslateExpression(lambda.Body, lambda.Parameters[0], parameters);
+        return TranslateExpression(lambda.Body, lambda.Parameters[0], parameters, columnPrefix);
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
-    private static string TranslateExpression(Expression expression, ParameterExpression param, List<SqlParameter> parameters)
+    private static string TranslateExpression(
+        Expression expression,
+        ParameterExpression param,
+        List<SqlParameter> parameters,
+        string columnPrefix)
     {
         return expression switch
         {
-            BinaryExpression binary => TranslateBinary(binary, param, parameters),
-            MethodCallExpression methodCall => TranslateMethodCall(methodCall, param, parameters),
+            BinaryExpression binary => TranslateBinary(binary, param, parameters, columnPrefix),
+            MethodCallExpression methodCall => TranslateMethodCall(methodCall, param, parameters, columnPrefix),
             _ => throw new NotSupportedException($"Expression type {expression.NodeType} is not supported for SQL translation."),
         };
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
-    private static string TranslateBinary(BinaryExpression binary, ParameterExpression param, List<SqlParameter> parameters)
+    private static string TranslateBinary(
+        BinaryExpression binary,
+        ParameterExpression param,
+        List<SqlParameter> parameters,
+        string columnPrefix)
     {
         // Handle logical AND/OR
         if (binary.NodeType is ExpressionType.AndAlso or ExpressionType.OrElse)
         {
-            var left = TranslateExpression(binary.Left, param, parameters);
-            var right = TranslateExpression(binary.Right, param, parameters);
+            var left = TranslateExpression(binary.Left, param, parameters, columnPrefix);
+            var right = TranslateExpression(binary.Right, param, parameters, columnPrefix);
             var op = binary.NodeType == ExpressionType.AndAlso ? "AND" : "OR";
             return $"({left} {op} {right})";
         }
@@ -133,14 +160,18 @@ internal static class ExpressionTranslator
         // parameter), so it must be escaped the same way the rest of the generator routes
         // descriptor-derived keys — single-quote doubling via SqlGenerator.EscapeStringLiteral
         // (review F4). No-op for legal member names; keeps the SQL safe regardless of caller.
-        var jsonbAccessor = $"data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}'";
+        var jsonbAccessor = $"{columnPrefix}data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}'";
         var cast = GetJsonbCast(value);
         var lhs = cast.Length > 0 ? $"({jsonbAccessor}){cast}" : jsonbAccessor;
         return $"{lhs} {sqlOp} {paramName}";
     }
 
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
-    private static string TranslateMethodCall(MethodCallExpression methodCall, ParameterExpression param, List<SqlParameter> parameters)
+    private static string TranslateMethodCall(
+        MethodCallExpression methodCall,
+        ParameterExpression param,
+        List<SqlParameter> parameters,
+        string columnPrefix)
     {
         if (methodCall.Method.Name == "Contains" && methodCall.Object is MemberExpression member)
         {
@@ -157,7 +188,7 @@ internal static class ExpressionTranslator
             // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable
             // parameter), so escape it via SqlGenerator.EscapeStringLiteral exactly as the
             // binary-comparison accessor does (review F4).
-            return $"data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}' LIKE '%' || {paramName} || '%' ESCAPE '\\'";
+            return $"{columnPrefix}data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}' LIKE '%' || {paramName} || '%' ESCAPE '\\'";
         }
 
         throw new NotSupportedException($"Method {methodCall.Method.Name} is not supported for SQL translation.");

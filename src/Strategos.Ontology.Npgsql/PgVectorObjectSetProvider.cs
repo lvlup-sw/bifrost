@@ -1954,6 +1954,20 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     internal sealed record TraversalStep(string LinkName, IReadOnlyList<TraversalHop> Hops)
     {
         /// <summary>
+        /// The SQL predicate every filter applied to this step's output lowers to,
+        /// reading the step's target vertex through the <see cref="VertexAlias"/>
+        /// alias, or <see langword="null"/> when the step is unfiltered. Its bound
+        /// values live in <see cref="TraversalPlan.FilterParameters"/>.
+        /// </summary>
+        public string? TargetPredicate { get; init; }
+
+        /// <summary>
+        /// The alias the lowered SQL gives this step's target vertex when it joins
+        /// the vertex table (<c>t{index}</c>, anchor-outward).
+        /// </summary>
+        public static string VertexAlias(int stepIndex) => $"t{stepIndex}";
+
+        /// <summary>
         /// Whether this step is a POLYMORPHIC fan-out — more than one resolved hop,
         /// so it lowers to a UNION over per-descriptor tables (DR-11b) and counts as
         /// fan-out against the DR-12 depth budget.
@@ -1992,6 +2006,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         /// <summary>The ordered depth steps, anchor-outward.</summary>
         public required IReadOnlyList<TraversalStep> Steps { get; init; }
+
+        /// <summary>
+        /// The bound values of every step's <see cref="TraversalStep.TargetPredicate"/>,
+        /// in the order their placeholders were allocated.
+        /// </summary>
+        public IReadOnlyList<ExpressionTranslator.SqlParameter> FilterParameters { get; init; } = [];
 
         /// <summary>
         /// The DR-12 depth-budget count: number of depth steps. Each step is one
@@ -2061,6 +2081,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         {
             new("@srcId", plan.SourceId),
         };
+        parameters.AddRange(plan.FilterParameters);
 
         var sql = SqlGenerator.BuildDepthTieredTraversalSql(schema, plan);
         return new TraversalLowering(sql, parameters);
@@ -2091,24 +2112,40 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ArgumentNullException.ThrowIfNull(expression);
 
         // Collect the traversal nodes anchor-outward (the expression nests
-        // outermost-first, so reverse the walk).
-        var hopsOuterFirst = new List<ObjectSets.TraverseLinkExpression>();
+        // outermost-first, so reverse the walk). Every filter sitting above a hop
+        // constrains that hop's output and is carried onto it; dropping one would
+        // widen the result past what the caller asked for. Filters below the
+        // innermost hop belong to the anchor, which ResolveAnchor validates.
+        var hopsOuterFirst = new List<(ObjectSets.TraverseLinkExpression Hop, List<System.Linq.Expressions.LambdaExpression> Filters)>();
+        var pendingFilters = new List<System.Linq.Expressions.LambdaExpression>();
+        var pendingNarrow = false;
         var cursor = expression;
         while (true)
         {
             switch (cursor)
             {
                 case ObjectSets.TraverseLinkExpression traverse:
-                    hopsOuterFirst.Add(traverse);
+                    if (pendingNarrow)
+                    {
+                        throw new NotSupportedException(
+                            $"An interface narrow over the traversal of link '{traverse.LinkName}' is not "
+                            + "supported by the PostgreSQL traversal lowering.");
+                    }
+
+                    pendingFilters.Reverse();
+                    hopsOuterFirst.Add((traverse, pendingFilters));
+                    pendingFilters = [];
                     cursor = traverse.Source;
                     continue;
                 case ObjectSets.FilterExpression filter:
+                    pendingFilters.Add(filter.Predicate);
                     cursor = filter.Source;
                     continue;
                 case ObjectSets.IncludeExpression include:
                     cursor = include.Source;
                     continue;
                 case ObjectSets.InterfaceNarrowExpression narrow:
+                    pendingNarrow = true;
                     cursor = narrow.Source;
                     continue;
             }
@@ -2128,18 +2165,26 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         // The anchor's source descriptor name + its single-id filter come from the
         // FIRST hop's own source chain (walk to the root, translating any filter).
-        var firstHop = hopsAnchorFirst[0];
+        var firstHop = hopsAnchorFirst[0].Hop;
         var anchorSourceDescriptor = ResolveImmediateSourceDescriptorName(firstHop.Source);
         var (sourceTable, sourceKeyProperty, sourceId) = ResolveAnchor(graph, anchorSourceDescriptor, firstHop.Source);
 
         var steps = new List<TraversalStep>(hopsAnchorFirst.Count);
+        var filterParameters = new List<ExpressionTranslator.SqlParameter>();
         var currentSourceDescriptor = anchorSourceDescriptor;
         for (var i = 0; i < hopsAnchorFirst.Count; i++)
         {
-            var hop = hopsAnchorFirst[i];
+            var (hop, filters) = hopsAnchorFirst[i];
             var resolvedHops = ResolveTraversalHops(
                 graph, currentSourceDescriptor, hop.LinkName, hop.TargetDescriptorName);
-            steps.Add(new TraversalStep(hop.LinkName, resolvedHops));
+            var vertexAlias = TraversalStep.VertexAlias(i);
+            var targetPredicate = filters.Count == 0
+                ? null
+                : string.Join(
+                    " AND ",
+                    filters.Select(filter =>
+                        $"({ExpressionTranslator.TranslatePredicate(filter, filterParameters, vertexAlias)})"));
+            steps.Add(new TraversalStep(hop.LinkName, resolvedHops) { TargetPredicate = targetPredicate });
 
             // The next step's source is THIS step's resolved target. A polymorphic
             // step has several targets, so a further chained hop is ambiguous —
@@ -2165,6 +2210,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             SourceKeyProperty = sourceKeyProperty,
             SourceId = sourceId,
             Steps = steps,
+            FilterParameters = filterParameters,
         };
     }
 
