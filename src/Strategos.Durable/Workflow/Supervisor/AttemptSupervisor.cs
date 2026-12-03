@@ -73,8 +73,15 @@ public sealed class AttemptSupervisor
         }
     }
 
-    internal Task VerifyRecoveryArtifactsAsync(CancellationToken cancellationToken) =>
-        this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+    internal Task VerifyRecoveryConfigurationAsync(RecoveryRuntimeSession? expected, CancellationToken cancellationToken)
+    {
+        if (this.recovery != expected)
+        {
+            throw new RecoveryGateException("The active supervisor is not bound to the host's issued recovery epoch.");
+        }
+
+        return this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+    }
 
     /// <summary>Claims one admitted visit through the existing allocator, or returns null while another supervisor owns it.</summary>
     public Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken = default)

@@ -562,7 +562,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
             RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
-            InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null)
+            InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
+            Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -636,6 +637,11 @@ public sealed partial class WorkflowCoordinatorTests
                     }
 
                     options.Services.AddSingleton(supervisedLimits!);
+                    if (supervisorOverride is not null)
+                    {
+                        options.Services.AddScoped(supervisorOverride);
+                    }
+
                     options.UseStrategosDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)));

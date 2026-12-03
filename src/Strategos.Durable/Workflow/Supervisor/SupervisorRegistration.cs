@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -55,7 +56,8 @@ public static class SupervisorRegistration
             cancellationToken.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            await services.GetRequiredService<AttemptSupervisor>().VerifyRecoveryArtifactsAsync(cancellationToken).ConfigureAwait(false);
+            await services.GetRequiredService<AttemptSupervisor>()
+                .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken).ConfigureAwait(false);
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
                 polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)
             {

@@ -4,6 +4,10 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
+using Marten;
+
+using Microsoft.Extensions.DependencyInjection;
+
 using Npgsql;
 
 using Strategos.Durable.Allocation;
@@ -336,6 +340,25 @@ public sealed partial class WorkflowCoordinatorTests
         var error = await Assert.ThrowsAsync<RecoveryGateException>(() => Fixture.StartAsync(
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), recovery: new(gate, epoch)));
         await Assert.That(error!.Message.Contains("independent worker artifact registrar", StringComparison.Ordinal)).IsTrue();
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedSupervisorStartupChecksTheResolvedSupervisorEpoch()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"overridden-supervisor-{Guid.NewGuid():N}");
+        var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
+        var limits = NewSupervisorLimits();
+        var error = await Assert.ThrowsAsync<RecoveryGateException>(() => Fixture.StartAsync(
+            supervisedRunner: runner, supervisedLimits: limits, recovery: new(gate, epoch),
+            supervisorOverride: services => new AttemptSupervisor(
+                services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<PostgresAllocator>(),
+                services.GetRequiredService<IDocumentStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
+                runner, runner, services.GetRequiredService<IDurableResultReader>(), runner, limits)));
+        await Assert.That(error!.Message).Contains("host's issued recovery epoch");
     }
 
     private sealed class SupervisorArtifactAuthority(bool keyAvailable) : IWorkerRecoveryArtifactSource, IRecoveryArtifactReader
