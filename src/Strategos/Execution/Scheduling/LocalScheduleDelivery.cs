@@ -11,7 +11,7 @@ namespace Strategos.Execution.Scheduling;
 public sealed class LocalScheduleBinding
 {
     private LocalScheduleBinding(string schedule, string projection, VersionedKey job, string schema,
-        Func<WorkflowOccurrence, LocalDispatcher, Func<ScheduleSettlement>> prepare) =>
+        Func<WorkflowOccurrence, LocalDispatcher, Func<(ScheduleSettlement Settlement, Guid? WorkId)>> prepare) =>
         (this.Schedule, this.Projection, this.Job, this.Schema, this.Prepare) = (schedule, projection, job, schema, prepare);
 
     internal string Schedule { get; }
@@ -22,7 +22,7 @@ public sealed class LocalScheduleBinding
 
     internal string Schema { get; }
 
-    internal Func<WorkflowOccurrence, LocalDispatcher, Func<ScheduleSettlement>> Prepare { get; }
+    internal Func<WorkflowOccurrence, LocalDispatcher, Func<(ScheduleSettlement Settlement, Guid? WorkId)>> Prepare { get; }
 
     /// <summary>Creates a binding for the exact compiled schedule key, job and named projection.</summary>
     public static LocalScheduleBinding Create<TRequest, TResult>(
@@ -37,11 +37,18 @@ public sealed class LocalScheduleBinding
             var invocation = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
             var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, invocation, new(occurrence.Id),
                 occurrence.AdmissionDeadline, project(occurrence.Projection));
-            return () => dispatcher.TryDispatch(job, request).Outcome switch
+            return () =>
             {
-                LocalAdmissionOutcome.Accepted => ScheduleSettlement.Delivered,
-                LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.Stopped => ScheduleSettlement.Deferred,
-                _ => ScheduleSettlement.Reconcile,
+                var admission = dispatcher.TryDispatch(job, request);
+                return admission.Outcome switch
+                {
+                    LocalAdmissionOutcome.Accepted => (ScheduleSettlement.Delivered, admission.Ticket?.WorkId),
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull when occurrence.RejectOnFull =>
+                        (ScheduleSettlement.Rejected, null),
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.Stopped =>
+                        (ScheduleSettlement.Deferred, null),
+                    _ => (ScheduleSettlement.Reconcile, null),
+                };
             };
         });
     }

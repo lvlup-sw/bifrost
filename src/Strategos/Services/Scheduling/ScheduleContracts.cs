@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 #if STRATEGOS_ANALYZER
 using Strategos.Generators.ServiceModel;
 #else
@@ -29,7 +30,12 @@ public sealed record ScheduleScope(string Service, string Tenant, string Key);
 /// <param name="AdmissionWindow">The time after journaling in which admission may occur.</param>
 public sealed record WorkflowSchedule(
     ScheduleScope Scope, ScheduleDefinition Definition, string GraphDigest, DateTimeOffset Anchor,
-    TimeSpan MissedAfter, TimeSpan AdmissionWindow);
+    TimeSpan MissedAfter, TimeSpan AdmissionWindow)
+{
+    /// <summary>Settles a definitive full-pool rejection instead of retrying until the admission deadline.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RejectOnFull { get; init; }
+}
 
 /// <summary>A provider-neutral wake hint for one persisted cursor.</summary>
 public sealed record ScheduleWake(ScheduleScope Scope, long Generation, DateTimeOffset DueAt);
@@ -53,6 +59,10 @@ public sealed record WorkflowOccurrence(
     string Id, ScheduleScope Scope, long Generation, VersionedKey Job, BindingReference Input, string GraphDigest,
     DateTimeOffset NominalAt, DateTimeOffset AdmissionDeadline)
 {
+    /// <summary>The delivery policy captured from the installed generation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool RejectOnFull { get; init; }
+
     /// <summary>The input to the compiled occurrence projection.</summary>
     public ScheduleOccurrence Projection => new(Scope.Key, Generation, NominalAt);
 }
@@ -90,6 +100,9 @@ public enum ScheduleSettlement
 
     /// <summary>Delivery cannot safely continue without reconciliation.</summary>
     Reconcile,
+
+    /// <summary>The destination definitively refused admission.</summary>
+    Rejected,
 }
 
 /// <summary>Stores schedule cursors and settles their immutable delivery obligations.</summary>
@@ -112,4 +125,64 @@ public interface IWorkflowScheduleJournal
     /// <summary>Fences settlement by generation, lease and original occurrence identity.</summary>
     ValueTask<bool> SettleAsync(ScheduleDeliveryClaim claim, ScheduleSettlement settlement,
         DateTimeOffset now, DateTimeOffset? retryAt = null, CancellationToken cancellationToken = default);
+}
+
+/// <summary>The outcome of recording a caller-identified manual occurrence.</summary>
+public enum ManualScheduleOutcome
+{
+    /// <summary>The occurrence was recorded for delivery.</summary>
+    Accepted,
+
+    /// <summary>This request already owns the returned occurrence.</summary>
+    Duplicate,
+
+    /// <summary>The schedule or the retained request belongs to a different generation.</summary>
+    Conflict,
+
+    /// <summary>No schedule exists at the trusted scope.</summary>
+    Missing,
+
+    /// <summary>All manual delivery slots for this service are occupied.</summary>
+    Capacity,
+}
+
+/// <summary>The committed outcome and original occurrence identity when available.</summary>
+public sealed record ManualScheduleResult(ManualScheduleOutcome Outcome, string? OccurrenceId = null);
+
+/// <summary>The last committed delivery disposition of a recorded occurrence.</summary>
+public enum WorkflowOccurrenceStatus
+{
+    /// <summary>The occurrence awaits delivery or retry.</summary>
+    Pending,
+
+    /// <summary>The destination accepted the occurrence.</summary>
+    Delivered,
+
+    /// <summary>The delivery expired or requires reconciliation.</summary>
+    NeedsReview,
+
+    /// <summary>A newer generation retired this obligation before delivery.</summary>
+    Superseded,
+
+    /// <summary>The destination definitively refused admission.</summary>
+    Rejected,
+}
+
+/// <summary>A recorded occurrence and its allocation identity if known.</summary>
+public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, WorkflowOccurrenceStatus Status, Guid? WorkId);
+
+/// <summary>Scoped reads and manual admission into the authoritative schedule journal.</summary>
+/// <remarks>The calling host must supply a trusted scope. Manual work uses the installed generation and its delivery binding.</remarks>
+public interface IWorkflowScheduleOperations
+{
+    /// <summary>Reads the installed generation and calendar cursor at the trusted scope.</summary>
+    ValueTask<WorkflowScheduleState?> ReadScheduleAsync(ScheduleScope scope, CancellationToken cancellationToken = default);
+
+    /// <summary>Records one occurrence for a request without advancing the calendar cursor.</summary>
+    ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, long expectedGeneration, string requestId,
+        DateTimeOffset now, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the original occurrence and its delivery state at the trusted scope.</summary>
+    ValueTask<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(ScheduleScope scope, string occurrenceId,
+        CancellationToken cancellationToken = default);
 }

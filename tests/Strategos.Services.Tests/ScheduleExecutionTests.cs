@@ -111,6 +111,84 @@ public sealed class ScheduleExecutionTests
         await host.StopAsync();
     }
 
+    [Test]
+    public async Task NormalLocalHostDeliversAndReadsAManualOccurrenceBeforeTheCalendarIsDue()
+    {
+        var builder = Service.Create("manual-local");
+        var input = new Schema<string>("schedule.input");
+        var pool = builder.Pool("daily");
+        var job = builder.Job("report", 1, input, input).In(pool).Handler("report.worker");
+        var now = new DateTimeOffset(2028, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var due = now.AddHours(1);
+        builder.Schedule("daily", 1, job, CadenceDefinition.Once(due)).Input("report.request", Project);
+        var compiled = ServiceCompiler.Compile(builder.Build()).Service!;
+        var typedJob = TypedJob<string, string>.From(job);
+        var completed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typedJob, "report.worker",
+            async (context, payload, cancellationToken) =>
+            {
+                completed.TrySetResult(context.Operation.Value);
+                await resume.Task.WaitAsync(cancellationToken);
+                return payload;
+            }).Build();
+        var bindings = new LocalScheduleBindings(compiled.Dispatcher,
+            [LocalScheduleBinding.Create("daily", "report.request", typedJob, Project)]);
+        var app = Host.CreateApplicationBuilder();
+        app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(now));
+        app.Services.AddStrategosHostProfile(HostProfile.Development);
+        app.Services.AddStrategosLocalExecution(compiled, worker,
+            new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) }, schedules: bindings);
+        var host = app.Build();
+        await using var running = (IAsyncDisposable)host;
+        var scope = new ScheduleScope("manual-local", "tenant", "daily");
+        var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
+        var operations = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
+        await Assert.That(ReferenceEquals(journal, operations)).IsTrue();
+        await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, now,
+            TimeSpan.Zero, TimeSpan.FromMinutes(1)) { RejectOnFull = true });
+        var triggered = await operations.TriggerAsync(scope, 1, "request", now);
+        await Assert.That(triggered.Outcome).IsEqualTo(ManualScheduleOutcome.Accepted);
+        var id = triggered.OccurrenceId!;
+        await Assert.That(await operations.TriggerAsync(scope, 1, "request", now.AddMinutes(1)))
+            .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id));
+        await Assert.That((await operations.ReadScheduleAsync(scope))!.NextAt).IsEqualTo(due);
+        await Assert.That(await operations.ReadOccurrenceAsync(scope with { Tenant = "other" }, id)).IsNull();
+        await host.StartAsync();
+        try
+        {
+            await Assert.That(await completed.Task.WaitAsync(TimeSpan.FromSeconds(5))).IsEqualTo(id);
+            var receipt = (await operations.ReadOccurrenceAsync(scope, id))!;
+            await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+            await Assert.That(receipt.WorkId).IsNotNull();
+
+            var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+            var filler = dispatcher.TryDispatch(typedJob, new(scope.Tenant, Guid.NewGuid(), new("filler"), due, "queued"));
+            await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            var second = await operations.TriggerAsync(scope, 1, "while-full", now);
+            var delivery = host.Services.GetRequiredService<LocalScheduleDelivery>();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (true)
+            {
+                await delivery.RunDueAsync(1, limit.Token);
+                var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId!, limit.Token))!;
+                if (refused.Status != WorkflowOccurrenceStatus.Pending)
+                {
+                    await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+                    await Assert.That(refused.WorkId).IsNull();
+                    break;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(10), limit.Token);
+            }
+        }
+        finally
+        {
+            resume.TrySetResult();
+            await host.StopAsync();
+        }
+    }
+
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
     private static WorkflowSchedule Spec(DateTimeOffset anchor, CadenceDefinition cadence,

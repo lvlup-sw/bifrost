@@ -159,6 +159,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var disposition = admission.Status switch
         {
             AdmissionStatus.Accepted or AdmissionStatus.Duplicate when admission.Receipt is not null => ScheduleSettlement.Delivered,
+            AdmissionStatus.Full when occurrence.RejectOnFull => ScheduleSettlement.Rejected,
             AdmissionStatus.Full => ScheduleSettlement.Deferred,
             _ => ScheduleSettlement.Reconcile,
         };
@@ -214,7 +215,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await using var write = new NpgsqlCommand(
             """
             UPDATE strategos_schedule.occurrence
-            SET disposition = CASE WHEN $8 < deadline THEN 0 WHEN $9 THEN 1 ELSE 2 END,
+            SET disposition = CASE WHEN $8 < deadline THEN 0 WHEN $9 THEN 1 WHEN $11 THEN 4 ELSE 2 END,
                 available_at = CASE WHEN $8 < deadline THEN $8 ELSE available_at END,
                 lease_token = NULL, lease_expires_at = NULL, work_id = $10
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
@@ -224,6 +225,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Timestamp(write, retryAt);
         write.Parameters.AddWithValue(settlement == ScheduleSettlement.Delivered);
         write.Parameters.AddWithValue(NpgsqlDbType.Uuid, workId is { } id ? id : DBNull.Value);
+        write.Parameters.AddWithValue(settlement == ScheduleSettlement.Rejected);
         if (await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
             throw new InvalidOperationException("The locked schedule delivery did not settle.");

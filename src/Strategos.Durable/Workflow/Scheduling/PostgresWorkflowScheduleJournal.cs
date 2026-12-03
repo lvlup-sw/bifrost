@@ -21,7 +21,7 @@ namespace Strategos.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal(
     NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null,
     RecoveryRuntimeSession? recovery = null)
-    : IBatchedWorkflowScheduleJournal
+    : IBatchedWorkflowScheduleJournal, IWorkflowScheduleOperations
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS strategos_schedule.schedule (
@@ -63,6 +63,27 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             (service, nominal_at, tenant, schedule_key, id) WHERE disposition = 0;
         """;
 
+    private const string ManualOccurrenceSchema = """
+        ALTER TABLE strategos_schedule.occurrence
+            ADD COLUMN is_manual boolean NOT NULL DEFAULT false,
+            DROP CONSTRAINT occurrence_disposition_check,
+            ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 4);
+        DO $migration$
+        DECLARE
+            old_constraint text;
+        BEGIN
+            SELECT conname INTO STRICT old_constraint FROM pg_constraint
+            WHERE conrelid = 'strategos_schedule.occurrence'::regclass AND contype = 'u'
+              AND pg_get_constraintdef(oid) = 'UNIQUE (service, tenant, schedule_key, generation, nominal_at)';
+            EXECUTE format('ALTER TABLE strategos_schedule.occurrence DROP CONSTRAINT %I', old_constraint);
+        END;
+        $migration$;
+        CREATE UNIQUE INDEX occurrences_calendar_identity ON strategos_schedule.occurrence
+            (service, tenant, schedule_key, generation, nominal_at) WHERE NOT is_manual;
+        CREATE INDEX occurrences_manual_pending ON strategos_schedule.occurrence (service)
+            WHERE is_manual AND disposition = 0;
+        """;
+
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
 
@@ -85,7 +106,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 1)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 2)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -98,17 +119,24 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             CREATE TABLE IF NOT EXISTS strategos_schedule.migration (version integer PRIMARY KEY);
             """, connection, transaction);
         await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 1, Schema, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 2, ManualOccurrenceSchema, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task ApplyMigrationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        int version, string sql, CancellationToken cancellationToken)
+    {
         await using var claim = new NpgsqlCommand("""
-            INSERT INTO strategos_schedule.migration (version) VALUES (1)
+            INSERT INTO strategos_schedule.migration (version) VALUES ($1)
             ON CONFLICT DO NOTHING RETURNING version
             """, connection, transaction);
-        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is 1)
+        claim.Parameters.AddWithValue(version);
+        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null)
         {
-            await using var command = new NpgsqlCommand(Schema, connection, transaction);
+            await using var command = new NpgsqlCommand(sql, connection, transaction);
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -244,7 +272,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
         var state = JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowScheduleState)!;
         var plan = ScheduleOccurrenceCalculator.Reconcile(state, now);
-        int records = await RecordOccurrencesAsync(connection, transaction, plan, now, cancellationToken).ConfigureAwait(false);
+        int records = await RecordOccurrencesAsync(connection, transaction, plan.Occurrences, now, false, cancellationToken).ConfigureAwait(false);
         if (records > 0)
         {
             await this.ObserveAsync(ExecutionTransaction.Request,
@@ -266,21 +294,21 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     }
 
     private static async Task<int> RecordOccurrencesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        WorkflowSchedulePlan plan, DateTimeOffset now, CancellationToken cancellationToken)
+        IReadOnlyList<WorkflowOccurrence> occurrences, DateTimeOffset now, bool isManual, CancellationToken cancellationToken)
     {
-        if (plan.Occurrences.IsEmpty)
+        if (occurrences.Count == 0)
         {
             return 0;
         }
 
         await using var batch = new NpgsqlBatch(connection, transaction);
-        foreach (var occurrence in plan.Occurrences)
+        foreach (var occurrence in occurrences)
         {
             var command = new NpgsqlBatchCommand(
                 """
                 INSERT INTO strategos_schedule.occurrence
-                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING
+                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body, is_manual)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT DO NOTHING
                 """);
             command.Parameters.AddWithValue(occurrence.Scope.Service);
             command.Parameters.AddWithValue(occurrence.Scope.Tenant);
@@ -291,6 +319,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             command.Parameters.AddWithValue(occurrence.AdmissionDeadline);
             command.Parameters.AddWithValue(now);
             command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
+            command.Parameters.AddWithValue(isManual);
             batch.BatchCommands.Add(command);
         }
 

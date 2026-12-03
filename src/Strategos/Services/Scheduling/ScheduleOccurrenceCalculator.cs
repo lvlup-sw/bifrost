@@ -30,6 +30,7 @@ public static class ScheduleOccurrenceCalculator
     private const int ScanLimit = 512;
     private const int BatchLimit = 100;
     private const long MaxGeneration = 9_007_199_254_740_991;
+    private static readonly Encoding ManualRequestEncoding = new UTF8Encoding(false, true);
 
     /// <summary>Checks the compiled cadence, timezone, generation and missed-occurrence policy.</summary>
     public static bool IsValid(ScheduleDefinition definition)
@@ -150,6 +151,27 @@ public static class ScheduleOccurrenceCalculator
         return PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(input));
     }
 
+    /// <summary>Hashes the scoped manual request independently of delivery time and calendar identity.</summary>
+    public static string ManualOccurrenceId(ScheduleScope scope, string requestId)
+    {
+        CheckScope(scope);
+        PortablePlatform.ThrowIfNullOrWhiteSpace(requestId, nameof(requestId));
+        if (requestId.IndexOf('\0') >= 0 || ManualRequestEncoding.GetByteCount(requestId) > 512)
+        {
+            throw new ArgumentException("Use at most 512 UTF-8 bytes without NUL.", nameof(requestId));
+        }
+
+        return PortablePlatform.Sha256Hex(ManualRequestEncoding.GetBytes(
+            $"bifrost-manual-schedule-v2\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{requestId}"));
+    }
+
+    /// <summary>Builds a manual occurrence from the installed deployment settings.</summary>
+    public static WorkflowOccurrence ManualOccurrence(WorkflowSchedule schedule, string requestId, DateTimeOffset now)
+    {
+        now = CanonicalUtc(now);
+        return Occurrence(schedule, now, now, ManualOccurrenceId(schedule.Scope, requestId));
+    }
+
     /// <summary>Encodes the exact installed generation settings for same-generation conflict detection.</summary>
     public static string RegistrationFingerprint(WorkflowSchedule schedule) =>
         PortablePlatform.Sha256Hex(JsonSerializer.SerializeToUtf8Bytes(schedule, ScheduleJsonContext.Default.WorkflowSchedule));
@@ -186,13 +208,17 @@ public static class ScheduleOccurrenceCalculator
             _ => throw new InvalidOperationException("The installed calendar has an invalid cadence."),
         };
 
-    private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset nominal, DateTimeOffset now)
+    private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset nominal, DateTimeOffset now,
+        string? id = null)
     {
         var definition = schedule.Definition;
         return new WorkflowOccurrence(
-            OccurrenceId(schedule.Scope, definition.Generation, nominal), schedule.Scope, definition.Generation,
+            id ?? OccurrenceId(schedule.Scope, definition.Generation, nominal), schedule.Scope, definition.Generation,
             definition.Job, definition.Input!, schedule.GraphDigest, nominal,
-            CalendarMath.Add(now, schedule.AdmissionWindow) ?? CanonicalUtc(DateTimeOffset.MaxValue));
+            CalendarMath.Add(now, schedule.AdmissionWindow) ?? CanonicalUtc(DateTimeOffset.MaxValue))
+        {
+            RejectOnFull = schedule.RejectOnFull,
+        };
     }
 
     private static void CheckScope(ScheduleScope scope)

@@ -105,6 +105,88 @@ public sealed class ScheduleJournalTests
     }
 
     [Test]
+    public async Task ManualRequestsReplayAfterRestartAndShareAtomicCalendarDelivery()
+    {
+        await using var source = DataSource();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var harness = new ExecutionHarness(now);
+        var journal = new PostgresWorkflowScheduleJournal(source, observer: harness);
+        var replacement = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        await replacement.InitializeAsync();
+        var spec = ScheduleAt(now);
+        var scope = spec.Scope;
+        await Assert.That((await journal.TriggerAsync(scope, 1, "request", now)).Outcome).IsEqualTo(ManualScheduleOutcome.Missing);
+        await journal.RegisterAsync(spec);
+        var initial = await journal.ReadScheduleAsync(scope);
+        var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, "request");
+        var barrier = harness.StopAt(new(ExecutionTransaction.Request, TransactionMoment.AfterWrite, id, "schedule-manual-occurrence"));
+        var interrupted = journal.TriggerAsync(scope, 1, "request", now).AsTask();
+        await InterruptAsync(barrier, interrupted);
+        await Assert.That(await replacement.ReadOccurrenceAsync(scope, id)).IsNull();
+
+        var triggers = await Task.WhenAll(journal.TriggerAsync(scope, 1, "request", now).AsTask(),
+            replacement.TriggerAsync(scope, 1, "request", now).AsTask());
+        await Assert.That(triggers.Count(trigger => trigger.Outcome == ManualScheduleOutcome.Accepted)).IsEqualTo(1);
+        await Assert.That(triggers.Count(trigger => trigger.Outcome == ManualScheduleOutcome.Duplicate)).IsEqualTo(1);
+        await Assert.That(triggers.All(trigger => trigger.OccurrenceId == id)).IsTrue();
+        await Assert.That((await replacement.ReadScheduleAsync(scope))!.NextAt).IsEqualTo(initial!.NextAt);
+        await Assert.That(await replacement.ReadOccurrenceAsync(scope with { Tenant = "other" }, id)).IsNull();
+        await Assert.That(await journal.ReconcileAsync(initial.Wake!, now)).IsEqualTo(1);
+        var calendarId = ScheduleOccurrenceCalculator.OccurrenceId(scope, 1, now);
+        await Assert.That(calendarId).IsNotEqualTo(id);
+        var receipt = (await replacement.ReadOccurrenceAsync(scope, id))!;
+        await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
+        await Assert.That(receipt.Occurrence.NominalAt).IsEqualTo((await replacement.ReadOccurrenceAsync(scope, calendarId))!.Occurrence.NominalAt);
+
+        var route = new DurableJobRoute(Digest, Job, $"pool-{Guid.NewGuid():N}", new(2, 2));
+        using var payload = JsonDocument.Parse("{}");
+        for (var index = 0; index < 2; index++)
+        {
+            var claim = (await replacement.ClaimAsync(scope.Service, now, Lease))!;
+            var admitted = await replacement.AdmitAsync(claim, route, payload.RootElement, now, Lease)
+                ?? throw new InvalidOperationException("The expected delivery lease did not settle.");
+            await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
+            var recorded = (await journal.ReadOccurrenceAsync(scope, claim.Occurrence.Id))!;
+            await Assert.That(recorded.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+            await Assert.That(recorded.WorkId).IsEqualTo(admitted.Receipt!.WorkId);
+        }
+
+        await replacement.RegisterAsync(spec with { Definition = spec.Definition with { Generation = 2 } });
+        await Assert.That(await replacement.TriggerAsync(scope, 1, "request", now.AddSeconds(1)))
+            .IsEqualTo(new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id));
+        await Assert.That((await replacement.TriggerAsync(scope, 2, "request", now)).Outcome).IsEqualTo(ManualScheduleOutcome.Conflict);
+        await Assert.That((await replacement.TriggerAsync(scope, 1, "new-request", now)).Outcome).IsEqualTo(ManualScheduleOutcome.Conflict);
+    }
+
+    [Test]
+    public async Task ConcurrentManualRequestsAcrossSchedulesShareTheServiceLimit()
+    {
+        await using var source = DataSource();
+        var journal = new PostgresWorkflowScheduleJournal(source);
+        await journal.InitializeAsync();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var first = ScheduleAt(now);
+        var second = first with { Scope = first.Scope with { Tenant = "second" } };
+        await journal.RegisterAsync(first);
+        await journal.RegisterAsync(second);
+        var scopes = new[] { first.Scope, second.Scope };
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(index =>
+            new PostgresWorkflowScheduleJournal(source).TriggerAsync(scopes[index % 2], 1, $"request-{index}", now).AsTask()));
+        await Assert.That(results.Count(result => result.Outcome == ManualScheduleOutcome.Accepted))
+            .IsEqualTo(ScheduleDeliveryRules.ManualSlotsPerService);
+        await Assert.That(results.Count(result => result.Outcome == ManualScheduleOutcome.Capacity)).IsEqualTo(4);
+        var accepted = Array.FindIndex(results, result => result.Outcome == ManualScheduleOutcome.Accepted);
+        var refused = Array.FindIndex(results, result => result.Outcome == ManualScheduleOutcome.Capacity);
+        await Assert.That((await journal.TriggerAsync(scopes[accepted % 2], 1, $"request-{accepted}", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Duplicate);
+        var claim = (await journal.ClaimAsync(first.Scope.Service, now, Lease))!;
+        await Assert.That(await journal.SettleAsync(claim, ScheduleSettlement.Delivered, now)).IsTrue();
+        await Assert.That((await journal.TriggerAsync(scopes[refused % 2], 1, $"request-{refused}", now)).Outcome)
+            .IsEqualTo(ManualScheduleOutcome.Accepted);
+    }
+
+    [Test]
     public async Task SimultaneousDuplicateWakesAndAbortedCursorWriteEmitOneOccurrence()
     {
         await using var source = DataSource();
@@ -174,6 +256,20 @@ public sealed class ScheduleJournalTests
             await Assert.That((await allocator.AdmitAsync(seed, blocker, route.Limits)).Status).IsEqualTo(AdmissionStatus.Accepted);
             await seed.CommitAsync();
         }
+
+        var rejectOnFull = ScheduleAt(now) with { RejectOnFull = true };
+        await Assert.That(await journal.RegisterAsync(rejectOnFull)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That(await journal.RegisterAsync(rejectOnFull with { RejectOnFull = false }))
+            .IsEqualTo(ScheduleRegistrationOutcome.Conflict);
+        var manual = await journal.TriggerAsync(rejectOnFull.Scope, 1, "while-full", now);
+        var rejected = (await journal.ClaimAsync(rejectOnFull.Scope.Service, now, Lease))!;
+        await Assert.That(rejected.Occurrence.Id).IsEqualTo(manual.OccurrenceId!);
+        await Assert.That((await journal.AdmitAsync(rejected, route, payload, now, Lease))!.Value.Status)
+            .IsEqualTo(AdmissionStatus.Full);
+        var refused = (await journal.ReadOccurrenceAsync(rejectOnFull.Scope, manual.OccurrenceId!))!;
+        await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+        await Assert.That(refused.WorkId).IsNull();
+        await Assert.That(await journal.ClaimAsync(rejectOnFull.Scope.Service, now + Lease, Lease)).IsNull();
 
         var original = (await journal.ClaimAsync(spec.Scope.Service, now, Lease))!;
         var id = original.Occurrence.Id;

@@ -3,7 +3,7 @@ using Strategos.Services.Scheduling;
 namespace Strategos.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
-public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
+public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations
 {
     private readonly Lock gate = new();
     private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
@@ -30,7 +30,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
 
             foreach (var retired in this.deliveries.Values.Where(delivery => delivery.Pending && delivery.Occurrence.Scope == schedule.Scope))
             {
-                retired.Pending = false;
+                retired.Status = WorkflowOccurrenceStatus.Superseded;
             }
 
             this.schedules[schedule.Scope] = (proposed, fingerprint);
@@ -91,7 +91,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
             foreach (var expired in this.deliveries.Values.Where(delivery => delivery.Pending &&
                          delivery.Occurrence.Scope.Service == service && delivery.Occurrence.AdmissionDeadline <= now))
             {
-                expired.Pending = false;
+                expired.Status = WorkflowOccurrenceStatus.NeedsReview;
             }
 
             var next = this.deliveries.Values.Where(delivery => delivery.Pending && delivery.AvailableAt <= now &&
@@ -128,7 +128,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
                 return ValueTask.FromResult(false);
             }
 
-            Settle(delivery, retry);
+            Settle(delivery, settlement, retry);
             return ValueTask.FromResult(true);
         }
     }
@@ -138,6 +138,13 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
     public bool OfferLocal(
         ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
         Func<WorkflowOccurrence, ScheduleSettlement> offer, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(offer);
+        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null), cancellationToken);
+    }
+
+    internal bool OfferLocal(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
+        Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId)> offer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(offer);
@@ -154,14 +161,79 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
 
             if (delivery.Occurrence.AdmissionDeadline <= now)
             {
-                delivery.Pending = false;
+                delivery.Status = WorkflowOccurrenceStatus.NeedsReview;
                 return false;
             }
 
-            var result = offer(delivery.Occurrence);
+            var (result, workId) = offer(delivery.Occurrence);
             DateTimeOffset? retry = result == ScheduleSettlement.Deferred ? now + retryDelay : null;
-            Settle(delivery, ScheduleDeliveryRules.RetryAt(result, now, retry));
+            Settle(delivery, result, ScheduleDeliveryRules.RetryAt(result, now, retry));
+            delivery.WorkId = workId;
             return true;
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<WorkflowScheduleState?> ReadScheduleAsync(ScheduleScope scope, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            return ValueTask.FromResult(this.schedules.TryGetValue(scope, out var current) ? current.State : null);
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<ManualScheduleResult> TriggerAsync(ScheduleScope scope, long expectedGeneration, string requestId,
+        DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedGeneration);
+        cancellationToken.ThrowIfCancellationRequested();
+        var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, requestId);
+        lock (this.gate)
+        {
+            if (this.deliveries.TryGetValue(id, out var prior))
+            {
+                return ValueTask.FromResult(prior.Occurrence.Generation == expectedGeneration
+                    ? new ManualScheduleResult(ManualScheduleOutcome.Duplicate, id)
+                    : new ManualScheduleResult(ManualScheduleOutcome.Conflict));
+            }
+
+            if (!this.schedules.TryGetValue(scope, out var current))
+            {
+                return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Missing));
+            }
+
+            if (current.State.Schedule.Definition.Generation != expectedGeneration)
+            {
+                return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Conflict));
+            }
+
+            if (this.deliveries.Values.Count(delivery => delivery.IsManual && delivery.Pending &&
+                    delivery.Occurrence.Scope.Service == scope.Service) >= ScheduleDeliveryRules.ManualSlotsPerService)
+            {
+                return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Capacity));
+            }
+
+            var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.State.Schedule, requestId, now);
+            this.deliveries.Add(id, new Delivery(occurrence, occurrence.NominalAt) { IsManual = true });
+            return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Accepted, id));
+        }
+    }
+
+    /// <inheritdoc />
+    public ValueTask<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(ScheduleScope scope, string occurrenceId,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentException.ThrowIfNullOrWhiteSpace(occurrenceId);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            return ValueTask.FromResult<WorkflowOccurrenceReceipt?>(
+                this.deliveries.TryGetValue(occurrenceId, out var delivery) && delivery.Occurrence.Scope == scope
+                    ? new(delivery.Occurrence, delivery.Status, delivery.WorkId) : null);
         }
     }
 
@@ -173,7 +245,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
             ? delivery : null;
     }
 
-    private static void Settle(Delivery delivery, DateTimeOffset? retry)
+    private static void Settle(Delivery delivery, ScheduleSettlement settlement, DateTimeOffset? retry)
     {
         if (retry is { } next && next < delivery.Occurrence.AdmissionDeadline)
         {
@@ -183,7 +255,12 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
         }
         else
         {
-            delivery.Pending = false;
+            delivery.Status = settlement switch
+            {
+                ScheduleSettlement.Delivered => WorkflowOccurrenceStatus.Delivered,
+                ScheduleSettlement.Rejected => WorkflowOccurrenceStatus.Rejected,
+                _ => WorkflowOccurrenceStatus.NeedsReview,
+            };
         }
     }
 
@@ -200,13 +277,22 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal
 
         internal DateTimeOffset LeaseExpiresAt { get; set; } = DateTimeOffset.MinValue;
 
-        internal bool Pending { get; set; } = true;
+        internal WorkflowOccurrenceStatus Status { get; set; }
+
+        internal Guid? WorkId { get; set; }
+
+        internal bool IsManual { get; init; }
+
+        internal bool Pending => this.Status == WorkflowOccurrenceStatus.Pending;
     }
 }
 
 /// <summary>Shared validation and canonical timestamps for lease and retry enforcement.</summary>
 public static class ScheduleDeliveryRules
 {
+    /// <summary>The maximum pending manual occurrences admitted for one service.</summary>
+    public const int ManualSlotsPerService = 4;
+
     /// <summary>Requires a positive lease representable in both journals.</summary>
     public static void ValidateLease(TimeSpan lease) =>
         ArgumentOutOfRangeException.ThrowIfLessThan(lease.Ticks, TimeSpan.TicksPerMicrosecond, nameof(lease));

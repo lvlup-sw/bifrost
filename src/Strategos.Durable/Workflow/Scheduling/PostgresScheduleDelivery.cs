@@ -128,6 +128,7 @@ public static partial class PostgresScheduleRegistration
         services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(
             DurableWorkflowRegistration.DataSource(provider), recovery: provider.GetService<RecoveryRuntimeSession>()));
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
+        services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.TryAddSingleton<WorkflowScheduleRunner>();
         return services;
     }
