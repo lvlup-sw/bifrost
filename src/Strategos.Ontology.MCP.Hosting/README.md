@@ -76,3 +76,9 @@ invoke the existing ontology action pipeline under that authority.
 
 Scoped semantic queries, raw filters, interface narrowing, include options,
 validation, and edge-attribute traversal are unavailable through this catalog.
+
+A scoped server can register one `AddScopedOntologySearch<T>` binding per
+domain-qualified descriptor. The binding pins the retrieval profile, ranking
+mode, result limit, and lexical field where required. A caller supplies the
+search text in `ontology_query.semanticQuery`. Knowledge applies the current
+tenant and actor visibility before ranking, including in hybrid mode.

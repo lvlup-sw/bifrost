@@ -8,13 +8,14 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 // Colocated in one fixture file (matching the sibling test project's
 // TestOntologyGraphFactory.cs); DTO-like types are immutable records, the
 // ontology classes are sealed.
-public sealed record TestPosition
+public sealed record TestPosition : Strategos.Ontology.ObjectSets.ISearchable
 {
     public string Tenant { get; init; } = "";
     public string Owner { get; init; } = "";
     public string Id { get; init; } = "";
     public string Symbol { get; init; } = "";
     public decimal Quantity { get; init; }
+    public float[] Embedding { get; init; } = [1, 0, 0];
 }
 
 public sealed record TestOrder

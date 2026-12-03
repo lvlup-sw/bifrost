@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Strategos.Ontology.Configuration;
 using Strategos.Ontology.Embeddings;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.Npgsql;
 using Strategos.Ontology.ObjectSets;
 
@@ -36,7 +37,7 @@ public sealed partial class ProviderBoundDispatchTests
             var store = provider.GetRequiredService<PgVectorObjectSetProvider>();
             await store.EnsureAllSchemasAsync();
             await SeedScopedRowsAsync(provider.GetRequiredService<IObjectSetWriter>());
-            await VerifyScopedCatalogAsync(provider.GetRequiredService<OntologyGraph>(), store);
+            await VerifyScopedCatalogAsync(provider.GetRequiredService<OntologyGraph>(), store, KnowledgeSearchMode.Hybrid);
         }
         finally
         {

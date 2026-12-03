@@ -241,7 +241,8 @@ public sealed partial class ProviderBoundDispatchTests
         await rows.RelateAsync("TestPosition", "P-3", "Orders", "TestOrder", "ORDER-WRONG-ROOT");
     }
 
-    private static async Task VerifyScopedCatalogAsync(OntologyGraph graph, IObjectSetProvider rows)
+    private static async Task VerifyScopedCatalogAsync(
+        OntologyGraph graph, IObjectSetProvider rows, KnowledgeSearchMode searchMode = KnowledgeSearchMode.Lexical)
     {
         var mutations = new RecordingDispatcher();
         var authority = new AuthorityAuthorizationActionDispatcher(mutations, graph);
@@ -255,6 +256,10 @@ public sealed partial class ProviderBoundDispatchTests
         var visibility = new RowVisibility();
         services.AddSingleton<IKnowledgeAccessPolicy>(visibility);
         services.AddKnowledgeQueries<RowVisibility>();
+        services.AddScopedOntologySearch<TestPosition>(
+            new ActionSubject("trading", "TestPosition"), new KnowledgeRetrievalProfile("positions-v1", "snapshot-1", "fixture-embedding"),
+            searchMode, row => row.Symbol, topK: 1);
+
         var knowledge = new KnowledgeQuery(graph, rows, visibility);
         ClaimsPrincipal current = Principal("north", "read", "act", "advanced");
         services.AddMcpServer()
@@ -295,11 +300,23 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ACTOR");
             await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
 
-            foreach (string option in new[] { "filter", "semanticQuery", "include", "interfaceName" })
+            foreach (string option in new[] { "filter", "include", "interfaceName" })
             {
                 await Assert.ThrowsAsync<McpProtocolException>(() =>
                     client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { [option] = "anything" }).AsTask());
             }
+
+            var search = await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-REVIEWER" });
+            var ranked = search.StructuredContent!.Value;
+            await Assert.That(ranked.GetProperty("resultKind").GetString()).IsEqualTo("semantic");
+            await Assert.That(ranked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+            await Assert.That(ranked.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+            await Assert.That(ranked.GetProperty("scores").GetArrayLength()).IsEqualTo(1);
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?> { ["objectType"] = "TestOrder", ["semanticQuery"] = "anything" }).AsTask());
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "anything", ["traverseLink"] = "Orders" }).AsTask());
 
             foreach (string unavailable in new[] { "P-2", "P-3", "P-4" })
             {

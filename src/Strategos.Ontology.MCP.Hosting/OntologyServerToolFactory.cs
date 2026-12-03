@@ -175,9 +175,19 @@ public static class OntologyServerToolFactory
             CancellationToken ct = default) =>
         {
             if (context.Services?.GetService<KnowledgeScope>() is not null &&
-                (filter is not null || interfaceName is not null || include is not null || semanticQuery is not null))
+                (filter is not null || interfaceName is not null || include is not null || (semanticQuery is not null && (traverseLink is not null || cursor is not null))))
             {
                 throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
+            }
+
+            if (semanticQuery is not null && context.Services?.GetService<KnowledgeScope>() is not null)
+            {
+                if (context.Services.GetService<IObjectSetProvider>() is not ScopedInboundObjectSets scoped)
+                {
+                    throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
+                }
+
+                return (QueryResultUnion)await scoped.SearchAsync(objectType, domain, semanticQuery, ct);
             }
 
             var tool = new OntologyQueryTool(

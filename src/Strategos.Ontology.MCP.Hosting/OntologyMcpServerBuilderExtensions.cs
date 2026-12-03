@@ -171,7 +171,7 @@ public static class OntologyMcpServerBuilderExtensions
 
             var identity = new KnowledgeScope(scope.Tenant, scope.Principal);
             var knowledge = services.GetService<KnowledgeQuery>();
-            var sets = knowledge?.UsesGraph(graph) == true ? new ScopedInboundObjectSets(graph, knowledge, identity) : null;
+            var sets = knowledge?.UsesGraph(graph) == true ? new ScopedInboundObjectSets(graph, knowledge, identity, services) : null;
             return new ScopedToolBinding(graph, identity, authorizer, sets, services.GetService<IScopedOntologyActionDispatcher>());
         }
 

@@ -1,0 +1,60 @@
+using System.Linq.Expressions;
+
+using Microsoft.Extensions.DependencyInjection;
+
+using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Knowledge;
+
+namespace Strategos.Ontology.MCP.Hosting;
+
+/// <summary>Registers the retrieval profiles an authenticated MCP endpoint can execute.</summary>
+public static class ScopedOntologySearchRegistration
+{
+    /// <summary>Enables bounded semantic queries for one domain-qualified object type.</summary>
+    /// <remarks>The host must configure the storage and embedding provider for the pinned profile.</remarks>
+    public static IServiceCollection AddScopedOntologySearch<T>(
+        this IServiceCollection services,
+        ActionSubject subject,
+        KnowledgeRetrievalProfile profile,
+        KnowledgeSearchMode mode,
+        Expression<Func<T, string>>? lexicalField = null,
+        int topK = 5,
+        double minimumVectorRelevance = 0.7) where T : class
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(subject);
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentOutOfRangeException.ThrowIfLessThan(topK, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(topK, OntologyQueryTool.MaxPageSize);
+        if (!Enum.IsDefined(mode) || !double.IsFinite(minimumVectorRelevance) || minimumVectorRelevance is < 0 or > 1)
+        {
+            throw new ArgumentException("Use a supported retrieval mode and a finite relevance between zero and one.");
+        }
+
+        if ((mode != KnowledgeSearchMode.Lexical && profile.EmbeddingModel is null) ||
+            (mode != KnowledgeSearchMode.Vector && lexicalField is null))
+        {
+            throw new ArgumentException("The retrieval profile requires an embedding model or lexical field for each enabled search leg.");
+        }
+
+        if (services.Any(entry => entry.ServiceType == typeof(ScopedOntologySearch) && Equals(entry.ServiceKey, subject)))
+        {
+            throw new InvalidOperationException("A scoped retrieval profile already exists for this object type.");
+        }
+
+        return services.AddKeyedSingleton(subject, new ScopedOntologySearch(typeof(T), async (graph, knowledge, scope, query, ct) =>
+        {
+            var result = await knowledge.For<T>(scope, subject).SearchAsync(
+                profile, mode, query, topK, lexicalField, minimumVectorRelevance, ct);
+            var request = new SemanticQueryRequest(
+                subject.ObjectTypeName, query, topK, minimumVectorRelevance, null, null, null, null, null);
+            return SemanticQueryResult.FromRequest(
+                request, [.. result.Hits.Select(hit => hit.Item)], [.. result.Hits.Select(hit => hit.Score)],
+                hybridMeta: null, ResponseMeta.ForGraph(graph));
+        }));
+    }
+}
+
+internal sealed record ScopedOntologySearch(
+    Type ObjectType,
+    Func<OntologyGraph, KnowledgeQuery, KnowledgeScope, string, CancellationToken, Task<SemanticQueryResult>> SearchAsync);

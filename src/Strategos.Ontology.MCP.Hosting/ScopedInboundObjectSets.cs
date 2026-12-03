@@ -1,5 +1,10 @@
 using System.Diagnostics.CodeAnalysis;
 
+using Microsoft.Extensions.DependencyInjection;
+
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+
 using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.ObjectSets;
@@ -8,7 +13,7 @@ namespace Strategos.Ontology.MCP.Hosting;
 
 // The legacy MCP wire adapter still constructs its paging expression. Bound
 // services translate only the approved shape into the typed Knowledge path.
-internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope) : IObjectSetProvider
+internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services) : IObjectSetProvider
 {
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
@@ -34,6 +39,28 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
 
         var bounded = await knowledge.ReadByDescriptorAsync(scope, descriptor, link, null, page.Limit, page.Offset, ct);
         return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
+    }
+
+    internal async Task<SemanticQueryResult> SearchAsync(string objectType, string? domain, string query, CancellationToken ct)
+    {
+        var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
+            .Take(2).ToArray();
+        if (string.IsNullOrWhiteSpace(query) || query.Length > 4096 ||
+            descriptors is not [var descriptor] ||
+            services.GetKeyedService<ScopedOntologySearch>(new ActionSubject(descriptor.DomainName, descriptor.Name)) is not { } search ||
+            descriptor.ClrType != search.ObjectType)
+        {
+            throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
+
+        try
+        {
+            return await search.SearchAsync(graph, knowledge, scope, query, ct);
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
     }
 
     [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
