@@ -130,6 +130,29 @@ public sealed class ScheduleJournalTests
     }
 
     [Test]
+    public async Task ADispatcherForAnOlderGraphCannotTakeANewerOccurrence()
+    {
+        await using var source = DataSource();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
+        var original = ScheduleAt(now);
+        var previous = new PostgresWorkflowScheduleJournal(source);
+        await previous.InitializeAsync();
+        await previous.RegisterAsync(original);
+        var newer = original with { GraphDigest = new('b', 64), Definition = original.Definition with { Generation = 2 } };
+        await previous.RegisterAsync(newer);
+        await previous.ReconcileAsync((await previous.ReadDueAsync(newer.Scope.Service, now, 1)).Single(), now);
+        var priorRole = await previous.ClaimCompatibleAsync(newer.Scope.Service, [original.GraphDigest], now, Lease);
+        await Assert.That(priorRole).IsNull();
+
+        var replacement = new PostgresWorkflowScheduleJournal(source);
+        var newRole = await replacement.ClaimCompatibleAsync(newer.Scope.Service, [newer.GraphDigest], now, Lease);
+        await Assert.That(newRole!.Occurrence.GraphDigest).IsEqualTo(newer.GraphDigest);
+        await Assert.That(newRole.Occurrence.Generation).IsEqualTo(2L);
+        await Assert.That(newRole.Occurrence.Id)
+            .IsEqualTo(ScheduleOccurrenceCalculator.OccurrenceId(newer.Scope, newer.Definition.Generation, now));
+    }
+
+    [Test]
     [Arguments(MissedOccurrencePolicy.Skip, "5")]
     [Arguments(MissedOccurrencePolicy.Coalesce, "4,5")]
     [Arguments(MissedOccurrencePolicy.Replay, "1,2,5")]

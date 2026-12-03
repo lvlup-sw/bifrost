@@ -169,6 +169,7 @@ public static partial class PostgresScheduleRegistration
         : BackgroundService
     {
         private readonly TimeProvider clock = timeProvider ?? TimeProvider.System;
+        private readonly string[] graphs = [.. bindings.Keys];
 
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
@@ -179,7 +180,8 @@ public static partial class PostgresScheduleRegistration
                 {
                     for (int index = 0; index < options.BatchSize; index++)
                     {
-                        var claim = await journal.ClaimAsync(options.Service, this.clock.GetUtcNow(), options.ClaimLease, stoppingToken)
+                        var claim = await journal.ClaimCompatibleAsync(options.Service, this.graphs, this.clock.GetUtcNow(), options.ClaimLease,
+                            stoppingToken)
                             .ConfigureAwait(false);
                         if (claim is null)
                         {

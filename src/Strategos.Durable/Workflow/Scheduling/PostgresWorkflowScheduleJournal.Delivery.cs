@@ -13,8 +13,22 @@ namespace Strategos.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal
 {
     /// <inheritdoc />
-    public async ValueTask<ScheduleDeliveryClaim?> ClaimAsync(
-        string service, DateTimeOffset now, TimeSpan lease, CancellationToken cancellationToken = default)
+    public ValueTask<ScheduleDeliveryClaim?> ClaimAsync(
+        string service, DateTimeOffset now, TimeSpan lease, CancellationToken cancellationToken = default) =>
+        this.ClaimCoreAsync(service, graphDigests: null, now, lease, cancellationToken);
+
+    /// <summary>Claims work only for graph activations this dispatcher can deliver.</summary>
+    public ValueTask<ScheduleDeliveryClaim?> ClaimCompatibleAsync(
+        string service, IReadOnlyCollection<string> graphDigests, DateTimeOffset now, TimeSpan lease,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(graphDigests);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(graphDigests.Count);
+        return this.ClaimCoreAsync(service, [.. graphDigests], now, lease, cancellationToken);
+    }
+
+    private async ValueTask<ScheduleDeliveryClaim?> ClaimCoreAsync(
+        string service, string[]? graphDigests, DateTimeOffset now, TimeSpan lease, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(service);
         ScheduleDeliveryRules.ValidateLease(lease);
@@ -29,6 +43,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 SELECT id FROM strategos_schedule.occurrence
                 WHERE service = $1 AND disposition = 0 AND deadline <= $2
                     AND (lease_expires_at IS NULL OR lease_expires_at <= $2)
+                    AND ($3 IS NULL OR body->>'GraphDigest' = ANY($3))
                 ORDER BY deadline, id LIMIT 100 FOR UPDATE SKIP LOCKED
             )
             UPDATE strategos_schedule.occurrence AS o SET disposition = 2, lease_token = NULL, lease_expires_at = NULL
@@ -36,6 +51,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             """, connection, transaction);
         expire.Parameters.AddWithValue(service);
         Timestamp(expire, now);
+        BindGraphs(expire, graphDigests);
         await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
         await using var claim = new NpgsqlCommand(
@@ -45,6 +61,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 JOIN strategos_schedule.schedule AS s USING (service, tenant, schedule_key, generation)
                 WHERE o.service = $1 AND o.disposition = 0 AND o.available_at <= $2 AND o.deadline > $2
                     AND (o.lease_expires_at IS NULL OR o.lease_expires_at <= $2)
+                    AND ($5 IS NULL OR o.body->>'GraphDigest' = ANY($5))
                 ORDER BY o.nominal_at, o.tenant, o.schedule_key, o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
             )
             UPDATE strategos_schedule.occurrence AS o SET lease_token = $3, lease_expires_at = $4
@@ -54,6 +71,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         Timestamp(claim, now);
         claim.Parameters.AddWithValue(token);
         Timestamp(claim, expiresAt);
+        BindGraphs(claim, graphDigests);
         var result = await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return result is string body
@@ -199,6 +217,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new InvalidOperationException("The locked schedule delivery did not settle.");
         }
     }
+
+    private static void BindGraphs(NpgsqlCommand command, string[]? graphDigests) =>
+        command.Parameters.AddWithValue(NpgsqlDbType.Array | NpgsqlDbType.Text, graphDigests is null ? DBNull.Value : graphDigests);
 
     private static void BindLease(NpgsqlCommand command, ScheduleDeliveryClaim claim)
     {
