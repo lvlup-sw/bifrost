@@ -53,10 +53,10 @@ jobs:
           dotnet samples/Strategos.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
           dotnet samples/Strategos.AgentFramework/bin/Release/net10.0/Strategos.AgentFramework.dll
           dotnet tests/Strategos.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
-          dotnet samples/AgenticCoder/bin/Release/net10.0/AgenticCoder.dll
-          dotnet samples/MultiModelRouter/bin/Release/net10.0/MultiModelRouter.dll
-          dotnet samples/ContentPipeline/bin/Release/net10.0/ContentPipeline.dll
-          dotnet samples/ContentPipeline/bin/Release/net10.0/ContentPipeline.dll --reject
+          dotnet run --project samples/AgenticCoder --configuration Release
+          dotnet run --project samples/MultiModelRouter --configuration Release
+          dotnet run --project samples/ContentPipeline --configuration Release
+          dotnet run --project samples/ContentPipeline --configuration Release -- --reject
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
