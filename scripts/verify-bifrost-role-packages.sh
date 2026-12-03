@@ -8,17 +8,20 @@ fi
 
 archives=$(realpath -- "$1")
 runtime_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-native-smoke/Program.cs")
+dependency_versions=$(realpath -- "$(dirname "$0")/../Directory.Packages.props")
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 
-python3 - "$archives" "$probe" "$runtime_probe" <<'PY'
+python3 - "$archives" "$probe" "$runtime_probe" "$dependency_versions" <<'PY'
 import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-archives, probe, runtime_probe = map(Path, sys.argv[1:])
+archives, probe, runtime_probe, dependency_versions = map(Path, sys.argv[1:])
+container = 'Microsoft.Extensions.DependencyInjection'
+container_version = ET.parse(dependency_versions).find(f".//PackageVersion[@Include='{container}']").attrib['Version']
 packages = {}
 for path in sorted(archives.glob('*.nupkg')):
     with ZipFile(path) as archive:
@@ -37,6 +40,7 @@ for role, source in roles.items():
     package = 'LevelUp.' + role
     version = packages[package]
     (folder / 'Program.cs').write_text(source)
+    container_reference = f'\n    <PackageReference Include="{container}" Version="[{container_version}]" />' if role == 'Bifrost' else ''
     (folder / 'Consumer.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -45,7 +49,7 @@ for role, source in roles.items():
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="{package}" Version="[{version}]" />
+    <PackageReference Include="{package}" Version="[{version}]" />{container_reference}
     <CompilerVisibleProperty Include="StrategosServiceRole" />
   </ItemGroup>
 </Project>
