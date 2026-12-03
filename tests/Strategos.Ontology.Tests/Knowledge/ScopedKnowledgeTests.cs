@@ -29,6 +29,8 @@ public sealed class ScopedKnowledgeTests
         var query = serviceScope.ServiceProvider.GetRequiredService<KnowledgeQuery>();
 
         await ScopedKnowledgeFixture.VerifyAsync(query);
+        await ScopedKnowledgeFixture.SeedRankingTiesAsync(provider);
+        await ScopedKnowledgeFixture.VerifyRankingTiesAsync(query);
         await Assert.That(host.GetService<IActionDispatcher>()).IsNull();
     }
 
@@ -144,6 +146,23 @@ public static class ScopedKnowledgeFixture
         await writer.RelateAsync(nameof(Document), "other-actor", "related", nameof(Document), "hidden-source-child");
     }
 
+    public static async Task SeedRankingTiesAsync(IObjectSetWriter writer)
+    {
+        await writer.StoreAsync(nameof(Document), new Document("tie-z", "tenant-a", "alice", "equalrank", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("tie-a", "tenant-a", "alice", "equalrank", [1, 0, 0]));
+    }
+
+    public static async Task VerifyRankingTiesAsync(KnowledgeQuery query)
+    {
+        var candidates = query.For<Document>(GrantedScope(), Subject).Where(item => item.Id == "tie-z" || item.Id == "tie-a");
+        var profile = new KnowledgeRetrievalProfile("default-v1", "index-v5", "test-model-v2");
+        foreach (var mode in Enum.GetValues<KnowledgeSearchMode>())
+        {
+            var ranked = await candidates.SearchAsync(profile, mode, "equalrank", 1, item => item.Text);
+            await Assert.That(ranked.Hits.Single().ObjectId).IsEqualTo("tie-a");
+        }
+    }
+
     public static async Task VerifyAsync(KnowledgeQuery query)
     {
         var root = query.For<Document>(GrantedScope(), Subject);
@@ -173,9 +192,38 @@ public static class ScopedKnowledgeFixture
             await Assert.That(inaccessible.Hits).IsEmpty();
             await Assert.That(inaccessible.Abstained).IsTrue();
         }
+
+        var selected = traverse.Where(item => item.Id == "allowed");
+        var embedding = new float[] { 0, 1, 0 };
+        var explicitVector = await selected.SearchByEmbeddingAsync(profile, "test-model-v2", embedding, 1,
+            minimumVectorRelevance: 0.5);
+        var vectorHit = explicitVector.Hits.Single();
+        await Assert.That(explicitVector.Mode).IsEqualTo(KnowledgeSearchMode.Vector);
+        await Assert.That(vectorHit.ObjectId).IsEqualTo("allowed");
+        await Assert.That(vectorHit.Score).IsBetween(0.599, 0.601);
+        await Assert.That(vectorHit.Item.Source).IsEqualTo("notes");
+        await Assert.That(vectorHit.Item.Revision).IsEqualTo("r1");
+        await Assert.That(explicitVector.Profile).IsEqualTo(profile);
+
+        var explicitHybrid = await selected.SearchByEmbeddingAsync(profile, "test-model-v2", embedding, 1,
+            "alpha", item => item.Text, minimumVectorRelevance: 0.5);
+        await Assert.That(explicitHybrid.Mode).IsEqualTo(KnowledgeSearchMode.Hybrid);
+        await Assert.That(explicitHybrid.Hits.Single().Score).IsEqualTo(2.0 / 61);
+        var inaccessibleVector = await restricted.SearchByEmbeddingAsync(profile, "test-model-v2", embedding, 1);
+        await Assert.That(inaccessibleVector.Abstained).IsTrue();
+
+        await Assert.That(async () => await selected.SearchByEmbeddingAsync(profile, "old-model", embedding, 1))
+            .Throws<ArgumentException>();
+        await Assert.That(async () => await selected.SearchByEmbeddingAsync(profile, "test-model-v2", new float[3], 1))
+            .Throws<ArgumentException>();
+        await Assert.That(async () => await selected.SearchByEmbeddingAsync(profile, "test-model-v2", new[] { 1f, float.NaN, 0f }, 1))
+            .Throws<ArgumentException>();
+        await Assert.That(async () => await selected.SearchByEmbeddingAsync(profile, "test-model-v2", new[] { 1f, 0f }, 1))
+            .Throws<InvalidOperationException>();
     }
 
-    public sealed record Document(string Id, string TenantId, string ActorId, string Text, float[] Embedding) : ISearchable;
+    public sealed record Document(string Id, string TenantId, string ActorId, string Text, float[] Embedding,
+        string Source = "notes", string Revision = "r1") : ISearchable;
 
     public sealed class Visibility : IKnowledgeAccessPolicy
     {

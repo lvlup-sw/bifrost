@@ -5,6 +5,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Npgsql;
+using NpgsqlTypes;
 using Pgvector;
 using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Knowledge;
@@ -219,6 +220,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var cmd = _dataSource.CreateCommand(SqlGenerator.BuildLexicalQuery(selection));
         AddTranslatedParameters(cmd, parameters);
         cmd.Parameters.AddWithValue("lexicalField", property.Member.Name);
+        BindScopedRankingKey(cmd, source);
         cmd.Parameters.AddWithValue("keywords", query);
         cmd.Parameters.AddWithValue("topK", topK);
 
@@ -235,6 +237,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
 
         return new(items, items.Count, ObjectSetInclusion.Properties, scores);
+    }
+
+    private void BindScopedRankingKey(NpgsqlCommand command, ObjectSetExpression source)
+    {
+        var key = _graph is null ? null : RequireDescriptor(_graph, source.RootObjectTypeName).KeyProperty;
+        command.Parameters.AddWithValue("rankingKey", NpgsqlDbType.Text,
+            key?.PropertyType == typeof(string) ? key.Name : (object)DBNull.Value);
     }
 
     private (string Sql, IReadOnlyList<ExpressionTranslator.SqlParameter> Parameters) LowerScopedSelection(
@@ -280,6 +289,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var scopedSql = SqlGenerator.BuildScopedSimilarityQuery(selection, _options.Schema, tableName, expression.Metric);
             await using var scopedCmd = _dataSource.CreateCommand(scopedSql);
             BindSimilarityParameters(scopedCmd, queryVector, expression.TopK, parameters);
+            BindScopedRankingKey(scopedCmd, expression.Source);
             var scopedItems = new List<T>();
             var scopedScores = new List<double>();
             await ReadSimilarityRowsAsync(scopedCmd, expression, scopedItems, scopedScores, ct);

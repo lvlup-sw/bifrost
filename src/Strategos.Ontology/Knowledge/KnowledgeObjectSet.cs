@@ -47,17 +47,67 @@ public sealed class KnowledgeObjectSet<T> where T : class
         => _provider.ReadScopedAsync<T>(new PageExpression(_source.Expression, offset, limit), ct);
 
     /// <summary>Searches the visible set and records the host's retrieval profile with the result.</summary>
-    public async Task<KnowledgeSearchResult<T>> SearchAsync(
+    public Task<KnowledgeSearchResult<T>> SearchAsync(
         KnowledgeRetrievalProfile profile,
         KnowledgeSearchMode mode,
         string query,
         int topK,
         Expression<Func<T, string>>? lexicalField = null,
         double minimumVectorRelevance = 0.7,
+        CancellationToken ct = default) =>
+        SearchCoreAsync(profile, mode, query, topK, lexicalField, minimumVectorRelevance, queryVector: null, ct);
+
+    /// <summary>Ranks visible objects using a supplied embedding for the selected model.</summary>
+    /// <remarks>Supply both a lexical query and field to fuse the lexical and vector ranks.</remarks>
+    public async Task<KnowledgeSearchResult<T>> SearchByEmbeddingAsync(
+        KnowledgeRetrievalProfile profile,
+        string embeddingModel,
+        ReadOnlyMemory<float> queryVector,
+        int topK,
+        string? lexicalQuery = null,
+        Expression<Func<T, string>>? lexicalField = null,
+        double minimumVectorRelevance = 0.7,
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(profile);
-        ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        ArgumentException.ThrowIfNullOrWhiteSpace(embeddingModel);
+        if (!string.Equals(embeddingModel, profile.EmbeddingModel, StringComparison.Ordinal))
+        {
+            throw new ArgumentException("The query embedding must match the retrieval profile's model.", nameof(embeddingModel));
+        }
+
+        if ((lexicalQuery is null) != (lexicalField is null))
+        {
+            throw new ArgumentException("Supply both a lexical query and field for hybrid search.");
+        }
+
+        var vector = queryVector.ToArray();
+        if (!vector.All(float.IsFinite) || !vector.Any(value => value != 0))
+        {
+            throw new ArgumentException("The query embedding must be finite and nonzero.", nameof(queryVector));
+        }
+
+        var mode = lexicalQuery is null ? KnowledgeSearchMode.Vector : KnowledgeSearchMode.Hybrid;
+        return await SearchCoreAsync(profile, mode, lexicalQuery ?? string.Empty, topK, lexicalField,
+            minimumVectorRelevance, vector, ct);
+    }
+
+    private async Task<KnowledgeSearchResult<T>> SearchCoreAsync(
+        KnowledgeRetrievalProfile profile,
+        KnowledgeSearchMode mode,
+        string query,
+        int topK,
+        Expression<Func<T, string>>? lexicalField,
+        double minimumVectorRelevance,
+        float[]? queryVector,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        if (queryVector is null || mode != KnowledgeSearchMode.Vector)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(query);
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(topK, 1);
         if (!Enum.IsDefined(mode))
         {
@@ -91,7 +141,8 @@ public sealed class KnowledgeObjectSet<T> where T : class
 
         if (mode != KnowledgeSearchMode.Lexical)
         {
-            var expression = new SimilarityExpression(_source.Expression, query, topK, minimumVectorRelevance);
+            var expression = new SimilarityExpression(_source.Expression, query, topK, minimumVectorRelevance,
+                queryVector: queryVector);
             vector = ToHits(await _provider.SearchVectorAsync<T>(expression, ct));
         }
 

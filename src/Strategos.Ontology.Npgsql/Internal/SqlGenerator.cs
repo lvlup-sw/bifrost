@@ -159,7 +159,7 @@ internal static class SqlGenerator
         SELECT id, data, ts_rank_cd(document, query)::double precision AS score
           FROM indexed CROSS JOIN terms
          WHERE document @@ query
-         ORDER BY score DESC, id
+         ORDER BY score DESC, (data ->> @rankingKey) COLLATE "C", id
          LIMIT @topK
         """;
 
@@ -173,7 +173,7 @@ internal static class SqlGenerator
                   WHERE target.embedding IS NOT NULL)
         SELECT id, data, (embedding {GetDistanceOperator(metric)} @query) AS distance
           FROM eligible
-         ORDER BY distance, id
+         ORDER BY distance, (data ->> @rankingKey) COLLATE "C", id
          LIMIT @topK
         """;
 

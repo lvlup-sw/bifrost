@@ -5,6 +5,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Strategos.Ontology.Configuration;
 using Strategos.Ontology.Embeddings;
 using Strategos.Ontology.Knowledge;
+using Strategos.Ontology.Npgsql.Internal;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Tests.Knowledge;
 
@@ -54,6 +55,19 @@ public sealed class ScopedKnowledgeNpgsqlTests
             var vector = await provider.ExecuteSimilarityAsync<ScopedKnowledgeFixture.Document>(
                 new SimilarityExpression(new FilterExpression(root, filter), "alpha", topK: 1, minRelevance: 0.7));
             await Assert.That(vector.Items.Select(item => item.Id)).IsEquivalentTo(new[] { "allowed" });
+
+            await ScopedKnowledgeFixture.SeedRankingTiesAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>());
+            var table = SqlGenerator.QuoteIdentifier(SqlGenerator.ObjectTableName(ScopedKnowledgeFixture.Subject.ObjectTypeName));
+            await using var orderStorageIds = bootstrap.CreateCommand($"""
+                UPDATE "{schema}".{table}
+                   SET id = CASE data ->> 'Id'
+                       WHEN 'tie-z' THEN '00000000-0000-4000-8000-000000000001'::uuid
+                       WHEN 'tie-a' THEN '00000000-0000-4000-8000-000000000002'::uuid
+                   END
+                 WHERE data ->> 'Id' IN ('tie-a', 'tie-z')
+                """);
+            await Assert.That(await orderStorageIds.ExecuteNonQueryAsync()).IsEqualTo(2);
+            await ScopedKnowledgeFixture.VerifyRankingTiesAsync(query);
         }
         finally
         {

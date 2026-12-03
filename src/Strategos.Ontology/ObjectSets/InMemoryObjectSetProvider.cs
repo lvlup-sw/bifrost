@@ -786,7 +786,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var allItems = GetSeededItems<T>(partitionKey);
         var indexMap = BuildIdentityIndexMap(allItems);
 
-        var scored = items
+        var ranked = items
             .Select(item =>
             {
                 var embedding = indexMap.TryGetValue(item, out var idx) && idx < storedEmbeddings.Count
@@ -797,8 +797,15 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             .Where(pair => !requireVectors || (pair.Embedding.Length == queryEmbedding.Length && pair.Embedding.All(float.IsFinite)))
             .Select(pair => (pair.Item, Score: CosineSimilarity(queryEmbedding, pair.Embedding)))
             .Where(pair => pair.Score >= expression.MinRelevance)
-            .OrderByDescending(pair => pair.Score)
-            .ToList();
+            .OrderByDescending(pair => pair.Score);
+
+        if (requireVectors && _descriptorIndex![partitionKey] is { KeyProperty.PropertyType: var keyType } descriptor
+            && keyType == typeof(string))
+        {
+            ranked = ranked.ThenBy(pair => _idProjector.ProjectId(descriptor, pair.Item), StringComparer.Ordinal);
+        }
+
+        var scored = ranked.ToList();
 
         var totalCount = scored.Count;
 
