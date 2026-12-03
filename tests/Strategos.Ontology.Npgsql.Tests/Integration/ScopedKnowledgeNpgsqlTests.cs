@@ -69,6 +69,7 @@ public sealed class ScopedKnowledgeNpgsqlTests
             await Assert.That(await orderStorageIds.ExecuteNonQueryAsync()).IsEqualTo(2);
             await ScopedKnowledgeFixture.VerifyRankingTiesAsync(query);
             await ScopedKnowledgeFixture.VerifyLexicalTermsAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>(), query);
+            await ScopedKnowledgeFixture.VerifyLinkedRankingAsync(scope.ServiceProvider.GetRequiredService<IObjectSetWriter>(), query);
         }
         finally
         {

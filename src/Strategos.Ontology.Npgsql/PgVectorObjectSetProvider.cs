@@ -94,14 +94,11 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        if (graph is null)
-        {
-            return SqlGenerator.ObjectTableName(expression.RootObjectTypeName);
-        }
-
-        var descriptor = RequireDescriptor(graph, expression.RootObjectTypeName);
-        return SqlGenerator.ObjectTableName(descriptor.Name);
+        return ResolveTableName(expression.RootObjectTypeName, graph);
     }
+
+    private static string ResolveTableName(string descriptorName, OntologyGraph? graph) =>
+        SqlGenerator.ObjectTableName(graph is null ? descriptorName : RequireDescriptor(graph, descriptorName).Name);
 
     /// <summary>
     /// Resolves the snake_case PostgreSQL table name for a write-path call
@@ -247,7 +244,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
     private void BindScopedRankingKey(NpgsqlCommand command, ObjectSetExpression source)
     {
-        var key = _graph is null ? null : RequireDescriptor(_graph, source.RootObjectTypeName).KeyProperty;
+        var key = _graph is null ? null : RequireDescriptor(_graph, source.ScopedSelectionDescriptor).KeyProperty;
         command.Parameters.AddWithValue("rankingKey", NpgsqlDbType.Text,
             key?.PropertyType == typeof(string) ? key.Name : (object)DBNull.Value);
     }
@@ -281,7 +278,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         //    (honors explicit names supplied via GetObjectSet<T>(descriptorName);
         //    see ResolveTableName docs / bug #31). Resolved before embedding so an
         //    unregistered descriptor is refused without any provider work.
-        var tableName = ResolveTableName(expression, _graph);
+        var tableName = exactScope
+            ? ResolveTableName(expression.Source.ScopedSelectionDescriptor, _graph)
+            : ResolveTableName(expression, _graph);
 
         // 2. Get query vector: use expression.QueryVector if provided, else embed QueryText
         var queryVector = expression.QueryVector

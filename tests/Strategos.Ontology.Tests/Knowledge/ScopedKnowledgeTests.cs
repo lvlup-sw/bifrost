@@ -32,6 +32,7 @@ public sealed class ScopedKnowledgeTests
         await ScopedKnowledgeFixture.SeedRankingTiesAsync(provider);
         await ScopedKnowledgeFixture.VerifyRankingTiesAsync(query);
         await ScopedKnowledgeFixture.VerifyLexicalTermsAsync(provider, query);
+        await ScopedKnowledgeFixture.VerifyLinkedRankingAsync(provider, query);
         await Assert.That(host.GetService<IActionDispatcher>()).IsNull();
     }
 
@@ -108,6 +109,7 @@ public sealed class ScopedKnowledgeTests
 public static class ScopedKnowledgeFixture
 {
     public static ActionSubject Subject { get; } = new("test-knowledge", nameof(Document));
+    private static ActionSubject FolderSubject { get; } = new(Subject.DomainName, nameof(Folder));
 
     public static OntologyGraph Graph() =>
         new OntologyGraphBuilder().AddDomain<DocumentOntology>().Build();
@@ -121,6 +123,11 @@ public static class ScopedKnowledgeFixture
             builder.AuthorityAxis("access", "read", "write");
             builder.Authority("knowledge.read").At("access", "read");
             builder.Authority("knowledge.write").At("access", "write").Implies("knowledge.read");
+            builder.Object<Folder>(folder =>
+            {
+                folder.Key(item => item.Slug);
+                folder.HasMany<Document>("contains");
+            });
             builder.Object<Document>(document =>
             {
                 document.Key(item => item.Id);
@@ -153,6 +160,52 @@ public static class ScopedKnowledgeFixture
         await writer.StoreAsync(nameof(Document), new Document("tie-a", "tenant-a", "alice", "equalrank", [1, 0, 0]));
         await writer.StoreAsync(nameof(Document), new Document("tie-\uE000", "tenant-a", "alice", "unicode", [1, 0, 0]));
         await writer.StoreAsync(nameof(Document), new Document("tie-\U00010000", "tenant-a", "alice", "unicode", [1, 0, 0]));
+    }
+
+    public static async Task VerifyLinkedRankingAsync(IObjectSetWriter writer, KnowledgeQuery query)
+    {
+        await writer.StoreAsync(nameof(Folder), new Folder("visible", "tenant-a", "alice"));
+        await writer.StoreAsync(nameof(Folder), new Folder("hidden-root", "tenant-a", "bob"));
+        await writer.StoreAsync(nameof(Folder), new Folder("hidden-tenant-root", "tenant-b", "alice"));
+        await writer.StoreAsync(nameof(Document), new Document("linked-visible", "tenant-a", "alice", "endpoint visible", [0.8f, 0.6f, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("wrong-actor", "tenant-a", "bob", "endpoint endpoint", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("wrong-tenant", "tenant-b", "alice", "endpoint endpoint", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("hidden-parent", "tenant-a", "alice", "endpoint endpoint", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("hidden-tenant-parent", "tenant-a", "alice", "endpoint endpoint", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("unlinked", "tenant-a", "alice", "endpoint endpoint", [1, 0, 0]));
+        foreach (var (source, target) in new[]
+        {
+            ("visible", "linked-visible"),
+            ("visible", "wrong-actor"),
+            ("visible", "wrong-tenant"),
+            ("hidden-root", "hidden-parent"),
+            ("hidden-tenant-root", "hidden-tenant-parent"),
+        })
+        {
+            await writer.RelateAsync(nameof(Folder), source, "contains", nameof(Document), target);
+        }
+
+        var root = query.For<Folder>(GrantedScope(), FolderSubject);
+        var linked = root.TraverseLink<Document>("contains");
+        var profile = new KnowledgeRetrievalProfile("default-v1", "index-v5", "test-model-v2");
+        foreach (var (mode, score) in new[]
+        {
+            (KnowledgeSearchMode.Lexical, 1d),
+            (KnowledgeSearchMode.Vector, 0.8),
+            (KnowledgeSearchMode.Hybrid, 2d / 61),
+        })
+        {
+            var result = await linked.SearchAsync(profile, mode, "endpoint", 1, item => item.Text);
+            await Assert.That(result.Subject).IsEqualTo(Subject);
+            var winner = result.Hits.Single();
+            await Assert.That(winner.ObjectId).IsEqualTo("linked-visible");
+            await Assert.That(winner.Score).IsBetween(score - 0.0001, score + 0.0001);
+
+            var hiddenSource = root.Where(item => item.Slug == "hidden-root").TraverseLink<Document>("contains");
+            await Assert.That((await hiddenSource.SearchAsync(profile, mode, "endpoint", 1, item => item.Text)).Abstained).IsTrue();
+            var hiddenTarget = linked.Where(item => item.Id == "wrong-actor");
+            await Assert.That((await hiddenTarget.SearchAsync(profile, mode, "endpoint", 1, item => item.Text)).Abstained).IsTrue();
+        }
     }
 
     public static async Task VerifyRankingTiesAsync(KnowledgeQuery query)
@@ -250,6 +303,8 @@ public static class ScopedKnowledgeFixture
             .Throws<InvalidOperationException>();
     }
 
+    public sealed record Folder(string Slug, string TenantId, string ActorId);
+
     public sealed record Document(string Id, string TenantId, string ActorId, string Text, float[] Embedding,
         string Source = "notes", string Revision = "r1") : ISearchable;
 
@@ -257,14 +312,26 @@ public static class ScopedKnowledgeFixture
     {
         public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
         {
-            if (subject != Subject || typeof(T) != typeof(Document) || !scope.Actor.GrantedAuthorities.Contains("knowledge.read"))
+            if (!scope.Actor.GrantedAuthorities.Contains("knowledge.read"))
             {
                 return null;
             }
 
-            Expression<Func<Document, bool>> visible =
-                document => document.TenantId == scope.TenantId && document.ActorId == scope.Actor.PrincipalId;
-            return (Expression<Func<T, bool>>)(object)visible;
+            if (subject == FolderSubject && typeof(T) == typeof(Folder))
+            {
+                Expression<Func<Folder, bool>> visible =
+                    folder => folder.TenantId == scope.TenantId && folder.ActorId == scope.Actor.PrincipalId;
+                return (Expression<Func<T, bool>>)(object)visible;
+            }
+
+            if (subject == Subject && typeof(T) == typeof(Document))
+            {
+                Expression<Func<Document, bool>> visible =
+                    document => document.TenantId == scope.TenantId && document.ActorId == scope.Actor.PrincipalId;
+                return (Expression<Func<T, bool>>)(object)visible;
+            }
+
+            return null;
         }
     }
 

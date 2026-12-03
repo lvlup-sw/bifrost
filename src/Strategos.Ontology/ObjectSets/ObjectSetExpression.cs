@@ -26,6 +26,16 @@ public abstract class ObjectSetExpression
     /// </summary>
     public virtual string RootObjectTypeName => WalkToRoot(this).ObjectTypeName;
 
+    // Scoped reads put a visibility filter around each vertex, including the
+    // final traversal target. Ranking must use that selected descriptor.
+    internal string ScopedSelectionDescriptor => this switch
+    {
+        RootExpression root => root.ObjectTypeName,
+        FilterExpression filter => filter.Source.ScopedSelectionDescriptor,
+        TraverseLinkExpression { TargetDescriptorName: { } target } => target,
+        _ => throw new NotSupportedException("Scoped ranking requires a descriptor-bound selection."),
+    };
+
     private static RootExpression WalkToRoot(ObjectSetExpression expr) => expr switch
     {
         RootExpression root => root,

@@ -706,9 +706,9 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return new([], 0, ObjectSetInclusion.Properties, []);
         }
 
+        var descriptor = _descriptorIndex![source.ScopedSelectionDescriptor];
         var read = await ExecuteAsync<T>(source, ct);
         var selectText = field.Compile(preferInterpretation: true);
-        var descriptor = _descriptorIndex![source.RootObjectTypeName];
         var hits = read.Items
             .Select(item => (Item: item, Score: (double)KnowledgeLexicalTerms.Read(selectText(item)).Count(terms.Contains)))
             .Where(hit => hit.Score > 0)
@@ -741,7 +741,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // name so queries honor the same dispatch as ExecuteAsync / StreamAsync
         // (bug #31). The walk-to-root helper on ObjectSetExpression surfaces
         // the name from the root even when wrapped by filters, includes, etc.
-        var partitionKey = expression.RootObjectTypeName;
+        var partitionKey = requireVectors ? expression.Source.ScopedSelectionDescriptor : expression.RootObjectTypeName;
         var items = GetSeededItems<T>(partitionKey);
 
         if (items.Count == 0)
