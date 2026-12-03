@@ -88,7 +88,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(listen: true, service: CompileChildWorkflow(approval: true));
         var run = fixture.NewRun();
-        await Assert.That(await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)))).IsNull();
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        await Assert.That(await fixture.Coordinator.StartAsync(run, Json(4), inputs)).IsNull();
         var parent = (await fixture.ReadRunAsync(run))!;
         using var documents = fixture.Documents.QuerySession();
         var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
@@ -100,8 +101,13 @@ public sealed partial class WorkflowCoordinatorTests
             new(Guid.NewGuid(), "operator", true, new HashSet<string> { "review.accept" }));
         await Assert.That(approved.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
         var next = await fixture.WaitForAsync("child terminal continuation delivery", async () => (await fixture.ReadRunAsync(run))?.CurrentInvocation);
-        await Assert.That((await fixture.ReadRunAsync(run))!.State.GetInt32()).IsEqualTo(18);
+        var resumed = (await fixture.ReadRunAsync(run))!;
+        await Assert.That(resumed.State.GetInt32()).IsEqualTo(18);
+        await Assert.That(resumed.FirstInvocation).IsEqualTo(next);
         await Assert.That((await fixture.ReadVisitAsync(next))!.Visit.Intent.Node).IsEqualTo("after-child");
+        var retried = await fixture.Coordinator.StartAsync(run, Json(4), inputs);
+        await Assert.That(retried?.InvocationId).IsEqualTo(next);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
         await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id))).IsEqualTo(ContinuationDisposition.Ignored);
     }
 

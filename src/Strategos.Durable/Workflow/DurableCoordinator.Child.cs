@@ -98,6 +98,7 @@ public sealed partial class DurableCoordinator
             State = entry.Cursor.State,
             NextNode = entry.Cursor.Node,
             CursorId = entry.CursorId,
+            FirstInvocation = parent.FirstInvocation ?? entry.FirstIntent?.InvocationId,
             CurrentInvocation = entry.SingleIntent?.InvocationId,
             Revision = checked(parent.Revision + 1),
             LoopIterations = entry.Cursor.Iterations,
