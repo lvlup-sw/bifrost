@@ -63,6 +63,11 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         CREATE INDEX IF NOT EXISTS ix_strategos_recovery_ingress
             ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
             WHERE mutation = 0 AND disposition IN (0,1,3);
+        ALTER TABLE strategos_recovery_control.permit
+            ADD COLUMN IF NOT EXISTS workload_receipt boolean NOT NULL DEFAULT false;
+        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_workload
+            ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
+            WHERE mutation IN (1,2) AND disposition IN (0,1,3);
         CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
             installation text NOT NULL REFERENCES strategos_recovery_control.installation,
             epoch bigint NOT NULL,
@@ -158,8 +163,16 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
     }
 
     /// <inheritdoc />
-    public async ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
-        Guid operationId, CancellationToken cancellationToken = default)
+    public ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryEpoch epoch, RecoveryScope? scope, RecoveryMutation mutation,
+        Guid operationId, CancellationToken cancellationToken = default) =>
+        this.EnterCoreAsync(epoch, scope, mutation, operationId, workloadReceipt: false, cancellationToken);
+
+    internal ValueTask<IRecoveryMutationPermit> EnterWorkloadAsync(RecoveryEpoch epoch, RecoveryScope? scope,
+        RecoveryMutation mutation, Guid operationId, CancellationToken cancellationToken) =>
+        this.EnterCoreAsync(epoch, scope, mutation, operationId, workloadReceipt: mutation != RecoveryMutation.Ingress, cancellationToken);
+
+    private async ValueTask<IRecoveryMutationPermit> EnterCoreAsync(RecoveryEpoch epoch, RecoveryScope? scope,
+        RecoveryMutation mutation, Guid operationId, bool workloadReceipt, CancellationToken cancellationToken)
     {
         ValidateEpoch(epoch);
         if (scope is not null)
@@ -186,8 +199,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         }
 
         await using var insert = new NpgsqlCommand("""
-            INSERT INTO strategos_recovery_control.permit (id, installation, epoch, tenant, scope, operation_id, mutation)
-            VALUES ($3, $1, $2, $4, $5, $6, $7)
+            INSERT INTO strategos_recovery_control.permit (id, installation, epoch, tenant, scope, operation_id, mutation, workload_receipt)
+            VALUES ($3, $1, $2, $4, $5, $6, $7, $8)
             """, connection, transaction);
         EpochParameters(insert, epoch);
         insert.Parameters.AddWithValue(id);
@@ -195,9 +208,10 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         insert.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Scope ?? DBNull.Value);
         insert.Parameters.AddWithValue(operationId);
         insert.Parameters.AddWithValue((short)mutation);
+        insert.Parameters.AddWithValue(workloadReceipt);
         await insert.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        return new MutationPermit(this, epoch, id, scope, mutation, operationId);
+        return new MutationPermit(this, epoch, id, scope, mutation, operationId, workloadReceipt);
     }
 
     /// <summary>Refuse new permits while preserving already-started operations and uncertainty.</summary>

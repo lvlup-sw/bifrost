@@ -94,6 +94,12 @@ public sealed record RecoveryRuntimeSession(IRecoveryRuntimeGate Gate, RecoveryE
     public ValueTask<IRecoveryMutationPermit> EnterAsync(RecoveryScope? scope, RecoveryMutation mutation, Guid operationId,
         CancellationToken cancellationToken = default) => this.Gate.EnterAsync(this.Epoch, scope, mutation, operationId, cancellationToken);
 
+    internal ValueTask<IRecoveryMutationPermit> EnterWorkloadAsync(RecoveryScope? scope, RecoveryMutation mutation,
+        Guid operationId, CancellationToken cancellationToken) =>
+        this.Gate is PostgresRecoveryRuntimeGate native
+            ? native.EnterWorkloadAsync(this.Epoch, scope, mutation, operationId, cancellationToken)
+            : this.EnterAsync(scope, mutation, operationId, cancellationToken);
+
     /// <summary>Rejects a stale inbound worker or credential epoch before registering the callback.</summary>
     public ValueTask<IRecoveryMutationPermit> EnterCallbackAsync(RecoveryEpoch issuedEpoch, RecoveryScope scope, Guid operationId,
         CancellationToken cancellationToken = default)

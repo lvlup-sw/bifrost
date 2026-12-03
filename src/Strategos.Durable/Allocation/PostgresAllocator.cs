@@ -46,6 +46,11 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         {
             await ApplyMigrationAsync(transaction, "004_RecoveryIngress", cancellationToken).ConfigureAwait(false);
         }
+
+        if (await ClaimMigrationAsync(transaction, 5, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "005_RecoveryWorkload", cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private static async Task<bool> ClaimMigrationAsync(
@@ -66,7 +71,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return false;
         }
 
-        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = 4)");
+        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = 5)");
         return await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 

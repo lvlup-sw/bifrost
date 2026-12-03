@@ -1,6 +1,7 @@
 using Npgsql;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -93,7 +94,8 @@ public sealed partial class DurableCoordinator
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentOutOfRangeException.ThrowIfEqual(cursorId, Guid.Empty);
-        return transactions.ExecuteAsync<DurableApprovalResult>(ExecutionTransaction.Resume, cursorId, incoming, async (context, ct) =>
+        return transactions.ExecuteScopedAsync<DurableApprovalResult>(ExecutionTransaction.Resume, cursorId, incoming,
+            new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
             var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct).ConfigureAwait(false);
             var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct).ConfigureAwait(false);

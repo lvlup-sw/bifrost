@@ -116,7 +116,7 @@ public sealed partial class WorkflowTransactions
                 step, TransactionMoment.BeforeBegin, invocationId.ToString("N")), cancellationToken).ConfigureAwait(false);
         }
 
-        await using var permit = this.recovery is null ? null : await this.recovery.EnterAsync(scope, step switch
+        await using var permit = this.recovery is null ? null : await this.recovery.EnterWorkloadAsync(scope, step switch
         {
             ExecutionTransaction.Request => RecoveryMutation.Ingress,
             ExecutionTransaction.Admit => RecoveryMutation.Claim,
@@ -142,7 +142,7 @@ public sealed partial class WorkflowTransactions
             await context.ObserveWriteAsync("inbox", cancellationToken).ConfigureAwait(false);
         }
 
-        await PostgresRecoveryRuntimeGate.StageIngressReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         await context.ObserveAsync(TransactionMoment.BeforeCommit, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
 

@@ -127,11 +127,11 @@ public sealed partial class PostgresRecoveryRuntimeGate
         ArgumentOutOfRangeException.ThrowIfLessThan(epoch.Value, 1);
     }
 
-    internal static Task StageIngressReceiptAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit, CancellationToken cancellationToken) =>
-        permit is MutationPermit native ? native.StageIngressReceiptAsync(transaction, cancellationToken) : Task.CompletedTask;
+    internal static Task StageWorkloadReceiptAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit, CancellationToken cancellationToken) =>
+        permit is MutationPermit native ? native.StageWorkloadReceiptAsync(transaction, cancellationToken) : Task.CompletedTask;
 
     private sealed class MutationPermit(PostgresRecoveryRuntimeGate owner, RecoveryEpoch epoch, Guid id,
-        RecoveryScope? scope, RecoveryMutation mutation, Guid operationId) : IRecoveryMutationPermit
+        RecoveryScope? scope, RecoveryMutation mutation, Guid operationId, bool workloadReceipt) : IRecoveryMutationPermit
     {
         private bool completed;
 
@@ -139,22 +139,33 @@ public sealed partial class PostgresRecoveryRuntimeGate
 
         public ValueTask RecordNoMutationAsync(CancellationToken cancellationToken = default) => this.RecordAsync(2, cancellationToken);
 
-        internal async Task StageIngressReceiptAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
+        internal async Task StageWorkloadReceiptAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
         {
-            if (mutation != RecoveryMutation.Ingress)
+            if (mutation != RecoveryMutation.Ingress && !workloadReceipt)
             {
                 return;
             }
 
-            await using var command = new NpgsqlCommand("""
-                INSERT INTO strategos_allocation.ingress_receipt (permit_id, installation, epoch, tenant, scope, operation_id)
-                VALUES ($3, $1, $2, $4, $5, $6)
-                """, transaction.Connection, transaction);
+            string sql = workloadReceipt
+                ? """
+                    INSERT INTO strategos_allocation.workload_receipt (permit_id, installation, epoch, tenant, scope, operation_id, mutation)
+                    VALUES ($3, $1, $2, $4, $5, $6, $7)
+                    """
+                : """
+                    INSERT INTO strategos_allocation.ingress_receipt (permit_id, installation, epoch, tenant, scope, operation_id)
+                    VALUES ($3, $1, $2, $4, $5, $6)
+                    """;
+            await using var command = new NpgsqlCommand(sql, transaction.Connection, transaction);
             EpochParameters(command, epoch);
             command.Parameters.AddWithValue(id);
             command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Tenant ?? DBNull.Value);
             command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)scope?.Scope ?? DBNull.Value);
             command.Parameters.AddWithValue(operationId);
+            if (workloadReceipt)
+            {
+                command.Parameters.AddWithValue((short)mutation);
+            }
+
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 

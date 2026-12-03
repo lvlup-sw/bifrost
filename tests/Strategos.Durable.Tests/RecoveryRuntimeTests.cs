@@ -38,6 +38,37 @@ public sealed class RecoveryRuntimeTests
     }
 
     [Test]
+    public async Task LegacyAcknowledgedWorkflowWriteRequiresAnExactIndependentProof()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var prior = await gate.InitializeAsync($"legacy-write-{Guid.NewGuid():N}");
+        var scope = new RecoveryScope("tenant", "legacy");
+        var operation = Guid.NewGuid();
+        var restore = await TimeAsync(control);
+        await using var write = await gate.EnterAsync(prior, scope, RecoveryMutation.WorkflowWrite, operation);
+        var permit = (await gate.ReadUnsettledScopeAsync(prior, scope)).Single();
+        await write.RecordCommittedAsync();
+
+        await gate.PauseClaimsAsync(prior);
+        var current = await gate.FenceAsync(new(prior, "observed-fence", RestorePointId, restore));
+        var through = await TimeAsync(control);
+        var authority = new ReconciliationAuthority
+        {
+            Evidence = new(current, scope, "missing", RestorePointId, restore, through, [], Enumerations(restore, through), [], []),
+        };
+        var missing = await gate.ReconcileScopeAsync(current, scope, authority);
+        await Assert.That(missing.Cleared).IsFalse();
+        await Assert.That(missing.Reasons).Contains("A protected workload mutation without a native receipt has no exact independent proof.");
+
+        through = await TimeAsync(control);
+        authority.Evidence = new(current, scope, "matched", RestorePointId, restore, through, [], Enumerations(restore, through),
+            [new(operation, "independent-legacy-commit", RecoveryEvidenceDisposition.Applied, true, permit.PermitId, permit.Mutation)], []);
+        await Assert.That((await gate.ReconcileScopeAsync(current, scope, authority)).Cleared).IsTrue();
+    }
+
+    [Test]
     [ControllerRecoveryFenceTests.ShellRequired]
     public async Task RuntimeFenceRequiresTheExactControllerReceiptBeforeAdvancingTheEpoch()
     {

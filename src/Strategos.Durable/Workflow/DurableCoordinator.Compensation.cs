@@ -6,6 +6,7 @@ using System.Text.Json;
 using Npgsql;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -62,7 +63,8 @@ public sealed partial class DurableCoordinator
             return Task.FromResult(new DurableCompensationResult(false, Reason: "The proof does not identify this workflow generation."));
         }
 
-        return transactions.ExecuteAsync<DurableCompensationResult>(ExecutionTransaction.Resume, request.DecisionId, null, async (context, ct) =>
+        return transactions.ExecuteScopedAsync<DurableCompensationResult>(ExecutionTransaction.Resume, request.DecisionId, null,
+            new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
         {
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
                 .ConfigureAwait(false);

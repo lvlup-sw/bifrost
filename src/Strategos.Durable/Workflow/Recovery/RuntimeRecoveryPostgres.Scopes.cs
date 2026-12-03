@@ -77,11 +77,11 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using var restored = await this.workload.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var snapshot = await restored.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
             .ConfigureAwait(false);
-        var ingress = await RestoredIngressCensus.CompareAsync(transaction, snapshot, evidence, cancellationToken).ConfigureAwait(false);
-        var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, ingress.Evidence, cancellationToken).ConfigureAwait(false);
+        var workloadEvidence = await RestoredWorkloadCensus.CompareAsync(transaction, snapshot, evidence, cancellationToken).ConfigureAwait(false);
+        var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, workloadEvidence.Evidence, cancellationToken).ConfigureAwait(false);
         evidence = effects.Evidence;
         var reasons = RuntimeRewindReconciliation.Assess(evidence).ToList();
-        reasons.AddRange(ingress.Reasons);
+        reasons.AddRange(workloadEvidence.Reasons);
         reasons.AddRange(effects.Reasons);
 
         if (!reachesFence)

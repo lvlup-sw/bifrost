@@ -171,7 +171,6 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             throw new InvalidOperationException("The allocation store already owns a newer schedule generation.");
         }
 
-        await PostgresRecoveryRuntimeGate.StageIngressReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         return ScheduleRegistrationOutcome.Registered;
     }
@@ -299,7 +298,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
     private async ValueTask<IRecoveryMutationPermit?> EnterRecoveryAsync(RecoveryScope scope,
         RecoveryMutation mutation, Guid operation, CancellationToken cancellationToken) =>
-        recovery is null ? null : await recovery.EnterAsync(scope, mutation, operation, cancellationToken).ConfigureAwait(false);
+        recovery is null ? null : await recovery.EnterWorkloadAsync(scope, mutation, operation, cancellationToken).ConfigureAwait(false);
 
     private static ValueTask RecordNoMutationAsync(IRecoveryMutationPermit? permit) =>
         permit?.RecordNoMutationAsync(CancellationToken.None) ?? ValueTask.CompletedTask;
@@ -307,6 +306,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     private static async Task CommitProtectedAsync(NpgsqlTransaction transaction, IRecoveryMutationPermit? permit,
         CancellationToken cancellationToken)
     {
+        await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         await transaction.CommitAsync(permit is null ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
         if (permit is not null)
