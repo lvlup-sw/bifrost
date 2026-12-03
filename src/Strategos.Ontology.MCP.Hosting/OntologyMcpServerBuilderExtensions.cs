@@ -150,7 +150,13 @@ public static class OntologyMcpServerBuilderExtensions
             request.Services = binding.ForTool(grants[parameters.Name]);
             try
             {
-                return await tool.InvokeAsync(request, cancellationToken);
+                var result = await tool.InvokeAsync(request, cancellationToken);
+                if (result.ResultType != OntologyServerToolFactory.CompletedResultType)
+                {
+                    throw new McpProtocolException("Tool returned an unsupported response.", McpErrorCode.InternalError);
+                }
+
+                return result;
             }
             finally
             {

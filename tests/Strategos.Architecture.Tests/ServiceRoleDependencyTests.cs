@@ -1,0 +1,71 @@
+using System.Xml.Linq;
+
+namespace Strategos.Architecture.Tests;
+
+/// <summary>Checks transitive source dependencies of independently usable service roles.</summary>
+public sealed class ServiceRoleDependencyTests
+{
+    private const string WireProject = "contracts/Bifrost.Contracts.csproj";
+    private static readonly string[] StorageDependencies = ["Npgsql", "Marten", "Wolverine", "Quartz", "Strategos.Durable"];
+
+    [Test]
+    public async Task WireAndHttpClientHaveNoProductDependenciesExceptPortableContracts()
+    {
+        var wire = ReadClosure(WireProject);
+        var client = ReadClosure("src/Strategos.Client/Strategos.Client.csproj");
+        await Assert.That(wire.Projects).IsEmpty();
+        await Assert.That(wire.Libraries).IsEmpty();
+        await Assert.That(client.Projects).IsEquivalentTo(["Bifrost.Contracts"]);
+        await Assert.That(client.Libraries).IsEmpty();
+    }
+
+    [Test]
+    public async Task PublicHttpAndAgentRolesDoNotSelectWorkerStorageOrToolBackends()
+    {
+        var server = ReadClosure("src/Strategos.AspNetCore/Strategos.AspNetCore.csproj");
+        var agents = ReadClosure("src/Strategos.Agents/Strategos.Agents.csproj");
+        await Assert.That(FindDependencies(server, StorageDependencies)).IsEmpty();
+        await Assert.That(FindDependencies(agents, [.. StorageDependencies, "Strategos.Ontology", "ModelContextProtocol", "Strategos.Agents.Mcp"]))
+            .IsEmpty();
+        await Assert.That(server.Libraries).Contains("Microsoft.AspNetCore.App");
+    }
+
+    private static string[] FindDependencies(Dependencies dependencies, string[] prefixes) =>
+        [.. dependencies.Projects.Concat(dependencies.Libraries).Where(name =>
+            prefixes.Any(prefix => name.Equals(prefix, StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith(prefix + ".", StringComparison.OrdinalIgnoreCase)))];
+
+    private static Dependencies ReadClosure(string entry)
+    {
+        var projects = new HashSet<string>(StringComparer.Ordinal);
+        var libraries = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Queue<string>();
+        pending.Enqueue(RepoTree.RequireFile(entry));
+        while (pending.TryDequeue(out var path))
+        {
+            var project = XDocument.Load(path);
+            foreach (var reference in project.Descendants("ProjectReference"))
+            {
+                string include = reference.Attribute("Include")!.Value.Replace('\\', Path.DirectorySeparatorChar);
+                var absolute = Path.GetFullPath(include, Path.GetDirectoryName(path)!);
+                if (projects.Add(Path.GetFileNameWithoutExtension(absolute)))
+                {
+                    pending.Enqueue(absolute);
+                }
+            }
+
+            foreach (var reference in project.Descendants().Where(element =>
+                element.Name.LocalName is "PackageReference" or "FrameworkReference"))
+            {
+                if (reference.Attribute("PrivateAssets")?.Value is not "all" && reference.Attribute("Include") is { } name)
+                {
+                    libraries.Add(name.Value);
+                }
+            }
+        }
+
+        return new(projects, libraries);
+    }
+
+    private sealed record Dependencies(HashSet<string> Projects, HashSet<string> Libraries);
+}
