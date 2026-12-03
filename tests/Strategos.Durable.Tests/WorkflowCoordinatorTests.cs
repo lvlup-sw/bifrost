@@ -137,6 +137,33 @@ public sealed class WorkflowCoordinatorTests
         await Assert.That(review.Revision).IsEqualTo(0);
     }
 
+    [Test]
+    public async Task ReviewSuspendsWithoutSelectingItsCurrentCursorAndLaterSettlesTheSameVisit()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, receipt.WorkId))!;
+        var review = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.ReviewRequired, Reason: "operator confirmation required"));
+        var suspended = await fixture.Coordinator.ResumeAsync(new(intent.Address, receipt.WorkId, review.Receipt!.Revision));
+        await Assert.That(suspended.Mutation!.After.Phase).IsEqualTo(DispatchPhase.AwaitingReview);
+        await Assert.That(suspended.Mutation.NextNode).IsNull();
+        await Assert.That(suspended.Mutation.NextCursorId).IsNull();
+        await Assert.That((await fixture.ReadRunAsync(run))!.CurrentInvocation).IsEqualTo(intent.InvocationId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+
+        var approved = await fixture.Writer.DecideAsync(intent.Address, receipt.WorkId,
+            new(Guid.NewGuid(), review.Receipt.Revision, "operator", "reviewed", new(AllocationOutcomeKind.Succeeded)),
+            new(Schema, Json(14)));
+        await Assert.That(approved.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        var resumed = await fixture.Coordinator.ResumeAsync(new(intent.Address, receipt.WorkId, approved.Receipt!.Revision));
+        await Assert.That(resumed.Mutation!.NextIntent!.InvocationId).IsNotEqualTo(intent.InvocationId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(2L);
+    }
+
     private static WorkflowActivationInputs Inputs(DateTimeOffset deadline) =>
         WorkflowActivationInputs.Capture(DateTimeOffset.UtcNow, JsonSerializer.SerializeToElement(deadline));
 

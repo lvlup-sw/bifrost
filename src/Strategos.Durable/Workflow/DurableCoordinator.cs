@@ -238,21 +238,19 @@ public sealed class DurableCoordinator(
         WorkflowTransactionContext context, WorkflowRunDocument run, WorkflowVisitDocument document, CoordinatorExecution execution,
         ContinuationMutation mutation, DateTimeOffset recordedAt, CancellationToken cancellationToken)
     {
-        var cursor = mutation.After.Phase == DispatchPhase.AwaitingReview
+        bool awaitingReview = mutation.After.Phase == DispatchPhase.AwaitingReview;
+        var cursor = awaitingReview
             ? new Cursor(run.NextNode, mutation.State, run.LoopIterations)
             : ResolveCursor(execution, mutation.NextNode, mutation.State, run.LoopIterations);
-        var cursorId = mutation.After.Phase == DispatchPhase.AwaitingReview ? run.CursorId
-            : cursor.Node is null ? null : mutation.NextCursorId;
-        var successor = mutation.After.Phase == DispatchPhase.AwaitingReview
-            ? null
-            : mutation.NextIntent ?? Prepare(execution, run.Run, cursor, cursorId);
+        var cursorId = awaitingReview ? run.CursorId : cursor.Node is null ? null : mutation.NextCursorId;
+        var successor = awaitingReview ? null : mutation.NextIntent ?? Prepare(execution, run.Run, cursor, cursorId);
 
         context.Documents.Store(document with { Visit = mutation.After });
         context.Documents.Store(run with
         {
             State = cursor.State,
             Revision = checked(run.Revision + 1),
-            CurrentInvocation = mutation.After.Phase == DispatchPhase.AwaitingReview ? run.CurrentInvocation : successor?.InvocationId,
+            CurrentInvocation = awaitingReview ? run.CurrentInvocation : successor?.InvocationId,
             NextNode = cursor.Node,
             CursorId = cursorId,
             LoopIterations = cursor.Iterations,
@@ -267,8 +265,8 @@ public sealed class DurableCoordinator(
         return mutation with
         {
             State = cursor.State,
-            NextNode = cursor.Node,
-            NextCursorId = cursorId,
+            NextNode = awaitingReview ? null : cursor.Node,
+            NextCursorId = awaitingReview ? null : cursorId,
             NextIntent = successor,
         };
     }
