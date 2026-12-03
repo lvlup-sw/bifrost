@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Configures visit-scoped policies for a workflow transition.</summary>
 public sealed class NodePolicyBuilder<TState>
@@ -21,8 +25,8 @@ public sealed class NodePolicyBuilder<TState>
     /// <summary>Sets the number of attempts, including the first attempt, and the retry delay.</summary>
     public NodePolicyBuilder<TState> Retry(int maxAttempts, TimeSpan delay)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxAttempts);
-        ArgumentOutOfRangeException.ThrowIfLessThan(delay, TimeSpan.Zero);
+        PortablePlatform.ThrowIfNegativeOrZero(maxAttempts, nameof(maxAttempts));
+        PortablePlatform.ThrowIfLessThan(delay, TimeSpan.Zero, nameof(delay));
         this.retry = new(maxAttempts, delay);
         return this;
     }
@@ -30,7 +34,7 @@ public sealed class NodePolicyBuilder<TState>
     /// <summary>Sets a deadline duration for the node's execution.</summary>
     public NodePolicyBuilder<TState> Timeout(TimeSpan duration)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
+        PortablePlatform.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero, nameof(duration));
         this.timeout = duration;
         return this;
     }

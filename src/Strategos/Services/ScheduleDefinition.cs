@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Schedules typed work with a stable generation and explicit missed-fire disposition.</summary>
 public sealed record ScheduleDefinition(
@@ -23,14 +27,14 @@ public sealed record CadenceDefinition(CadenceKind Kind, string? Cron = null, Ti
     /// <summary>Creates a candidate five-field cron cadence for compiler validation.</summary>
     public static CadenceDefinition CronExpression(string expression)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(expression);
+        PortablePlatform.ThrowIfNullOrWhiteSpace(expression, nameof(expression));
         return new(CadenceKind.Cron, Cron: expression);
     }
 
     /// <summary>Creates a recurring, positive interval.</summary>
     public static CadenceDefinition Every(TimeSpan interval)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero);
+        PortablePlatform.ThrowIfLessThanOrEqual(interval, TimeSpan.Zero, nameof(interval));
         return new(CadenceKind.Interval, Interval: interval);
     }
 

@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>Names deployable resources independently of physical names and provider configuration.</summary>
 public enum LogicalResourceKind
@@ -58,9 +66,9 @@ public static partial class HostPreflight
     public static ImmutableArray<CompilerDiagnostic> Check(
         RoleRequirements requirements, HostRegistration registration, HostExecutionMode requiredMode)
     {
-        ArgumentNullException.ThrowIfNull(requirements);
-        ArgumentNullException.ThrowIfNull(registration);
-        if (!Enum.IsDefined(requiredMode))
+        PortablePlatform.ThrowIfNull(requirements, nameof(requirements));
+        PortablePlatform.ThrowIfNull(registration, nameof(registration));
+        if (!PortablePlatform.IsDefined(requiredMode))
         {
             throw new ArgumentOutOfRangeException(nameof(requiredMode));
         }
@@ -107,15 +115,15 @@ public static partial class HostPreflight
     }
 
     private static bool HasUniqueSignature(IEnumerable<BindingReference> registrations, BindingReference required) =>
-        registrations.Take(2).ToArray() is [var binding] &&
-        StringComparer.Ordinal.Equals(binding.OutputSchema, required.OutputSchema) &&
-        Items(binding.InputSchemas).SequenceEqual(required.InputSchemas, StringComparer.Ordinal);
+        registrations.Take(2).ToArray() is { Length: 1 } matches &&
+        StringComparer.Ordinal.Equals(matches[0].OutputSchema, required.OutputSchema) &&
+        Items(matches[0].InputSchemas).SequenceEqual(required.InputSchemas, StringComparer.Ordinal);
 
     private static void AddMissing(
         ImmutableArray<CompilerDiagnostic>.Builder diagnostics,
         ImmutableArray<string> required, ImmutableArray<string> configured, string category, string code)
     {
-        var registered = Items(configured).ToHashSet(StringComparer.Ordinal);
+        var registered = new HashSet<string>(Items(configured), StringComparer.Ordinal);
         foreach (var id in required.Where(id => !registered.Contains(id)))
         {
             diagnostics.Add(new(code, $"{category}/{id}", "The required registration is missing."));

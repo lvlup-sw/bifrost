@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Text;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>Renders a diagram directly from the authoritative compiled workflow transitions.</summary>
 public static class GraphExport
@@ -15,7 +23,7 @@ public static class GraphExport
     /// <summary>Produces a Graphviz DOT representation with workflow clusters and labelled edges.</summary>
     public static string ToDot(CompiledService service)
     {
-        ArgumentNullException.ThrowIfNull(service);
+        PortablePlatform.ThrowIfNull(service, nameof(service));
         var diagram = new StringBuilder("digraph Bifrost {\n  rankdir=LR;\n");
         foreach (var table in service.Transitions)
         {

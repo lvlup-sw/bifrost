@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>The normalized transitions used by coordinator and local runtimes.</summary>
 public sealed class WorkflowTransitionTable
@@ -41,7 +49,7 @@ public sealed class WorkflowTransitionTable
     /// <summary>Selects the first matching branch guard, or the declared fallback.</summary>
     public EdgeDefinition SelectBranch(string node, Func<BindingReference, bool> evaluate)
     {
-        ArgumentNullException.ThrowIfNull(evaluate);
+        PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
         return this.RequireKind(node, NodeKind.Branch).Edges.First(edge =>
             edge.Kind == EdgeKind.Otherwise || evaluate(edge.Function!));
     }
@@ -49,8 +57,8 @@ public sealed class WorkflowTransitionTable
     /// <summary>Selects a bounded iteration or exits without evaluating the guard when the budget is exhausted.</summary>
     public EdgeDefinition SelectLoop(string node, int completedIterations, Func<BindingReference, bool> evaluate)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(completedIterations);
-        ArgumentNullException.ThrowIfNull(evaluate);
+        PortablePlatform.ThrowIfNegative(completedIterations, nameof(completedIterations));
+        PortablePlatform.ThrowIfNull(evaluate, nameof(evaluate));
         var loop = this.RequireKind(node, NodeKind.Loop);
         var iterate = loop.Edges.Single(edge => edge.Kind == EdgeKind.Iterate);
         return completedIterations < loop.MaxIterations!.Value && evaluate(iterate.Function!)
@@ -62,16 +70,20 @@ public sealed class WorkflowTransitionTable
     public WorkflowForkPlan? FindFork(string node) => StructuredWorkflowFork.Resolve(this.Nodes, this.RequireKind(node, NodeKind.Fork));
 
     /// <summary>Checks that every named branch has arrived under the runtime's current fork visit.</summary>
+#if STRATEGOS_ANALYZER
+    public bool IsJoinReady(string node, ISet<string> arrivedFrom)
+#else
     public bool IsJoinReady(string node, IReadOnlySet<string> arrivedFrom)
+#endif
     {
-        ArgumentNullException.ThrowIfNull(arrivedFrom);
+        PortablePlatform.ThrowIfNull(arrivedFrom, nameof(arrivedFrom));
         return this.RequireKind(node, NodeKind.Join).JoinSources.All(arrivedFrom.Contains);
     }
 
     /// <summary>Identifies the compiled compensation for a specific completed visit.</summary>
     public CompensationTransition? FindCompensation(string node, CompensationContext visit)
     {
-        ArgumentNullException.ThrowIfNull(visit);
+        PortablePlatform.ThrowIfNull(visit, nameof(visit));
         return this.Nodes.TryGetValue(node, out var definition) && definition.Compensation is { } compensation
             ? new(this.Key, node, compensation.Key, visit.InvocationId, visit.EffectId, compensation.Function)
             : null;

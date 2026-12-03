@@ -6,9 +6,17 @@
 
 using System.Collections.Immutable;
 using System.Text.Json;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>Serializes individual role contracts without exposing the service graph to a host.</summary>
 public static class RoleArtifacts
@@ -63,7 +71,7 @@ public static class RoleArtifacts
     /// <summary>Discovers coordinator requirements from its role artifact.</summary>
     public static RoleRequirements Requirements(CoordinatorManifest manifest)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
+        PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         return BuildRequirements(manifest.Header, manifest.Bindings, manifest.Workflows.Select(workflow => workflow.StateSchema)
             .Concat(manifest.Jobs.SelectMany(job => new[] { job.InputSchema, job.ResultSchema })), []);
     }
@@ -71,7 +79,7 @@ public static class RoleArtifacts
     /// <summary>Discovers dispatcher requirements from its role artifact.</summary>
     public static RoleRequirements Requirements(DispatcherManifest manifest)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
+        PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         var resources = manifest.Pools.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool.Key))
             .Concat(manifest.Schedules.Select(schedule => new LogicalResource(LogicalResourceKind.Schedule, schedule.Key)))
             .Concat(manifest.Jobs.Select(job => job.Dependency).OfType<string>()
@@ -82,7 +90,7 @@ public static class RoleArtifacts
     /// <summary>Discovers worker requirements from its role artifact.</summary>
     public static RoleRequirements Requirements(WorkerManifest manifest)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
+        PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         return BuildRequirements(manifest.Header, manifest.Jobs.Select(job => job.Handler),
             manifest.Jobs.SelectMany(job => new[] { job.InputSchema, job.ResultSchema }), []);
     }
@@ -114,7 +122,7 @@ public static class RoleArtifacts
     /// <summary>Constructs the transition table from an already verified coordinator artifact.</summary>
     public static WorkflowTransitionTable TransitionsFor(CoordinatorManifest manifest, VersionedKey workflow)
     {
-        ArgumentNullException.ThrowIfNull(manifest);
+        PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
         return new WorkflowTransitionTable(manifest.Workflows.Single(definition => definition.Key == workflow));
     }
 
@@ -122,7 +130,7 @@ public static class RoleArtifacts
     public static CompilerDiagnostic? CheckCompatibility(
         RoleManifestHeader header, ServiceRole expectedRole, int expectedRoleSchema, string expectedDigest)
     {
-        ArgumentNullException.ThrowIfNull(header);
+        PortablePlatform.ThrowIfNull(header, nameof(header));
         return header.FormatVersion == ServiceCompiler.FormatVersion &&
             header.Role == expectedRole &&
             header.RoleSchemaVersion == expectedRoleSchema &&
@@ -141,10 +149,9 @@ public static class RoleArtifacts
 
     internal static CoordinatorManifest Coordinator(ServiceDefinition graph, string digest)
     {
-        var keys = graph.Workflows.SelectMany(workflow => workflow.Nodes)
+        var keys = new HashSet<VersionedKey>(graph.Workflows.SelectMany(workflow => workflow.Nodes)
             .Select(node => node.Dispatch?.Job)
-            .OfType<VersionedKey>()
-            .ToHashSet();
+            .OfType<VersionedKey>());
         return new(
             Header(graph, digest, ServiceRole.Coordinator),
             graph.Workflows,
@@ -186,19 +193,19 @@ public static class RoleArtifacts
             header,
             namedBindings,
             [.. schemas.Concat(namedBindings.SelectMany(binding => binding.InputSchemas.Append(binding.OutputSchema)))
-                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+                .Distinct(StringComparer.Ordinal).OrderBy(static item => item, StringComparer.Ordinal)],
             [.. resources.Distinct().OrderBy(resource => resource.Kind).ThenBy(resource => resource.Name, StringComparer.Ordinal)]);
     }
 
     private static ImmutableArray<BindingReference> Unique(IEnumerable<BindingReference> bindings) =>
-        [.. bindings.DistinctBy(binding => binding.Id, StringComparer.Ordinal).OrderBy(binding => binding.Id, StringComparer.Ordinal)];
+        [.. bindings.GroupBy(binding => binding.Id, StringComparer.Ordinal).Select(group => group.First()).OrderBy(binding => binding.Id, StringComparer.Ordinal)];
 
     private static RoleManifestHeader Header(ServiceDefinition graph, string digest, ServiceRole role)
     {
         var contract = graph.RoleContracts.FirstOrDefault(contract => contract.Role == role);
         return new(ServiceCompiler.FormatVersion, contract?.SchemaVersion ?? ServiceCompiler.FormatVersion, role,
             graph.ServiceKey, digest,
-            [.. graph.RequiredCapabilities.Concat(contract?.RequiredCapabilities ?? []).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
+            [.. graph.RequiredCapabilities.Concat(contract?.RequiredCapabilities ?? []).Distinct(StringComparer.Ordinal).OrderBy(static item => item, StringComparer.Ordinal)],
             graph.Imports);
     }
 }

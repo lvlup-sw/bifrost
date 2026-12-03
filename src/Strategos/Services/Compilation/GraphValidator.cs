@@ -5,10 +5,22 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel.Scheduling;
+#else
 using Strategos.Services.Scheduling;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 internal static partial class GraphValidator
 {
@@ -21,11 +33,11 @@ internal static partial class GraphValidator
             .Select(flow => NormalizeWorkflow(flow, graph.NormalizationVersion ?? 1))],
         Schedules = [.. Items(graph.Schedules).OrderBy(schedule => schedule?.Key, StringComparer.Ordinal).ThenBy(schedule => schedule?.Generation)
             .Select(schedule => schedule is { TimeZone: null } ? schedule with { TimeZone = "UTC" } : schedule)],
-        RequiredCapabilities = [.. Items(graph.RequiredCapabilities).Order(StringComparer.Ordinal)],
+        RequiredCapabilities = [.. Items(graph.RequiredCapabilities).OrderBy(static item => item, StringComparer.Ordinal)],
         RoleContracts = [.. Items(graph.RoleContracts).OrderBy(role => role?.Role).ThenBy(role => role?.SchemaVersion)
             .Select(role => role is null ? role! : role with
             {
-                RequiredCapabilities = [.. Items(role.RequiredCapabilities).Order(StringComparer.Ordinal)],
+                RequiredCapabilities = [.. Items(role.RequiredCapabilities).OrderBy(static item => item, StringComparer.Ordinal)],
             })],
         Imports = [.. Items(graph.Imports).OrderBy(import => import?.Key?.Name, StringComparer.Ordinal).ThenBy(import => import?.Key?.Version)],
     };
@@ -54,7 +66,7 @@ internal static partial class GraphValidator
         foreach (var role in graph.RoleContracts.OfType<RoleContractDefinition>())
         {
             var path = $"roles/{role.Role}";
-            if (!Enum.IsDefined(role.Role) || role.SchemaVersion != ServiceCompiler.FormatVersion)
+            if (!PortablePlatform.IsDefined(role.Role) || role.SchemaVersion != ServiceCompiler.FormatVersion)
             {
                 Add(errors, "BF102", path, "Unsupported role or role schema version.");
             }
@@ -92,17 +104,19 @@ internal static partial class GraphValidator
                 : [.. (node.Kind == NodeKind.Dispatch && normalization == ServiceCompiler.CurrentNormalizationVersion
                     ? DispatchOutcomeDefaults.Fill(Items(node.Edges)) : Items(node.Edges))
                     .OrderBy(edge => edge?.Kind).ThenBy(edge => edge?.Label, StringComparer.Ordinal)],
-            JoinSources = normalization == 1 ? [.. Items(node.JoinSources).Order(StringComparer.Ordinal)] : Items(node.JoinSources),
+            JoinSources = normalization == 1 ? [.. Items(node.JoinSources).OrderBy(static item => item, StringComparer.Ordinal)] : Items(node.JoinSources),
         })],
     };
 
     private static void ValidatePools(Dictionary<string, PoolDefinition> pools, List<CompilerDiagnostic> errors)
     {
-        foreach (var (key, pool) in pools)
+        foreach (var entry in pools)
         {
+            var key = entry.Key;
+            var pool = entry.Value;
             var path = $"pools/{DisplayId(key)}";
             RequireId(key, path, errors);
-            if (!Enum.IsDefined(pool.Ordering) || pool.MinimumCapacity < 1 || pool.PerTenantConcurrency < 1 ||
+            if (!PortablePlatform.IsDefined(pool.Ordering) || pool.MinimumCapacity < 1 || pool.PerTenantConcurrency < 1 ||
                 pool.Capacity < pool.MinimumCapacity || pool.MaximumCapacity < pool.Capacity)
             {
                 Add(errors, "BF103", path, "The pool must specify a supported ordering and valid capacity bounds.");
@@ -123,8 +137,10 @@ internal static partial class GraphValidator
     private static void ValidateJobs(
         Dictionary<VersionedKey, JobDefinition> jobs, Dictionary<string, PoolDefinition> pools, List<CompilerDiagnostic> errors)
     {
-        foreach (var (key, job) in jobs)
+        foreach (var entry in jobs)
         {
+            var key = entry.Key;
+            var job = entry.Value;
             var path = $"jobs/{key.Name}:{key.Version}";
             if (job.Pool is null || !pools.ContainsKey(job.Pool))
             {
@@ -133,7 +149,7 @@ internal static partial class GraphValidator
 
             RequireId(job.InputSchema, $"{path}/inputSchema", errors);
             RequireId(job.ResultSchema, $"{path}/resultSchema", errors);
-            if (!Enum.IsDefined(job.Recovery) || job.ReceiptRetention is { Ticks: <= 0 })
+            if (!PortablePlatform.IsDefined(job.Recovery) || job.ReceiptRetention is { Ticks: <= 0 })
             {
                 Add(errors, "BF103", path, "The job recovery and receipt retention policy is invalid.");
             }
@@ -231,9 +247,13 @@ internal static partial class GraphValidator
             {
                 Add(errors, "BF103", path, "A declaration requires a non-null key.");
             }
-            else if (!result.TryAdd(id, item))
+            else if (result.ContainsKey(id))
             {
                 Add(errors, "BF101", $"{path}/{DiagnosticKey(id)}", "Duplicate declaration key.");
+            }
+            else
+            {
+                result.Add(id, item);
             }
         }
 
@@ -265,8 +285,8 @@ internal static partial class GraphValidator
     };
 
     private static bool IsPortableId(string? id) =>
-        id is { Length: > 0 and <= 128 } && char.IsAsciiLetterOrDigit(id[0]) &&
-        id.All(character => char.IsAsciiLetterOrDigit(character) || character is '.' or '_' or ':' or '-');
+        id is { Length: > 0 and <= 128 } && PortablePlatform.IsAsciiLetterOrDigit(id[0]) &&
+        id.All(character => PortablePlatform.IsAsciiLetterOrDigit(character) || character is '.' or '_' or ':' or '-');
 
     private static void RequireId(string? id, string path, List<CompilerDiagnostic> errors)
     {

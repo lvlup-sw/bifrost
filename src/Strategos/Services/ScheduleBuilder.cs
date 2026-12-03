@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Configures the input, zone, and missed-fire behavior of a schedule.</summary>
 public sealed class ScheduleBuilder<TRequest>
@@ -32,7 +36,7 @@ public sealed class ScheduleBuilder<TRequest>
     /// <summary>Names the IANA time zone that interprets the cadence.</summary>
     public ScheduleBuilder<TRequest> InTimeZone(string zone)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(zone);
+        PortablePlatform.ThrowIfNullOrWhiteSpace(zone, nameof(zone));
         this.zone = zone;
         return this;
     }

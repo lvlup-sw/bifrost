@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Configures portable policy and bounds for a declared pool.</summary>
 public sealed class PoolBuilder
@@ -38,7 +42,7 @@ public sealed class PoolBuilder
     /// <summary>Sets the maximum in-flight work per tenant.</summary>
     public PoolBuilder PerTenantConcurrency(int concurrency)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(concurrency);
+        PortablePlatform.ThrowIfNegativeOrZero(concurrency, nameof(concurrency));
         this.concurrency = concurrency;
         return this;
     }
@@ -46,9 +50,9 @@ public sealed class PoolBuilder
     /// <summary>Sets the default pending capacity and the limits for a deployment override.</summary>
     public PoolBuilder PendingCapacity(int defaultCapacity, int minimum, int maximum)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minimum);
-        ArgumentOutOfRangeException.ThrowIfLessThan(defaultCapacity, minimum);
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximum, defaultCapacity);
+        PortablePlatform.ThrowIfNegativeOrZero(minimum, nameof(minimum));
+        PortablePlatform.ThrowIfLessThan(defaultCapacity, minimum, nameof(defaultCapacity));
+        PortablePlatform.ThrowIfLessThan(maximum, defaultCapacity, nameof(maximum));
         this.capacity = defaultCapacity;
         this.minimumCapacity = minimum;
         this.maximumCapacity = maximum;
@@ -58,7 +62,7 @@ public sealed class PoolBuilder
     /// <summary>Declares a static tenant projection when ingress does not supply tenant identity.</summary>
     public PoolBuilder Tenant<T>(string binding, Schema<T> input, Func<T, string> selector)
     {
-        ArgumentNullException.ThrowIfNull(input);
+        PortablePlatform.ThrowIfNull(input, nameof(input));
         this.tenant = ServiceBuilder.Bind(binding, selector, PlatformSchemas.Tenant, input.Id);
         return this;
     }
@@ -66,7 +70,7 @@ public sealed class PoolBuilder
     /// <summary>Declares an optional fairness-key projection in addition to tenant identity.</summary>
     public PoolBuilder FairnessKey<T>(string binding, Schema<T> input, Func<T, string> selector)
     {
-        ArgumentNullException.ThrowIfNull(input);
+        PortablePlatform.ThrowIfNull(input, nameof(input));
         this.fairnessKey = ServiceBuilder.Bind(binding, selector, PlatformSchemas.FairnessKey, input.Id);
         return this;
     }

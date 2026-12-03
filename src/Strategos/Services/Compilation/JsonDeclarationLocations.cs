@@ -6,9 +6,17 @@
 
 using System.Collections.Immutable;
 using System.Globalization;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 internal static class JsonDeclarationLocations
 {
@@ -94,12 +102,12 @@ internal static class JsonDeclarationLocations
             {
                 if (locations.TryGetValue(parent, out var pointer))
                 {
-                    var tail = logicalPath[parent.Length..];
+                    var tail = logicalPath.Substring(parent.Length);
                     return new(null, null, null, pointer + tail);
                 }
 
                 var separator = parent.LastIndexOf('/');
-                parent = separator < 0 ? string.Empty : parent[..separator];
+                parent = separator < 0 ? string.Empty : parent.Substring(0, separator);
             }
 
             return new(null, null, null, string.Empty);
@@ -113,9 +121,13 @@ internal static class JsonDeclarationLocations
             }
 
             var path = $"bindings/{role}/{id}";
-            if (!signatures.TryAdd(path, binding) && !GraphValidator.SameSignature(signatures[path], binding))
+            if (!signatures.TryGetValue(path, out var first))
             {
-                locations.TryAdd(path, pointer);
+                signatures.Add(path, binding);
+            }
+            else if (!GraphValidator.SameSignature(first, binding) && !locations.ContainsKey(path))
+            {
+                locations.Add(path, pointer);
             }
         }
 

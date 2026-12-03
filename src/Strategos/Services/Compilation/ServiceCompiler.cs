@@ -5,12 +5,19 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>Validates both declaration formats and emits a deterministic service and role contracts.</summary>
 public static class ServiceCompiler
@@ -40,7 +47,7 @@ public static class ServiceCompiler
     /// <summary>Parses a portable definition for use as a pinned module in the common validation pipeline.</summary>
     public static ServiceDefinition? ReadPortableJson(string json, out CompilerDiagnostic? diagnostic)
     {
-        ArgumentNullException.ThrowIfNull(json);
+        PortablePlatform.ThrowIfNull(json, nameof(json));
         try
         {
             var graph = JsonSerializer.Deserialize(json, CompilerJsonContext.Default.ServiceDefinition);
@@ -65,7 +72,7 @@ public static class ServiceCompiler
         ServiceDefinition definition,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null)
     {
-        ArgumentNullException.ThrowIfNull(definition);
+        PortablePlatform.ThrowIfNull(definition, nameof(definition));
         var diagnostics = new List<CompilerDiagnostic>();
         var graph = GraphValidator.Normalize(definition);
         GraphValidator.Validate(graph, diagnostics);
@@ -99,7 +106,7 @@ public static class ServiceCompiler
     private static (string Json, string Digest) Serialize(ServiceDefinition graph)
     {
         var json = JsonSerializer.Serialize(graph, CompilerJsonContext.Default.ServiceDefinition);
-        return (json, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(json))));
+        return (json, PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(json)));
     }
 
     private static void ResolveImports(

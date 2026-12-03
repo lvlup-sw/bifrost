@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Scheduling;
+#else
 namespace Strategos.Services.Scheduling;
+#endif
 
 /// <summary>The service and tenant that own a logical schedule.</summary>
 public sealed record ScheduleScope(string Service, string Tenant, string Key);

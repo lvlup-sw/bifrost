@@ -6,7 +6,11 @@
 
 using System.Collections.Immutable;
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Declares named nodes and edges for one workflow's typed state.</summary>
 public sealed class WorkflowBuilder<TState>
@@ -55,8 +59,8 @@ public sealed class WorkflowBuilder<TState>
         Action<DispatchBuilder<TState, TRequest, TResult>> configure,
         Action<NodePolicyBuilder<TState>>? policy = null)
     {
-        ArgumentNullException.ThrowIfNull(job);
-        ArgumentNullException.ThrowIfNull(configure);
+        PortablePlatform.ThrowIfNull(job, nameof(job));
+        PortablePlatform.ThrowIfNull(configure, nameof(configure));
         this.Service.RequireOwn(job.Service);
         var dispatch = new DispatchBuilder<TState, TRequest, TResult>(this.State, job);
         configure(dispatch);
@@ -66,7 +70,7 @@ public sealed class WorkflowBuilder<TState>
     /// <summary>Routes through the first matching named guard, with a default edge.</summary>
     public WorkflowBuilder<TState> Branch(string key, Action<BranchBuilder<TState>> configure)
     {
-        ArgumentNullException.ThrowIfNull(configure);
+        PortablePlatform.ThrowIfNull(configure, nameof(configure));
         var branch = new BranchBuilder<TState>(this.State);
         configure(branch);
         return this.Add(new(key, NodeKind.Branch, branch.Build()));
@@ -75,7 +79,7 @@ public sealed class WorkflowBuilder<TState>
     /// <summary>Starts each labelled path in the fork.</summary>
     public WorkflowBuilder<TState> Fork(string key, params string[] branchTargets)
     {
-        ArgumentNullException.ThrowIfNull(branchTargets);
+        PortablePlatform.ThrowIfNull(branchTargets, nameof(branchTargets));
         return this.Add(new(key, NodeKind.Fork,
             [.. branchTargets.Select(target => Edge(EdgeKind.Next, target, target))]));
     }
@@ -83,7 +87,7 @@ public sealed class WorkflowBuilder<TState>
     /// <summary>Waits for arrivals from exactly the named predecessor nodes.</summary>
     public WorkflowBuilder<TState> Join(string key, string? next, params string[] sources)
     {
-        ArgumentNullException.ThrowIfNull(sources);
+        PortablePlatform.ThrowIfNull(sources, nameof(sources));
         return this.Add(new(key, NodeKind.Join, [Edge(EdgeKind.Next, "next", next)],
             JoinSources: [.. sources.Select(PortableIdentity.RequireIdentifier)]));
     }
@@ -93,7 +97,7 @@ public sealed class WorkflowBuilder<TState>
         string key, string? next, string binding,
         Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge, params string[] sources)
     {
-        ArgumentNullException.ThrowIfNull(sources);
+        PortablePlatform.ThrowIfNull(sources, nameof(sources));
         var function = ServiceBuilder.Bind(binding, merge, this.State.Id, this.State.Id, PlatformSchemas.JoinArms);
         return this.Add(new(key, NodeKind.Join, [Edge(EdgeKind.Next, "next", next)], Function: function,
             JoinSources: [.. sources.Select(PortableIdentity.RequireIdentifier)]));
@@ -103,7 +107,7 @@ public sealed class WorkflowBuilder<TState>
     public WorkflowBuilder<TState> Loop(
         string key, int maxIterations, string binding, Func<TState, bool> condition, string body, string exit)
     {
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxIterations);
+        PortablePlatform.ThrowIfNegativeOrZero(maxIterations, nameof(maxIterations));
         var guard = ServiceBuilder.Bind(binding, condition, PlatformSchemas.Boolean, this.State.Id);
         return this.Add(new(key, NodeKind.Loop,
             [Edge(EdgeKind.Iterate, "iterate", body, guard), Edge(EdgeKind.Exit, "exit", exit)], MaxIterations: maxIterations));
@@ -127,7 +131,7 @@ public sealed class WorkflowBuilder<TState>
         string? next = null,
         Action<NodePolicyBuilder<TState>>? policy = null)
     {
-        ArgumentNullException.ThrowIfNull(workflow);
+        PortablePlatform.ThrowIfNull(workflow, nameof(workflow));
         this.Service.RequireOwn(workflow.Service);
         var definition = new SubworkflowDefinition(workflow.Key,
             ServiceBuilder.Bind(inputBinding, input, workflow.State.Id, this.State.Id),
@@ -147,7 +151,7 @@ public sealed class WorkflowBuilder<TState>
     internal WorkflowDefinition Build() => new(this.Key, this.State.Id, this.entry ?? this.nodes.FirstOrDefault()?.Key,
         [.. this.nodes.OrderBy(node => node.Key, StringComparer.Ordinal).Select(node =>
             this.Service.NormalizationVersion is not 2 && node.Kind == NodeKind.Join
-                ? node with { JoinSources = [.. node.JoinSources.Order(StringComparer.Ordinal)] } : node)]);
+                ? node with { JoinSources = [.. node.JoinSources.OrderBy(static item => item, StringComparer.Ordinal)] } : node)]);
 
     private WorkflowBuilder<TState> Add(NodeDefinition node, Action<NodePolicyBuilder<TState>>? configure = null)
     {

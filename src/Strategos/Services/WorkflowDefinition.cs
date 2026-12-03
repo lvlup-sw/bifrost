@@ -6,7 +6,11 @@
 
 using System.Collections.Immutable;
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>A versioned workflow state and its named node graph.</summary>
 public sealed record WorkflowDefinition(VersionedKey Key, string StateSchema, string? Entry, ImmutableArray<NodeDefinition> Nodes);

@@ -6,7 +6,11 @@
 
 using System.Collections.Immutable;
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Supplies typed named projections and disposition reducers for one visit to a dispatch.</summary>
 public sealed class DispatchBuilder<TState, TRequest, TResult>

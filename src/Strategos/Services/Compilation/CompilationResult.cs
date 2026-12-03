@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>A stable location and message for a failure to bind or compile a portable definition.</summary>
 public sealed record CompilerDiagnostic(string Code, string Path, string Message)

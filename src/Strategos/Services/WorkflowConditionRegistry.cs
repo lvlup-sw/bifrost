@@ -6,7 +6,11 @@
 
 using System.Collections.Concurrent;
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>
 /// Static registry for workflow loop conditions that enables runtime lookup by generated sagas.
@@ -58,8 +62,8 @@ public static class WorkflowConditionRegistry
     public static void Register<TState>(string conditionId, Func<TState, bool> condition)
         where TState : class
     {
-        ArgumentNullException.ThrowIfNull(conditionId, nameof(conditionId));
-        ArgumentNullException.ThrowIfNull(condition, nameof(condition));
+        PortablePlatform.ThrowIfNull(conditionId, nameof(conditionId));
+        PortablePlatform.ThrowIfNull(condition, nameof(condition));
 
         // Use indexer to allow re-registration (e.g., hot reload)
         Conditions[conditionId] = condition;
@@ -88,8 +92,8 @@ public static class WorkflowConditionRegistry
     public static bool Evaluate<TState>(string conditionId, TState state)
         where TState : class
     {
-        ArgumentNullException.ThrowIfNull(conditionId, nameof(conditionId));
-        ArgumentNullException.ThrowIfNull(state, nameof(state));
+        PortablePlatform.ThrowIfNull(conditionId, nameof(conditionId));
+        PortablePlatform.ThrowIfNull(state, nameof(state));
 
         if (Conditions.TryGetValue(conditionId, out var condition))
         {
@@ -112,7 +116,7 @@ public static class WorkflowConditionRegistry
     /// </exception>
     public static bool IsRegistered(string conditionId)
     {
-        ArgumentNullException.ThrowIfNull(conditionId, nameof(conditionId));
+        PortablePlatform.ThrowIfNull(conditionId, nameof(conditionId));
         return Conditions.ContainsKey(conditionId);
     }
 

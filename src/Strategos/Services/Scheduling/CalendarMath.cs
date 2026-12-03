@@ -6,7 +6,11 @@
 
 using Cronos;
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Scheduling;
+#else
 namespace Strategos.Services.Scheduling;
+#endif
 
 internal static class CalendarMath
 {
@@ -14,7 +18,7 @@ internal static class CalendarMath
         FromUtcTicks(instant.UtcTicks);
 
     internal static DateTimeOffset FromUtcTicks(long ticks) =>
-        new(ticks - (ticks % TimeSpan.TicksPerMicrosecond), TimeSpan.Zero);
+        new(ticks - (ticks % PortablePlatform.TicksPerMicrosecond), TimeSpan.Zero);
 
     internal static DateTimeOffset? Add(DateTimeOffset instant, TimeSpan duration)
     {

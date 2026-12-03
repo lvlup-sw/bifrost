@@ -5,9 +5,17 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>A generated job identity independent of CLR type, handler assembly and deployment.</summary>
 public sealed record CompiledJobIdentity(string Service, string Job, int Version);

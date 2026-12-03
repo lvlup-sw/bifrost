@@ -6,9 +6,17 @@
 
 using System.Collections.Immutable;
 
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 /// <summary>One statically resolved arm in a structured fork.</summary>
 public sealed record WorkflowForkArm(string Label, string Entry, string JoinSource);
@@ -34,8 +42,9 @@ internal static class StructuredWorkflowFork
             var visited = new HashSet<string>(StringComparer.Ordinal);
             var paths = new Stack<(string Node, string Source)>();
             paths.Push((entry, fork.Key));
-            while (paths.TryPop(out var path))
+            while (paths.Count > 0)
             {
+                var path = paths.Pop();
                 if (!nodes.TryGetValue(path.Node, out var node))
                 {
                     return null;
@@ -78,8 +87,8 @@ internal static class StructuredWorkflowFork
         }
 
         if (join is null || arms.Count < 2 || nodes[join].Function is null ||
-            !arms.Select(arm => arm.JoinSource).Order(StringComparer.Ordinal)
-                .SequenceEqual(nodes[join].JoinSources.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+            !arms.Select(arm => arm.JoinSource).OrderBy(static item => item, StringComparer.Ordinal)
+                .SequenceEqual(nodes[join].JoinSources.OrderBy(static item => item, StringComparer.Ordinal), StringComparer.Ordinal))
         {
             return null;
         }

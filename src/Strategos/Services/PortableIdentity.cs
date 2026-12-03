@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>Identifies a declaration independently of its position and CLR representation.</summary>
 public sealed record VersionedKey
@@ -13,7 +17,7 @@ public sealed record VersionedKey
     public VersionedKey(string name, int version)
     {
         this.Name = PortableIdentity.RequireIdentifier(name);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
+        PortablePlatform.ThrowIfNegativeOrZero(version, nameof(version));
         this.Version = version;
     }
 
@@ -48,15 +52,15 @@ internal static class PortableIdentity
 {
     internal static string RequireIdentifier(string value)
     {
-        ArgumentNullException.ThrowIfNull(value);
-        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        PortablePlatform.ThrowIfNull(value, nameof(value));
+        if (value.Length is < 1 or > 128 || !PortablePlatform.IsAsciiLetterOrDigit(value[0]))
         {
             throw new ArgumentException("An identifier must start with an ASCII letter or digit and contain at most 128 characters.", nameof(value));
         }
 
         foreach (char character in value)
         {
-            if (!char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or ':' or '-'))
+            if (!PortablePlatform.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or ':' or '-'))
             {
                 throw new ArgumentException("An identifier permits ASCII letters, digits, periods, underscores, colons, and hyphens.", nameof(value));
             }

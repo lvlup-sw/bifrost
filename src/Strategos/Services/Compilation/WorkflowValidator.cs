@@ -4,9 +4,17 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+using Strategos.Generators.ServiceModel;
+#else
 using Strategos.Services;
+#endif
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel.Compilation;
+#else
 namespace Strategos.Services.Compilation;
+#endif
 
 internal static partial class GraphValidator
 {
@@ -24,11 +32,13 @@ internal static partial class GraphValidator
             Add(errors, "BF104", $"{path}/entry", "An entry node in this workflow is required.");
         }
 
-        foreach (var (key, node) in nodes)
+        foreach (var item in nodes)
         {
+            var key = item.Key;
+            var node = item.Value;
             var nodePath = $"{path}/nodes/{DisplayId(key)}";
             RequireId(key, nodePath, errors);
-            if (!Enum.IsDefined(node.Kind) || node.Timeout is { Ticks: <= 0 } ||
+            if (!PortablePlatform.IsDefined(node.Kind) || node.Timeout is { Ticks: <= 0 } ||
                 node.Retry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
             {
                 Add(errors, "BF103", nodePath, "The node's kind, timeout or retry policy is invalid.");
@@ -75,8 +85,9 @@ internal static partial class GraphValidator
             }
         }
 
-        var immediate = nodes.Values.Where(node => node.Kind is not (NodeKind.Dispatch or NodeKind.Approval))
-            .Select(node => node.Key).ToHashSet(StringComparer.Ordinal);
+        var immediate = new HashSet<string>(
+            nodes.Values.Where(node => node.Kind is not (NodeKind.Dispatch or NodeKind.Approval)).Select(node => node.Key),
+            StringComparer.Ordinal);
         if (ContainsCycle(immediate, key => ImmediateTargets(nodes[key]).Where(immediate.Contains)))
         {
             Add(errors, "BF107", path, "An immediate cycle requires a bounded loop or an explicit suspension.");
@@ -101,7 +112,7 @@ internal static partial class GraphValidator
         {
             var edgePath = $"{path}/edges/{DisplayId(edge.Label)}";
             RequireId(edge.Label, edgePath, errors);
-            if (!Enum.IsDefined(edge.Kind))
+            if (!PortablePlatform.IsDefined(edge.Kind))
             {
                 Add(errors, "BF103", edgePath, "The transition disposition is unsupported.");
             }
@@ -123,8 +134,8 @@ internal static partial class GraphValidator
         {
             var actual = nodes.Where(pair => Targets(pair.Value).Contains(node.Key, StringComparer.Ordinal))
                 .Select(pair => pair.Key);
-            if (node.JoinSources.Length < 2 || !node.JoinSources.Order(StringComparer.Ordinal).SequenceEqual(
-                actual.Order(StringComparer.Ordinal), StringComparer.Ordinal))
+            if (node.JoinSources.Length < 2 || !node.JoinSources.OrderBy(static item => item, StringComparer.Ordinal).SequenceEqual(
+                actual.OrderBy(static item => item, StringComparer.Ordinal), StringComparer.Ordinal))
             {
                 Add(errors, "BF108", path, "A join must name every inbound predecessor and at least two predecessors.");
             }
@@ -144,8 +155,8 @@ internal static partial class GraphValidator
         {
             NodeKind.Step or NodeKind.Join or NodeKind.Subworkflow => Exactly(edges, EdgeKind.Next),
             NodeKind.Dispatch => Exactly(edges, EdgeKind.Success, EdgeKind.Failure, EdgeKind.Cancelled, EdgeKind.Superseded, EdgeKind.ReviewRequired),
-            NodeKind.Branch => edges.Length >= 2 && edges[^1].Kind == EdgeKind.Otherwise &&
-                edges[..^1].All(edge => edge.Kind == EdgeKind.Case) && edges.All(edge => edge.Target is not null),
+            NodeKind.Branch => edges.Length >= 2 && edges[edges.Length - 1].Kind == EdgeKind.Otherwise &&
+                edges.Take(edges.Length - 1).All(edge => edge.Kind == EdgeKind.Case) && edges.All(edge => edge.Target is not null),
             NodeKind.Fork => edges.Length >= 2 && edges.All(edge => edge is { Kind: EdgeKind.Next, Target: not null }) &&
                 edges.Select(edge => edge.Target).Distinct(StringComparer.Ordinal).Count() == edges.Length,
             NodeKind.Loop => Exactly(edges, EdgeKind.Iterate, EdgeKind.Exit) && node.MaxIterations > 0 && edges.All(edge => edge.Target is not null),
@@ -262,8 +273,9 @@ internal static partial class GraphValidator
         var seen = new HashSet<T>();
         var pending = new Stack<T>();
         pending.Push(entry);
-        while (pending.TryPop(out var current))
+        while (pending.Count > 0)
         {
+            var current = pending.Pop();
             if (!seen.Add(current))
             {
                 continue;
@@ -292,8 +304,9 @@ internal static partial class GraphValidator
 
         var ready = new Queue<T>(dependencies.Where(entry => entry.Value == 0).Select(entry => entry.Key));
         var removed = 0;
-        while (ready.TryDequeue(out var current))
+        while (ready.Count > 0)
         {
+            var current = ready.Dequeue();
             removed++;
             foreach (var target in successors(current))
             {

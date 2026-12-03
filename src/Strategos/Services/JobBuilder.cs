@@ -4,7 +4,11 @@
 // </copyright>
 // =============================================================================
 
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
 namespace Strategos.Services;
+#endif
 
 /// <summary>A typed handle to a versioned job declaration.</summary>
 public sealed class JobBuilder<TRequest, TResult>
@@ -37,7 +41,7 @@ public sealed class JobBuilder<TRequest, TResult>
     /// <summary>Assigns the job's pool.</summary>
     public JobBuilder<TRequest, TResult> In(PoolBuilder pool)
     {
-        ArgumentNullException.ThrowIfNull(pool);
+        PortablePlatform.ThrowIfNull(pool, nameof(pool));
         this.Service.RequireOwn(pool.Service);
         this.pool = pool.Key;
         return this;
@@ -60,7 +64,7 @@ public sealed class JobBuilder<TRequest, TResult>
     /// <summary>Declares the job's minimum receipt retention.</summary>
     public JobBuilder<TRequest, TResult> KeepReceiptsFor(TimeSpan duration)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
+        PortablePlatform.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero, nameof(duration));
         this.retention = duration;
         return this;
     }
