@@ -1,1 +1,3 @@
 #nullable enable
+const Strategos.Ontology.MCP.Hosting.ActionPrincipalClaimTypes.Tenant = "strategos:tenant" -> string!
+static Microsoft.Extensions.DependencyInjection.OntologyMcpServerBuilderExtensions.AddScopedOntologyTools(this Microsoft.Extensions.DependencyInjection.IMcpServerBuilder! builder, Strategos.Ontology.OntologyGraph! graph, System.Collections.Generic.IReadOnlyDictionary<string!, string!>! requiredGrants, System.Func<System.IServiceProvider!, string!, Strategos.Ontology.Actions.ActionPrincipal!, System.IServiceProvider?>! bindServices) -> Microsoft.Extensions.DependencyInjection.IMcpServerBuilder!

@@ -1,14 +1,17 @@
 using System.IO.Pipelines;
+using System.Security.Claims;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using Strategos.Ontology;
+using Strategos.Ontology.Actions;
 using Strategos.Ontology.MCP.Hosting;
 using Strategos.Ontology.ObjectSets;
 
@@ -203,5 +206,124 @@ public sealed class ProviderBoundDispatchTests
         var builder = services.AddMcpServer();
 
         await Assert.That(() => builder.AddOntologyTools()).Throws<InvalidOperationException>();
+    }
+
+    [Test]
+    public async Task ScopedCatalog_BindsAuthorizedCallsToTenantAndPreservesActionChecks()
+    {
+        var graph = TestOntologyGraphFactory.CreateTradingGraph();
+        var north = new InMemoryObjectSetProvider(graph);
+        var south = new InMemoryObjectSetProvider(graph);
+        north.Seed(new TestPosition { Id = "P-1", Symbol = "NORTH" }, "North position");
+        south.Seed(new TestPosition { Id = "P-1", Symbol = "SOUTH" }, "South position");
+
+        var dispatcher = new DenyingActionDispatcher();
+        await using var northServices = new ServiceCollection().AddSingleton<IObjectSetProvider>(north)
+            .AddSingleton<IActionDispatcher>(dispatcher).BuildServiceProvider();
+        await using var southServices = new ServiceCollection().AddSingleton<IObjectSetProvider>(south)
+            .BuildServiceProvider();
+
+        var services = new ServiceCollection();
+        ClaimsPrincipal current = Principal("north", "read", "act");
+        services.AddMcpServer()
+            .AddScopedOntologyTools(
+                graph,
+                new Dictionary<string, string> { ["ontology_query"] = "read", ["ontology_action"] = "act" },
+                (_, tenant, actor) => (tenant, actor.PrincipalId) switch
+                {
+                    ("north", "reviewer") => northServices,
+                    ("south", "reviewer") => southServices,
+                    _ => null,
+                })
+            .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+            {
+                request.User = current;
+                return next(request, token);
+            }));
+
+        var (client, disposables, _) = await ConnectAsync(services);
+        try
+        {
+            var tools = await client.ListToolsAsync();
+            await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_query", "ontology_action" });
+
+            var queryArgs = new Dictionary<string, object?> { ["objectType"] = "TestPosition" };
+            var response = await client.CallToolAsync("ontology_query", queryArgs);
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("SOUTH");
+
+            var action = await client.CallToolAsync("ontology_action", new Dictionary<string, object?>
+            {
+                ["objectType"] = "TestPosition",
+                ["objectId"] = "P-1",
+                ["action"] = "execute_trade",
+                ["request"] = new TestTradeExecutionRequest { Symbol = "NORTH", Quantity = 1 },
+            });
+            await Assert.That(action.StructuredContent!.Value.GetRawText()).Contains("Denied by the action policy.");
+            await Assert.That(dispatcher.Principal?.PrincipalId).IsEqualTo("reviewer");
+            await Assert.That(dispatcher.Principal?.GrantedAuthorities.Contains("act")).IsEqualTo(true);
+
+            current = Principal("south", "read");
+            response = await client.CallToolAsync("ontology_query", queryArgs);
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH");
+
+            foreach (var denied in new[]
+            {
+                Principal("north"),
+                Principal("unknown", "read"),
+                new ClaimsPrincipal(),
+                new ClaimsPrincipal(
+                    new[] { Principal("north", "read").Identity!, Principal("south", "read").Identity! }
+                        .Cast<ClaimsIdentity>()),
+            })
+            {
+                current = denied;
+                await Assert.That(await client.ListToolsAsync()).IsEmpty();
+                await Assert.ThrowsAsync<McpProtocolException>(
+                    () => client.CallToolAsync("ontology_query", queryArgs).AsTask());
+            }
+        }
+        finally
+        {
+            foreach (var disposable in disposables)
+            {
+                await disposable.DisposeAsync();
+            }
+        }
+    }
+
+    [Test]
+    public async Task ScopedCatalog_RejectsAdditionalSdkTools()
+    {
+        var graph = TestOntologyGraphFactory.CreateTradingGraph();
+        var services = new ServiceCollection();
+        services.AddMcpServer()
+            .AddScopedOntologyTools(graph, new Dictionary<string, string>(), static (provider, _, _) => provider)
+            .AddOntologyTools(graph);
+        await using var provider = services.BuildServiceProvider();
+
+        Assert.Throws<OptionsValidationException>(
+            () => _ = provider.GetRequiredService<IOptions<McpServerOptions>>().Value);
+    }
+
+    private static ClaimsPrincipal Principal(string tenant, params string[] grants) => new(new ClaimsIdentity(
+        new[]
+        {
+            new Claim(ActionPrincipalClaimTypes.Tenant, tenant),
+            new Claim(ActionPrincipalClaimTypes.PrincipalType, "User"),
+            new Claim(ClaimTypes.NameIdentifier, "reviewer"),
+        }.Concat(grants.Select(grant => new Claim(ActionPrincipalClaimTypes.Authority, grant))),
+        authenticationType: "test-transport"));
+
+    private sealed class DenyingActionDispatcher : IActionDispatcher
+    {
+        public ActionPrincipal? Principal { get; private set; }
+
+        public Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default)
+        {
+            Principal = context.Principal;
+            return Task.FromResult(new ActionResult(false, Error: "Denied by the action policy."));
+        }
     }
 }

@@ -4,6 +4,7 @@
 // </copyright>
 // =============================================================================
 
+using System.Collections.Frozen;
 using System.Diagnostics;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
@@ -32,7 +33,8 @@ namespace Strategos.Agents.Mcp;
 /// </remarks>
 public sealed class McpToolSource : IToolSource, IAsyncDisposable
 {
-    private readonly Uri _endpoint;
+    private readonly Func<CancellationToken, IClientTransport> _createTransport;
+    private readonly PeerAccess? _access;
     private readonly TimeSpan _timeout;
     private readonly string _redactedEndpoint;
 
@@ -49,11 +51,16 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
     private McpClient? _client;
     private bool _disposed;
 
-    private McpToolSource(Uri endpoint, TimeSpan timeout)
+    private McpToolSource(
+        string redactedEndpoint,
+        TimeSpan timeout,
+        Func<CancellationToken, IClientTransport> createTransport,
+        PeerAccess? access)
     {
-        _endpoint = endpoint;
+        _redactedEndpoint = redactedEndpoint;
         _timeout = timeout;
-        _redactedEndpoint = RedactEndpoint(endpoint);
+        _createTransport = createTransport;
+        _access = access;
     }
 
     /// <summary>
@@ -89,7 +96,45 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "Timeout must be positive.");
         }
 
-        return new McpToolSource(endpoint, timeout);
+        var transportEndpoint = StripUserInfo(endpoint);
+        return new McpToolSource(
+            transportEndpoint.ToString(),
+            timeout,
+            _ => new HttpClientTransport(new HttpClientTransportOptions { Endpoint = transportEndpoint }),
+            access: null);
+    }
+
+    /// <summary>Creates a peer tool source bound to one authenticated tenant and actor.</summary>
+    /// <param name="peerName">A display-safe name for diagnostics.</param>
+    /// <param name="timeout">Upper bound on the handshake and each tool request.</param>
+    /// <param name="createTransport">Creates the transport authenticated for the supplied scope.</param>
+    /// <param name="scope">The authenticated scope for the lifetime of this connection.</param>
+    /// <param name="resolveCurrentScope">Reads the caller's current authority from the host.</param>
+    /// <param name="requiredGrants">Maps each explicitly imported tool to a required grant.</param>
+    /// <returns>A scoped tool source that checks grants at discovery and invocation.</returns>
+    public static McpToolSource ForScopedPeer(
+        string peerName,
+        TimeSpan timeout,
+        Func<McpPeerScope, CancellationToken, IClientTransport> createTransport,
+        McpPeerScope scope,
+        Func<McpPeerScope?> resolveCurrentScope,
+        IReadOnlyDictionary<string, string> requiredGrants)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(peerName);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(timeout, TimeSpan.Zero);
+        ArgumentNullException.ThrowIfNull(createTransport);
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(resolveCurrentScope);
+        ArgumentNullException.ThrowIfNull(requiredGrants);
+
+        var access = new PeerAccess(scope, resolveCurrentScope, requiredGrants.ToFrozenDictionary(StringComparer.Ordinal));
+        foreach (var (tool, grant) in access.RequiredGrants)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(tool, nameof(requiredGrants));
+            ArgumentException.ThrowIfNullOrWhiteSpace(grant, nameof(requiredGrants));
+        }
+
+        return new McpToolSource(peerName, timeout, token => createTransport(scope, token), access);
     }
 
     /// <inheritdoc/>
@@ -102,6 +147,11 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
 
         try
         {
+            if (_access is not null && !_access.CanDiscover())
+            {
+                return [];
+            }
+
             var client = await GetOrCreateClientAsync(cts.Token);
 
             var tools = await client.ListToolsAsync(options: null, cancellationToken: cts.Token);
@@ -109,7 +159,14 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             var result = new List<AIFunction>(tools.Count);
             foreach (var tool in tools)
             {
-                result.Add(tool);
+                if (_access is null)
+                {
+                    result.Add(tool);
+                }
+                else if (_access.CanUse(tool.Name))
+                {
+                    result.Add(new ScopedPeerTool(tool, _access, _timeout));
+                }
             }
 
             return result;
@@ -153,13 +210,8 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_client is null)
             {
-                var transportOptions = new HttpClientTransportOptions
-                {
-                    Endpoint = StripUserInfo(_endpoint),
-                };
-                var transport = new HttpClientTransport(transportOptions);
                 _client = await McpClient.CreateAsync(
-                    transport,
+                    _createTransport(cancellationToken),
                     clientOptions: null,
                     loggerFactory: null,
                     cancellationToken: cancellationToken);
@@ -236,5 +288,51 @@ public sealed class McpToolSource : IToolSource, IAsyncDisposable
         return builder.Uri;
     }
 
-    private static string RedactEndpoint(Uri endpoint) => StripUserInfo(endpoint).ToString();
+    private sealed record PeerAccess(
+        McpPeerScope ConnectionScope,
+        Func<McpPeerScope?> ResolveCurrentScope,
+        FrozenDictionary<string, string> RequiredGrants)
+    {
+        public bool CanDiscover() =>
+            GetCurrentScope() is { } scope && RequiredGrants.Values.Any(grant =>
+                ConnectionScope.Grants.Contains(grant) && scope.Grants.Contains(grant));
+
+        public bool CanUse(string tool) =>
+            RequiredGrants.TryGetValue(tool, out var grant)
+            && ConnectionScope.Grants.Contains(grant)
+            && GetCurrentScope() is { } scope
+            && scope.Grants.Contains(grant);
+
+        private McpPeerScope? GetCurrentScope() =>
+            ResolveCurrentScope() is { } scope
+            && string.Equals(scope.TenantId, ConnectionScope.TenantId, StringComparison.Ordinal)
+            && string.Equals(scope.ActorId, ConnectionScope.ActorId, StringComparison.Ordinal)
+                ? scope
+                : null;
+    }
+
+    private sealed class ScopedPeerTool(AIFunction tool, PeerAccess access, TimeSpan timeout) : AIFunction
+    {
+        public override string Name => tool.Name;
+
+        public override string Description => tool.Description;
+
+        public override System.Text.Json.JsonElement JsonSchema => tool.JsonSchema;
+
+        public override System.Text.Json.JsonElement? ReturnJsonSchema => tool.ReturnJsonSchema;
+
+        protected override async ValueTask<object?> InvokeCoreAsync(
+            AIFunctionArguments arguments,
+            CancellationToken cancellationToken)
+        {
+            if (!access.CanUse(Name))
+            {
+                throw new UnauthorizedAccessException("Tool unavailable.");
+            }
+
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
+            return await tool.InvokeAsync(arguments, deadline.Token);
+        }
+    }
 }

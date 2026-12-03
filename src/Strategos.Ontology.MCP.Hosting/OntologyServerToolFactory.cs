@@ -51,8 +51,7 @@ public static class OntologyServerToolFactory
 
     /// <summary>
     /// MCP 2026-07-28 <c>resultType</c> for a finished <c>tools/call</c>. The
-    /// installed 1.3.0 SDK has no <c>CallToolResult.ResultType</c>; Hosting
-    /// pins 2.2.0+ which exposes the protocol field. Always <c>complete</c> here
+    /// MCP SDK 2.2.0 exposes the protocol field. Always <c>complete</c> here
     /// (final content, including <c>isError: true</c>); <c>input_required</c> is
     /// MRTR and is not emitted.
     /// </summary>

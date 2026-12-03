@@ -1,8 +1,15 @@
+using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
+using System.Security.Claims;
+
+using ModelContextProtocol;
+using ModelContextProtocol.Protocol;
+using ModelContextProtocol.Server;
 
 using Microsoft.Extensions.DependencyInjection;
 
 using Strategos.Ontology;
+using Strategos.Ontology.Actions;
 using Strategos.Ontology.MCP.Hosting;
 
 namespace Microsoft.Extensions.DependencyInjection;
@@ -73,5 +80,119 @@ public static class OntologyMcpServerBuilderExtensions
         }
 
         return builder.WithTools(OntologyServerToolFactory.CreateServerTools(graph));
+    }
+
+    /// <summary>Exposes only ontology tools with an explicit grant and authenticated tenant binding.</summary>
+    /// <param name="builder">The MCP server builder.</param>
+    /// <param name="graph">The ontology graph for tool descriptors.</param>
+    /// <param name="requiredGrants">Maps each intentionally exposed tool name to its required grant.</param>
+    /// <param name="bindServices">Selects request services scoped to the authenticated tenant and actor.</param>
+    /// <returns>The same server builder for transport registration.</returns>
+    [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types; not safe under trimming.")]
+    [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
+    public static IMcpServerBuilder AddScopedOntologyTools(
+        this IMcpServerBuilder builder,
+        OntologyGraph graph,
+        IReadOnlyDictionary<string, string> requiredGrants,
+        Func<IServiceProvider, string, ActionPrincipal, IServiceProvider?> bindServices)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(graph);
+        ArgumentNullException.ThrowIfNull(requiredGrants);
+        ArgumentNullException.ThrowIfNull(bindServices);
+
+        var grants = requiredGrants.ToFrozenDictionary(StringComparer.Ordinal);
+        var tools = OntologyServerToolFactory.CreateServerTools(graph)
+            .Where(tool => grants.ContainsKey(tool.ProtocolTool.Name))
+            .ToFrozenDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);
+
+        if (grants.Count != tools.Count || grants.Values.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("Every exposed ontology tool requires a known name and a nonempty grant.", nameof(requiredGrants));
+        }
+
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> list = (request, cancellationToken) =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var scope = ResolveScope(request);
+            var authorized = scope is not null && bindServices(scope.Services, scope.Tenant, scope.Principal) is not null
+                ? tools.Values.Where(tool => HasGrant(scope.Principal, grants[tool.ProtocolTool.Name]))
+                    .Select(tool => tool.ProtocolTool).OrderBy(tool => tool.Name, StringComparer.Ordinal).ToArray()
+                : [];
+            return ValueTask.FromResult(new ListToolsResult { Tools = authorized });
+        };
+
+        McpRequestHandler<CallToolRequestParams, CallToolResult> call = async (request, cancellationToken) =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var scope = ResolveScope(request);
+            if (scope is null
+                || request.Params is not { } parameters
+                || !tools.TryGetValue(parameters.Name, out var tool)
+                || !HasGrant(scope.Principal, grants[parameters.Name])
+                || bindServices(scope.Services, scope.Tenant, scope.Principal) is not { } scopedServices)
+            {
+                throw new McpProtocolException("Tool unavailable.", McpErrorCode.InvalidParams);
+            }
+
+            // Keep existing provider-bound handlers and authorization on the dispatched action.
+            // The outer MCP grant never replaces ontology action policy.
+            request.Services = new ScopedToolServices(scopedServices, scope.Principal);
+            try
+            {
+                return await tool.InvokeAsync(request, cancellationToken);
+            }
+            finally
+            {
+                request.Services = scope.Services;
+            }
+        };
+
+        builder.WithListToolsHandler(list).WithCallToolHandler(call);
+        builder.Services.AddOptions<McpServerOptions>().Validate(
+            options => options.ToolCollection is null or { Count: 0 }
+                && options.Handlers.ListToolsHandler == list
+                && options.Handlers.CallToolHandler == call,
+            "AddScopedOntologyTools requires exclusive ownership of the MCP tool catalog.");
+        return builder;
+    }
+
+    private static CallerScope? ResolveScope(MessageContext request)
+    {
+        if (request.Services is not { } services || request.User is not { } caller)
+        {
+            return null;
+        }
+
+        var identities = caller.Identities.Where(identity => identity.IsAuthenticated).Take(2).ToArray();
+        if (identities.Length != 1)
+        {
+            return null;
+        }
+
+        var tenants = identities[0].FindAll(ActionPrincipalClaimTypes.Tenant).Take(2).ToArray();
+        if (tenants.Length != 1 || string.IsNullOrWhiteSpace(tenants[0].Value))
+        {
+            return null;
+        }
+
+        var resolver = services.GetService<IActionPrincipalResolver>() ?? ClaimsActionPrincipalResolver.Instance;
+        return resolver.Resolve(new ClaimsPrincipal(identities[0])) is { } actor
+            ? new CallerScope(services, tenants[0].Value, actor)
+            : null;
+    }
+
+    private static bool HasGrant(ActionPrincipal principal, string grant) =>
+        principal.GrantedAuthorities.Contains(grant, StringComparer.Ordinal);
+
+    private sealed record CallerScope(IServiceProvider Services, string Tenant, ActionPrincipal Principal);
+
+    private sealed class ScopedToolServices(IServiceProvider tenantServices, ActionPrincipal principal)
+        : IServiceProvider, IActionPrincipalResolver
+    {
+        public object? GetService(Type serviceType) =>
+            serviceType == typeof(IActionPrincipalResolver) ? this : tenantServices.GetService(serviceType);
+
+        public ActionPrincipal Resolve(ClaimsPrincipal caller) => principal;
     }
 }

@@ -57,3 +57,10 @@ Each tool preserves the originating descriptor's `OutputSchema`, annotations, an
 ## License
 
 MIT
+
+For a tenant-scoped MCP endpoint, use `AddScopedOntologyTools` with an explicit
+map of tool names to required grants. The transport supplies the authenticated
+caller, including one `strategos:tenant` claim. The host binds request services to
+that tenant and the resolved ontology actor. Return no services for an unknown
+tenant or actor. Action calls still run through the scoped services'
+`IActionDispatcher` and its ontology authorization policy.
