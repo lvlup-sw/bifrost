@@ -18,7 +18,7 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     public int Priority { get; init; }
 }
 
-/// <summary>Resolves allocation routes without loading any worker executable or dispatcher binding.</summary>
+/// <summary>Resolves compiled allocation routes and their input projections without loading worker executables.</summary>
 public sealed class DurableDispatchRoutes
 {
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableJobRoute> routes;

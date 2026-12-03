@@ -14,6 +14,8 @@ namespace Strategos.Durable.Allocation;
 /// <param name="observer">Optional execution checkpoints for fault injection.</param>
 public sealed partial class PostgresAllocator(ITransactionObserver? observer = null)
 {
+    private const int CurrentSchemaVersion = 6;
+
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="cancellationToken">Cancellation for the migration.</param>
@@ -53,7 +55,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await ApplyMigrationAsync(transaction, "005_RecoveryWorkload", cancellationToken).ConfigureAwait(false);
         }
 
-        if (await ClaimMigrationAsync(transaction, 6, cancellationToken).ConfigureAwait(false))
+        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
         {
             await ApplyMigrationAsync(transaction, "006_FairnessKey", cancellationToken).ConfigureAwait(false);
         }
@@ -77,7 +79,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return false;
         }
 
-        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = 5)");
+        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = $1)",
+            CurrentSchemaVersion);
         return await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 
