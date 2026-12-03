@@ -1,0 +1,165 @@
+// =============================================================================
+// <copyright file="WorkflowBuilder.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+
+namespace Strategos.Services;
+
+/// <summary>Declares named nodes and edges for one workflow's typed state.</summary>
+public sealed class WorkflowBuilder<TState>
+{
+    private readonly List<NodeDefinition> nodes = [];
+    private string? entry;
+
+    internal WorkflowBuilder(ServiceBuilder service, VersionedKey key, Schema<TState> state)
+    {
+        this.Service = service;
+        this.Key = key;
+        this.State = state;
+    }
+
+    internal ServiceBuilder Service { get; }
+
+    /// <summary>The versioned workflow key.</summary>
+    public VersionedKey Key { get; }
+
+    /// <summary>The typed state schema.</summary>
+    public Schema<TState> State { get; }
+
+    /// <summary>Selects the entry node. The first declared node is the default.</summary>
+    public WorkflowBuilder<TState> Entry(string node)
+    {
+        this.entry = PortableIdentity.RequireIdentifier(node);
+        return this;
+    }
+
+    /// <summary>Applies a static state reducer, then follows its optional successor.</summary>
+    public WorkflowBuilder<TState> Step(
+        string key,
+        string binding,
+        Func<TState, TState> step,
+        string? next = null,
+        Action<NodePolicyBuilder<TState>>? policy = null) =>
+        this.Add(
+            new(key, NodeKind.Step, [Edge(EdgeKind.Next, "next", next)],
+                Function: ServiceBuilder.Bind(binding, step, this.State.Id, this.State.Id)),
+            policy);
+
+    /// <summary>Dispatches a specific typed job and chooses an edge from its committed disposition.</summary>
+    public WorkflowBuilder<TState> Dispatch<TRequest, TResult>(
+        string key,
+        JobBuilder<TRequest, TResult> job,
+        Action<DispatchBuilder<TState, TRequest, TResult>> configure,
+        Action<NodePolicyBuilder<TState>>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(configure);
+        this.Service.RequireOwn(job.Service);
+        var dispatch = new DispatchBuilder<TState, TRequest, TResult>(this.State, job);
+        configure(dispatch);
+        return this.Add(dispatch.Build(key), policy);
+    }
+
+    /// <summary>Routes through the first matching named guard, with a default edge.</summary>
+    public WorkflowBuilder<TState> Branch(string key, Action<BranchBuilder<TState>> configure)
+    {
+        ArgumentNullException.ThrowIfNull(configure);
+        var branch = new BranchBuilder<TState>(this.State);
+        configure(branch);
+        return this.Add(new(key, NodeKind.Branch, branch.Build()));
+    }
+
+    /// <summary>Starts each labelled path in the fork.</summary>
+    public WorkflowBuilder<TState> Fork(string key, params string[] branchTargets)
+    {
+        ArgumentNullException.ThrowIfNull(branchTargets);
+        return this.Add(new(key, NodeKind.Fork,
+            [.. branchTargets.Select(target => Edge(EdgeKind.Next, target, target))]));
+    }
+
+    /// <summary>Waits for arrivals from exactly the named predecessor nodes.</summary>
+    public WorkflowBuilder<TState> Join(string key, string? next, params string[] sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        return this.Add(new(key, NodeKind.Join, [Edge(EdgeKind.Next, "next", next)],
+            JoinSources: [.. sources.Select(PortableIdentity.RequireIdentifier)]));
+    }
+
+    /// <summary>Merges every terminal arm into the original fork state in declared fork order.</summary>
+    public WorkflowBuilder<TState> JoinAll(
+        string key, string? next, string binding,
+        Func<TState, ImmutableArray<JoinedWorkflowArm<TState>>, TState> merge, params string[] sources)
+    {
+        ArgumentNullException.ThrowIfNull(sources);
+        var function = ServiceBuilder.Bind(binding, merge, this.State.Id, this.State.Id, PlatformSchemas.JoinArms);
+        return this.Add(new(key, NodeKind.Join, [Edge(EdgeKind.Next, "next", next)], Function: function,
+            JoinSources: [.. sources.Select(PortableIdentity.RequireIdentifier)]));
+    }
+
+    /// <summary>Yields to a bounded loop while a named condition holds, then follows the exit edge.</summary>
+    public WorkflowBuilder<TState> Loop(
+        string key, int maxIterations, string binding, Func<TState, bool> condition, string body, string exit)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxIterations);
+        var guard = ServiceBuilder.Bind(binding, condition, PlatformSchemas.Boolean, this.State.Id);
+        return this.Add(new(key, NodeKind.Loop,
+            [Edge(EdgeKind.Iterate, "iterate", body, guard), Edge(EdgeKind.Exit, "exit", exit)], MaxIterations: maxIterations));
+    }
+
+    /// <summary>Suspends for a decision by a principal with the named grant.</summary>
+    public WorkflowBuilder<TState> Approval(
+        string key, string grant, string? approved, string? rejected, Action<NodePolicyBuilder<TState>>? policy = null) =>
+        this.Add(new(key, NodeKind.Approval,
+            [Edge(EdgeKind.Approved, "approved", approved), Edge(EdgeKind.Rejected, "rejected", rejected)],
+            ApprovalGrant: PortableIdentity.RequireIdentifier(grant)), policy);
+
+    /// <summary>Runs a typed child definition and reduces its completed state into this workflow.</summary>
+    public WorkflowBuilder<TState> Subworkflow<TChild>(
+        string key,
+        WorkflowBuilder<TChild> workflow,
+        string inputBinding,
+        Func<TState, TChild> input,
+        string completionBinding,
+        Func<TState, TChild, TState> completion,
+        string? next = null,
+        Action<NodePolicyBuilder<TState>>? policy = null)
+    {
+        ArgumentNullException.ThrowIfNull(workflow);
+        this.Service.RequireOwn(workflow.Service);
+        var definition = new SubworkflowDefinition(workflow.Key,
+            ServiceBuilder.Bind(inputBinding, input, workflow.State.Id, this.State.Id),
+            ServiceBuilder.Bind(completionBinding, completion, this.State.Id, this.State.Id, workflow.State.Id));
+        return this.Add(new(key, NodeKind.Subworkflow, [Edge(EdgeKind.Next, "next", next)], Subworkflow: definition), policy);
+    }
+
+    /// <summary>Names a terminal node.</summary>
+    public WorkflowBuilder<TState> End(string key) => this.Add(new(key, NodeKind.End, []));
+
+    internal static EdgeDefinition Edge(EdgeKind kind, string label, string? target, BindingReference? function = null) => new(
+        kind,
+        PortableIdentity.RequireIdentifier(label),
+        target is null ? null : PortableIdentity.RequireIdentifier(target),
+        function);
+
+    internal WorkflowDefinition Build() => new(this.Key, this.State.Id, this.entry ?? this.nodes.FirstOrDefault()?.Key,
+        [.. this.nodes.OrderBy(node => node.Key, StringComparer.Ordinal).Select(node =>
+            this.Service.NormalizationVersion is not 2 && node.Kind == NodeKind.Join
+                ? node with { JoinSources = [.. node.JoinSources.Order(StringComparer.Ordinal)] } : node)]);
+
+    private WorkflowBuilder<TState> Add(NodeDefinition node, Action<NodePolicyBuilder<TState>>? configure = null)
+    {
+        PortableIdentity.RequireIdentifier(node.Key);
+        if (configure is not null)
+        {
+            var policy = new NodePolicyBuilder<TState>(this.State);
+            configure(policy);
+            node = policy.Apply(node);
+        }
+
+        this.nodes.Add(node);
+        return this;
+    }
+}

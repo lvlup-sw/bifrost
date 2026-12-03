@@ -1,0 +1,67 @@
+// =============================================================================
+// <copyright file="PortableIdentity.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+namespace Strategos.Services;
+
+/// <summary>Identifies a declaration independently of its position and CLR representation.</summary>
+public sealed record VersionedKey
+{
+    /// <summary>Creates a named version of a declaration.</summary>
+    public VersionedKey(string name, int version)
+    {
+        this.Name = PortableIdentity.RequireIdentifier(name);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(version);
+        this.Version = version;
+    }
+
+    /// <summary>The declaration name.</summary>
+    public string Name { get; }
+
+    /// <summary>The explicit portable version.</summary>
+    public int Version { get; }
+}
+
+/// <summary>Associates a CLR type with an explicitly identified, portable data schema.</summary>
+public sealed class Schema<T>
+{
+    /// <summary>Creates a typed reference to an application schema.</summary>
+    public Schema(string id) => this.Id = PortableIdentity.RequireIdentifier(id);
+
+    /// <summary>The portable schema identifier independent of the CLR type.</summary>
+    public string Id { get; }
+}
+
+/// <summary>Identifies one intended operation across redelivery and retry.</summary>
+public sealed record OperationKey
+{
+    /// <summary>Creates an operation key in the portable identifier format.</summary>
+    public OperationKey(string value) => this.Value = PortableIdentity.RequireIdentifier(value);
+
+    /// <summary>The opaque, case-sensitive key.</summary>
+    public string Value { get; }
+}
+
+internal static class PortableIdentity
+{
+    internal static string RequireIdentifier(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        if (value.Length is < 1 or > 128 || !char.IsAsciiLetterOrDigit(value[0]))
+        {
+            throw new ArgumentException("An identifier must start with an ASCII letter or digit and contain at most 128 characters.", nameof(value));
+        }
+
+        foreach (char character in value)
+        {
+            if (!char.IsAsciiLetterOrDigit(character) && character is not ('.' or '_' or ':' or '-'))
+            {
+                throw new ArgumentException("An identifier permits ASCII letters, digits, periods, underscores, colons, and hyphens.", nameof(value));
+            }
+        }
+
+        return value;
+    }
+}

@@ -39,5 +39,6 @@
   <Project Path="tests/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj" />
   <Project Path="tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj" />
   <Project Path="tests/Strategos.Rag.Tests/Strategos.Rag.Tests.csproj" />
+  <Project Path="tests/Strategos.Services.Tests/Strategos.Services.Tests.csproj" />
   <Project Path="tests/Strategos.Tests/Strategos.Tests.csproj" />
 </Solution>

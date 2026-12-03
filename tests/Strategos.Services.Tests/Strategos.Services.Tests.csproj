@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <ProjectReference Include="../../src/Strategos/Strategos.csproj" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+  </ItemGroup>
+</Project>

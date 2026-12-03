@@ -1,0 +1,84 @@
+// =============================================================================
+// <copyright file="JobBuilder.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+namespace Strategos.Services;
+
+/// <summary>A typed handle to a versioned job declaration.</summary>
+public sealed class JobBuilder<TRequest, TResult>
+{
+    private string? pool;
+    private JobRecovery recovery;
+    private string? dependency;
+    private TimeSpan? retention;
+    private BindingReference? handler;
+
+    internal JobBuilder(ServiceBuilder service, VersionedKey key, Schema<TRequest> input, Schema<TResult> result)
+    {
+        this.Service = service;
+        this.Key = key;
+        this.Input = input;
+        this.Result = result;
+    }
+
+    internal ServiceBuilder Service { get; }
+
+    /// <summary>The portable job key.</summary>
+    public VersionedKey Key { get; }
+
+    /// <summary>The typed request schema.</summary>
+    public Schema<TRequest> Input { get; }
+
+    /// <summary>The typed result schema.</summary>
+    public Schema<TResult> Result { get; }
+
+    /// <summary>Assigns the job's pool.</summary>
+    public JobBuilder<TRequest, TResult> In(PoolBuilder pool)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        this.Service.RequireOwn(pool.Service);
+        this.pool = pool.Key;
+        return this;
+    }
+
+    /// <summary>Declares the job's ambiguous-attempt policy.</summary>
+    public JobBuilder<TRequest, TResult> Recovery(JobRecovery recovery)
+    {
+        this.recovery = recovery;
+        return this;
+    }
+
+    /// <summary>Declares a dependency whose limits are supplied by deployment.</summary>
+    public JobBuilder<TRequest, TResult> RequiresDependency(string dependency)
+    {
+        this.dependency = PortableIdentity.RequireIdentifier(dependency);
+        return this;
+    }
+
+    /// <summary>Declares the job's minimum receipt retention.</summary>
+    public JobBuilder<TRequest, TResult> KeepReceiptsFor(TimeSpan duration)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(duration, TimeSpan.Zero);
+        this.retention = duration;
+        return this;
+    }
+
+    /// <summary>Names the handler contract that a worker supplies when it starts.</summary>
+    public JobBuilder<TRequest, TResult> Handler(string binding)
+    {
+        this.handler = ServiceBuilder.DeclareBinding(binding, this.Result.Id, this.Input.Id);
+        return this;
+    }
+
+    internal JobDefinition Build() => new(
+        this.Key,
+        this.pool ?? string.Empty,
+        this.Input.Id,
+        this.Result.Id,
+        this.recovery,
+        this.dependency,
+        this.retention,
+        this.handler ?? ServiceBuilder.DeclareBinding(this.Key.Name, this.Result.Id, this.Input.Id));
+}
