@@ -97,18 +97,19 @@ public sealed partial class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(listen: true);
         var run = fixture.NewRun();
         var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        Guid originalWork = await fixture.WaitForAsync(async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
+        Guid originalWork = await fixture.WaitForAsync("initial admission",
+            async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
         var lease = (await fixture.ClaimAsync(run.Tenant, originalWork))!;
         var update = await fixture.Writer.CompleteAsync(intent.Address, originalWork, lease.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(41)));
         await Assert.That(update.Status).IsEqualTo(OutcomeStatus.Applied);
 
-        Guid successor = await fixture.WaitForAsync(async () => await fixture.CountIntentsAsync(run) == 2
-            ? (await fixture.ReadRunAsync(run))?.CurrentInvocation : null, timeout.Token);
+        Guid successor = await fixture.WaitForAsync("outcome continuation", async () => await fixture.CountIntentsAsync(run) == 2
+            ? (await fixture.ReadRunAsync(run))?.CurrentInvocation : null);
         await Assert.That(successor).IsNotEqualTo(intent.InvocationId);
         await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.LastOutcomeRevision).IsEqualTo(1);
-        var linked = await fixture.WaitForAsync(async () => (await fixture.ReadVisitAsync(successor))?.Visit.WorkId, timeout.Token);
+        var linked = await fixture.WaitForAsync("successor admission",
+            async () => (await fixture.ReadVisitAsync(successor))?.Visit.WorkId);
         await Assert.That(linked).IsNotEqualTo(originalWork);
     }
 
@@ -470,16 +471,24 @@ public sealed partial class WorkflowCoordinatorTests
             return (long)(await command.ExecuteScalarAsync())!;
         }
 
-        public async Task<Guid> WaitForAsync(Func<Task<Guid?>> load, CancellationToken cancellationToken)
+        public async Task<Guid> WaitForAsync(string hop, Func<Task<Guid?>> load)
         {
-            while (true)
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            try
             {
-                if (await load() is { } id)
+                while (true)
                 {
-                    return id;
-                }
+                    if (await load().WaitAsync(timeout.Token) is { } id)
+                    {
+                        return id;
+                    }
 
-                await Task.Delay(50, cancellationToken);
+                    await Task.Delay(50, timeout.Token);
+                }
+            }
+            catch (OperationCanceledException exception) when (timeout.IsCancellationRequested)
+            {
+                throw new TimeoutException($"The durable fixture did not observe {hop} within 15 seconds.", exception);
             }
         }
 
