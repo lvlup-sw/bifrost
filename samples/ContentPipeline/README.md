@@ -223,7 +223,9 @@ public sealed record AuditEntry(
 
 **Every step adds an audit entry**. This is non-negotiable for accountability.
 
-### The Workflow Definition
+### The Legacy Workflow Definition
+
+The tests still check this fluent definition. The console runs the same four steps as typed jobs through the shared local dispatcher. It waits for the approval job to return before handing its decision to the publish job. A separate typed job removes the published content when the sample simulates a post-publication issue.
 
 ```csharp
 public static WorkflowDefinition<ContentState> Create() =>
@@ -350,6 +352,8 @@ public async Task<StepResult<ContentState>> ExecuteAsync(
 ```bash
 dotnet run --project samples/ContentPipeline
 ```
+
+Run the same console with `-- --reject` to exercise an editor rejection and see publication skipped.
 
 ### What You'll See
 

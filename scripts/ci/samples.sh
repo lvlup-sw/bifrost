@@ -24,3 +24,7 @@ dotnet run --project samples/Strategos.AgentFramework --configuration Release
 
 echo "--- Running the typed multi-model router sample"
 dotnet run --project samples/MultiModelRouter --configuration Release
+
+echo "--- Running approved and rejected typed content pipelines"
+dotnet run --project samples/ContentPipeline --configuration Release
+dotnet run --project samples/ContentPipeline --configuration Release -- --reject
