@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 
 using Npgsql;
+using NpgsqlTypes;
 
 using Strategos.Execution;
 
@@ -50,6 +51,11 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         if (await ClaimMigrationAsync(transaction, 5, cancellationToken).ConfigureAwait(false))
         {
             await ApplyMigrationAsync(transaction, "005_RecoveryWorkload", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await ClaimMigrationAsync(transaction, 6, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "006_FairnessKey", cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -202,12 +208,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             transaction,
             """
             INSERT INTO strategos_allocation.intent
-                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
             ON CONFLICT DO NOTHING
             """,
             request.Tenant, request.InvocationId, request.Scope, request.Generation, request.Pool, request.OperationKey,
             fingerprint, request.Payload, request.Deadline.ToUniversalTime());
+        AddFairnessKey(command, request.FairnessKey);
         if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId.ToString("N"), "intent", cancellationToken)
@@ -276,15 +283,19 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
         await using var capacity = Command(
             transaction,
             """
-            SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2) < $4,
+            SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2) < $4 AND
+                       ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
                    clock_timestamp() >= $5
             FROM strategos_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             """,
             request.Pool, request.Tenant, limits.Pool, limits.PerTenant, request.Deadline.ToUniversalTime());
+        AddFairnessKey(capacity, request.FairnessKey);
+        capacity.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
         bool expired;
         bool available;
         await using (var reader = await capacity.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
@@ -305,7 +316,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         }
 
         if (!allowNewAllocation || !available ||
-            (workflow && !await IsNextWorkflowAsync(transaction, request, limits.PerTenant, cancellationToken).ConfigureAwait(false)))
+            (workflow && !await IsNextWorkflowAsync(transaction, request, limits, cancellationToken).ConfigureAwait(false)))
         {
             return new(AdmissionStatus.Full);
         }
@@ -407,7 +418,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             """
             SELECT invocation_id, work_id, admitted_at,
                    invocation_id = $2 AND scope = $3 AND generation = $4 AND pool = $5
-                       AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8,
+                       AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
+                       AND fairness_key IS NOT DISTINCT FROM $9,
                 pruned_at IS NOT NULL
             FROM strategos_allocation.intent
             WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
@@ -416,6 +428,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             """,
             request.Tenant, request.InvocationId, request.Scope, request.Generation, request.Pool, request.OperationKey,
             fingerprint, request.Deadline.ToUniversalTime());
+        AddFairnessKey(command, request.FairnessKey);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -437,6 +450,11 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         ValidateKey(request.Scope, nameof(request.Scope));
         ValidateKey(request.Pool, nameof(request.Pool));
         ValidateKey(request.OperationKey, nameof(request.OperationKey));
+        if (request.FairnessKey is { } key && (key.Contains('\0') || Encoding.UTF8.GetByteCount(key) > 512))
+        {
+            throw new ArgumentException("Allocations require a bounded fairness key without NUL characters.", nameof(request));
+        }
+
         ArgumentException.ThrowIfNullOrEmpty(request.Payload);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(request.Generation);
         ValidateId(request.InvocationId, nameof(request.InvocationId));
@@ -447,6 +465,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
 
         return SHA256.HashData(Encoding.UTF8.GetBytes(request.Payload));
     }
+
+    private static void AddFairnessKey(NpgsqlCommand command, string? key) =>
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)key ?? DBNull.Value);
 
     private static void ValidateKey(string value, string parameter)
     {

@@ -22,12 +22,23 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 public sealed class DurableDispatchRoutes
 {
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableJobRoute> routes;
+    private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> fairness;
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
+        : this(manifests, routes, [])
+    {
+    }
+
+    /// <summary>Registers routes and exact dispatcher-side projections for their declared fairness keys.</summary>
+    public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
+        IEnumerable<DurableFairnessBinding> fairness)
     {
         ArgumentNullException.ThrowIfNull(manifests);
         ArgumentNullException.ThrowIfNull(routes);
+        ArgumentNullException.ThrowIfNull(fairness);
+        var bindings = fairness.ToFrozenDictionary(binding => (binding.GraphDigest, binding.Pool));
+        var resolved = new Dictionary<(string Graph, VersionedKey Job), DurableFairnessBinding>();
         var jobs = manifests.ToFrozenDictionary(manifest =>
         {
             ArgumentNullException.ThrowIfNull(manifest);
@@ -56,16 +67,29 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
             }
 
-            if (pool.FairnessKey is not null)
-            {
-                throw new NotSupportedException("Durable route allocation does not implement arbitrary fairness keys.");
-            }
-
             _ = new OperationKey(route.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
+            var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
+            if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
+                (pool.FairnessKey is null) != (binding is null))
+            {
+                throw new ArgumentException("A keyed durable route requires its compiled projection and deployed fairness limits.", nameof(routes));
+            }
+
+            if (binding is not null && pool.FairnessKey is { } compiledKey && route.Limits.FairnessKey is { } limits)
+            {
+                if (!binding.Matches(compiledKey, job.InputSchema) || limits.Pending <= 0 || limits.Concurrency <= 0 ||
+                    limits.Pending > route.Pending.PerTenant || limits.Concurrency > route.Limits.PerTenant)
+                {
+                    throw new ArgumentException("A keyed durable route requires its exact compiled input and valid fairness limits.", nameof(routes));
+                }
+
+                resolved.Add((route.GraphDigest, route.Job), binding);
+            }
+
             if (route.Limits.ReceiptRetention is { } retention)
             {
                 ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
@@ -79,18 +103,48 @@ public sealed class DurableDispatchRoutes
 
             return (route.GraphDigest, route.Job);
         });
+
+        foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
+        {
+            var policies = physical.Select(route =>
+                (route.Limits.FairnessKey, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+            if (policies.Skip(1).Any())
+            {
+                throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));
+            }
+        }
+
+        if (resolved.Values.Distinct().Count() != bindings.Count)
+        {
+            throw new ArgumentException("A fairness projection names a pool with no matching keyed durable route.", nameof(fairness));
+        }
+
+        this.fairness = resolved.ToFrozenDictionary();
     }
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
-    internal DurableJobRoute Require(DispatchIntent intent) =>
-        this.Find(intent.Run.GraphDigest, intent.Job)
-        ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null)
+    {
+        var route = this.Find(intent.Run.GraphDigest, intent.Job)
+            ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+        var key = this.fairness.GetValueOrDefault((intent.Run.GraphDigest, intent.Job))?.Select(intent.InputBytes.AsSpan());
+        return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm)
+        {
+            FairnessKey = key,
+        };
+    }
 
     internal DurableJobRoute? Find(string graphDigest, VersionedKey job) => this.routes.GetValueOrDefault((graphDigest, job));
 
-    internal static AllocationRequest Request(DispatchIntent intent, DurableJobRoute route) =>
-        new(intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId,
-            route.Pool, intent.OperationKey, Encoding.UTF8.GetString(intent.InputBytes.AsSpan()), intent.AdmissionDeadline);
+    internal static AllocationRequest Request(WorkflowVisitDocument document)
+    {
+        var intent = document.Visit.Intent;
+        return new(intent.Run.Tenant, intent.Run.Scope, intent.Run.Generation, intent.InvocationId, document.Route.Pool,
+            intent.OperationKey, Encoding.UTF8.GetString(intent.InputBytes.AsSpan()), intent.AdmissionDeadline)
+        {
+            FairnessKey = document.FairnessKey,
+        };
+    }
 }

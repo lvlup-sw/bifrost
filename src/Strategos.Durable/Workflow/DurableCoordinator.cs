@@ -311,12 +311,11 @@ public sealed partial class DurableCoordinator(
         WorkflowTransactionContext context, DispatchIntent intent, DateTimeOffset recordedAt, CancellationToken cancellationToken,
         WorkflowForkArmAddress? arm = null)
     {
-        var route = routes.Require(intent);
-        var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(intent, route),
-            route.Pending, route.Priority, cancellationToken).ConfigureAwait(false);
-        await StageWorkflowVisitAsync(context,
-            new WorkflowVisitDocument(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm),
-            outcome, recordedAt, cancellationToken).ConfigureAwait(false);
+        var visit = routes.CreateVisit(intent, arm);
+        var route = visit.Route;
+        var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
+            route.Pending, route.Priority, route.Limits.FairnessKey, cancellationToken).ConfigureAwait(false);
+        await StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task StageWorkflowVisitAsync(

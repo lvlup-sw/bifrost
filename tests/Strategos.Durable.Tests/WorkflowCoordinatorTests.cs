@@ -365,11 +365,17 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
-    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false, bool terminalFirst = false)
+    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
+        bool terminalFirst = false, bool keyed = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical");
+        if (keyed)
+        {
+            pool.FairnessKey("durable.conversation", number, ConversationKey);
+        }
+
         var job = definition.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
         var flow = definition.Workflow("flow", 1, number);
         if (fork)
@@ -563,12 +569,12 @@ public sealed partial class WorkflowCoordinatorTests
             RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
-            Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null)
+            Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst);
+            var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst, keyed: fairnessKey is not null);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
@@ -621,7 +627,10 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [compiled.Dispatcher],
-                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16) }]));
+                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16) }],
+                    fairnessKey is null ? [] :
+                        [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
+                            new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)]));
                 if (supervisedRunner is not null)
                 {
                     options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner);

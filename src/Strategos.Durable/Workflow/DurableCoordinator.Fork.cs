@@ -89,8 +89,7 @@ public sealed partial class DurableCoordinator
                 continue;
             }
 
-            var visits = intents.Select(pair => new WorkflowVisitDocument(pair.Intent.InvocationId,
-                new DispatchVisit(pair.Intent, DispatchPhase.AwaitingAdmission), routes.Require(pair.Intent), ForkArm: pair.Arm)).ToArray();
+            var visits = intents.Select(pair => routes.CreateVisit(pair.Intent, pair.Arm)).ToArray();
             var reservation = await this.ReservePendingBatchAsync(context, visits, recovering: false, cancellationToken)
                 .ConfigureAwait(false);
             frame = frame with { AdmissionParked = reservation != PendingBatchReservation.Reserved };

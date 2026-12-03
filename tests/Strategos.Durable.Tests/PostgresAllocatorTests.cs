@@ -14,6 +14,32 @@ public sealed partial class PostgresAllocatorTests
     private readonly PostgresAllocator allocator = new();
 
     [Test]
+    public async Task PersistedFairnessKeyCannotBeRemovedOrChangedOnReplay()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var keyed = NewRequest() with { FairnessKey = "project/ω" };
+        var limits = Limits with { FairnessKey = new(1, 1) };
+        await InTransactionAsync(connection, tx => this.RecordAsync(tx, keyed));
+        var accepted = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, keyed, limits));
+        await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
+
+        var changed = keyed with { FairnessKey = "another/key" };
+        await Assert.That(await InTransactionAsync(connection, tx => this.allocator.RecordIntentAsync(tx, changed)))
+            .IsEqualTo(IntentStatus.Conflict);
+        var removed = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, keyed with { FairnessKey = null }, Limits));
+        await Assert.That(removed.Status).IsEqualTo(AdmissionStatus.Conflict);
+        var exact = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, keyed, limits));
+        await Assert.That(exact.Status).IsEqualTo(AdmissionStatus.Duplicate);
+        await Assert.That(exact.Receipt).IsEqualTo(accepted.Receipt);
+
+        var unkeyed = NewRequest() with { Tenant = keyed.Tenant, Pool = keyed.Pool };
+        await InTransactionAsync(connection, tx => this.RecordAsync(tx, unkeyed));
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, unkeyed, Limits)));
+    }
+
+    [Test]
     public async Task ReceiptAndCallerLinkFollowCallerCommitAndRollback()
     {
         await using var dataSource = await this.StartAsync();

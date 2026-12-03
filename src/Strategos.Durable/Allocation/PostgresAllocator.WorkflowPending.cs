@@ -11,7 +11,7 @@ public sealed partial class PostgresAllocator
 {
     internal async Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
-        CancellationToken cancellationToken, bool adoptExisting = false)
+        DurableFairnessLimits? fairness, CancellationToken cancellationToken, bool adoptExisting = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
@@ -36,6 +36,7 @@ public sealed partial class PostgresAllocator
         }
 
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
         await using (var find = Command(transaction, """
             SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)
             """, request.Tenant, request.InvocationId))
@@ -64,7 +65,12 @@ public sealed partial class PostgresAllocator
             SELECT $1, $2, $3, $4
             WHERE (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3) < $5
                 AND (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1) < $6
+                AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
+                    JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
+                    WHERE p.pool = $3 AND p.tenant = $1 AND i.fairness_key = $7) < $8)
             """, request.Tenant, request.InvocationId, request.Pool, priority, pending.Pool, pending.PerTenant);
+        AddFairnessKey(reserve, request.FairnessKey);
+        reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
         {
             await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
@@ -79,7 +85,7 @@ public sealed partial class PostgresAllocator
     }
 
     private static async Task<bool> IsNextWorkflowAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, int perTenant, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken)
     {
         await using var select = Command(transaction, """
             SELECT p.tenant, p.invocation_id
@@ -92,10 +98,13 @@ public sealed partial class PostgresAllocator
                 AND (SELECT count(*) FROM strategos_allocation.intent AS active
                     WHERE active.pool = p.pool AND active.tenant = p.tenant
                     AND active.work_id IS NOT NULL AND active.outcome_kind IS NULL) < $2
+                AND (i.fairness_key IS NULL OR (SELECT count(*) FROM strategos_allocation.intent AS active
+                    WHERE active.pool = p.pool AND active.tenant = p.tenant AND active.fairness_key = i.fairness_key
+                    AND active.work_id IS NOT NULL AND active.outcome_kind IS NULL) < $3)
             ORDER BY CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END,
                 p.tenant, p.priority DESC, p.position
             LIMIT 1
-            """, request.Pool, perTenant);
+            """, request.Pool, limits.PerTenant, limits.FairnessKey?.Concurrency ?? 0);
         await using var selected = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         return await selected.ReadAsync(cancellationToken).ConfigureAwait(false)
             && selected.GetString(0) == request.Tenant && selected.GetGuid(1) == request.InvocationId;

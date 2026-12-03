@@ -60,7 +60,7 @@ public sealed class DurableDispatchRoutesTests
     }
 
     [Test]
-    public async Task DurableRoutesRejectKeyedJobsWithoutRejectingOrdinaryJobsInTheSameGraph()
+    public async Task DurableRoutesRequireTheExactFairnessProjectionAndLimitsForKeyedJobs()
     {
         var service = Service.Create("mixed-dispatch");
         var input = new Schema<string>("job.input");
@@ -70,11 +70,21 @@ public sealed class DurableDispatchRoutesTests
         var ordinary = service.Job("ordinary", 1, input, input).In(ordinaryPool).Handler("ordinary.worker");
         var graph = ServiceCompiler.Compile(service.Build()).Service!;
         var ordinaryRoutes = new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, ordinary.Key, "ordinary", new(1, 1))]);
-        var failure = Assert.Throws<NotSupportedException>(() => new DurableDispatchRoutes([graph.Dispatcher],
-            [new(graph.Digest, keyed.Key, "keyed", new(1, 1))]));
+        var route = new DurableJobRoute(graph.Digest, keyed.Key, "keyed", new(1, 1) { FairnessKey = new(1, 1) });
+        var codec = (JsonTypeInfo<string>)JsonSerializerOptions.Default.GetTypeInfo(typeof(string));
+        var projection = DurableFairnessBinding.Create(graph.Digest, "keyed", "arbitrary.key", input, codec, FairnessKey);
+        var wrongBinding = DurableFairnessBinding.Create(graph.Digest, "keyed", "wrong.key", input, codec, FairnessKey);
+        var missing = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher], [route]));
+        var mismatch = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher], [route], [wrongBinding]));
+        var mixed = Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([graph.Dispatcher],
+            [route, new(graph.Digest, ordinary.Key, route.Pool, new(1, 1))], [projection]));
+        var matching = new DurableDispatchRoutes([graph.Dispatcher], [route], [projection]);
 
         await Assert.That(ordinaryRoutes).IsNotNull();
-        await Assert.That(failure!.Message).Contains("does not implement arbitrary fairness keys");
+        await Assert.That(matching).IsNotNull();
+        await Assert.That(missing!.Message).Contains("requires its compiled projection");
+        await Assert.That(mismatch!.Message).Contains("requires its exact compiled input");
+        await Assert.That(mixed!.Message).Contains("same physical pool must agree");
     }
 
     private static CompiledService Compile(TimeSpan minimum)

@@ -11,7 +11,11 @@ namespace Strategos.Durable.Allocation;
 /// <param name="Deadline">Original admission deadline.</param>
 public sealed record AllocationRequest(
     string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
-    string Payload, DateTimeOffset Deadline);
+    string Payload, DateTimeOffset Deadline)
+{
+    /// <summary>The trusted, immutable fairness key projected from the compiled job input.</summary>
+    public string? FairnessKey { get; init; }
+}
 
 /// <summary>Concurrent admission limits for a pool.</summary>
 /// <param name="Pool">Total active allocations in the pool.</param>
@@ -20,7 +24,13 @@ public readonly record struct AllocationLimits(int Pool, int PerTenant)
 {
     /// <summary>Gets the receipt and payload replay period after admission. Omit to retain them indefinitely.</summary>
     public TimeSpan? ReceiptRetention { get; init; }
+
+    /// <summary>The pending and active limits for one projected key within its tenant.</summary>
+    public DurableFairnessLimits? FairnessKey { get; init; }
 }
+
+/// <summary>Bounds pending reservations and active work for one key within a tenant.</summary>
+public sealed record DurableFairnessLimits(int Pending, int Concurrency);
 
 /// <summary>How the request to record an intent was resolved.</summary>
 public enum IntentStatus

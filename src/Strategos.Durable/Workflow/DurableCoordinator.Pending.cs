@@ -197,7 +197,8 @@ public sealed partial class DurableCoordinator
         foreach (var visit in visits.OrderBy(visit => visit.Route.Pool, StringComparer.Ordinal))
         {
             var status = await allocator.RecordWorkflowIntentAsync(context.Transaction,
-                DurableDispatchRoutes.Request(visit.Visit.Intent, visit.Route), visit.Route.Pending, visit.Route.Priority, cancellationToken)
+                DurableDispatchRoutes.Request(visit), visit.Route.Pending, visit.Route.Priority, visit.Route.Limits.FairnessKey,
+                cancellationToken)
                 .ConfigureAwait(false);
             if (status != IntentStatus.Recorded)
             {

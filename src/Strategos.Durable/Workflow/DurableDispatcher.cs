@@ -72,12 +72,12 @@ public sealed class DurableDispatcher(
             return new(AdmissionStatus.Full);
         }
 
-        var request = DurableDispatchRoutes.Request(document.Visit.Intent, document.Route);
+        var request = DurableDispatchRoutes.Request(document);
         if (!pausedRetry.HasValue && document.Visit.Phase == DispatchPhase.AwaitingAdmission && !document.PendingReserved &&
             document.Visit.WorkId is null && observed.ActiveGeneration == address.Generation)
         {
             var adoption = await allocator.RecordWorkflowIntentAsync(context.Transaction, request, document.Route.Pending,
-                document.Route.Priority, cancellationToken, adoptExisting: true).ConfigureAwait(false);
+                document.Route.Priority, document.Route.Limits.FairnessKey, cancellationToken, adoptExisting: true).ConfigureAwait(false);
             if (adoption == IntentStatus.PendingOverloaded)
             {
                 await this.DeferAsync(context, document, message, Deferral, cancellationToken).ConfigureAwait(false);

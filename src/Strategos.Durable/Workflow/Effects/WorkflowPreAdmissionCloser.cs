@@ -29,7 +29,7 @@ public sealed class WorkflowPreAdmissionCloser(PostgresAllocator allocator) : IW
             return null;
         }
 
-        await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit.Visit.Intent, visit.Route),
+        await allocator.CloseWorkflowPendingAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
             cancellationToken).ConfigureAwait(false);
         var next = run with
         {

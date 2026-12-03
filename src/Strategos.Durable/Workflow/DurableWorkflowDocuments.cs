@@ -59,7 +59,11 @@ public sealed record WorkflowVisitDocument(
     WorkflowForkArmAddress? ForkArm = null,
     Guid? WakeToken = null,
     bool PendingReserved = false,
-    bool PendingOverloaded = false);
+    bool PendingOverloaded = false)
+{
+    /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
+    public string? FairnessKey { get; init; }
+}
 
 /// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
 public sealed record WorkflowResultDocument(
