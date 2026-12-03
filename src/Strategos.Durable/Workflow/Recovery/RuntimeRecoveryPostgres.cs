@@ -14,6 +14,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             epoch bigint NOT NULL CHECK (epoch > 0),
             phase smallint NOT NULL CHECK (phase BETWEEN 0 AND 2)
         );
+        LOCK TABLE strategos_recovery_control.installation IN EXCLUSIVE MODE;
         CREATE TABLE IF NOT EXISTS strategos_recovery_control.fence (
             installation text NOT NULL REFERENCES strategos_recovery_control.installation,
             epoch bigint NOT NULL,
@@ -116,9 +117,21 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
             await schemaLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await using (var migration = new NpgsqlCommand(Schema, connection, transaction))
+        await using (var current = new NpgsqlCommand("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_catalog.pg_attribute
+                WHERE attrelid = to_regclass('strategos_recovery_control.permit')
+                  AND attname = 'workload_receipt' AND NOT attisdropped
+            )
+            """, connection, transaction))
         {
-            await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            if (await current.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+            {
+                // Runtime mutations lock the installation before touching permits. Take the same
+                // lock order during migration, and avoid taking DDL locks for a current schema.
+                await using var migration = new NpgsqlCommand(Schema, connection, transaction);
+                await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            }
         }
 
         await using (var install = new NpgsqlCommand("""

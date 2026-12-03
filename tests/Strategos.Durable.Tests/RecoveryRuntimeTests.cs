@@ -38,6 +38,23 @@ public sealed class RecoveryRuntimeTests
     }
 
     [Test]
+    public async Task InitializingACurrentControlSchemaDoesNotBlockPermitReaders()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ControlVariable)!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new RevocationAuthority());
+        var epoch = await gate.InitializeAsync($"current-control-{Guid.NewGuid():N}");
+        await using var reader = await control.OpenConnectionAsync();
+        await using var snapshot = await reader.BeginTransactionAsync();
+        await using var readPermit = new NpgsqlCommand(
+            "LOCK TABLE strategos_recovery_control.permit IN ACCESS SHARE MODE", reader, snapshot);
+        await readPermit.ExecuteNonQueryAsync();
+
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await Assert.That(await gate.InitializeAsync(epoch.Installation, timeout.Token)).IsEqualTo(epoch);
+    }
+
+    [Test]
     public async Task LegacyAcknowledgedWorkflowWriteRequiresAnExactIndependentProof()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(WorkloadVariable)!);
