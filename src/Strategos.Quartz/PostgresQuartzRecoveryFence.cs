@@ -21,6 +21,7 @@ public static class PostgresQuartzRecoveryFence
         -- PostgreSQL trigger mask 62 is BEFORE STATEMENT for INSERT, UPDATE, DELETE, and TRUNCATE.
         LEFT JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = 'strategos_quartz_epoch'
             AND t.tgtype = 62 AND t.tgenabled = 'A' AND NOT t.tgisinternal AND t.tgnargs = 0
+            AND t.tgqual IS NULL AND t.tgattr::text = ''
             AND t.tgfoid = pg_catalog.to_regprocedure('strategos_recovery_control.guard_quartz_mutation()')
         WHERE n.nspname = $1 AND starts_with(c.relname::text, 'qrtz_') AND c.relkind IN ('r','p','v','f')
         ORDER BY c.relname

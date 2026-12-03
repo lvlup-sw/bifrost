@@ -112,6 +112,19 @@ public sealed partial class QuartzWakeTests
         await using var unfencedOwner = (IAsyncDisposable)unfenced;
         await Assert.ThrowsAsync<RecoveryGateException>(() => unfenced.StartAsync(ct));
 
+        await using (var conditional = owner.CreateCommand($"""
+            CREATE OR REPLACE TRIGGER strategos_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {schema}.qrtz_scheduler_state
+                FOR EACH STATEMENT WHEN (false) EXECUTE FUNCTION strategos_recovery_control.guard_quartz_mutation();
+            ALTER TABLE {schema}.qrtz_scheduler_state ENABLE ALWAYS TRIGGER strategos_quartz_epoch;
+            """))
+        {
+            await conditional.ExecuteNonQueryAsync(ct);
+        }
+
+        var skippedFence = CreateHost(new PostgresWorkflowScheduleJournal(workload, recovery: current), Options(newLogin), current);
+        await using var skippedFenceOwner = (IAsyncDisposable)skippedFence;
+        await Assert.ThrowsAsync<RecoveryGateException>(() => skippedFence.StartAsync(ct));
+
         QuartzWakeOptions Options(string login) => new(schema, new NpgsqlConnectionStringBuilder(owner.ConnectionString)
         {
             Username = login,
