@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Fixtures/BifrostQuartzBridge.sql" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\Strategos.Quartz\Strategos.Quartz.csproj" />
