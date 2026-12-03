@@ -231,11 +231,13 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         this.AdmitCoreAsync(transaction, request, limits, workflow: false, cancellationToken);
 
     internal Task<AdmissionResult> AdmitWorkflowAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken) =>
-        this.AdmitCoreAsync(transaction, request, limits, workflow: true, cancellationToken);
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken,
+        bool allowNewAllocation = true) =>
+        this.AdmitCoreAsync(transaction, request, limits, workflow: true, cancellationToken, allowNewAllocation);
 
     private async Task<AdmissionResult> AdmitCoreAsync(
-        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, bool workflow, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, bool workflow, CancellationToken cancellationToken,
+        bool allowNewAllocation = true)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
@@ -302,7 +304,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return new(AdmissionStatus.Expired);
         }
 
-        if (!available || (workflow && !await IsNextWorkflowAsync(transaction, request, limits.PerTenant, cancellationToken).ConfigureAwait(false)))
+        if (!allowNewAllocation || !available ||
+            (workflow && !await IsNextWorkflowAsync(transaction, request, limits.PerTenant, cancellationToken).ConfigureAwait(false)))
         {
             return new(AdmissionStatus.Full);
         }

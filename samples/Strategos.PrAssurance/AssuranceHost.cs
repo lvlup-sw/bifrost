@@ -91,7 +91,6 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                     options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Dispatcher), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableDispatcher>();
                     options.Services.AddScoped(services => new AssuranceAdmissions(
-                        services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<PostgresAllocator>(),
                         services.GetRequiredService<DurableDispatcher>(), controls));
                     options.CodeGeneration.AlwaysUseServiceLocationFor<AssuranceAdmissions>();
                     options.Discovery.IncludeType(typeof(AssuranceAdmissionHandler));
@@ -254,40 +253,19 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
 /// <summary>Applies the sample intake control to the shared durable dispatcher.</summary>
 public sealed class AssuranceAdmissions
 {
-    private readonly WorkflowTransactions transactions;
-    private readonly PostgresAllocator allocator;
     private readonly DurableDispatcher dispatcher;
     private readonly AssuranceControls controls;
 
-    internal AssuranceAdmissions(WorkflowTransactions transactions, PostgresAllocator allocator, DurableDispatcher dispatcher,
-        AssuranceControls controls)
+    internal AssuranceAdmissions(DurableDispatcher dispatcher, AssuranceControls controls)
     {
-        this.transactions = transactions;
-        this.allocator = allocator;
         this.dispatcher = dispatcher;
         this.controls = controls;
     }
 
     internal Task<AdmissionResult> DeliverAsync(DurableAdmissionMessage message, Envelope? incoming, CancellationToken cancellationToken) =>
-        !this.controls.AdmissionsPaused ? this.dispatcher.AdmitAsync(message, incoming, cancellationToken) :
-            this.transactions.ExecuteAsync(ExecutionTransaction.Admit, message.Address.InvocationId, incoming, async (context, ct) =>
-            {
-                var address = message.Address;
-                var observed = await this.allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope,
-                    address.InvocationId, ct).ConfigureAwait(false);
-                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
-                if (observed?.ActiveGeneration != address.Generation || visit?.Visit.Intent.Address != address ||
-                    visit.Visit.Phase != DispatchPhase.AwaitingAdmission || visit.WakeAt != message.WakeAt || visit.WakeToken != message.WakeToken)
-                {
-                    return new AdmissionResult(AdmissionStatus.UnknownInvocation);
-                }
-
-                var next = DateTimeOffset.UtcNow.AddSeconds(3);
-                var token = Guid.NewGuid();
-                context.Documents.Store(visit with { WakeAt = next, WakeToken = token });
-                await context.Outbox.ScheduleAsync(message with { WakeAt = next, WakeToken = token }, next).ConfigureAwait(false);
-                return new AdmissionResult(AdmissionStatus.Full);
-            }, cancellationToken);
+        this.controls.AdmissionsPaused
+            ? this.dispatcher.DeferAdmissionAsync(message, TimeSpan.FromSeconds(3), incoming, cancellationToken)
+            : this.dispatcher.AdmitAsync(message, incoming, cancellationToken);
 }
 
 /// <summary>Receives durable admission deliveries on the sample dispatcher.</summary>

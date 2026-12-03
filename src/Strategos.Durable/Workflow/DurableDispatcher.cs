@@ -16,18 +16,31 @@ public sealed class DurableDispatcher(
 
     /// <summary>Stages a receipt link or a durable deferral or reconciliation case.</summary>
     public Task<AdmissionResult> AdmitAsync(
-        DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default)
+        DurableAdmissionMessage message, Envelope? incoming = null, CancellationToken cancellationToken = default) =>
+        this.DispatchAsync(message, incoming, null, cancellationToken);
+
+    /// <summary>Defers a current admission while the host has paused new allocations.</summary>
+    /// <remarks>Retained receipts can still be linked. Expired intents enter reconciliation.</remarks>
+    public Task<AdmissionResult> DeferAdmissionAsync(
+        DurableAdmissionMessage message, TimeSpan retryDelay, Envelope? incoming = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay, TimeSpan.FromMicroseconds(1));
+        return this.DispatchAsync(message, incoming, retryDelay, cancellationToken);
+    }
+
+    private Task<AdmissionResult> DispatchAsync(
+        DurableAdmissionMessage message, Envelope? incoming, TimeSpan? pausedRetry, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
         return transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope), (context, ct) => this.AdmitCoreAsync(context, message, ct),
-            cancellationToken);
+            ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
+            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken);
     }
 
     private async Task<AdmissionResult> AdmitCoreAsync(
-        WorkflowTransactionContext context, DurableAdmissionMessage message, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? pausedRetry, CancellationToken cancellationToken)
     {
         var address = message.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
@@ -60,14 +73,14 @@ public sealed class DurableDispatcher(
         }
 
         var request = DurableDispatchRoutes.Request(document.Visit.Intent, document.Route);
-        if (document.Visit.Phase == DispatchPhase.AwaitingAdmission && !document.PendingReserved &&
+        if (!pausedRetry.HasValue && document.Visit.Phase == DispatchPhase.AwaitingAdmission && !document.PendingReserved &&
             document.Visit.WorkId is null && observed.ActiveGeneration == address.Generation)
         {
             var adoption = await allocator.RecordWorkflowIntentAsync(context.Transaction, request, document.Route.Pending,
                 document.Route.Priority, cancellationToken, adoptExisting: true).ConfigureAwait(false);
             if (adoption == IntentStatus.PendingOverloaded)
             {
-                await this.DeferAsync(context, document, message, cancellationToken).ConfigureAwait(false);
+                await this.DeferAsync(context, document, message, Deferral, cancellationToken).ConfigureAwait(false);
                 return new(AdmissionStatus.Full);
             }
 
@@ -79,7 +92,7 @@ public sealed class DurableDispatcher(
         }
 
         var result = await allocator.AdmitWorkflowAsync(context.Transaction, request,
-            document.Route.Limits, cancellationToken).ConfigureAwait(false);
+            document.Route.Limits, cancellationToken, allowNewAllocation: !pausedRetry.HasValue).ConfigureAwait(false);
         if (result.Receipt is { } receipt)
         {
             if (document.Visit.WorkId is { } linked && linked != receipt.WorkId)
@@ -108,7 +121,7 @@ public sealed class DurableDispatcher(
 
         if (result.Status == AdmissionStatus.Full)
         {
-            await this.DeferAsync(context, document, message, cancellationToken).ConfigureAwait(false);
+            await this.DeferAsync(context, document, message, pausedRetry ?? Deferral, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -117,6 +130,7 @@ public sealed class DurableDispatcher(
             {
                 Visit = document.Visit with { Phase = superseded ? DispatchPhase.Superseded : DispatchPhase.AwaitingReview },
                 WakeAt = null,
+                WakeToken = null,
             });
             if (!superseded)
             {
@@ -129,10 +143,12 @@ public sealed class DurableDispatcher(
     }
 
     private async Task DeferAsync(
-        WorkflowTransactionContext context, WorkflowVisitDocument document, DurableAdmissionMessage message, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, WorkflowVisitDocument document, DurableAdmissionMessage message, TimeSpan retryDelay,
+        CancellationToken cancellationToken)
     {
-        DateTimeOffset retry = this.clock.GetUtcNow().Add(Deferral);
-        DateTimeOffset due = retry < document.Visit.Intent.AdmissionDeadline ? retry : document.Visit.Intent.AdmissionDeadline;
+        var now = this.clock.GetUtcNow();
+        var deadline = document.Visit.Intent.AdmissionDeadline;
+        var due = retryDelay < deadline - now ? now.Add(retryDelay) : deadline;
         var token = Guid.NewGuid();
         context.Documents.Store(document with { WakeAt = due, WakeToken = token });
         await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due).ConfigureAwait(false);
