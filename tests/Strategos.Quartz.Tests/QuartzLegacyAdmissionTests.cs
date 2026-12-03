@@ -109,6 +109,23 @@ public sealed partial class QuartzWakeTests
             await Assert.That(first.Next).IsEqualTo(new LegacyQuartzAdmissionCursor(scope, ReceiptId(scope, acknowledgeAt)));
             await Assert.ThrowsAsync<ArgumentException>(() => reader.ReadAsync(drained, first.Next, cancellationToken: ct));
 
+            await RunFixtureSqlAsync(work, """
+                CREATE COLLATION bifrost_durable.receipt_casefold (
+                    provider = icu, locale = 'und-u-ks-level1', deterministic = false);
+                ALTER TABLE bifrost_durable.receipt
+                    ALTER COLUMN pool TYPE text COLLATE bifrost_durable.receipt_casefold,
+                    ALTER COLUMN tenant TYPE text COLLATE bifrost_durable.receipt_casefold,
+                    ALTER COLUMN request_id TYPE text COLLATE bifrost_durable.receipt_casefold;
+                INSERT INTO bifrost_durable.pool (name) VALUES ('REPORT-POOL');
+                """, ct);
+            var another = at.AddMinutes(6);
+            await InsertAdmissionAsync(work, scope, another, bounded, LegacyQuartzInboxWorkState.Pending, ct,
+                requestId: ReceiptId(scope, another).ToUpperInvariant());
+            await InsertAdmissionAsync(work, scope with { Tenant = "TENANT-A" }, another.AddMinutes(1),
+                bounded, LegacyQuartzInboxWorkState.Pending, ct);
+            await InsertAdmissionAsync(work, scope with { Pool = "REPORT-POOL" }, another.AddMinutes(2),
+                bounded, LegacyQuartzInboxWorkState.Pending, ct);
+
             var second = await reader.ReadAsync(scope, first.Next, cancellationToken: ct);
             await Assert.That(second.Next).IsNull();
             await Assert.That(second.Admissions).IsEquivalentTo(
@@ -157,7 +174,7 @@ public sealed partial class QuartzWakeTests
     }
 
     private static async Task<Guid> InsertAdmissionAsync(NpgsqlDataSource store, LegacyQuartzAdmissionScope scope, DateTimeOffset at,
-        DateTimeOffset? lastAdmitAt, LegacyQuartzInboxWorkState state, CancellationToken ct, int source = 1)
+        DateTimeOffset? lastAdmitAt, LegacyQuartzInboxWorkState state, CancellationToken ct, int source = 1, string? requestId = null)
     {
         await using var command = store.CreateCommand("""
             INSERT INTO bifrost_durable.work (work_id, pool, tenant, source, request_id, schema_version, work_class, payload,
@@ -169,7 +186,7 @@ public sealed partial class QuartzWakeTests
         command.Parameters.AddWithValue(scope.Pool);
         command.Parameters.AddWithValue(scope.Tenant);
         command.Parameters.AddWithValue(source);
-        command.Parameters.AddWithValue(ReceiptId(scope, at));
+        command.Parameters.AddWithValue(requestId ?? ReceiptId(scope, at));
         command.Parameters.AddWithValue(at);
         command.Parameters.AddWithValue((int)state);
         command.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)lastAdmitAt ?? DBNull.Value);

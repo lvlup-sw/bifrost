@@ -72,8 +72,8 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
         """;
 
     private const string SupportedOutboxIdentity = """
-        SELECT EXISTS (SELECT 1 FROM bifrost_quartz.schedule WHERE scheduler_name = $1)
-            OR EXISTS (SELECT 1 FROM bifrost_quartz.occurrence WHERE scheduler_name = $1)
+        SELECT EXISTS (SELECT 1 FROM bifrost_quartz.schedule WHERE scheduler_name COLLATE pg_catalog."C" = $1)
+            OR EXISTS (SELECT 1 FROM bifrost_quartz.occurrence WHERE scheduler_name COLLATE pg_catalog."C" = $1)
         """;
 
     private readonly NpgsqlDataSource inbox = inbox ?? throw new ArgumentNullException(nameof(inbox));
@@ -154,10 +154,11 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
             SELECT r.request_id, r.work_id, w.state, w.last_admit_at
             FROM bifrost_durable.receipt r
             LEFT JOIN bifrost_durable.work w ON w.work_id = r.work_id
-                AND w.pool = r.pool AND w.tenant = r.tenant AND w.source = r.source AND w.request_id = r.request_id
-            WHERE r.pool = $1 AND r.tenant = $2 AND r.source = 1 AND r.request_id >= $3 AND r.request_id < $4
-                AND r.request_id > $5
-            ORDER BY r.request_id LIMIT $6
+                AND w.pool COLLATE pg_catalog."C" = r.pool COLLATE pg_catalog."C" AND w.tenant COLLATE pg_catalog."C" = r.tenant COLLATE pg_catalog."C"
+                AND w.source = r.source AND w.request_id COLLATE pg_catalog."C" = r.request_id COLLATE pg_catalog."C"
+            WHERE r.pool COLLATE pg_catalog."C" = $1 AND r.tenant COLLATE pg_catalog."C" = $2 AND r.source = 1
+                AND r.request_id COLLATE pg_catalog."C" >= $3 AND r.request_id COLLATE pg_catalog."C" < $4 AND r.request_id COLLATE pg_catalog."C" > $5
+            ORDER BY r.request_id COLLATE pg_catalog."C" LIMIT $6
             """, transaction.Connection, transaction);
         command.Parameters.AddWithValue(scope.Pool);
         command.Parameters.AddWithValue(scope.Tenant);
@@ -173,7 +174,8 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
             var workId = rows.GetGuid(1);
             var workState = await rows.IsDBNullAsync(2, ct).ConfigureAwait(false)
                 ? LegacyQuartzInboxWorkState.Unknown : (LegacyQuartzInboxWorkState)rows.GetInt32(2);
-            var instant = ReadScheduledAt(request.AsSpan(prefix.Length));
+            var instant = request.StartsWith(prefix, StringComparison.Ordinal)
+                ? ReadScheduledAt(request.AsSpan(prefix.Length)) : null;
             var deadline = await ReadTimestampAsync(rows, 3, ct).ConfigureAwait(false);
             if (instant is null || workId == Guid.Empty || !Enum.IsDefined(workState))
             {
@@ -209,9 +211,9 @@ public sealed class LegacyQuartzAdmissionReader(NpgsqlDataSource inbox, NpgsqlDa
         }
 
         await using var command = new NpgsqlCommand($"""
-            SELECT scheduled_at, id, {LegacyQuartzBridgeSchema.StateExpression}, work_id, last_admit_at, pool = $3
+            SELECT scheduled_at, id, {LegacyQuartzBridgeSchema.StateExpression}, work_id, last_admit_at, pool COLLATE pg_catalog."C" = $3
             FROM bifrost_quartz.occurrence
-            WHERE scheduler_name = $1 AND tenant = $2 AND schedule_id = $4 AND generation = $5
+            WHERE scheduler_name COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND schedule_id COLLATE pg_catalog."C" = $4 AND generation = $5
                 AND scheduled_at = ANY($6)
             """, transaction.Connection, transaction);
         command.Parameters.AddWithValue(scope.SchedulerName);
