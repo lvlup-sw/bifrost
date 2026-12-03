@@ -15,6 +15,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Strategos.Agents\Strategos.Agents.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Rag\Strategos.Rag.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.Ontology\Strategos.Ontology.csproj" />
   </ItemGroup>
 
   <ItemGroup>

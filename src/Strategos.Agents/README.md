@@ -10,6 +10,16 @@ dotnet add package LevelUp.Strategos.Agents
 
 ## Features
 
+### Inference Workers
+
+Resolve a job with `AgentWorkerBinding.FromManifest`. Register its typed provider with `AddInferenceWorker`. The service, job, and version select the worker even when several jobs use the same CLR types.
+
+The host supplies `AgentAttempt` from authenticated, admitted work. Configure limits for typed evidence and tool calls. A worker with tools requires `IAgentToolAuthorizer`. The worker checks each tool's explicit grant against the admitted scope and current authorization.
+
+Provide optional evidence through `IAgentEvidenceSource`. The Agents package can run without a Knowledge provider. A Knowledge adapter can use the admitted tenant and actor for its query and return the selected index, profile, model, and evidence revision.
+
+`RunAsync` returns a final candidate only after inference and admitted tools finish. `RunAndCommitAsync` passes that candidate to the host's `IAgentFinalOutputStore`. The store must fence the attempt and commit the outcome with its workflow notification. An incomplete attempt produces no candidate.
+
 ### Agent Steps
 
 Build an `IAgentStep<TState, TResult>` with the fluent builder (post-DR-11
