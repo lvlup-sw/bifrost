@@ -1,0 +1,134 @@
+using System.Collections.Frozen;
+using System.Collections.Immutable;
+
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Execution.Scheduling;
+
+/// <summary>One typed admission and named occurrence projection for a local schedule.</summary>
+public sealed class LocalScheduleBinding
+{
+    private LocalScheduleBinding(string schedule, string projection, VersionedKey job, string schema,
+        Func<WorkflowOccurrence, LocalDispatcher, Func<ScheduleSettlement>> prepare) =>
+        (this.Schedule, this.Projection, this.Job, this.Schema, this.Prepare) = (schedule, projection, job, schema, prepare);
+
+    internal string Schedule { get; }
+
+    internal string Projection { get; }
+
+    internal VersionedKey Job { get; }
+
+    internal string Schema { get; }
+
+    internal Func<WorkflowOccurrence, LocalDispatcher, Func<ScheduleSettlement>> Prepare { get; }
+
+    /// <summary>Creates a binding for the exact compiled schedule key, job and named projection.</summary>
+    public static LocalScheduleBinding Create<TRequest, TResult>(
+        string schedule, string projection, TypedJob<TRequest, TResult> job, Func<ScheduleOccurrence, TRequest> project)
+    {
+        _ = new OperationKey(schedule);
+        _ = new OperationKey(projection);
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(project);
+        return new(schedule, projection, job.Key, job.Input.Id, (occurrence, dispatcher) =>
+        {
+            var invocation = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
+            var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, invocation, new(occurrence.Id),
+                occurrence.AdmissionDeadline, project(occurrence.Projection));
+            return () => dispatcher.TryDispatch(job, request).Outcome switch
+            {
+                LocalAdmissionOutcome.Accepted => ScheduleSettlement.Delivered,
+                LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.Stopped => ScheduleSettlement.Deferred,
+                _ => ScheduleSettlement.Reconcile,
+            };
+        });
+    }
+}
+
+/// <summary>The complete set of local deliveries for one compiled dispatcher manifest.</summary>
+public sealed class LocalScheduleBindings
+{
+    private readonly FrozenDictionary<string, LocalScheduleBinding> bindings;
+    private readonly DispatcherManifest manifest;
+
+    /// <summary>Validates each registered projection and versioned job against the compiled schedules.</summary>
+    public LocalScheduleBindings(DispatcherManifest manifest, IEnumerable<LocalScheduleBinding> bindings)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(bindings);
+        this.manifest = manifest;
+        this.bindings = bindings.ToFrozenDictionary(binding => binding.Schedule, StringComparer.Ordinal);
+        var jobs = manifest.Jobs.ToDictionary(job => job.Key);
+        if (manifest.Schedules.Length == 0 || manifest.Schedules.Length != this.bindings.Count ||
+            manifest.Schedules.Any(schedule => !this.bindings.TryGetValue(schedule.Key, out var binding) ||
+                !jobs.TryGetValue(schedule.Job, out var job) || schedule.Job != binding.Job || job.InputSchema != binding.Schema ||
+                schedule.Input is not { InputSchemas: [PlatformSchemas.Occurrence] } projection ||
+                projection.Id != binding.Projection || projection.OutputSchema != binding.Schema))
+        {
+            throw new ArgumentException("The local schedules need one exact typed delivery binding each.", nameof(bindings));
+        }
+    }
+
+    internal ImmutableArray<BindingReference> Projections => [.. this.manifest.Schedules.Select(schedule => schedule.Input!)];
+
+    internal ImmutableArray<LogicalResource> Resources =>
+        [.. this.manifest.Schedules.Select(schedule => new LogicalResource(LogicalResourceKind.Schedule, schedule.Key))];
+
+    internal string Service => this.manifest.Header.ServiceKey;
+
+    internal bool Matches(DispatcherManifest other) =>
+        this.manifest.Header.ServiceKey == other.Header.ServiceKey && this.manifest.Header.GraphDigest == other.Header.GraphDigest &&
+        this.manifest.Schedules.Length == other.Schedules.Length &&
+        this.manifest.Schedules.Zip(other.Schedules).All(pair =>
+            pair.First with { Input = null } == pair.Second with { Input = null } &&
+            pair.Second.Input is { } otherInput && pair.First.Input is { } input && input.Id == otherInput.Id &&
+            input.OutputSchema == otherInput.OutputSchema && input.InputSchemas.SequenceEqual(otherInput.InputSchemas, StringComparer.Ordinal));
+
+    internal LocalScheduleBinding? Resolve(WorkflowOccurrence occurrence)
+    {
+        var schedule = this.manifest.Schedules.FirstOrDefault(candidate => candidate.Key == occurrence.Scope.Key);
+        return occurrence.Scope.Service == this.Service && occurrence.GraphDigest == this.manifest.Header.GraphDigest &&
+            schedule?.Generation == occurrence.Generation && schedule.Job == occurrence.Job &&
+            schedule.Input is { } input && occurrence.Input.Id == input.Id && occurrence.Input.OutputSchema == input.OutputSchema &&
+            occurrence.Input.InputSchemas.SequenceEqual(input.InputSchemas, StringComparer.Ordinal)
+                ? this.bindings.GetValueOrDefault(occurrence.Scope.Key) : null;
+    }
+}
+
+/// <summary>Delivers due occurrences to a typed local dispatcher through the in-memory journal.</summary>
+/// <remarks>State and its duplicate suppression have process lifetime semantics.</remarks>
+public sealed class LocalScheduleDelivery(
+    InMemoryWorkflowScheduleJournal journal, LocalDispatcher dispatcher, LocalScheduleBindings bindings, TimeProvider? clock = null)
+{
+    private readonly TimeProvider clock = clock ?? TimeProvider.System;
+    private readonly WorkflowScheduleRunner runner = new(journal, clock);
+
+    /// <summary>Reconciles and offers a bounded batch for this service.</summary>
+    public async Task RunDueAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        await this.runner.WakeDueAsync(bindings.Service, limit, cancellationToken).ConfigureAwait(false);
+        for (int index = 0; index < limit; index++)
+        {
+            var claim = await journal.ClaimAsync(bindings.Service, this.clock.GetUtcNow(), TimeSpan.FromSeconds(30), cancellationToken)
+                .ConfigureAwait(false);
+            if (claim is null)
+            {
+                return;
+            }
+
+            var binding = bindings.Resolve(claim.Occurrence);
+            if (binding is null)
+            {
+                await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            var offer = binding.Prepare(claim.Occurrence, dispatcher);
+            journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), _ => offer(), cancellationToken);
+        }
+    }
+}

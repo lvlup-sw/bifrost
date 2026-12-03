@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text;
 
+using Strategos.Execution.Scheduling;
+
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -21,9 +23,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <param name="limits">The explicit limits for each compiled pool.</param>
     /// <param name="clock">The host clock for admission and virtual time.</param>
     /// <param name="capabilities">The capabilities registered by the host.</param>
+    /// <param name="schedules">The explicit typed local schedule bindings when the role declares schedules.</param>
     public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock = null,
-        IReadOnlySet<string>? capabilities = null)
+        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(worker);
@@ -35,9 +38,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
             throw new InvalidOperationException("The dispatcher and worker must belong to the same compiled service.");
         }
 
-        if (!manifest.Schedules.IsDefaultOrEmpty)
+        if ((!manifest.Schedules.IsDefaultOrEmpty && schedules is null) ||
+            (schedules is not null && !schedules.Matches(manifest)))
         {
-            throw new NotSupportedException("The local dispatcher does not implement schedule delivery.");
+            throw new NotSupportedException("Local schedule delivery requires explicit bindings for this dispatcher graph.");
         }
 
         this.jobs = manifest.Jobs.ToImmutableDictionary(job => job.Key);

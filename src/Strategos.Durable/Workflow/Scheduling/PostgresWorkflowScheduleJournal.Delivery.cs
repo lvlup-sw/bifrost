@@ -1,0 +1,212 @@
+using System.Text.Json;
+
+using Npgsql;
+using NpgsqlTypes;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+using Strategos.Execution.Scheduling;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Durable.Workflow.Scheduling;
+
+public sealed partial class PostgresWorkflowScheduleJournal
+{
+    /// <inheritdoc />
+    public async ValueTask<ScheduleDeliveryClaim?> ClaimAsync(
+        string service, DateTimeOffset now, TimeSpan lease, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ScheduleDeliveryRules.ValidateLease(lease);
+        now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        var expiresAt = ScheduleDeliveryRules.ExpireAt(now, lease);
+        var token = Guid.NewGuid();
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var expire = new NpgsqlCommand(
+            """
+            WITH expired AS (
+                SELECT id FROM strategos_schedule.occurrence
+                WHERE service = $1 AND disposition = 0 AND deadline <= $2
+                    AND (lease_expires_at IS NULL OR lease_expires_at <= $2)
+                ORDER BY deadline, id LIMIT 100 FOR UPDATE SKIP LOCKED
+            )
+            UPDATE strategos_schedule.occurrence AS o SET disposition = 2, lease_token = NULL, lease_expires_at = NULL
+            FROM expired WHERE o.id = expired.id
+            """, connection, transaction);
+        expire.Parameters.AddWithValue(service);
+        Timestamp(expire, now);
+        await expire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+        await using var claim = new NpgsqlCommand(
+            """
+            WITH next AS (
+                SELECT o.id FROM strategos_schedule.occurrence AS o
+                JOIN strategos_schedule.schedule AS s USING (service, tenant, schedule_key, generation)
+                WHERE o.service = $1 AND o.disposition = 0 AND o.available_at <= $2 AND o.deadline > $2
+                    AND (o.lease_expires_at IS NULL OR o.lease_expires_at <= $2)
+                ORDER BY o.nominal_at, o.tenant, o.schedule_key, o.id LIMIT 1 FOR UPDATE OF o SKIP LOCKED
+            )
+            UPDATE strategos_schedule.occurrence AS o SET lease_token = $3, lease_expires_at = $4
+            FROM next WHERE o.id = next.id RETURNING o.body
+            """, connection, transaction);
+        claim.Parameters.AddWithValue(service);
+        Timestamp(claim, now);
+        claim.Parameters.AddWithValue(token);
+        Timestamp(claim, expiresAt);
+        var result = await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return result is string body
+            ? new(JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowOccurrence)!, token, expiresAt)
+            : null;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<bool> SettleAsync(ScheduleDeliveryClaim claim, ScheduleSettlement settlement,
+        DateTimeOffset now, DateTimeOffset? retryAt = null, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        var retry = ScheduleDeliveryRules.RetryAt(settlement, now, retryAt);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    /// <summary>Stages scheduled allocation and delivery settlement in one PostgreSQL transaction.</summary>
+    /// <param name="claim">The current delivery lease.</param>
+    /// <param name="route">The trusted deployment route for the occurrence's graph and job.</param>
+    /// <param name="payload">Serialized input from the bound occurrence projection.</param>
+    /// <param name="now">Current calendar time.</param>
+    /// <param name="retryDelay">Delay before offering this exact occurrence again if the pool is full.</param>
+    /// <param name="cancellationToken">Cancellation for the transactional delivery.</param>
+    /// <returns>The admission disposition, or null if the generation or lease no longer owns the occurrence.</returns>
+    public async Task<AdmissionResult?> AdmitAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
+        DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(route);
+        ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay.Ticks, TimeSpan.TicksPerMicrosecond, nameof(retryDelay));
+        var occurrence = claim.Occurrence;
+        if (route.GraphDigest != occurrence.GraphDigest || route.Job != occurrence.Job)
+        {
+            throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
+        }
+
+        now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        var id = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
+        var request = new AllocationRequest(occurrence.Scope.Tenant, AllocationScope(occurrence.Scope), occurrence.Generation, id,
+            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline);
+
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var intent = await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        var admission = intent switch
+        {
+            IntentStatus.Recorded or IntentStatus.Duplicate => await this.allocator.AdmitAsync(transaction, request, route.Limits,
+                cancellationToken).ConfigureAwait(false),
+            IntentStatus.Conflict => new(AdmissionStatus.Conflict),
+            IntentStatus.Superseded => new(AdmissionStatus.Superseded),
+            _ => new(AdmissionStatus.UnknownInvocation),
+        };
+        if (admission.Receipt is not null)
+        {
+            await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-receipt", cancellationToken).ConfigureAwait(false);
+        }
+
+        var disposition = admission.Status switch
+        {
+            AdmissionStatus.Accepted or AdmissionStatus.Duplicate when admission.Receipt is not null => ScheduleSettlement.Delivered,
+            AdmissionStatus.Full => ScheduleSettlement.Deferred,
+            _ => ScheduleSettlement.Reconcile,
+        };
+        var retry = disposition == ScheduleSettlement.Deferred
+            ? ScheduleDeliveryRules.ExpireAt(now, retryDelay) : (DateTimeOffset?)null;
+        await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
+            .ConfigureAwait(false);
+        await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return admission;
+    }
+
+    private static async Task<bool> LockClaimAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ScheduleDeliveryClaim claim, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        var occurrence = claim.Occurrence;
+        await using var schedule = new NpgsqlCommand(
+            """
+            SELECT 1 FROM strategos_schedule.schedule
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4
+            FOR NO KEY UPDATE
+            """, connection, transaction);
+        BindScope(schedule, occurrence.Scope);
+        schedule.Parameters.AddWithValue(occurrence.Generation);
+        if (await schedule.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not 1)
+        {
+            return false;
+        }
+
+        await using var delivery = new NpgsqlCommand(
+            """
+            SELECT body FROM strategos_schedule.occurrence
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
+                AND disposition = 0 AND lease_token = $6 AND lease_expires_at = $7 AND lease_expires_at > $8
+            FOR NO KEY UPDATE
+            """, connection, transaction);
+        BindLease(delivery, claim);
+        Timestamp(delivery, now);
+        if (await delivery.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string body)
+        {
+            return false;
+        }
+
+        using var recorded = JsonDocument.Parse(body);
+        return JsonElement.DeepEquals(recorded.RootElement,
+            JsonSerializer.SerializeToElement(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
+    }
+
+    private static async Task SettleRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset? retryAt, Guid? workId,
+        CancellationToken cancellationToken)
+    {
+        await using var write = new NpgsqlCommand(
+            """
+            UPDATE strategos_schedule.occurrence
+            SET disposition = CASE WHEN $8 < deadline THEN 0 WHEN $9 THEN 1 ELSE 2 END,
+                available_at = CASE WHEN $8 < deadline THEN $8 ELSE available_at END,
+                lease_token = NULL, lease_expires_at = NULL, work_id = $10
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
+                AND disposition = 0 AND lease_token = $6 AND lease_expires_at = $7
+            """, connection, transaction);
+        BindLease(write, claim);
+        Timestamp(write, retryAt);
+        write.Parameters.AddWithValue(settlement == ScheduleSettlement.Delivered);
+        write.Parameters.AddWithValue(NpgsqlDbType.Uuid, workId is { } id ? id : DBNull.Value);
+        if (await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        {
+            throw new InvalidOperationException("The locked schedule delivery did not settle.");
+        }
+    }
+
+    private static void BindLease(NpgsqlCommand command, ScheduleDeliveryClaim claim)
+    {
+        var occurrence = claim.Occurrence;
+        BindScope(command, occurrence.Scope);
+        command.Parameters.AddWithValue(occurrence.Generation);
+        command.Parameters.AddWithValue(occurrence.Id);
+        command.Parameters.AddWithValue(claim.Token);
+        Timestamp(command, claim.ExpiresAt);
+    }
+}

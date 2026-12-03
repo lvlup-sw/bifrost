@@ -1,0 +1,293 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Npgsql;
+using NpgsqlTypes;
+
+using Strategos.Durable.Allocation;
+using Strategos.Execution;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Durable.Workflow.Scheduling;
+
+/// <summary>Persists one authoritative schedule cursor and immutable occurrence journal.</summary>
+/// <param name="dataSource">The same private database used by the allocation store.</param>
+/// <param name="allocator">The shared allocator for scheduled work.</param>
+/// <param name="observer">The optional test fault observer.</param>
+public sealed partial class PostgresWorkflowScheduleJournal(
+    NpgsqlDataSource dataSource, PostgresAllocator? allocator = null, ITransactionObserver? observer = null)
+    : IWorkflowScheduleJournal
+{
+    private const string Schema = """
+        CREATE TABLE IF NOT EXISTS strategos_schedule.schedule (
+            service text COLLATE "C" NOT NULL,
+            tenant text COLLATE "C" NOT NULL,
+            schedule_key text COLLATE "C" NOT NULL,
+            generation bigint NOT NULL CHECK (generation > 0),
+            fingerprint text NOT NULL,
+            next_at timestamptz,
+            body jsonb NOT NULL,
+            PRIMARY KEY (service, tenant, schedule_key)
+        );
+
+        CREATE INDEX IF NOT EXISTS schedule_due ON strategos_schedule.schedule (service, next_at, tenant, schedule_key)
+            WHERE next_at IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS strategos_schedule.occurrence (
+            id text COLLATE "C" PRIMARY KEY,
+            service text COLLATE "C" NOT NULL,
+            tenant text COLLATE "C" NOT NULL,
+            schedule_key text COLLATE "C" NOT NULL,
+            generation bigint NOT NULL CHECK (generation > 0),
+            nominal_at timestamptz NOT NULL,
+            deadline timestamptz NOT NULL,
+            available_at timestamptz NOT NULL,
+            body jsonb NOT NULL,
+            disposition smallint NOT NULL DEFAULT 0 CHECK (disposition BETWEEN 0 AND 3),
+            lease_token uuid,
+            lease_expires_at timestamptz,
+            work_id uuid,
+            UNIQUE (service, tenant, schedule_key, generation, nominal_at),
+            FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.schedule (service, tenant, schedule_key),
+            CHECK ((lease_token IS NULL) = (lease_expires_at IS NULL)),
+            CHECK (lease_token IS NULL OR disposition = 0),
+            CHECK (work_id IS NULL OR disposition = 1)
+        );
+
+        CREATE INDEX IF NOT EXISTS occurrences_pending ON strategos_schedule.occurrence
+            (service, nominal_at, tenant, schedule_key, id) WHERE disposition = 0;
+        """;
+
+    private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
+    private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
+
+    /// <summary>Applies the allocation and schedule schemas before the role starts.</summary>
+    /// <param name="cancellationToken">Cancellation for migration.</param>
+    /// <returns>A task completing when both schemas are committed.</returns>
+    public async Task InitializeAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await this.allocator.InitializeAsync(transaction, cancellationToken).ConfigureAwait(false);
+        await using var existing = new NpgsqlCommand(
+            "SELECT to_regclass('strategos_schedule.migration') IS NOT NULL", connection, transaction);
+        if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+        {
+            await using var version = new NpgsqlCommand(
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 1)", connection, transaction);
+            if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+            {
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                return;
+            }
+        }
+
+        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(811573072998744127)", connection, transaction);
+        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var versions = new NpgsqlCommand("""
+            CREATE SCHEMA IF NOT EXISTS strategos_schedule;
+            CREATE TABLE IF NOT EXISTS strategos_schedule.migration (version integer PRIMARY KEY);
+            """, connection, transaction);
+        await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await using var claim = new NpgsqlCommand("""
+            INSERT INTO strategos_schedule.migration (version) VALUES (1)
+            ON CONFLICT DO NOTHING RETURNING version
+            """, connection, transaction);
+        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is 1)
+        {
+            await using var command = new NpgsqlCommand(Schema, connection, transaction);
+            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<ScheduleRegistrationOutcome> RegisterAsync(
+        WorkflowSchedule schedule, CancellationToken cancellationToken = default)
+    {
+        var proposed = ScheduleOccurrenceCalculator.Initialize(schedule);
+        var scope = proposed.Schedule.Scope;
+        long generation = proposed.Schedule.Definition.Generation;
+        var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var register = new NpgsqlCommand(
+            """
+            INSERT INTO strategos_schedule.schedule AS s
+                (service, tenant, schedule_key, generation, fingerprint, next_at, body)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (service, tenant, schedule_key) DO UPDATE SET
+                generation = EXCLUDED.generation, fingerprint = EXCLUDED.fingerprint, next_at = EXCLUDED.next_at, body = EXCLUDED.body
+            WHERE s.generation < EXCLUDED.generation
+            """, connection, transaction);
+        BindScope(register, scope);
+        register.Parameters.AddWithValue(generation);
+        register.Parameters.AddWithValue(fingerprint);
+        Timestamp(register, proposed.NextAt);
+        Json(register, JsonSerializer.Serialize(proposed, ScheduleJsonContext.Default.WorkflowScheduleState));
+        if (await register.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+        {
+            await using var select = new NpgsqlCommand(
+                "SELECT generation, fingerprint FROM strategos_schedule.schedule WHERE service = $1 AND tenant = $2 AND schedule_key = $3",
+                connection, transaction);
+            BindScope(select, scope);
+            await using var row = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            if (!await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                throw new InvalidOperationException("The conflicting schedule generation disappeared.");
+            }
+
+            return row.GetInt64(0) > generation
+                ? ScheduleRegistrationOutcome.Superseded
+                : row.GetString(1) == fingerprint ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+        }
+
+        await using var retire = new NpgsqlCommand(
+            """
+            UPDATE strategos_schedule.occurrence SET disposition = 3, lease_token = NULL, lease_expires_at = NULL
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation < $4 AND disposition = 0
+            """, connection, transaction);
+        BindScope(retire, scope);
+        retire.Parameters.AddWithValue(generation);
+        await retire.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        var active = await this.allocator.AdvanceGenerationAsync(transaction, scope.Tenant, AllocationScope(scope), generation,
+            cancellationToken).ConfigureAwait(false);
+        if (!active.Active)
+        {
+            throw new InvalidOperationException("The allocation store already owns a newer schedule generation.");
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return ScheduleRegistrationOutcome.Registered;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<IReadOnlyList<ScheduleWake>> ReadDueAsync(
+        string service, DateTimeOffset now, int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(service);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT tenant, schedule_key, generation, next_at FROM strategos_schedule.schedule
+            WHERE service = $1 AND next_at <= $2
+            ORDER BY next_at, tenant, schedule_key LIMIT $3
+            """, connection);
+        command.Parameters.AddWithValue(service);
+        Timestamp(command, now);
+        command.Parameters.AddWithValue(limit);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var result = new List<ScheduleWake>();
+        while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            result.Add(new(new(service, row.GetString(0), row.GetString(1)), row.GetInt64(2), ReadUtc(row, 3)));
+        }
+
+        return result;
+    }
+
+    /// <inheritdoc />
+    public async ValueTask<int> ReconcileAsync(ScheduleWake wake, DateTimeOffset now, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(wake);
+        now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        if (wake.DueAt > now || wake.DueAt != ScheduleOccurrenceCalculator.CanonicalUtc(wake.DueAt))
+        {
+            return 0;
+        }
+
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await using var select = new NpgsqlCommand(
+            """
+            SELECT body FROM strategos_schedule.schedule
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND next_at = $5
+            FOR NO KEY UPDATE
+            """, connection, transaction);
+        BindScope(select, wake.Scope);
+        select.Parameters.AddWithValue(wake.Generation);
+        Timestamp(select, wake.DueAt);
+        if (await select.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string body)
+        {
+            return 0;
+        }
+
+        var state = JsonSerializer.Deserialize(body, ScheduleJsonContext.Default.WorkflowScheduleState)!;
+        var plan = ScheduleOccurrenceCalculator.Reconcile(state, now);
+        int records = await RecordOccurrencesAsync(connection, transaction, plan, now, cancellationToken).ConfigureAwait(false);
+        if (records > 0)
+        {
+            await this.ObserveAsync(ExecutionTransaction.Request,
+                ScheduleOccurrenceCalculator.OccurrenceId(wake.Scope, wake.Generation, wake.DueAt), "schedule-occurrences",
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        await using var update = new NpgsqlCommand(
+            """
+            UPDATE strategos_schedule.schedule SET body = $4, next_at = $5
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3
+            """, connection, transaction);
+        BindScope(update, wake.Scope);
+        Json(update, JsonSerializer.Serialize(plan.State, ScheduleJsonContext.Default.WorkflowScheduleState));
+        Timestamp(update, plan.State.NextAt);
+        await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return records;
+    }
+
+    private static async Task<int> RecordOccurrencesAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        WorkflowSchedulePlan plan, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (plan.Occurrences.IsEmpty)
+        {
+            return 0;
+        }
+
+        await using var batch = new NpgsqlBatch(connection, transaction);
+        foreach (var occurrence in plan.Occurrences)
+        {
+            var command = new NpgsqlBatchCommand(
+                """
+                INSERT INTO strategos_schedule.occurrence
+                    (service, tenant, schedule_key, id, generation, nominal_at, deadline, available_at, body)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING
+                """);
+            command.Parameters.AddWithValue(occurrence.Scope.Service);
+            command.Parameters.AddWithValue(occurrence.Scope.Tenant);
+            command.Parameters.AddWithValue(occurrence.Scope.Key);
+            command.Parameters.AddWithValue(occurrence.Id);
+            command.Parameters.AddWithValue(occurrence.Generation);
+            command.Parameters.AddWithValue(occurrence.NominalAt);
+            command.Parameters.AddWithValue(occurrence.AdmissionDeadline);
+            command.Parameters.AddWithValue(now);
+            command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, JsonSerializer.Serialize(occurrence, ScheduleJsonContext.Default.WorkflowOccurrence));
+            batch.BatchCommands.Add(command);
+        }
+
+        return await batch.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static string AllocationScope(ScheduleScope scope) => "schedule-" + Convert.ToHexStringLower(
+        SHA256.HashData(Encoding.UTF8.GetBytes($"{scope.Service}\0{scope.Tenant}\0{scope.Key}")));
+
+    private static void BindScope(NpgsqlCommand command, ScheduleScope scope)
+    {
+        command.Parameters.AddWithValue(scope.Service);
+        command.Parameters.AddWithValue(scope.Tenant);
+        command.Parameters.AddWithValue(scope.Key);
+    }
+
+    private static void Timestamp(NpgsqlCommand command, DateTimeOffset? value) =>
+        command.Parameters.AddWithValue(NpgsqlDbType.TimestampTz,
+            value is { } instant ? ScheduleOccurrenceCalculator.CanonicalUtc(instant) : DBNull.Value);
+
+    private static void Json(NpgsqlCommand command, string body) => command.Parameters.AddWithValue(NpgsqlDbType.Jsonb, body);
+
+    private static DateTimeOffset ReadUtc(NpgsqlDataReader reader, int column) => new(reader.GetDateTime(column), TimeSpan.Zero);
+
+    private ValueTask ObserveAsync(ExecutionTransaction step, string id, string write, CancellationToken cancellationToken) =>
+        observer?.ReachAsync(new(step, TransactionMoment.AfterWrite, id, write), cancellationToken) ?? ValueTask.CompletedTask;
+}

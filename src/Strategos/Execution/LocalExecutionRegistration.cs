@@ -2,14 +2,18 @@ using System.Runtime.CompilerServices;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+using Strategos.Execution.Scheduling;
 
 using Strategos.Services;
 using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
 
 namespace Strategos.Execution;
 
 /// <summary>Configures a host with explicit in-process dispatch and worker roles.</summary>
-public static class LocalExecutionRegistration
+public static partial class LocalExecutionRegistration
 {
     /// <summary>Adds the local roles and validates them during host startup.</summary>
     /// <param name="services">The host service collection.</param>
@@ -17,12 +21,13 @@ public static class LocalExecutionRegistration
     /// <param name="worker">The frozen worker bindings for this service.</param>
     /// <param name="limits">The deployed pool limits.</param>
     /// <param name="capabilities">The registered capabilities of these roles.</param>
+    /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
     /// <param name="file">The source file of the registration.</param>
     /// <param name="line">The source line of the registration.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddStrategosLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities = null,
-        [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
@@ -42,17 +47,64 @@ public static class LocalExecutionRegistration
             new(HostExecutionMode.Local, workerRegistration.Bindings, workerRegistration.SchemaIds, [.. registeredCapabilities], []),
             ServiceRole.Worker, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
+        if (schedules is not null && !schedules.Matches(compiled.Dispatcher))
+        {
+            throw new ArgumentException("The local schedule bindings do not match the compiled dispatcher.", nameof(schedules));
+        }
+
         var dispatcherRequirements = RoleArtifacts.Requirements(compiled.Dispatcher);
+        var projections = schedules?.Projections ?? [];
+        var schemas = compiled.Dispatcher.Jobs.Select(job => job.InputSchema)
+            .Concat(projections.SelectMany(projection => projection.InputSchemas.Append(projection.OutputSchema)))
+            .Distinct(StringComparer.Ordinal);
+        var resources = configuredLimits.Keys.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool))
+            .Concat(schedules?.Resources ?? []);
         services.AddStrategosHostPreflight(new(dispatcherRequirements,
-            new(HostExecutionMode.Local, [], [.. compiled.Dispatcher.Jobs.Select(job => job.InputSchema).Distinct(StringComparer.Ordinal)],
-                [.. registeredCapabilities], [.. configuredLimits.Keys.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool))]),
+            new(HostExecutionMode.Local, projections, [.. schemas], [.. registeredCapabilities], [.. resources]),
             ServiceRole.Dispatcher, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
         services.AddSingleton(worker);
         services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities));
+            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules));
         services.AddHostedService<LocalStartup>();
+        if (schedules is not null)
+        {
+            if (services.Any(descriptor => descriptor.ServiceType == typeof(IWorkflowScheduleJournal)))
+            {
+                throw new InvalidOperationException("Local schedule delivery requires its own in-memory journal.");
+            }
+
+            services.AddSingleton(schedules);
+            services.AddSingleton<InMemoryWorkflowScheduleJournal>();
+            services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
+            services.AddSingleton<LocalScheduleDelivery>();
+            services.AddHostedService<LocalScheduleHost>();
+        }
+
         return services;
+    }
+
+    private sealed partial class LocalScheduleHost(LocalScheduleDelivery delivery, ILogger<LocalScheduleHost> logger) : BackgroundService
+    {
+        protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+            do
+            {
+                try
+                {
+                    await delivery.RunDueAsync(32, stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                {
+                    LogScheduleRetry(logger, error.GetType().Name);
+                }
+            }
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+        }
+
+        [LoggerMessage(Level = LogLevel.Warning, Message = "Local scheduled delivery will retry recoverable claims after {ErrorType}")]
+        private static partial void LogScheduleRetry(ILogger logger, string errorType);
     }
 
     private sealed class LocalStartup(IServiceProvider services) : IHostedLifecycleService
