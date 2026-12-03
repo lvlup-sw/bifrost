@@ -1,6 +1,3 @@
-using System.Buffers.Binary;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using Marten;
@@ -28,17 +25,16 @@ internal enum PublicationDisposition
 internal sealed record PublicationResult(PublicationDisposition Disposition, string? Path = null, string? Sha256 = null);
 
 internal sealed class ExportPublication(
-    NpgsqlDataSource source, IDocumentStore documents, string candidates,
+    ExportGenerationFence fence, IDocumentStore documents, string candidates,
     ExportFileDestination destination, WorkflowEffectJournal effects)
 {
-    // The fixture's ingress and publisher share this session lock. Publication does not hold a database transaction.
     internal Task<DispatchIntent?> StartAsync(
         DurableCoordinator coordinator, WorkflowRunIdentity run, ExportState initial, WorkflowActivationInputs inputs, CancellationToken ct) =>
-        this.WithGenerationGuardAsync(run, (_, token) =>
+        fence.ExecuteAsync(run.Tenant, run.Scope, (_, token) =>
             coordinator.StartAsync(run, JsonSerializer.SerializeToElement(initial, ExportJson.Default.ExportState), inputs, token), ct);
 
     internal Task<PublicationResult> PublishAsync(WorkflowRunIdentity run, bool paused, bool advisory, CancellationToken ct) =>
-        this.WithGenerationGuardAsync(run, async (connection, token) =>
+        fence.ExecuteAsync(run.Tenant, run.Scope, async (connection, token) =>
         {
             await using var active = new NpgsqlCommand(
                 """
@@ -176,28 +172,6 @@ internal sealed class ExportPublication(
     private PublicationResult Published(PinnedPublication publication, bool created) =>
         new(created ? PublicationDisposition.Created : PublicationDisposition.Existing,
             destination.PathFor(publication.Receipt.RelativePath), publication.Receipt.Sha256);
-
-    private async Task<T> WithGenerationGuardAsync<T>(
-        WorkflowRunIdentity run, Func<NpgsqlConnection, CancellationToken, Task<T>> work, CancellationToken ct)
-    {
-        // A collision only serializes another scope. The authoritative generation read still uses the full tenant and scope.
-        long key = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(
-            Encoding.UTF8.GetBytes($"order-export-publication\0{run.Tenant}\0{run.Scope}")));
-        await using var connection = await source.OpenConnectionAsync(ct);
-        await using var acquire = new NpgsqlCommand("SELECT pg_advisory_lock($1)", connection);
-        acquire.Parameters.AddWithValue(key);
-        await acquire.ExecuteNonQueryAsync(ct);
-        try
-        {
-            return await work(connection, ct);
-        }
-        finally
-        {
-            await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection);
-            release.Parameters.AddWithValue(key);
-            await release.ExecuteNonQueryAsync(CancellationToken.None);
-        }
-    }
 
     private sealed record PinnedPublication(
         WorkflowPublicationAnchor Anchor, ExportResult Output, ExportFileReceipt Receipt, WorkflowEffectIntent Intent);

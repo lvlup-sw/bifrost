@@ -58,7 +58,9 @@ internal static class ExportVerification
         string destinationPath = Path.Combine(scratch, "destination");
         var fault = new PublicationFault();
         var destination = new ExportFileDestination(destinationPath, "order-export-fixture", fault.AfterWriteAsync);
-        var runner = new LocalExportWorker(candidates, activation);
+        await using var source = NpgsqlDataSource.Create(connection);
+        var fence = new ExportGenerationFence(source);
+        var runner = new LocalExportWorker(candidates, activation, fence);
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
             options.Services.AddSingleton(catalog);
@@ -85,11 +87,13 @@ internal static class ExportVerification
             var coordinator = services.GetRequiredService<DurableCoordinator>();
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             runner.Supervisor = supervisor;
-            await using var source = NpgsqlDataSource.Create(connection);
             var effects = services.GetRequiredService<WorkflowEffectJournal>();
-            var publisher = new ExportPublication(source, documents, candidates, destination, effects);
+            var publisher = new ExportPublication(fence, documents, candidates, destination, effects);
+            string sourcePath = Path.Combine(scratch, "source.json");
             await VerifyFlowAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
-                host.Services, Path.Combine(scratch, "source.json"), destination, destinationPath, effects, fault, ct);
+                host.Services, sourcePath, destination, destinationPath, effects, fault, ct);
+            await VerifyCandidateFenceAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
+                sourcePath, candidates, ct);
         }
         finally
         {
@@ -249,6 +253,73 @@ internal static class ExportVerification
             "Publication accepted substituted bytes at the applied effect address.");
         Console.WriteLine("Order export verified journal authorization, a lost reply, mixed evidence blocking, and exact receipt recovery.");
         Console.WriteLine("Order export verified supersession, launch recovery, pause, advisory, replay and immutable conflict.");
+    }
+
+    private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix, DurableCoordinator coordinator,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        string sourcePath, string candidates, CancellationToken ct)
+    {
+        var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
+            1, OrderExportDefinition.Workflow, graph.Digest);
+        var captured = DateTimeOffset.UtcNow;
+        var inputs = new WorkflowActivationInputs(captured, "{}");
+        var source = await CaptureSourceAsync(sourcePath, "snapshot/candidate-fence", [new("order-fence", 3)], ct);
+        var initial = new ExportState("batch-fence", oldRun.Generation, captured.AddMinutes(2), source.Identity, source.Rows);
+        var original = await publisher.StartAsync(coordinator, oldRun, initial, inputs, ct)
+            ?? throw new InvalidOperationException("The candidate fence fixture did not dispatch.");
+        var work = await WaitForWorkAsync(documents, original.InvocationId, ct);
+        var claim = await supervisor.ClaimAsync(original.Address, work, ct)
+            ?? throw new InvalidOperationException("The candidate fence receipt was not claimed.");
+
+        var staged = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.BeforeCandidateCommit = async (id, token) =>
+        {
+            staged.SetResult(id);
+            await release.Task.WaitAsync(token);
+        };
+        int starts = runner.Starts;
+        var pending = supervisor.AdvanceAsync(claim, ct);
+        Guid launchId;
+        string path;
+        string directory;
+        string temporaryPattern;
+        DispatchIntent replacement;
+        try
+        {
+            launchId = await staged.Task.WaitAsync(ct);
+            path = LocalExportWorker.FilePath(candidates, $"{Tenant}/{launchId:N}.csv");
+            directory = Path.GetDirectoryName(path)!;
+            temporaryPattern = Path.GetFileName(path) + ".*.tmp";
+            Require(!File.Exists(path) && Directory.GetFiles(directory, temporaryPattern).Length == 1,
+                "The supersession race must run after writing temporary bytes and before candidate acceptance.");
+            var newRun = oldRun with { Generation = 2 };
+            replacement = await publisher.StartAsync(coordinator, newRun, initial with { Generation = newRun.Generation }, inputs, ct)
+                ?? throw new InvalidOperationException("The candidate fence replacement did not dispatch.");
+            Require(!await supervisor.VerifyLaunchAuthorityAsync(claim, launchId, ct),
+                "Normal ingress did not revoke the superseded claim before releasing the candidate write.");
+        }
+        finally
+        {
+            runner.BeforeCandidateCommit = null;
+            release.TrySetResult();
+            await pending;
+        }
+
+        Require(await pending is { Disposition: SupervisorDisposition.Waiting } retired && retired.LaunchId == launchId &&
+                (await supervisor.AdvanceAsync(claim, ct)).Disposition == SupervisorDisposition.LeaseLost &&
+                runner.Starts == starts && !File.Exists(path) && Directory.GetFiles(directory, temporaryPattern).Length == 0 &&
+                await supervisor.SweepRetiredAsync(1, ct) == 1,
+            "The superseded launch exposed a candidate or retained staged bytes after losing authority.");
+
+        var replacementWork = await WaitForWorkAsync(documents, replacement.InvocationId, ct);
+        var current = await supervisor.ClaimAsync(replacement.Address, replacementWork, ct)
+            ?? throw new InvalidOperationException("The replacement candidate did not acquire authority.");
+        var active = await supervisor.AdvanceAsync(current, ct);
+        Require(active is { Disposition: SupervisorDisposition.Waiting, LaunchId: not null } && runner.Starts == starts + 1 &&
+                File.Exists(LocalExportWorker.FilePath(candidates, $"{Tenant}/{active.LaunchId:N}.csv")),
+            "The valid replacement never exposed its own candidate.");
+        Console.WriteLine("Order export verified that supersession after staging blocks candidate acceptance and clears temporary bytes.");
     }
 
     private static async Task<WorkflowEffectCase?> ReadCaseAsync(

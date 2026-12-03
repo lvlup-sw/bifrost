@@ -11,7 +11,7 @@ using Strategos.Services.Compilation;
 
 namespace Strategos.Samples.OrderExport;
 
-internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation)
+internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation, ExportGenerationFence fence)
     : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {
     private readonly Dictionary<Guid, Launch> launches = [];
@@ -19,6 +19,8 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     public bool EnforcesLaunchAuthority => true;
 
     internal bool DropNextStart { get; set; }
+
+    internal Func<Guid, CancellationToken, Task>? BeforeCandidateCommit { get; set; }
 
     internal int Starts { get; private set; }
 
@@ -31,13 +33,13 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
         IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
     {
-        if (request.ActivationId != activation.Identity || request.Executable != activation.Workers.Single() ||
-            request.InputSchema != OrderExportDefinition.InputSchema || request.ResultSchema != OrderExportDefinition.ResultSchema ||
-            !await this.Supervisor.VerifyLaunchAuthorityAsync(authority, request.LaunchId, cancellationToken))
+        if (request.Address != authority.Address || request.ActivationId != activation.Identity || request.Executable != activation.Workers.Single() ||
+            request.InputSchema != OrderExportDefinition.InputSchema || request.ResultSchema != OrderExportDefinition.ResultSchema)
         {
-            throw new InvalidOperationException("The runner rejected a launch outside its current activation and lease.");
+            throw new InvalidOperationException("The runner rejected a launch outside its claimed visit or activation.");
         }
 
+        await this.RequireLaunchAuthorityAsync(request.LaunchId, authority, cancellationToken);
         if (this.launches.TryGetValue(request.LaunchId, out var prior))
         {
             return prior.Observation;
@@ -58,18 +60,38 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
 
         byte[] bytes = Encoding.UTF8.GetBytes(csv.ToString());
         string location = Location(request);
-        await StoreImmutableAsync(FilePath(artifacts, location), bytes, cancellationToken);
+        string path = FilePath(artifacts, location);
         var artifact = new ArtifactRefV1(1, location, Digest(bytes), "text/csv", bytes.LongLength);
         var running = new IsolatedWorkerObservation(IsolatedWorkerState.Running);
-        this.launches.Add(request.LaunchId, new(request, running, new(artifact, request.EffectId, input.Rows.Length, input.Source)));
-        this.Starts++;
-        if (this.DropNextStart)
+        var launch = new Launch(request, running, new(artifact, request.EffectId, input.Rows.Length, input.Source));
+        return await WithStagedFileAsync(path, bytes, async (temporary, token) =>
         {
-            this.DropNextStart = false;
-            throw new WorkerLaunchUncertainException("The controlled runner lost its response after storing the launch.");
-        }
+            if (this.BeforeCandidateCommit is { } beforeCommit)
+            {
+                await beforeCommit(request.LaunchId, token);
+            }
 
-        return running;
+            return await fence.ExecuteAsync(request.Address.Tenant, request.Address.Scope, async (_, guardedToken) =>
+            {
+                await this.RequireLaunchAuthorityAsync(request.LaunchId, authority, guardedToken);
+                if (this.launches.TryGetValue(request.LaunchId, out var accepted))
+                {
+                    return accepted.Observation;
+                }
+
+                guardedToken.ThrowIfCancellationRequested();
+                await CommitImmutableAsync(temporary, path, bytes, guardedToken);
+                this.launches.Add(request.LaunchId, launch);
+                this.Starts++;
+                if (this.DropNextStart)
+                {
+                    this.DropNextStart = false;
+                    throw new WorkerLaunchUncertainException("The controlled runner lost its response after storing the launch.");
+                }
+
+                return running;
+            }, token);
+        }, cancellationToken);
     }
 
     public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
@@ -131,32 +153,49 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         return absolutePath;
     }
 
-    internal static async Task<bool> StoreImmutableAsync(string path, byte[] bytes, CancellationToken cancellationToken)
+    internal static Task<bool> StoreImmutableAsync(string path, byte[] bytes, CancellationToken cancellationToken) =>
+        WithStagedFileAsync(path, bytes, (temporary, token) => CommitImmutableAsync(temporary, path, bytes, token), cancellationToken);
+
+    private static async Task<T> WithStagedFileAsync<T>(
+        string path, byte[] bytes, Func<string, CancellationToken, Task<T>> commit, CancellationToken cancellationToken)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         string temporary = path + $".{Guid.NewGuid():N}.tmp";
         try
         {
             await File.WriteAllBytesAsync(temporary, bytes, cancellationToken);
-            try
-            {
-                File.Move(temporary, path, overwrite: false);
-                return true;
-            }
-            catch (IOException) when (File.Exists(path))
-            {
-                byte[] existing = await File.ReadAllBytesAsync(path, cancellationToken);
-                if (!existing.AsSpan().SequenceEqual(bytes))
-                {
-                    throw new ExportDestinationConflictException();
-                }
-
-                return false;
-            }
+            return await commit(temporary, cancellationToken);
         }
         finally
         {
             File.Delete(temporary);
+        }
+    }
+
+    private static async Task<bool> CommitImmutableAsync(string temporary, string path, byte[] bytes, CancellationToken cancellationToken)
+    {
+        try
+        {
+            File.Move(temporary, path, overwrite: false);
+            return true;
+        }
+        catch (IOException) when (File.Exists(path))
+        {
+            byte[] existing = await File.ReadAllBytesAsync(path, cancellationToken);
+            if (!existing.AsSpan().SequenceEqual(bytes))
+            {
+                throw new ExportDestinationConflictException();
+            }
+
+            return false;
+        }
+    }
+
+    private async Task RequireLaunchAuthorityAsync(Guid launchId, SupervisedClaim authority, CancellationToken ct)
+    {
+        if (!await this.Supervisor.VerifyLaunchAuthorityAsync(authority, launchId, ct))
+        {
+            throw new WorkerLaunchUncertainException("The controlled runner lost launch authority before candidate acceptance.");
         }
     }
 
