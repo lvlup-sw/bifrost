@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -190,6 +191,95 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(omitted.Reasons).Contains("An independently recorded worker launch permit has no exact provider proof.");
     }
 
+    [Test]
+    public async Task RunnerUsesTheApprovedManifestAndDoesNotRedirectAnExistingReservation()
+    {
+        var capture = new SupervisorRunner { CaptureOnly = true };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: capture, supervisedLimits: NewSupervisorLimits());
+        capture.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        await fixture.Supervisor.AdvanceAsync(claim);
+        var request = capture.CapturedRequest!;
+        var expected = new WorkerIsolationDeployment(request.Executable.ArtifactDigest,
+            $"fixture.invalid/review@sha256:{Digest("pinned-image")}", "pinned-review-worker");
+        var replacement = expected with { WorkerIdentity = "replacement-worker", Image = $"fixture.invalid/review@sha256:{Digest("new-image")}" };
+        var directory = Directory.CreateTempSubdirectory("strategos-worker-manifest-");
+        try
+        {
+            var manifestPath = Path.Combine(directory.FullName, "deployments.json");
+            var approvedHash = await WriteAsync("pinned-review-worker", expected.Image);
+            var deployments = await PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, approvedHash);
+            await Assert.That(deployments.Resolve(request)).IsEqualTo(expected);
+            await Assert.That(deployments.Resolve(request with { Address = request.Address with { Tenant = "wrong-tenant" } })).IsNull();
+            await Assert.That(deployments.Resolve(request with { ActivationId = Digest("wrong-activation") })).IsNull();
+            await Assert.That(deployments.Resolve(request with
+            {
+                Executable = request.Executable with { HandlerDigest = Digest("different-handler") },
+            })).IsNull();
+            await Assert.That(deployments.Resolve(request with
+            {
+                Executable = request.Executable with { ResultReaderDigest = Digest("different-reader") },
+            })).IsNull();
+
+            var replacementHash = await WriteAsync(replacement.WorkerIdentity, replacement.Image);
+            await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, approvedHash));
+            var newDeployments = await PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, replacementHash);
+            await Assert.That(newDeployments.Resolve(request)).IsEqualTo(replacement);
+
+            var mutableHash = await WriteAsync(expected.WorkerIdentity, "fixture.invalid/review:latest");
+            await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, mutableHash));
+            var duplicateHash = await WriteAsync(expected.WorkerIdentity, expected.Image, duplicate: true);
+            await Assert.ThrowsAsync<InvalidDataException>(() => PinnedWorkerIsolationDeployments.LoadAsync(manifestPath, duplicateHash));
+
+            await using var runnerStore = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+            await TrustedWorkerRunner.MigrateAsync(runnerStore);
+            var backend = new RunnerIsolationBackend(runnerStore, loseResponses: false) { RefuseStart = true };
+            var originalRunner = fixture.NewTrustedRunner(runnerStore, deployments, backend);
+            var replacementRunner = fixture.NewTrustedRunner(runnerStore, newDeployments, backend);
+            await Assert.That((await originalRunner.StartAsync(request, claim, CancellationToken.None)).State)
+                .IsEqualTo(IsolatedWorkerState.Unknown);
+            await Assert.That(backend.ReservationSeen).IsTrue();
+            await Assert.That(backend.Creates).IsEqualTo(0);
+
+            backend.RefuseStart = false;
+            await Assert.That((await replacementRunner.StartAsync(request, claim, CancellationToken.None)).State)
+                .IsEqualTo(IsolatedWorkerState.Unknown);
+            await Assert.That(backend.Creates).IsEqualTo(0);
+            await Assert.That((await originalRunner.StartAsync(request, claim, CancellationToken.None)).State)
+                .IsEqualTo(IsolatedWorkerState.Running);
+            await Assert.That(backend.Creates).IsEqualTo(1);
+            await Assert.That(backend.WorkerIdentity).IsEqualTo(expected.WorkerIdentity);
+            await Assert.That(backend.Image).IsEqualTo(expected.Image);
+            await Assert.That((await replacementRunner.LookupAsync(request.LaunchId, CancellationToken.None)).State)
+                .IsEqualTo(IsolatedWorkerState.Running);
+
+            async Task<string> WriteAsync(string workerIdentity, string image, bool duplicate = false)
+            {
+                var row = new
+                {
+                    Tenant = request.Address.Tenant,
+                    request.ActivationId,
+                    request.Executable,
+                    Image = image,
+                    WorkerIdentity = workerIdentity,
+                };
+                var document = new
+                {
+                    Contract = "strategos-worker-deployments/v1",
+                    Bindings = duplicate ? new[] { row, row } : new[] { row },
+                };
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(document,
+                    new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower });
+                await File.WriteAllBytesAsync(manifestPath, bytes);
+                return Convert.ToHexStringLower(SHA256.HashData(bytes));
+            }
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
     private sealed class RunnerDeployments : IWorkerIsolationDeployments
     {
         public WorkerIsolationDeployment Resolve(IsolatedWorkerRequest request) =>
@@ -213,6 +303,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public string? WorkerIdentity { get; private set; }
 
+        public string? Image { get; private set; }
+
+        public bool RefuseStart { get; set; }
+
         public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
             ValueTask.FromResult(this.observations.GetValueOrDefault(launchId, new(IsolatedWorkerState.Missing)));
 
@@ -222,12 +316,13 @@ public sealed partial class WorkflowCoordinatorTests
             await using var count = database.CreateCommand("SELECT count(*) FROM strategos_worker_runner.launch WHERE launch_id = $1");
             count.Parameters.AddWithValue(launch.Request.LaunchId);
             this.ReservationSeen = await count.ExecuteScalarAsync(cancellationToken) is 1L;
-            if (launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
+            if (this.RefuseStart || launch.Request.RecoveryEpoch != expectedEpoch || !await authorizeAcceptance(cancellationToken))
             {
                 return new(IsolatedWorkerState.Unknown);
             }
 
             this.WorkerIdentity = launch.Deployment.WorkerIdentity;
+            this.Image = launch.Deployment.Image;
             if (this.observations.TryAdd(launch.Request.LaunchId,
                     new IsolatedWorkerObservation(IsolatedWorkerState.Running) { RecoveryEpoch = expectedEpoch }))
             {

@@ -116,7 +116,7 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
             }
 
             var deployment = this.deployments.Resolve(canonical.Request);
-            if (!IsPinned(deployment, canonical.Request.Executable.ArtifactDigest))
+            if (deployment?.IsPinnedTo(canonical.Request.Executable.ArtifactDigest) != true)
             {
                 return false;
             }
@@ -143,8 +143,16 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 return observed;
             }
 
+            bool DeploymentStillApproved() => this.deployments.Resolve(entry.Request) == deployment;
+
+            if (!DeploymentStillApproved())
+            {
+                return Unknown();
+            }
+
             return await this.InvokeAsync(canonical, authority, start: true, null,
-                (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment), acceptance, token),
+                (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
+                    acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
                 ct).ConfigureAwait(false);
         }, cancellationToken).ConfigureAwait(false);
     }
@@ -289,19 +297,6 @@ public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
                 await permit.DisposeAsync().ConfigureAwait(false);
             }
         }
-    }
-
-    private static bool IsPinned(WorkerIsolationDeployment? deployment, string digest)
-    {
-        if (deployment is null || string.IsNullOrWhiteSpace(deployment.Image) || string.IsNullOrWhiteSpace(deployment.WorkerIdentity) ||
-            deployment.ExecutableDigest != digest)
-        {
-            return false;
-        }
-
-        int separator = deployment.Image.LastIndexOf("@sha256:", StringComparison.Ordinal);
-        return separator > 0 && deployment.Image.Length - separator == 72 &&
-            deployment.Image[(separator + 8)..].All(char.IsAsciiHexDigitLower);
     }
 
     private static IsolatedWorkerObservation Unknown() => new(IsolatedWorkerState.Unknown);

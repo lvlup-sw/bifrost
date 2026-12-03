@@ -3,7 +3,22 @@ using Strategos.Durable.Workflow.Recovery;
 namespace Strategos.Durable.Workflow.Supervisor.Runner;
 
 /// <summary>The deployment's immutable image and restricted identity for one activated worker executable.</summary>
-public sealed record WorkerIsolationDeployment(string ExecutableDigest, string Image, string WorkerIdentity);
+public sealed record WorkerIsolationDeployment(string ExecutableDigest, string Image, string WorkerIdentity)
+{
+    internal bool IsPinnedTo(string digest)
+    {
+        if (string.IsNullOrWhiteSpace(this.Image) || this.Image.Any(char.IsWhiteSpace) || this.Image.Any(char.IsControl) ||
+            string.IsNullOrWhiteSpace(this.WorkerIdentity) || this.ExecutableDigest != digest)
+        {
+            return false;
+        }
+
+        const string algorithm = "@sha256:";
+        int separator = this.Image.IndexOf(algorithm, StringComparison.Ordinal);
+        return separator > 0 && this.Image.Length - separator == algorithm.Length + 64 &&
+            this.Image[(separator + algorithm.Length)..].All(char.IsAsciiHexDigitLower);
+    }
+}
 
 /// <summary>Resolves an activated executable through a trusted deployment manifest.</summary>
 public interface IWorkerIsolationDeployments
