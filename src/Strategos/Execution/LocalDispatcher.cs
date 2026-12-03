@@ -88,8 +88,14 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker = worker;
         var actualClock = clock ?? TimeProvider.System;
-        this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key,
-            pool => new LocalPool(pool.PerTenantConcurrency, this.CheckLimits(pool, limits), actualClock), StringComparer.Ordinal);
+        this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key, pool =>
+        {
+            var configured = this.CheckLimits(pool, limits);
+            var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
+                ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
+                : null;
+            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology);
+        }, StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {
             throw new ArgumentException("A fairness projection names an unknown dispatcher pool.", nameof(fairness));
@@ -134,6 +140,15 @@ public sealed class LocalDispatcher : IAsyncDisposable
         return admission;
     }
 
+    /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
+    public RelaxedDispatchTopology? GetRelaxedTopology(string pool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        return this.pools.TryGetValue(pool, out var queue)
+            ? queue.Topology
+            : throw new ArgumentException("The dispatcher has no compiled pool with this key.", nameof(pool));
+    }
+
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
@@ -143,7 +158,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
     {
-        if (pool.Ordering != PoolOrdering.TenantRotation || pool.Tenant is not null)
+        if (pool.Ordering is not (PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority) || pool.Tenant is not null)
         {
             throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and tenant rotation with priority.");
         }
@@ -154,6 +169,17 @@ public sealed class LocalDispatcher : IAsyncDisposable
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {
             throw new ArgumentException($"Pool '{pool.Key}' is missing valid deployment limits.", nameof(limits));
+        }
+
+        bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
+        if (relaxed && pool.FairnessKey is not null)
+        {
+            throw new NotSupportedException("Relaxed priority and arbitrary fairness keys are separate pool policies.");
+        }
+
+        if (configured.RelaxedStripeCount is not null && !relaxed)
+        {
+            throw new ArgumentException("Stripe sizing requires a compiled relaxed priority pool.", nameof(limits));
         }
 
         var binding = this.fairness.GetValueOrDefault(pool.Key);

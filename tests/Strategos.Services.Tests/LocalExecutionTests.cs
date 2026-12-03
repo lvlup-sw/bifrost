@@ -13,7 +13,7 @@ using Strategos.Services.Compilation;
 
 namespace Strategos.Services.Tests;
 
-public sealed class LocalExecutionTests
+public sealed partial class LocalExecutionTests
 {
     private static readonly DateTimeOffset Start = new(2037, 3, 3, 1, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(8);
@@ -57,9 +57,11 @@ public sealed class LocalExecutionTests
     }
 
     [Test]
-    public async Task TenantRotationAndPriorityMatchTheReferenceVector()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task TenantRotationAndPriorityMatchTheReferenceVector(bool relaxed)
     {
-        var fixture = Compile();
+        var fixture = Compile(relaxed ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.TenantRotation);
         var clock = new FakeTimeProvider(Start);
         var observed = new ConcurrentQueue<string>();
         var occupied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -78,8 +80,13 @@ public sealed class LocalExecutionTests
 
             return input;
         });
-        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest,
-            Limits(8, 5, 1, TimeSpan.FromSeconds(10)), clock);
+        var limits = Limits(8, 5, 1, TimeSpan.FromSeconds(10));
+        if (relaxed)
+        {
+            limits["shared"] = limits["shared"] with { RelaxedStripeCount = 1 };
+        }
+
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
 
         var blocker = local.TryDispatch(fixture.First, Request("blocker", "blocker", clock));
         await occupied.Task.WaitAsync(Timeout);

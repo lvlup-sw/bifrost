@@ -31,3 +31,7 @@ dotnet run --project samples/ContentPipeline --configuration Release -- --reject
 
 echo "--- Running the typed AgenticCoder sample"
 dotnet run --project samples/AgenticCoder --configuration Release
+
+echo "--- Running automatic and explicit relaxed stripe sizing"
+dotnet run --project samples/Strategos.RelaxedDispatch --configuration Release
+dotnet run --project samples/Strategos.RelaxedDispatch --configuration Release -- 16

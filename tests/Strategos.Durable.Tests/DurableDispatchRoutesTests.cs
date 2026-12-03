@@ -87,11 +87,24 @@ public sealed class DurableDispatchRoutesTests
         await Assert.That(mixed!.Message).Contains("same physical pool must agree");
     }
 
-    private static CompiledService Compile(TimeSpan minimum)
+    [Test]
+    public async Task DurableWorkflowAndScheduleDoNotSubstituteExactOrderForDeclaredRelaxedPriority()
+    {
+        var compiled = Compile(TimeSpan.FromSeconds(30), PoolOrdering.TenantRotationRelaxedPriority);
+        var route = Route(compiled, null);
+
+        var workflow = Assert.Throws<NotSupportedException>(() => new DurableDispatchRoutes([compiled.Dispatcher], [route]));
+        var schedule = Assert.Throws<NotSupportedException>(() => Scheduled(compiled, route));
+
+        await Assert.That(workflow!.Message).Contains("does not yet support relaxed priority stripes");
+        await Assert.That(schedule!.Message).IsEqualTo(workflow.Message);
+    }
+
+    private static CompiledService Compile(TimeSpan minimum, PoolOrdering ordering = PoolOrdering.TenantRotation)
     {
         var service = Service.Create("retention-test");
         var payload = new Schema<string>("retention.payload");
-        var pool = service.Pool("reports");
+        var pool = service.Pool("reports").OrderBy(ordering);
         var job = service.Job("report", 1, payload, payload).In(pool).KeepReceiptsFor(minimum).Handler("report.worker");
         service.Schedule("daily", 1, job, CadenceDefinition.Once(DateTimeOffset.UnixEpoch)).Input("report.request", Project);
         return ServiceCompiler.Compile(service.Build()).Service!;

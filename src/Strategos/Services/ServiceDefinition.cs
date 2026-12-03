@@ -77,6 +77,9 @@ public enum PoolOrdering
 
     /// <summary>Select eligible items by admission order.</summary>
     FirstInFirstOut,
+
+    /// <summary>Rotate eligible tenants and select from sampled priority stripes within the tenant's turn.</summary>
+    TenantRotationRelaxedPriority,
 }
 
 /// <summary>A typed job projected into portable schema and runtime requirements.</summary>

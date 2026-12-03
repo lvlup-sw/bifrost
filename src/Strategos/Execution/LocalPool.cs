@@ -1,6 +1,6 @@
 namespace Strategos.Execution;
 
-internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock)
+internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology)
 {
     private readonly Lock gate = new();
     private readonly Dictionary<string, TenantQueue> tenants = new(StringComparer.Ordinal);
@@ -12,6 +12,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private int pending;
     private int active;
     private bool stopped;
+
+    internal RelaxedDispatchTopology? Topology => topology;
 
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
@@ -50,7 +52,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
             if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
             {
-                key = new(fairnessKey);
+                key = new(fairnessKey, topology);
                 tenant.Keys.Add(fairnessKey, key);
             }
             else if (limits.FairnessKey is { } keyLimit && key.Pending.Count >= keyLimit.Pending)
@@ -113,7 +115,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var key = tenant.ReadyKeys.First!.Value;
             tenant.ReadyKeys.RemoveFirst();
             key.Turn = null;
-            var attempt = key.Pending.Min!;
+            var attempt = key.Pending.Select();
             key.Pending.Remove(attempt);
             --tenant.Pending;
             --this.pending;
@@ -222,7 +224,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         internal LinkedList<KeyQueue> ReadyKeys { get; } = new();
     }
 
-    private sealed class KeyQueue(string name)
+    private sealed class KeyQueue(string name, RelaxedDispatchTopology? topology)
     {
         internal string Name { get; } = name;
 
@@ -232,8 +234,73 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal LinkedListNode<KeyQueue>? Turn { get; set; }
 
-        internal SortedSet<QueuedAttempt> Pending { get; } =
-            new(Comparer<QueuedAttempt>.Create((left, right) => left.Rank.CompareTo(right.Rank)));
+        internal PendingAttempts Pending { get; } = new(topology);
+    }
+
+    private sealed class PendingAttempts(RelaxedDispatchTopology? topology)
+    {
+        private static readonly IComparer<QueuedAttempt> Order =
+            Comparer<QueuedAttempt>.Create(static (left, right) => left.Rank.CompareTo(right.Rank));
+
+        private readonly SortedSet<QueuedAttempt>? exact = topology is null ? new(Order) : null;
+        private readonly Dictionary<int, SortedSet<QueuedAttempt>>? stripes = topology is null ? null : [];
+
+        internal int Count { get; private set; }
+
+        internal void Add(QueuedAttempt attempt)
+        {
+            if (this.exact is { } queue)
+            {
+                queue.Add(attempt);
+            }
+            else
+            {
+                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                if (!this.stripes!.TryGetValue(stripe, out var bucket))
+                {
+                    bucket = new(Order);
+                    this.stripes.Add(stripe, bucket);
+                }
+
+                bucket.Add(attempt);
+            }
+
+            ++this.Count;
+        }
+
+        internal bool Remove(QueuedAttempt attempt)
+        {
+            if (this.exact is { } queue)
+            {
+                if (!queue.Remove(attempt))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                if (!this.stripes!.TryGetValue(stripe, out var bucket) || !bucket.Remove(attempt))
+                {
+                    return false;
+                }
+
+                if (bucket.Count == 0)
+                {
+                    this.stripes.Remove(stripe);
+                }
+            }
+
+            --this.Count;
+            return true;
+        }
+
+        // Pool and tenant authority have already selected an eligible queue.
+        internal QueuedAttempt Select() =>
+            (this.exact is { } queue ? queue.Min : topology!.SelectEligible(this.Head, static attempt => attempt.Rank, Random.Shared))
+            ?? throw new InvalidOperationException("An eligible local queue was empty.");
+
+        private QueuedAttempt? Head(int stripe) => this.stripes!.GetValueOrDefault(stripe)?.Min;
     }
 
     private abstract class QueuedAttempt(DispatchRank rank)

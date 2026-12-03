@@ -12,6 +12,9 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
 {
     /// <summary>The deployment's limits for an individual fairness key within a tenant.</summary>
     public LocalFairnessKeyLimits? FairnessKey { get; init; }
+
+    /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
+    public int? RelaxedStripeCount { get; init; }
 }
 
 /// <summary>Limits waiting and running work for one fairness key within a tenant.</summary>

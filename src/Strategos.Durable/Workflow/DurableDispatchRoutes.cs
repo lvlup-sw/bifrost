@@ -67,6 +67,11 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
             }
 
+            if (pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority)
+            {
+                throw new NotSupportedException("Durable allocation does not yet support relaxed priority stripes.");
+            }
+
             _ = new OperationKey(route.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);

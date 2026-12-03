@@ -15,6 +15,7 @@
     <Project Path="samples/OrderExport/OrderExport.csproj" />
     <Project Path="samples/Strategos.AgentFramework/Strategos.AgentFramework.csproj" />
     <Project Path="samples/Strategos.EntityFrameworkCore/Strategos.EntityFrameworkCore.csproj" />
+    <Project Path="samples/Strategos.RelaxedDispatch/Strategos.RelaxedDispatch.csproj" />
     <Project Path="samples/Strategos.PrAssurance/Strategos.PrAssurance.csproj" />
   </Folder>
   <Folder Name="/src/">
