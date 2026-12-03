@@ -63,6 +63,24 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         CREATE INDEX IF NOT EXISTS ix_strategos_recovery_ingress
             ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
             WHERE mutation = 0 AND disposition IN (0,1,3);
+        CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
+            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
+            epoch bigint NOT NULL,
+            tenant text NOT NULL,
+            scope text NOT NULL,
+            effect_id uuid NOT NULL,
+            operation_id uuid NOT NULL,
+            work_id uuid NOT NULL,
+            destination text NOT NULL,
+            payload_digest text NOT NULL,
+            first_send_at timestamptz NOT NULL,
+            replay_until timestamptz NOT NULL,
+            send_revision bigint NOT NULL CHECK (send_revision > 0),
+            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+            PRIMARY KEY (installation, effect_id, send_revision)
+        );
+        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_effect_send_scope
+            ON strategos_recovery_control.effect_send (installation, tenant, scope, epoch);
         """;
 
     private readonly NpgsqlDataSource control;

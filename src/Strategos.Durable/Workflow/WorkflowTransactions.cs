@@ -6,6 +6,7 @@
 
 using System.Data;
 
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Marten;
@@ -78,6 +79,15 @@ public sealed partial class WorkflowTransactions
         Func<WorkflowTransactionContext, CancellationToken, Task<T>> work,
         CancellationToken cancellationToken = default) =>
         this.ExecuteScopedAsync(step, invocationId, incoming, null, work, cancellationToken);
+
+    internal Task RecordExternalEffectSendAsync(WorkflowEffectCase effect, CancellationToken cancellationToken) =>
+        this.recovery switch
+        {
+            null => Task.CompletedTask,
+            { Gate: PostgresRecoveryRuntimeGate gate } session =>
+                gate.RecordExternalEffectSendAsync(session.Epoch, effect, cancellationToken),
+            _ => throw new RecoveryGateException("Protected external sends require an independent send journal."),
+        };
 
     /// <summary>Executes a workflow transition under the corresponding independently recoverable scope.</summary>
     public async Task<T> ExecuteScopedAsync<T>(

@@ -6,6 +6,7 @@ using Npgsql;
 using NpgsqlTypes;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
@@ -65,16 +66,17 @@ public sealed partial class WorkflowEffectJournal(
 
     /// <summary>Commits the first send intent or grants one repeat after verified exclusion of the prior send.</summary>
     /// <remarks>Only SendAuthorized permits one external send. Send with the case ID and respect the original replay horizon.</remarks>
-    public Task<WorkflowEffectResult> AuthorizeExternalAsync(
+    public async Task<WorkflowEffectResult> AuthorizeExternalAsync(
         WorkflowEffectClaim claim, WorkflowEffectIntent intent, CancellationToken cancellationToken = default)
     {
         Validate(claim, intent);
         if (protections.Find(claim.Address.Tenant, intent) is null)
         {
-            return Task.FromResult(new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible));
+            return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
         }
 
-        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
+        var result = await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
             if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {
@@ -92,7 +94,14 @@ public sealed partial class WorkflowEffectJournal(
             }
 
             return granted;
-        }, cancellationToken);
+        }, cancellationToken).ConfigureAwait(false);
+
+        if (result.Disposition == WorkflowEffectDisposition.SendAuthorized)
+        {
+            await transactions.RecordExternalEffectSendAsync(result.Case!, cancellationToken).ConfigureAwait(false);
+        }
+
+        return result;
     }
 
     /// <summary>Records one observation for the exact case revision while the worker has authority.</summary>
@@ -104,7 +113,8 @@ public sealed partial class WorkflowEffectJournal(
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(expectedRevision);
         _ = Encode(observation);
-        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
             if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {
@@ -157,7 +167,8 @@ public sealed partial class WorkflowEffectJournal(
             throw new ArgumentException("A same-database effect has no external replay window.", nameof(intent));
         }
 
-        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null, async (context, ct) =>
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
+            new RecoveryScope(claim.Address.Tenant, claim.Address.Scope), async (context, ct) =>
         {
             if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {

@@ -4,6 +4,7 @@ using Npgsql;
 using NpgsqlTypes;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 
@@ -16,7 +17,8 @@ public sealed partial class WorkflowEffectJournal
         DispatchAddress address, CancellationToken cancellationToken = default)
     {
         Validate(address);
-        return transactions.ExecuteAsync(ExecutionTransaction.Admit, address.InvocationId, null,
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, address.InvocationId, null,
+            new RecoveryScope(address.Tenant, address.Scope),
             (context, ct) => this.OpenPreAdmissionReviewAsync(context, address, ct), cancellationToken);
     }
 
@@ -128,7 +130,8 @@ public sealed partial class WorkflowEffectJournal
         }));
 
         var step = closure is null ? ExecutionTransaction.Outcome : ExecutionTransaction.Resume;
-        return transactions.ExecuteAsync(step, address.InvocationId, null, async (context, ct) =>
+        return transactions.ExecuteScopedAsync(step, address.InvocationId, null,
+            new RecoveryScope(address.Tenant, address.Scope), async (context, ct) =>
         {
             var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
                 .ConfigureAwait(false);

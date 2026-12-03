@@ -78,15 +78,11 @@ public sealed partial class PostgresRecoveryRuntimeGate
         await using var snapshot = await restored.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken)
             .ConfigureAwait(false);
         var ingress = await RestoredIngressCensus.CompareAsync(transaction, snapshot, evidence, cancellationToken).ConfigureAwait(false);
-        evidence = ingress.Evidence;
-        var checkedEvidence = await RestoredEffectCensus.CompareAsync(snapshot, evidence, cancellationToken).ConfigureAwait(false);
-        evidence = checkedEvidence ?? evidence;
+        var effects = await RestoredEffectCensus.CompareAsync(transaction, snapshot, ingress.Evidence, cancellationToken).ConfigureAwait(false);
+        evidence = effects.Evidence;
         var reasons = RuntimeRewindReconciliation.Assess(evidence).ToList();
         reasons.AddRange(ingress.Reasons);
-        if (checkedEvidence is null && (evidence.RequiredDestinations.Count != 0 || evidence.Effects.Count != 0))
-        {
-            reasons.Add("The restored workload has no authoritative journal for the reported effect scope.");
-        }
+        reasons.AddRange(effects.Reasons);
 
         if (!reachesFence)
         {
