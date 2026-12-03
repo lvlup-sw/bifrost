@@ -1,0 +1,142 @@
+namespace Strategos.Durable.Allocation;
+
+/// <summary>An immutable dispatch request.</summary>
+/// <param name="Tenant">Authorized tenant.</param>
+/// <param name="Scope">Scope of the dispatch generation.</param>
+/// <param name="Generation">Generation of the dispatch visit.</param>
+/// <param name="InvocationId">Stable identifier of the visit.</param>
+/// <param name="Pool">Execution pool.</param>
+/// <param name="OperationKey">Stable key of the requested operation.</param>
+/// <param name="Payload">Serialized request body.</param>
+/// <param name="Deadline">Original admission deadline.</param>
+public sealed record AllocationRequest(
+    string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
+    string Payload, DateTimeOffset Deadline);
+
+/// <summary>Concurrent admission limits for a pool.</summary>
+/// <param name="Pool">Total active allocations in the pool.</param>
+/// <param name="PerTenant">Active allocations per tenant in the pool.</param>
+public readonly record struct AllocationLimits(int Pool, int PerTenant);
+
+/// <summary>How the request to record an intent was resolved.</summary>
+public enum IntentStatus
+{
+    /// <summary>The generation has yet to be registered.</summary>
+    UnknownGeneration,
+
+    /// <summary>A newer generation owns the scope.</summary>
+    Superseded,
+
+    /// <summary>The visit or operation already points to different immutable input or identity.</summary>
+    Conflict,
+
+    /// <summary>The matching visit already has an intent.</summary>
+    Duplicate,
+
+    /// <summary>The transaction recorded the intent.</summary>
+    Recorded,
+}
+
+/// <summary>How the admission attempt was resolved.</summary>
+public enum AdmissionStatus
+{
+    /// <summary>No intent exists for the visit.</summary>
+    UnknownInvocation,
+
+    /// <summary>The caller must wait for available capacity.</summary>
+    Full,
+
+    /// <summary>The deadline passed without an allocation.</summary>
+    Expired,
+
+    /// <summary>A newer generation owns the scope.</summary>
+    Superseded,
+
+    /// <summary>The existing visit or operation differs from the request.</summary>
+    Conflict,
+
+    /// <summary>The matching visit already has a receipt.</summary>
+    Duplicate,
+
+    /// <summary>The transaction allocated work and recorded its receipt.</summary>
+    Accepted,
+}
+
+/// <summary>An immutable, retained reference to an allocation.</summary>
+/// <param name="InvocationId">Visit that owns the allocation.</param>
+/// <param name="WorkId">Stable allocated work identifier.</param>
+/// <param name="AdmittedAt">Database time of the admission decision.</param>
+public sealed record AllocationReceipt(Guid InvocationId, Guid WorkId, DateTimeOffset AdmittedAt);
+
+/// <summary>The result and optional receipt for an admission attempt.</summary>
+/// <param name="Status">How the attempt was resolved.</param>
+/// <param name="Receipt">The allocated or retained receipt.</param>
+public readonly record struct AdmissionResult(AdmissionStatus Status, AllocationReceipt? Receipt = null);
+
+/// <summary>The worker's authority until expiry or completion.</summary>
+/// <param name="WorkId">The work identifier.</param>
+/// <param name="LeaseId">Fence token for this worker attempt.</param>
+/// <param name="ExpiresAt">Database expiry for the attempt.</param>
+/// <param name="Payload">Immutable serialized request body.</param>
+public sealed record AllocationLease(Guid WorkId, Guid LeaseId, DateTimeOffset ExpiresAt, string Payload);
+
+/// <summary>The effective disposition of an allocation.</summary>
+public enum AllocationOutcomeKind : short
+{
+    /// <summary>The worker committed a result.</summary>
+    Succeeded = 1,
+
+    /// <summary>Execution failed.</summary>
+    Failed,
+
+    /// <summary>An authorized actor cancelled the allocation.</summary>
+    Cancelled,
+
+    /// <summary>The work needs an operator decision.</summary>
+    ReviewRequired,
+}
+
+/// <summary>Data required to settle an allocation.</summary>
+/// <param name="Kind">The effective disposition.</param>
+/// <param name="ResultReference">Immutable result reference for success.</param>
+/// <param name="Reason">Reason for a failure, cancellation or review.</param>
+public sealed record AllocationOutcome(AllocationOutcomeKind Kind, string? ResultReference = null, string? Reason = null);
+
+/// <summary>A revision checked, retryable operator decision.</summary>
+/// <param name="DecisionId">Stable caller-supplied ID.</param>
+/// <param name="ExpectedRevision">Revision the operator reviewed.</param>
+/// <param name="Actor">Authorized decision maker.</param>
+/// <param name="Reason">Reason for the operator decision.</param>
+/// <param name="Outcome">Disposition to record.</param>
+public sealed record AllocationDecision(
+    Guid DecisionId, long ExpectedRevision, string Actor, string Reason, AllocationOutcome Outcome);
+
+/// <summary>A stored outcome and its position in the work history.</summary>
+/// <param name="Revision">Committed revision.</param>
+/// <param name="Outcome">Committed outcome.</param>
+/// <param name="RecordedAt">Database time of the decision.</param>
+public sealed record AllocationOutcomeReceipt(long Revision, AllocationOutcome Outcome, DateTimeOffset RecordedAt);
+
+/// <summary>How the outcome attempt was resolved.</summary>
+public enum OutcomeStatus
+{
+    /// <summary>The work is absent in this tenant.</summary>
+    UnknownWork,
+
+    /// <summary>The lease or expected revision no longer authorizes a change.</summary>
+    Stale,
+
+    /// <summary>The request reuses a decision or lease for a different outcome.</summary>
+    Conflict,
+
+    /// <summary>The outcome was already committed with the same authority and facts.</summary>
+    Duplicate,
+
+    /// <summary>The transaction recorded the outcome.</summary>
+    Applied,
+}
+
+/// <summary>The result and optional revision receipt for an outcome attempt.</summary>
+/// <param name="Status">How the attempt was resolved.</param>
+/// <param name="Receipt">The newly recorded or previously retained outcome.</param>
+public readonly record struct OutcomeResult(OutcomeStatus Status, AllocationOutcomeReceipt? Receipt = null);

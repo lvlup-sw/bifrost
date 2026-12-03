@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Strategos.Durable</PackageId>
+    <Description>Durable Strategos workflow execution and PostgreSQL allocation.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <EmbeddedResource Include="Allocation/001_Allocation.sql" LogicalName="Strategos.Durable.Allocation.001_Allocation.sql" />
+    <PackageReference Include="Npgsql" />
+    <ProjectReference Include="..\Strategos\Strategos.csproj" />
+  </ItemGroup>
+</Project>
