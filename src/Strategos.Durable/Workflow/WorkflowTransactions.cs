@@ -143,15 +143,6 @@ public sealed partial class WorkflowTransactions
         return result;
     }
 
-    internal async Task<T> ReadAsync<T>(
-        Func<NpgsqlConnection, IQuerySession, CancellationToken, Task<T>> read,
-        CancellationToken cancellationToken = default)
-    {
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var session = this.documents.QuerySession();
-        return await read(connection, session, cancellationToken).ConfigureAwait(false);
-    }
-
     [LoggerMessage(EventId = 1201, Level = LogLevel.Warning,
         Message = "Delivery flush failed after {Step} committed for workflow invocation {InvocationId}")]
     private static partial void LogFlushFailure(

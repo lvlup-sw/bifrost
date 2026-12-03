@@ -9,3 +9,9 @@ Use PostgreSQL read-committed transactions. Callers adding more than one visit t
 Use `AdvanceGenerationAsync` for dispatch generation changes when the host must stage outcome notifications. It returns the revisions of any allocations retired by the generation advance. Supersession and operator cancellation release allocation capacity and fence later worker outcomes. The host must separately account for external writes already in progress.
 
 For deterministic fault injection, supply an `ITransactionObserver` from Strategos Testing. The allocator observes named DML statements after their writes have completed, while the caller can still roll back. The host owns the begin/commit checkpoints and the notifications written in the same transaction.
+
+## Host registration
+
+Call `UseStrategosDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddStrategosHostProfile`.
+
+Call `MigrateStrategosWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
