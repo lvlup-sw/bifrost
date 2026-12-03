@@ -14,6 +14,7 @@ using Npgsql;
 using Strategos.Builders;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -25,7 +26,7 @@ using Wolverine.Postgresql;
 namespace Strategos.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
-public sealed class WorkflowCoordinatorTests
+public sealed partial class WorkflowCoordinatorTests
 {
     private const string Schema = "durable.value";
     private const string Pool = "durable-test-pool";
@@ -423,6 +424,10 @@ public sealed class WorkflowCoordinatorTests
 
         public DurableOutcomeWriter Writer => scope.ServiceProvider.GetRequiredService<DurableOutcomeWriter>();
 
+        public WorkflowEffectJournal Effects => scope.ServiceProvider.GetRequiredService<WorkflowEffectJournal>();
+
+        public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
+
         public IDocumentStore Documents => host.Services.GetRequiredService<IDocumentStore>();
 
         public FaultObserver Fault { get; } = fault;
@@ -479,7 +484,8 @@ public sealed class WorkflowCoordinatorTests
         }
 
         public static async Task<Fixture> StartAsync(
-            bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null)
+            bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null,
+            WorkflowPendingLimits? pending = null, bool effects = false)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -499,6 +505,12 @@ public sealed class WorkflowCoordinatorTests
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton<IDurableCompensationEvidence, FixtureEvidence>();
                 options.Services.AddSingleton(catalog);
+                if (effects)
+                {
+                    options.Services.AddStrategosWorkflowEffects(
+                        [new("tenant-test", EffectDestination, TimeSpan.FromMinutes(10), new FixtureEffectVerifier())]);
+                }
+
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [new(compiled.Digest, worker.Key, pool, fork ? new(2, 2) : new(1, 1)) { Pending = pending ?? new(64, 16) }]));
                 if (listen)
@@ -526,6 +538,11 @@ public sealed class WorkflowCoordinatorTests
             try
             {
                 await host.Services.MigrateStrategosWorkflowStorageAsync();
+                if (effects)
+                {
+                    await host.Services.MigrateStrategosWorkflowEffectsAsync();
+                }
+
                 await host.StartAsync();
                 return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault);
             }
@@ -540,6 +557,18 @@ public sealed class WorkflowCoordinatorTests
             new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
                 requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role,
                 requirements.Header.GraphDigest, HostConfigurationSource.CSharp("WorkflowCoordinatorTests.cs", 1));
+
+        public async Task<object?> ExecuteEffectFixtureSqlAsync(string sql, params object[] parameters)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand(sql, connection);
+            foreach (var parameter in parameters)
+            {
+                command.Parameters.AddWithValue(parameter);
+            }
+
+            return await command.ExecuteScalarAsync();
+        }
 
         public async ValueTask DisposeAsync()
         {

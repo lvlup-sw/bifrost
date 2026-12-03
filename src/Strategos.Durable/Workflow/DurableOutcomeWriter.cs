@@ -44,6 +44,14 @@ public sealed class DurableOutcomeWriter(
             cancellationToken);
     }
 
+    internal Task<OutcomeResult> DecideInTransactionAsync(
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationDecision decision,
+        DurableTypedResult? result, CancellationToken cancellationToken) =>
+        this.WriteInTransactionAsync(context, address, workId, decision.Outcome, result,
+            (current, staged, ct) => allocator.DecideAsync(
+                current.Transaction, address.Tenant, workId, decision with { Outcome = staged }, ct),
+            cancellationToken);
+
     internal static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
 
     private Task<OutcomeResult> WriteAsync(
@@ -55,42 +63,49 @@ public sealed class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, address.InvocationId, null, async (context, ct) =>
+        return transactions.ExecuteAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
+            (context, ct) => this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct),
+            cancellationToken);
+    }
+
+    private async Task<OutcomeResult> WriteInTransactionAsync(
+        WorkflowTransactionContext context, DispatchAddress address, Guid workId, AllocationOutcome outcome,
+        DurableTypedResult? result, Func<WorkflowTransactionContext, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
+        CancellationToken ct)
+    {
+        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
+            .ConfigureAwait(false);
+        if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
         {
-            var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
-                .ConfigureAwait(false);
-            if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
-            {
-                return new OutcomeResult(OutcomeStatus.UnknownWork);
-            }
+            return new OutcomeResult(OutcomeStatus.UnknownWork);
+        }
 
-            var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
-            if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
-            {
-                return new OutcomeResult(OutcomeStatus.UnknownWork);
-            }
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+        if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
+        {
+            return new OutcomeResult(OutcomeStatus.UnknownWork);
+        }
 
-            var intent = document.Visit.Intent;
-            string? resultJson = this.ValidateResult(intent, outcome, result);
-            var committed = await write(context, outcome with { ResultReference = resultJson is null ? null : Digest(resultJson) }, ct)
-                .ConfigureAwait(false);
-            if (committed.Receipt is not { } receipt || committed.Status != OutcomeStatus.Applied)
-            {
-                return committed;
-            }
-
-            if (resultJson is not null)
-            {
-                context.Documents.Insert(new WorkflowResultDocument(
-                    WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
-                    intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
-                await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
-            }
-
-            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
-            await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
+        var intent = document.Visit.Intent;
+        string? resultJson = this.ValidateResult(intent, outcome, result);
+        var committed = await write(context, outcome with { ResultReference = resultJson is null ? null : Digest(resultJson) }, ct)
+            .ConfigureAwait(false);
+        if (committed.Receipt is not { } receipt || committed.Status != OutcomeStatus.Applied)
+        {
             return committed;
-        }, cancellationToken);
+        }
+
+        if (resultJson is not null)
+        {
+            context.Documents.Insert(new WorkflowResultDocument(
+                WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
+                intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
+            await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
+        }
+
+        await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
+        await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
+        return committed;
     }
 
     private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result)
