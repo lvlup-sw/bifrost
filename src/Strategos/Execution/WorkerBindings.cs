@@ -1,0 +1,257 @@
+using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Execution;
+
+/// <summary>A typed binding to a portable job version and its input and result schemas.</summary>
+public sealed record TypedJob<TRequest, TResult>
+{
+    /// <summary>Creates a handle for a compiled or imported declaration.</summary>
+    public TypedJob(VersionedKey key, Schema<TRequest> input, Schema<TResult> result)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(result);
+        Key = key;
+        Input = input;
+        Result = result;
+    }
+
+    /// <summary>The portable versioned job key.</summary>
+    public VersionedKey Key { get; }
+
+    /// <summary>The portable and CLR input schema.</summary>
+    public Schema<TRequest> Input { get; }
+
+    /// <summary>The portable and CLR result schema.</summary>
+    public Schema<TResult> Result { get; }
+
+    /// <summary>Converts an authoring handle into a runtime binding.</summary>
+    public static TypedJob<TRequest, TResult> From(JobBuilder<TRequest, TResult> job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        return new(job.Key, job.Input, job.Result);
+    }
+}
+
+/// <summary>The trusted identity supplied to a typed job handler for one attempt.</summary>
+/// <param name="Tenant">The authorized tenant.</param>
+/// <param name="InvocationId">The persisted or locally assigned dispatch visit.</param>
+/// <param name="AttemptId">The distinct attempt or lease identity.</param>
+/// <param name="EffectId">The effect identity that can survive another authorized attempt.</param>
+/// <param name="Operation">The original operation key.</param>
+public sealed record JobAttemptContext(
+    string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
+{
+    /// <summary>The allocation identity, when the dispatcher or worker host supplies it.</summary>
+    public Guid WorkId { get; init; }
+
+    /// <summary>The immutable activation that selected this attempt, absent on legacy work.</summary>
+    public string? ActivationId { get; init; }
+
+    /// <summary>The immutable worker implementation and reader digests expected by the admitted visit.</summary>
+    public ActivatedJobExecutable? Executable { get; init; }
+}
+
+/// <summary>Registers implementations against the independent worker role manifest.</summary>
+public sealed class WorkerBindings
+{
+    private readonly WorkerManifest manifest;
+    private readonly ActivationManifest? activation;
+    private readonly ImmutableDictionary<VersionedKey, WorkerJobContract> contracts;
+    private readonly Dictionary<VersionedKey, HandlerBinding> handlers = [];
+
+    /// <summary>Starts worker registration and checks its expected graph digest and capabilities.</summary>
+    public WorkerBindings(
+        WorkerManifest manifest, string expectedDigest, IReadOnlySet<string>? capabilities = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ExecutionRole.Require(manifest.Header, ServiceRole.Worker, expectedDigest, capabilities);
+        this.manifest = manifest;
+        contracts = manifest.Jobs.ToImmutableDictionary(job => job.Key);
+    }
+
+    /// <summary>Requires the worker's deployed executable digests to match the selected graph activation.</summary>
+    public WorkerBindings(WorkerManifest manifest, string expectedDigest, ActivationManifest activation,
+        IEnumerable<ActivatedJobExecutable> deployed, IReadOnlySet<string>? capabilities = null) : this(manifest, expectedDigest, capabilities)
+    {
+        ArgumentNullException.ThrowIfNull(activation);
+        ArgumentNullException.ThrowIfNull(deployed);
+        var implementations = deployed.ToArray();
+        if (activation.GraphDigest != manifest.Header.GraphDigest || activation.Service != manifest.Header.ServiceKey
+            || implementations.Length != contracts.Count
+            || implementations.Select(item => item.Job).Distinct().Count() != contracts.Count
+            || implementations.Any(item => !contracts.ContainsKey(item.Job) || item != activation.GetExecutable(item.Job)))
+        {
+            throw new ArgumentException("The loaded worker implementations do not match the pinned activation.", nameof(deployed));
+        }
+
+        this.activation = activation;
+    }
+
+    /// <summary>Registers a single named handler with the exact job version and schema signature.</summary>
+    public WorkerBindings Bind<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job,
+        string handlerBinding,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(handler);
+        if (!contracts.TryGetValue(job.Key, out var contract) ||
+            !StringComparer.Ordinal.Equals(contract.Handler.Id, handlerBinding) ||
+            !StringComparer.Ordinal.Equals(contract.InputSchema, job.Input.Id) ||
+            !StringComparer.Ordinal.Equals(contract.ResultSchema, job.Result.Id) ||
+            contract.Handler.InputSchemas.Length != 1 ||
+            !StringComparer.Ordinal.Equals(contract.Handler.InputSchemas[0], job.Input.Id) ||
+            !StringComparer.Ordinal.Equals(contract.Handler.OutputSchema, job.Result.Id))
+        {
+            throw new InvalidOperationException("The named handler does not match the job contract in the worker manifest.");
+        }
+
+        if (!handlers.TryAdd(job.Key, new HandlerBinding<TRequest, TResult>(job, handler)))
+        {
+            throw new InvalidOperationException("The worker already has a handler for this job version.");
+        }
+
+        return this;
+    }
+
+    /// <summary>Freezes the named bindings after checking for missing handlers.</summary>
+    public BoundWorker Build()
+    {
+        if (handlers.Count != contracts.Count)
+        {
+            var missing = contracts.Keys.Where(key => !handlers.ContainsKey(key));
+            throw new InvalidOperationException($"Missing worker handler(s): {string.Join(", ", missing.Select(key => $"{key.Name}@{key.Version}"))}.");
+        }
+
+        return new BoundWorker(manifest, handlers.ToImmutableDictionary(), activation);
+    }
+}
+
+/// <summary>An immutable worker role with typed attempt invocation.</summary>
+public sealed class BoundWorker
+{
+    private readonly ImmutableDictionary<VersionedKey, HandlerBinding> handlers;
+    private readonly ActivationManifest? activation;
+
+    internal BoundWorker(WorkerManifest manifest, ImmutableDictionary<VersionedKey, HandlerBinding> handlers, ActivationManifest? activation)
+    {
+        Manifest = manifest;
+        this.handlers = handlers;
+        this.activation = activation;
+    }
+
+    /// <summary>The compatible worker manifest used to register these handlers.</summary>
+    public WorkerManifest Manifest { get; }
+
+    /// <summary>Runs one typed handler attempt; callers own selection and outcome commitment.</summary>
+    public ValueTask<TResult> InvokeAsync<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job, JobAttemptContext context, TRequest request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        cancellationToken.ThrowIfCancellationRequested();
+        RequireActivation(job, context.ActivationId, context.Executable);
+        return Resolve(job)(context, request, cancellationToken);
+    }
+
+    /// <summary>Adapts a named typed handler to JSON with caller-supplied, trim-safe metadata.</summary>
+    public Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> CreateJsonInvoker<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job, JsonTypeInfo<TRequest> input, JsonTypeInfo<TResult> result)
+    {
+        if (activation is not null)
+        {
+            throw new InvalidOperationException("An activated worker requires its pinned input and result reader identities.");
+        }
+
+        return CreateInvoker(job, input, result);
+    }
+
+    /// <summary>Adapts an activated handler using the exact registered schema readers.</summary>
+    public Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> CreateJsonInvoker<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job, JsonTypeInfo<TRequest> input, JsonTypeInfo<TResult> result,
+        string inputReaderDigest, string resultReaderDigest)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (activation?.GetExecutable(job.Key) is not { } expected ||
+            expected.InputReaderDigest != inputReaderDigest || expected.ResultReaderDigest != resultReaderDigest)
+        {
+            throw new InvalidOperationException("The requested schema readers do not match the pinned job activation.");
+        }
+
+        return CreateInvoker(job, input, result);
+    }
+
+    private Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> CreateInvoker<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job, JsonTypeInfo<TRequest> input, JsonTypeInfo<TResult> result)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(result);
+        var handler = Resolve(job);
+        return async (context, payload, cancellationToken) =>
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            cancellationToken.ThrowIfCancellationRequested();
+            RequireActivation(job, context.ActivationId, context.Executable);
+            var output = await handler(context, payload.Deserialize(input)!, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            return JsonSerializer.SerializeToElement(output, result);
+        };
+    }
+
+    internal void RequireActivation<TRequest, TResult>(TypedJob<TRequest, TResult> job, string? activationId, ActivatedJobExecutable? executable)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (activationId != activation?.Identity
+            || executable != activation?.GetExecutable(job.Key))
+        {
+            throw new InvalidOperationException("The attempt belongs to a different executable or schema reader activation.");
+        }
+    }
+
+    internal Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Resolve<TRequest, TResult>(
+        TypedJob<TRequest, TResult> job)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        if (!handlers.TryGetValue(job.Key, out var bound) ||
+            bound is not HandlerBinding<TRequest, TResult> typed ||
+            !StringComparer.Ordinal.Equals(typed.Job.Input.Id, job.Input.Id) ||
+            !StringComparer.Ordinal.Equals(typed.Job.Result.Id, job.Result.Id))
+        {
+            throw new InvalidOperationException("No typed handler matches the requested job version and schemas.");
+        }
+
+        return typed.Handler;
+    }
+}
+
+internal abstract record HandlerBinding;
+
+internal sealed record HandlerBinding<TRequest, TResult>(
+    TypedJob<TRequest, TResult> Job,
+    Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Handler) : HandlerBinding;
+
+internal static class ExecutionRole
+{
+    internal static void Require(
+        RoleManifestHeader header, ServiceRole role, string digest, IReadOnlySet<string>? capabilities)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(digest);
+        if (RoleArtifacts.CheckCompatibility(header, role, ServiceCompiler.FormatVersion, digest) is { } diagnostic)
+        {
+            throw new InvalidOperationException(diagnostic.Message);
+        }
+
+        foreach (var required in header.RequiredCapabilities)
+        {
+            if (capabilities?.Contains(required, StringComparer.Ordinal) != true)
+            {
+                throw new NotSupportedException($"The {role} host has no registered capability '{required}'.");
+            }
+        }
+    }
+}

@@ -1,0 +1,125 @@
+using System.Collections.Immutable;
+using System.Text;
+
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Execution;
+
+/// <summary>Dispatches explicitly bound jobs through in-process pools.</summary>
+/// <remarks>Callers own retries, operation deduplication and workflow supersession. Disposal drains accepted work.</remarks>
+public sealed class LocalDispatcher : IAsyncDisposable
+{
+    private readonly BoundWorker worker;
+    private readonly ImmutableDictionary<VersionedKey, DispatchJobContract> jobs;
+    private readonly ImmutableDictionary<string, LocalPool> pools;
+
+    /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
+    /// <param name="manifest">The compiled dispatcher manifest.</param>
+    /// <param name="worker">The frozen worker bindings.</param>
+    /// <param name="expectedDigest">The graph identity selected by the host.</param>
+    /// <param name="limits">The explicit limits for each compiled pool.</param>
+    /// <param name="clock">The host clock for admission and virtual time.</param>
+    /// <param name="capabilities">The capabilities registered by the host.</param>
+    public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock = null,
+        IReadOnlySet<string>? capabilities = null)
+    {
+        ArgumentNullException.ThrowIfNull(manifest);
+        ArgumentNullException.ThrowIfNull(worker);
+        ArgumentNullException.ThrowIfNull(limits);
+        ExecutionRole.Require(manifest.Header, ServiceRole.Dispatcher, expectedDigest, capabilities);
+        if (!StringComparer.Ordinal.Equals(manifest.Header.GraphDigest, worker.Manifest.Header.GraphDigest) ||
+            !StringComparer.Ordinal.Equals(manifest.Header.ServiceKey, worker.Manifest.Header.ServiceKey))
+        {
+            throw new InvalidOperationException("The dispatcher and worker must belong to the same compiled service.");
+        }
+
+        if (!manifest.Schedules.IsDefaultOrEmpty)
+        {
+            throw new NotSupportedException("The local dispatcher does not implement schedule delivery.");
+        }
+
+        this.jobs = manifest.Jobs.ToImmutableDictionary(job => job.Key);
+        var workerJobs = worker.Manifest.Jobs.ToImmutableDictionary(job => job.Key);
+        var availablePools = manifest.Pools.Select(pool => pool.Key).ToImmutableHashSet(StringComparer.Ordinal);
+        if (limits.Count != availablePools.Count || this.jobs.Count != workerJobs.Count)
+        {
+            throw new InvalidOperationException("The deployment and worker binding must cover the declared pools and jobs exactly.");
+        }
+
+        foreach (var job in this.jobs.Values)
+        {
+            if (!availablePools.Contains(job.Pool) || !workerJobs.TryGetValue(job.Key, out var handler) ||
+                !StringComparer.Ordinal.Equals(job.InputSchema, handler.InputSchema))
+            {
+                throw new InvalidOperationException("The dispatcher job route or worker input schema does not match.");
+            }
+
+            if (job.Dependency is not null || job.ReceiptRetention.HasValue)
+            {
+                throw new NotSupportedException("Local dispatch does not implement shared dependencies or retained receipts.");
+            }
+        }
+
+        this.worker = worker;
+        var actualClock = clock ?? TimeProvider.System;
+        this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key,
+            pool => new LocalPool(pool.PerTenantConcurrency, CheckLimits(pool, limits), actualClock), StringComparer.Ordinal);
+    }
+
+    /// <summary>Attempts to admit one request without waiting for a pending slot.</summary>
+    /// <typeparam name="TRequest">Input type.</typeparam>
+    /// <typeparam name="TResult">Result type.</typeparam>
+    /// <param name="job">The exact compiled job handle.</param>
+    /// <param name="request">The trusted dispatch data.</param>
+    /// <param name="cancellationToken">Cancels queued or running work.</param>
+    /// <returns>The admission disposition and an optional typed completion ticket.</returns>
+    public LocalAdmission<TResult> TryDispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
+        ArgumentNullException.ThrowIfNull(request.Operation);
+        if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
+            request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive) ||
+            request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512)
+        {
+            throw new ArgumentException("Dispatch requires a valid tenant, invocation, effect identity and supported class.", nameof(request));
+        }
+
+        if (!this.jobs.TryGetValue(job.Key, out var dispatch))
+        {
+            throw new InvalidOperationException("The dispatcher has no route for this job version.");
+        }
+
+        this.worker.RequireActivation(job, request.ActivationId, request.Executable);
+        return this.pools[dispatch.Pool].Admit(request, this.worker.Resolve(job), cancellationToken);
+    }
+
+    /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
+    /// <returns>A task that completes when all pools have drained.</returns>
+    public async ValueTask DisposeAsync()
+    {
+        await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
+    }
+
+    private static LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
+    {
+        if (pool.Ordering != PoolOrdering.TenantRotation || pool.Tenant is not null || pool.FairnessKey is not null)
+        {
+            throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and tenant rotation with priority.");
+        }
+
+        if (!limits.TryGetValue(pool.Key, out var configured) || configured.Pending < pool.MinimumCapacity ||
+            configured.Pending > pool.MaximumCapacity || configured.Pending <= 0 || configured.PendingPerTenant <= 0 ||
+            configured.PendingPerTenant > configured.Pending || configured.Concurrency <= 0 || pool.PerTenantConcurrency <= 0 ||
+            configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
+        {
+            throw new ArgumentException($"Pool '{pool.Key}' is missing valid deployment limits.", nameof(limits));
+        }
+
+        return configured;
+    }
+}

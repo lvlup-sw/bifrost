@@ -1,0 +1,296 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
+
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Services.Tests;
+
+public sealed class LocalExecutionTests
+{
+    private static readonly DateTimeOffset Start = new(2037, 3, 3, 1, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(8);
+    private static readonly Schema<string> ValueSchema = new("local.value");
+    private static readonly string Digest = new('a', 64);
+
+    [Test]
+    public async Task NormalHostDispatchesTwoNamedJobsWithTheSameClrInput()
+    {
+        var fixture = Compile();
+        var seen = new ConcurrentQueue<JobAttemptContext>();
+        var worker = Bind(fixture, (context, input, _) =>
+        {
+            seen.Enqueue(context);
+            return ValueTask.FromResult($"first:{input}");
+        });
+        var clock = new FakeTimeProvider(Start);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddStrategosLocalExecution(fixture.Service, worker, Limits(4, 3, 1));
+        var host = builder.Build();
+        await using var owner = (IAsyncDisposable)host;
+        await host.StartAsync();
+
+        var local = host.Services.GetRequiredService<LocalDispatcher>();
+        var first = Request("tenant-1", "shared input", clock);
+        var alpha = local.TryDispatch(fixture.First, first);
+        var beta = local.TryDispatch(fixture.Second, Request("tenant-2", "shared input", clock));
+        await Assert.That(await Completion(alpha)).IsEqualTo("first:shared input");
+        await Assert.That(await Completion(beta)).IsEqualTo("second:shared input");
+        var seenFirst = seen.Single();
+        await Assert.That(seenFirst.Tenant).IsEqualTo(first.Tenant);
+        await Assert.That(seenFirst.InvocationId).IsEqualTo(first.InvocationId);
+        await Assert.That(seenFirst.EffectId).IsEqualTo(first.InvocationId);
+        await Assert.That(seenFirst.AttemptId).IsNotEqualTo(first.InvocationId);
+        await Assert.That(seenFirst.Operation).IsEqualTo(first.Operation);
+        await Assert.That(seenFirst.WorkId).IsEqualTo(alpha.Ticket!.WorkId);
+        await host.StopAsync();
+        await Assert.That(local.TryDispatch(fixture.First, first).Outcome).IsEqualTo(LocalAdmissionOutcome.Stopped);
+    }
+
+    [Test]
+    public async Task TenantRotationAndPriorityMatchTheReferenceVector()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var observed = new ConcurrentQueue<string>();
+        var occupied = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, async (_, input, cancellation) =>
+        {
+            if (input == "blocker")
+            {
+                occupied.TrySetResult();
+                await release.Task.WaitAsync(Timeout, cancellation);
+            }
+            else
+            {
+                observed.Enqueue(input);
+            }
+
+            return input;
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest,
+            Limits(8, 5, 1, TimeSpan.FromSeconds(10)), clock);
+
+        var blocker = local.TryDispatch(fixture.First, Request("blocker", "blocker", clock));
+        await occupied.Task.WaitAsync(Timeout);
+        var progress = new List<Task<string>>();
+        foreach (var entry in DispatchSelectionVectors.Admissions)
+        {
+            clock.SetUtcNow(Start.AddSeconds(entry.Seconds));
+            var request = Request(entry.Tenant, entry.Input, clock) with { Class = entry.Class };
+            progress.Add(Completion(local.TryDispatch(fixture.First, request)));
+        }
+
+        release.TrySetResult();
+        await Completion(blocker);
+        await Task.WhenAll(progress).WaitAsync(Timeout);
+        await Assert.That(string.Join(',', observed)).IsEqualTo(DispatchSelectionVectors.Expected);
+    }
+
+    [Test]
+    public async Task CancellingPendingWorkReleasesCapacityAndAnotherTenantRunsDuringSaturation()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var aStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var bStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var aRelease = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var observed = new ConcurrentQueue<string>();
+        var worker = Bind(fixture, async (_, input, token) =>
+        {
+            observed.Enqueue(input);
+            if (input == "a-running")
+            {
+                aStarted.TrySetResult();
+                await aRelease.Task.WaitAsync(Timeout, token);
+            }
+
+            if (input == "b-running")
+            {
+                bStarted.TrySetResult();
+                await Task.Delay(Timeout, token);
+            }
+
+            return input;
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest,
+            Limits(2, 1, 2), clock);
+        using var pendingCancellation = new CancellationTokenSource();
+        using var runningCancellation = new CancellationTokenSource();
+
+        var activeA = local.TryDispatch(fixture.First, Request("a", "a-running", clock));
+        await aStarted.Task.WaitAsync(Timeout);
+        var waitingA = local.TryDispatch(fixture.First, Request("a", "a-waiting", clock), pendingCancellation.Token);
+        var deniedTenant = local.TryDispatch(fixture.First, Request("a", "a-denied", clock));
+        await Assert.That(deniedTenant.Outcome).IsEqualTo(LocalAdmissionOutcome.TenantFull);
+
+        var activeB = local.TryDispatch(fixture.First, Request("b", "b-running", clock), runningCancellation.Token);
+        await bStarted.Task.WaitAsync(Timeout);
+        var waitingC = local.TryDispatch(fixture.First, Request("c", "c-waiting", clock));
+        var deniedPool = local.TryDispatch(fixture.First, Request("d", "d-denied", clock));
+        await Assert.That(deniedPool.Outcome).IsEqualTo(LocalAdmissionOutcome.PoolFull);
+
+        await pendingCancellation.CancelAsync();
+        await AssertCancelledAsync(waitingA);
+        var waitingD = local.TryDispatch(fixture.First, Request("d", "d-waiting", clock));
+        await Assert.That(waitingD.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+
+        await runningCancellation.CancelAsync();
+        await AssertCancelledAsync(activeB);
+        await Assert.That(await Completion(waitingC)).IsEqualTo("c-waiting");
+        await Assert.That(await Completion(waitingD)).IsEqualTo("d-waiting");
+        await Assert.That(activeA.Ticket!.Completion.IsCompleted).IsFalse();
+        aRelease.TrySetResult();
+        await Assert.That(await Completion(activeA)).IsEqualTo("a-running");
+        await Assert.That(observed.Contains("a-waiting")).IsFalse();
+    }
+
+    [Test]
+    public async Task LocalStartupRejectsUnsupportedPolicyAndProductionProfileBeforeIngress()
+    {
+        await CheckAsync(Compile(PoolOrdering.FirstInFirstOut), HostProfile.Development, expected: typeof(NotSupportedException));
+        await CheckAsync(Compile(), HostProfile.Production, expected: typeof(HostPreflightException));
+
+        static async Task CheckAsync(Fixture fixture, HostProfile profile, Type expected)
+        {
+            var listener = new Listener();
+            var builder = Host.CreateApplicationBuilder();
+            builder.Services.AddSingleton<IHostedService>(listener);
+            builder.Services.AddStrategosHostProfile(profile);
+            builder.Services.AddStrategosLocalExecution(fixture.Service, Bind(fixture, Echo), Limits(4, 3, 1));
+            var host = builder.Build();
+            await using var owner = (IAsyncDisposable)host;
+            try
+            {
+                await host.StartAsync();
+                throw new InvalidOperationException("Unsupported local startup succeeded.");
+            }
+            catch (Exception error) when (error.GetType() == expected)
+            {
+                await Assert.That(listener.Started).IsFalse();
+                if (error is HostPreflightException failure)
+                {
+                    await Assert.That(failure.Report.ConfigurationErrors.Any(item => item.Requirement == "durable-continuation"))
+                        .IsTrue();
+                }
+            }
+        }
+    }
+
+    [Test]
+    public async Task DeadlineIsExclusiveAndShutdownStopsAdmission()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest,
+            Limits(4, 3, 1), clock);
+        var request = Request("tenant", "deadline", clock) with { Deadline = Start.AddSeconds(1) };
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Assert.That(local.TryDispatch(fixture.First, request).Outcome).IsEqualTo(LocalAdmissionOutcome.DeadlineElapsed);
+        await Assert.That(local.TryDispatch(fixture.First, request with { Deadline = Start.AddSeconds(2) },
+            new CancellationToken(canceled: true)).Outcome).IsEqualTo(LocalAdmissionOutcome.Cancelled);
+        await local.DisposeAsync();
+        await Assert.That(local.TryDispatch(fixture.First, request with { Deadline = Start.AddSeconds(2) }).Outcome)
+            .IsEqualTo(LocalAdmissionOutcome.Stopped);
+    }
+
+    [Test]
+    public async Task TypedWorkersRejectMismatchedBindingsAndExecutablePins()
+    {
+        var fixture = Compile();
+        await Assert.That(() => new WorkerBindings(fixture.Service.Worker, fixture.Service.Digest)
+            .Bind(fixture.First, "local.second", Echo)).Throws<InvalidOperationException>();
+
+        using var settings = JsonDocument.Parse("{}");
+        var executables = fixture.Service.Worker.Jobs.Select(job =>
+            new ActivatedJobExecutable(job.Key, job.Handler.Id, Digest, Digest, Digest, Digest)).ToArray();
+        var activation = ActivationManifest.Create(fixture.Service.Coordinator, fixture.Service.Worker, Digest, [], [],
+            executables, settings.RootElement);
+        var worker = new WorkerBindings(fixture.Service.Worker, fixture.Service.Digest, activation, executables)
+            .Bind(fixture.First, "local.first", Echo).Bind(fixture.Second, "local.second", Echo).Build();
+        var clock = new FakeTimeProvider(Start);
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, Limits(4, 3, 1), clock);
+        var request = Request("tenant", "value", clock) with
+        {
+            ActivationId = activation.Identity,
+            Executable = activation.GetExecutable(fixture.First.Key),
+        };
+        await Assert.That(await Completion(local.TryDispatch(fixture.First, request))).IsEqualTo("value");
+        await Assert.That(() => local.TryDispatch(fixture.Second, request)).Throws<InvalidOperationException>();
+    }
+
+    private static Fixture Compile(PoolOrdering ordering = PoolOrdering.TenantRotation)
+    {
+        var builder = Service.Create("local-test");
+        var pool = builder.Pool("shared").OrderBy(ordering).PerTenantConcurrency(1);
+        var first = builder.Job("first", 1, ValueSchema, ValueSchema).In(pool).Handler("local.first");
+        var second = builder.Job("second", 1, ValueSchema, ValueSchema).In(pool).Handler("local.second");
+        var result = ServiceCompiler.Compile(builder.Build());
+        return new(result.Service ?? throw new InvalidOperationException(string.Join(' ', result.Diagnostics)),
+            TypedJob<string, string>.From(first), TypedJob<string, string>.From(second));
+    }
+
+    private static BoundWorker Bind(Fixture fixture, Func<JobAttemptContext, string, CancellationToken, ValueTask<string>> first) =>
+        new WorkerBindings(fixture.Service.Worker, fixture.Service.Digest)
+            .Bind(fixture.First, "local.first", first)
+            .Bind(fixture.Second, "local.second", (_, input, _) => ValueTask.FromResult($"second:{input}"))
+            .Build();
+
+    private static ValueTask<string> Echo(JobAttemptContext _, string input, CancellationToken __) => ValueTask.FromResult(input);
+
+    private static LocalDispatchRequest<string> Request(string tenant, string input, TimeProvider clock)
+    {
+        var invocation = Guid.NewGuid();
+        return new(tenant, invocation, new OperationKey(invocation.ToString("N")), clock.GetUtcNow().AddMinutes(5), input);
+    }
+
+    private static Dictionary<string, LocalPoolLimits> Limits(int pending, int perTenant, int concurrency, TimeSpan? credit = null) =>
+        new(StringComparer.Ordinal) { ["shared"] = new(pending, perTenant, concurrency, credit ?? TimeSpan.Zero) };
+
+    private static async Task<string> Completion(LocalAdmission<string> result)
+    {
+        await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        return await result.Ticket!.Completion.WaitAsync(Timeout);
+    }
+
+    private static async Task AssertCancelledAsync(LocalAdmission<string> result)
+    {
+        await Assert.That(result.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        var task = result.Ticket!.Completion;
+        try
+        {
+            await task.WaitAsync(Timeout);
+        }
+        catch (OperationCanceledException)
+        {
+            await Assert.That(task.IsCanceled).IsTrue();
+            return;
+        }
+
+        throw new InvalidOperationException("Expected a cancelled attempt.");
+    }
+
+    private sealed record Fixture(CompiledService Service, TypedJob<string, string> First, TypedJob<string, string> Second);
+
+    private sealed class Listener : IHostedService
+    {
+        public bool Started { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            this.Started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    }
+}
