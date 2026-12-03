@@ -135,6 +135,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(accepted.RecoveryEpoch).IsEqualTo(epoch);
         await Assert.That(backend.ReservationSeen).IsTrue();
 
+        var unauthorizedBackend = new RunnerIsolationBackend(control, loseResponses: false);
+        var unauthorizedRunner = fixture.NewTrustedRunner(control, deployments, unauthorizedBackend);
+        var refusedStop = await unauthorizedRunner.StopAsync(request.LaunchId, claim, CancellationToken.None);
+        await Assert.That(refusedStop.State).IsEqualTo(IsolatedWorkerState.Unknown);
+        await Assert.That(unauthorizedBackend.Stops).IsEqualTo(0);
+
         await using var permit = control.CreateCommand("""
             SELECT count(*) FROM strategos_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND tenant = $3 AND scope = $4
