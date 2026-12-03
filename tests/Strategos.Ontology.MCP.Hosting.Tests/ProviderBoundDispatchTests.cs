@@ -345,12 +345,23 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH-SECOND");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
             await AssertSameAgentReadAsync(knowledge, "north", "second", response.StructuredContent.Value);
+            var secondarySearch = await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "NORTH-SECOND" });
+            var secondaryRanking = secondarySearch.StructuredContent!.Value.GetProperty("items");
+            await Assert.That(secondaryRanking.GetArrayLength()).IsEqualTo(1);
+            await Assert.That(secondaryRanking[0].GetRawText()).Contains("NORTH-SECOND");
+
 
             current = Principal("south", "read");
             response = await client.CallToolAsync("ontology_query", args);
             await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH-REVIEWER");
             await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
             await AssertSameAgentReadAsync(knowledge, "south", "reviewer", response.StructuredContent.Value);
+            currentGrants.Revoked = "read";
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(args) { ["semanticQuery"] = "SOUTH-REVIEWER" }).AsTask());
+            currentGrants.Revoked = null;
+
 
             current = Principal("north", "read");
             ((ClaimsIdentity)current.Identity!).AddClaim(new Claim("sub", "conflicting-actor"));
