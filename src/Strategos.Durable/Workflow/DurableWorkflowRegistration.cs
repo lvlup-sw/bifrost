@@ -18,6 +18,7 @@ using Npgsql;
 
 using Strategos.Durable.Allocation;
 using Strategos.Execution;
+using Strategos.Services;
 using Strategos.Services.Compilation;
 
 using Wolverine;
@@ -31,6 +32,69 @@ namespace Strategos.Durable.Workflow;
 public static class DurableWorkflowRegistration
 {
     private static readonly object WorkflowDataSource = new();
+
+    /// <summary>The PostgreSQL queue for persisted admission wakes.</summary>
+    public const string AdmissionQueue = "strategos_workflow_admit";
+
+    /// <summary>The PostgreSQL queue for committed outcome notices.</summary>
+    public const string OutcomeQueue = "strategos_workflow_outcome";
+
+    /// <summary>Registers durable workflow storage, message routes and the selected role listeners.</summary>
+    /// <param name="options">Wolverine options for the durable host.</param>
+    /// <param name="connectionString">The connection string for the shared PostgreSQL database.</param>
+    /// <param name="documentSchema">Marten document schema.</param>
+    /// <param name="messageSchema">Wolverine inbox and outbox schema.</param>
+    /// <param name="queueSchema">Wolverine transport schema.</param>
+    /// <param name="roles">The compiled roles hosted in this process.</param>
+    /// <returns>The same Wolverine options.</returns>
+    public static WolverineOptions UseStrategosDurableWorkflow(
+        this WolverineOptions options,
+        string connectionString,
+        string documentSchema,
+        string messageSchema,
+        string queueSchema,
+        params HostActivationCheck[] roles)
+    {
+        ArgumentNullException.ThrowIfNull(roles);
+        if (roles.Length == 0 || roles.Any(role => role is null || !Enum.IsDefined(role.Role)))
+        {
+            throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
+        }
+
+        options.UseStrategosWorkflowPostgresql(
+            connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
+        options.Discovery.DisableConventionalDiscovery();
+        options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(AdmissionQueue).UseDurableOutbox();
+        options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(OutcomeQueue).UseDurableOutbox();
+
+        foreach (var role in roles)
+        {
+            options.AddStrategosDurableRole(role);
+        }
+
+        if (roles.Any(role => role.Role == ServiceRole.Coordinator))
+        {
+            options.Services.TryAddScoped<DurableCoordinator>();
+            options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
+            options.Discovery.IncludeType(typeof(DurableOutcomeHandler));
+            options.ListenToPostgresqlQueue(OutcomeQueue).UseDurableInbox();
+        }
+
+        if (roles.Any(role => role.Role == ServiceRole.Dispatcher))
+        {
+            options.Services.TryAddScoped<DurableDispatcher>();
+            options.CodeGeneration.AlwaysUseServiceLocationFor<DurableDispatcher>();
+            options.Discovery.IncludeType(typeof(DurableAdmissionHandler));
+            options.ListenToPostgresqlQueue(AdmissionQueue).UseDurableInbox();
+        }
+
+        if (roles.Any(role => role.Role == ServiceRole.Worker))
+        {
+            options.Services.TryAddScoped<DurableOutcomeWriter>();
+        }
+
+        return options;
+    }
 
     /// <summary>Configures the stores used by the durable transaction boundary.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
