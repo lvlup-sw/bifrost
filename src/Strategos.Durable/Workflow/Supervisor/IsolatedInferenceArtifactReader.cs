@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 
 namespace Strategos.Durable.Workflow.Supervisor;
@@ -11,6 +12,25 @@ public interface IIsolatedInferenceArtifactStore
     /// <summary>Returns the bytes at the immutable object version, or null if the reference cannot be established.</summary>
     ValueTask<Stream?> OpenAsync(
         IsolatedWorkerRequest request, WorkerResultArtifact artifact, CancellationToken cancellationToken);
+}
+
+// Reuse the worker artifact namespace and immutable version authority used by recovery.
+internal sealed class VersionedInferenceArtifactStore(
+    IWorkerRecoveryArtifactSource source, IRecoveryArtifactReader reader) : IIsolatedInferenceArtifactStore
+{
+    public async ValueTask<Stream?> OpenAsync(
+        IsolatedWorkerRequest request, WorkerResultArtifact artifact, CancellationToken cancellationToken)
+    {
+        var retained = await source.FindAsync(request, artifact, cancellationToken).ConfigureAwait(false);
+        if (retained?.Reference is not { } reference ||
+            !RecoveryWorkerArtifactRegistrar.Matches(request.Address, artifact, reference))
+        {
+            return null;
+        }
+
+        var opened = await reader.OpenVerifiedVersionAsync(reference, cancellationToken).ConfigureAwait(false);
+        return opened is RecoveryArtifactRead.Available available ? available.Content : null;
+    }
 }
 
 internal sealed class IsolatedInferenceArtifactReader(IIsolatedInferenceArtifactStore store)

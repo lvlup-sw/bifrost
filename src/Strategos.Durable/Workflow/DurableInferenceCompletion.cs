@@ -9,6 +9,7 @@ using Marten;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -86,6 +87,24 @@ public static class DurableInferenceRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IIsolatedInferenceArtifactStore, TStore>();
+        return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
+    }
+
+    /// <summary>Registers isolated inference using the worker's authorized artifact namespace and exact-version reader.</summary>
+    /// <remarks>Use provider credentials scoped to the worker result namespace. Protected operation separately
+    /// registers and verifies independent retention before accepting the result.</remarks>
+    public static IServiceCollection AddStrategosIsolatedInference(this IServiceCollection services,
+        IWorkerRecoveryArtifactSource source, IRecoveryArtifactReader reader)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(reader);
+        if (services.Any(service => service.ServiceType == typeof(IIsolatedInferenceArtifactStore)))
+        {
+            throw new InvalidOperationException("An isolated inference host can have only one artifact store.");
+        }
+
+        services.AddSingleton<IIsolatedInferenceArtifactStore>(new VersionedInferenceArtifactStore(source, reader));
         return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
     }
 

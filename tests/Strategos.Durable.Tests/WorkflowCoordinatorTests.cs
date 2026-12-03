@@ -561,7 +561,8 @@ public sealed partial class WorkflowCoordinatorTests
             bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
             bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
             RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
-            PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null)
+            PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
+            InferenceArtifactAuthority? inferenceArtifacts = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -595,7 +596,11 @@ public sealed partial class WorkflowCoordinatorTests
                     options.Services.AddStrategosRecoveryWorkerArtifacts(recoveryCatalog, recoveryArtifacts!);
                 }
 
-                if (isolatedInference)
+                if (inferenceArtifacts is not null)
+                {
+                    options.Services.AddStrategosIsolatedInference(inferenceArtifacts, inferenceArtifacts);
+                }
+                else if (isolatedInference)
                 {
                     options.Services.AddSingleton<IIsolatedInferenceArtifactStore>(supervisedRunner!);
                     options.Services.AddStrategosIsolatedInference<SupervisorRunner>();

@@ -5,6 +5,7 @@ using Marten;
 using Strategos.Agents.Workers;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -16,15 +17,22 @@ public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
     [Arguments("verified")]
+    [Arguments("verified-custom-store")]
     [Arguments("wrong-actor")]
     [Arguments("wrong-launch")]
     [Arguments("wrong-model")]
     [Arguments("substituted-object")]
+    [Arguments("wrong-storage-tenant")]
+    [Arguments("wrong-storage-version")]
+    [Arguments("missing-storage-key")]
     public async Task IsolatedInferenceCommitsOnlyTheVerifiedArtifactForTheOriginalActor(string observation)
     {
         var runner = new SupervisorRunner { LoseResponse = false };
+        bool customStore = observation == "verified-custom-store";
+        bool verified = observation == "verified" || customStore;
+        var authority = customStore ? null : new InferenceArtifactAuthority(runner, observation);
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            workerInference: InferencePins(), isolatedInference: true, terminalFirst: true);
+            workerInference: InferencePins(), isolatedInference: customStore, inferenceArtifacts: authority, terminalFirst: true);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var run = fixture.NewRun();
         var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(3));
@@ -61,7 +69,7 @@ public sealed partial class WorkflowCoordinatorTests
         });
         await worker.RunAndCommitAsync(27, attempt, connector);
 
-        if (observation == "verified")
+        if (verified)
         {
             fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome-notice");
             await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
@@ -72,8 +80,18 @@ public sealed partial class WorkflowCoordinatorTests
 
         await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         var outcome = (await fixture.FindOutcomeAsync(run.Tenant, workId, 1))!;
+        if (observation is "wrong-storage-tenant" or "wrong-storage-version")
+        {
+            await Assert.That(authority!.Opened).IsNull();
+        }
+        else if (authority is not null)
+        {
+            await Assert.That(authority.Opened?.Version).IsEqualTo("inference-version-one");
+            await Assert.That(authority.Opened?.KeyVersion).IsEqualTo("fixture-inference-key");
+        }
+
         using var documents = fixture.Documents.QuerySession();
-        if (observation == "verified")
+        if (verified)
         {
             await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.Succeeded);
             var recorded = await documents.Query<WorkflowInferenceEvidenceDocument>().SingleAsync();
@@ -87,6 +105,40 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
             await Assert.That(await documents.Query<WorkflowInferenceEvidenceDocument>().AnyAsync()).IsFalse();
+        }
+    }
+
+    private sealed class InferenceArtifactAuthority(SupervisorRunner runner, string observation)
+        : IWorkerRecoveryArtifactSource, IRecoveryArtifactReader
+    {
+        private IsolatedWorkerRequest? request;
+        private WorkerResultArtifact? artifact;
+
+        public RecoveryReference? Opened { get; private set; }
+
+        public ValueTask<WorkerRecoveryArtifact?> FindAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact,
+            CancellationToken cancellationToken)
+        {
+            this.request = request;
+            this.artifact = artifact;
+            string scope = observation == "wrong-storage-tenant" ? "another-tenant" : request.Address.Tenant;
+            string version = observation == "wrong-storage-version" ? "another-version" : artifact.ObjectVersion;
+            return ValueTask.FromResult<WorkerRecoveryArtifact?>(new(new(scope, RecoveryReferenceKind.Object,
+                artifact.Reference.Location, version, artifact.Reference.Length, artifact.Reference.Sha256,
+                "fixture-inference-key"), DateTimeOffset.UtcNow.AddHours(1)));
+        }
+
+        public async ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference,
+            CancellationToken cancellationToken)
+        {
+            this.Opened = reference;
+            if (observation == "missing-storage-key")
+            {
+                return new RecoveryArtifactRead.KeyUnavailable();
+            }
+
+            var stream = await runner.OpenAsync(this.request!, this.artifact!, cancellationToken);
+            return stream is null ? new RecoveryArtifactRead.VersionUnavailable() : new RecoveryArtifactRead.Available(stream);
         }
     }
 }
