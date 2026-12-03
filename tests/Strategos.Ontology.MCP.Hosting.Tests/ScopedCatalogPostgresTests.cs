@@ -46,7 +46,9 @@ public sealed partial class ProviderBoundDispatchTests
                 WHERE data->>'Id' = 'expired-edge';
                 """);
             await expire.ExecuteNonQueryAsync();
-            await VerifyScopedCatalogAsync(provider.GetRequiredService<OntologyGraph>(), store, KnowledgeSearchMode.Hybrid, associations: true);
+            var graph = provider.GetRequiredService<OntologyGraph>();
+            await VerifyScopedCatalogAsync(graph, store, KnowledgeSearchMode.Hybrid, associations: true);
+            await VerifyScopedRankedLinksAsync(graph, store, rows, KnowledgeSearchMode.Hybrid);
         }
         finally
         {

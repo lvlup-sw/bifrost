@@ -115,23 +115,32 @@ internal sealed class ScopedInboundObjectSets(
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<SemanticQueryResult> SearchAsync(
-        string objectType, string? domain, string query, string? filter, string? requiredInterface, string? include, int? topK, CancellationToken ct)
+        string objectType, string? domain, string query, string? filter, string? link,
+        string? requiredInterface, string? include, int? topK, CancellationToken ct)
     {
         var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
             .Take(2).ToArray();
         if (string.IsNullOrWhiteSpace(query) || query.Length > 4096 ||
-            descriptors is not [var descriptor] ||
-            services is not IKeyedServiceProvider profiles ||
-            profiles.GetKeyedService(typeof(ScopedOntologySearch), new ActionSubject(descriptor.DomainName, descriptor.Name)) is not ScopedOntologySearch search ||
-            descriptor.ClrType != search.ObjectType)
+            descriptors is not [var descriptor] || services is not IKeyedServiceProvider profiles)
         {
             throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
         }
 
         try
         {
-            var input = new ScopedOntologySearchInput(query, filter, requiredInterface, include, topK,
-                ScopedOntologyFilter.Bind(descriptor, filter));
+            var predicate = ScopedOntologyFilter.Bind(descriptor, filter);
+            var (target, linked) = link is null
+                ? (descriptor, null)
+                : knowledge.SelectDirectLink(scope, descriptor, predicate, link);
+            var subject = new ActionSubject(target.DomainName, target.Name);
+            if (profiles.GetKeyedService(typeof(ScopedOntologySearch), subject) is not ScopedOntologySearch search ||
+                target.ClrType != search.ObjectType)
+            {
+                throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
+            }
+
+            var input = new ScopedOntologySearchInput(descriptor.Name, query, filter, link, requiredInterface, include, topK,
+                link is null ? predicate : null, linked);
             return await search.SearchAsync(graph, knowledge, scope, input, ct);
         }
         catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)

@@ -227,6 +227,7 @@ public sealed partial class ProviderBoundDispatchTests
         var rows = new InMemoryObjectSetProvider(graph, new FixtureEmbedding());
         await SeedScopedRowsAsync(rows);
         await VerifyScopedCatalogAsync(graph, rows, searchMode);
+        await VerifyScopedRankedLinksAsync(graph, rows, rows, searchMode);
     }
 
     [Test]
@@ -291,6 +292,104 @@ public sealed partial class ProviderBoundDispatchTests
                 }));
             return services.BuildServiceProvider();
         }
+    }
+
+    private static async Task VerifyScopedRankedLinksAsync(
+        OntologyGraph graph, IObjectSetProvider provider, IObjectSetWriter rows, KnowledgeSearchMode mode)
+    {
+        await rows.StoreAsync(new TestPosition { Id = "rank-source", Symbol = "SELECTED", Tenant = "north", Owner = "reviewer" });
+        await rows.StoreAsync(new TestPosition { Id = "rank-private-root", Symbol = "PRIVATE", Tenant = "north", Owner = "second" });
+        await rows.StoreAsync(new TestPosition { Id = "rank-other-visible-root", Symbol = "ALTERNATE", Tenant = "north", Owner = "reviewer" });
+        await rows.StoreAsync(new TestOrder
+        {
+            OrderId = "rank-visible", Tenant = "north", Owner = "reviewer", SearchText = "endpoint",
+            Embedding = [0.8f, 0.6f, 0],
+        });
+        await rows.RelateAsync(nameof(TestPosition), "rank-source", "Orders", nameof(TestOrder), "rank-visible");
+
+        foreach (var (id, source, tenant, actor) in new[]
+        {
+            ("rank-private-target", "rank-source", "north", "second"),
+            ("rank-external-target", "rank-source", "south", "reviewer"),
+            ("rank-from-private-root", "rank-private-root", "north", "reviewer"),
+            ("rank-from-other-visible-root", "rank-other-visible-root", "north", "reviewer"),
+        })
+        {
+            await rows.StoreAsync(new TestOrder
+            {
+                OrderId = id, Tenant = tenant, Owner = actor, SearchText = "endpoint endpoint", Embedding = [1, 0, 0],
+            });
+            await rows.RelateAsync(nameof(TestPosition), source, "Orders", nameof(TestOrder), id);
+        }
+
+        var grants = new LiveGrants();
+        var visibility = new RowVisibility();
+        var services = new ServiceCollection();
+        services.AddSingleton(graph);
+        services.AddSingleton<IObjectSetProvider>(provider);
+        services.AddSingleton<IScopedOntologyToolAuthorizer>(grants);
+        services.AddSingleton<IKnowledgeAccessPolicy>(visibility);
+        services.AddKnowledgeQueries<RowVisibility>();
+        services.AddScopedOntologySearch<TestOrder>(
+            new ActionSubject("trading", nameof(TestOrder)), new("orders-v1", "snapshot-1", "fixture-embedding"),
+            mode, row => row.SearchText, topK: 1);
+        services.AddMcpServer()
+            .AddScopedOntologyTools(graph, new Dictionary<string, string> { ["ontology_query"] = "read" },
+                static (registered, _, _) => registered)
+            .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+            {
+                request.User = Principal("north", "read");
+                return next(request, token);
+            }));
+
+        var (client, connections, _) = await ConnectAsync(services);
+        try
+        {
+            var query = new Dictionary<string, object?>
+            {
+                ["objectType"] = nameof(TestPosition), ["domain"] = "trading", ["traverseLink"] = "Orders",
+                ["filter"] = "Symbol == 'SELECTED'", ["semanticQuery"] = "endpoint", ["include"] = "Properties",
+            };
+            var ranked = await Lookup(query);
+            await Assert.That(ranked.GetProperty("objectType").GetString()).IsEqualTo(nameof(TestPosition));
+            await Assert.That(ranked.GetProperty("traverseLink").GetString()).IsEqualTo("Orders");
+            await Assert.That(ranked.GetProperty("topK").GetInt32()).IsEqualTo(1);
+            await Assert.That(ranked.GetProperty("items").EnumerateArray().Single().GetProperty("orderId").GetString())
+                .IsEqualTo("rank-visible");
+            await Assert.That(ranked.GetProperty("scores").EnumerateArray().Single().GetDouble())
+                .IsEqualTo(mode == KnowledgeSearchMode.Lexical ? 1d : 2d / 61);
+
+            var broad = await Lookup(new(query) { ["filter"] = null });
+            await Assert.That(broad.GetProperty("items").EnumerateArray().Single().GetProperty("orderId").GetString())
+                .IsEqualTo("rank-from-other-visible-root");
+
+            var hiddenRoot = await Lookup(new(query) { ["filter"] = "Symbol == 'PRIVATE'" });
+            await Assert.That(hiddenRoot.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(new(query) { ["topK"] = 2 }));
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(new(query) { ["traverseLink"] = "PositionOrderEdges" }));
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(new(query) { ["traverseLink"] = null }));
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(new(query) { ["interfaceName"] = "Searchable" }));
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(new(query) { ["cursor"] = "invalid-page" }));
+
+            visibility.DenyPositions = true;
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(query));
+            visibility.DenyPositions = false;
+            visibility.DenyOrders = true;
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(query));
+            visibility.DenyOrders = false;
+            grants.Revoked = "read";
+            await Assert.ThrowsAsync<McpProtocolException>(() => Lookup(query));
+        }
+        finally
+        {
+            foreach (var connection in connections)
+            {
+                await connection.DisposeAsync();
+            }
+        }
+
+        async Task<JsonElement> Lookup(Dictionary<string, object?> args) =>
+            (await client.CallToolAsync("ontology_query", args)).StructuredContent!.Value;
     }
 
     private static async Task SeedScopedRowsAsync(IObjectSetWriter rows)

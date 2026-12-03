@@ -18,13 +18,15 @@ public sealed record TestPosition : Strategos.Ontology.ObjectSets.ISearchable
     public float[] Embedding { get; init; } = [1, 0, 0];
 }
 
-public sealed record TestOrder
+public sealed record TestOrder : Strategos.Ontology.ObjectSets.ISearchable
 {
     public string Tenant { get; init; } = "";
     public string Owner { get; init; } = "";
     public string OrderId { get; init; } = "";
     public string PositionId { get; init; } = "";
     public decimal Amount { get; init; }
+    public string SearchText { get; init; } = "";
+    public float[] Embedding { get; init; } = [0, 1, 0];
 }
 
 public sealed record PageDocument(string Id, string Tenant, string Owner, string Category);
@@ -109,6 +111,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
         {
             obj.Key(o => o.OrderId);
             obj.Property(o => o.Amount).Required();
+            obj.Property(o => o.SearchText);
             obj.HasOne<TestPosition>("Position");
             obj.HasMany<TestPositionOrder>("PositionOrderEdges");
             obj.Implements<IOrderDetails>(map =>

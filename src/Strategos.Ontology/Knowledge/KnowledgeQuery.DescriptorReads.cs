@@ -13,6 +13,11 @@ public sealed partial class KnowledgeQuery
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
         string? interfaceName, int limit, int offset, CancellationToken ct);
 
+    private delegate (ObjectTypeDescriptor Target, object Selection) LinkedSelection(
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, LambdaExpression? predicate, string link);
+
+    private delegate object CreateLinkedSelection(object root, string link, string target);
+
     private delegate Task<ObjectSetResult<object>> LinkedRead(
         object root, string link, string target, int limit, int offset, CancellationToken ct);
 
@@ -51,8 +56,7 @@ public sealed partial class KnowledgeQuery
 
         if (predicate is not null)
         {
-            root = root.Where(predicate as Expression<Func<T, bool>>
-                ?? throw new NotSupportedException("The filter does not match the scoped descriptor."));
+            root = root.Where(RequirePredicate<T>(predicate));
         }
 
         if (link is null)
@@ -65,6 +69,41 @@ public sealed partial class KnowledgeQuery
             .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedRead>();
         return await read(root, link, target.Name, limit, offset, ct);
     }
+
+    [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    internal (ObjectTypeDescriptor Target, object Selection) SelectDirectLink(
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, LambdaExpression? predicate, string link)
+    {
+        var select = typeof(KnowledgeQuery).GetMethod(nameof(SelectDirectLinkCore), BindingFlags.Instance | BindingFlags.NonPublic)!
+            .MakeGenericMethod(RequireClrType(descriptor)).CreateDelegate<LinkedSelection>(this);
+        return select(scope, descriptor, predicate, link);
+    }
+
+    [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    private (ObjectTypeDescriptor Target, object Selection) SelectDirectLinkCore<T>(
+        KnowledgeScope scope, ObjectTypeDescriptor descriptor, LambdaExpression? predicate, string link) where T : class
+    {
+        var root = For<T>(scope, new ActionSubject(descriptor.DomainName, descriptor.Name));
+        if (predicate is not null)
+        {
+            root = root.Where(RequirePredicate<T>(predicate));
+        }
+
+        var target = RequireDirectTarget(root, descriptor, link);
+        var select = typeof(KnowledgeQuery).GetMethod(nameof(SelectLinked), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<CreateLinkedSelection>();
+        return (target, select(root, link, target.Name));
+    }
+
+    private static object SelectLinked<TSource, TTarget>(object root, string link, string target)
+        where TSource : class where TTarget : class =>
+        ((KnowledgeObjectSet<TSource>)root).TraverseLink<TTarget>(link, target);
+
+    private static Expression<Func<T, bool>> RequirePredicate<T>(LambdaExpression predicate) where T : class =>
+        predicate as Expression<Func<T, bool>>
+            ?? throw new NotSupportedException("The filter does not match the scoped descriptor.");
 
     internal bool MatchesInterface(ActionSubject subject, string? interfaceName)
     {

@@ -33,20 +33,27 @@ public sealed partial class KnowledgeQuery
     {
         var root = this.For<T>(scope, new ActionSubject(source.DomainName, source.Name))
             .Where(RequireIdPredicate<T>(source, objectId));
+        var target = RequireDirectTarget(root, source, link);
+        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionTargetAsync), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedInclusionTarget>();
+        return read(root, target, link, limit, ct);
+    }
+
+    private static ObjectTypeDescriptor RequireDirectTarget<T>(
+        KnowledgeObjectSet<T> root, ObjectTypeDescriptor source, string link) where T : class
+    {
         if (source.Kind == ObjectKind.Association || !source.Links.Any(candidate => candidate.Name == link))
         {
-            throw new NotSupportedException("Linked inclusion requires one declared direct link.");
+            throw new NotSupportedException("This operation requires one declared direct link.");
         }
 
         var target = root.ResolveTraversalTarget(link);
         if (target.Kind == ObjectKind.Association)
         {
-            throw new NotSupportedException("Linked inclusion requires a direct object target.");
+            throw new NotSupportedException("This operation requires a direct object target.");
         }
 
-        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionTargetAsync), BindingFlags.Static | BindingFlags.NonPublic)!
-            .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedInclusionTarget>();
-        return read(root, target, link, limit, ct);
+        return target;
     }
 
     private static async Task<ScopedLinkedObjectPage> ReadLinkedInclusionTargetAsync<TSource, TTarget>(

@@ -97,7 +97,8 @@ public static class OntologyServerToolFactory
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
                         + "Pass nextCursor as cursor with the same structural query and caller. For a host-enabled semanticQuery, optional topK "
-                        + "can lower the host's ranked result limit.",
+                        + "can lower the host's ranked result limit. Use traverseLink to rank objects through one declared direct link "
+                        + "when its target has a host retrieval profile.",
                 }
                 : descriptor;
             tools.Add(CreateServerTool(graph, tool, scoped));
@@ -225,7 +226,7 @@ public static class OntologyServerToolFactory
 
             if ((interfaceName is not null && traverseLink is not null) ||
                 (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
-                (semanticQuery is not null && (traverseLink is not null || cursor is not null)) ||
+                (semanticQuery is not null && cursor is not null) ||
                 (semanticQuery is null && topK is not null))
             {
                 throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
@@ -238,7 +239,7 @@ public static class OntologyServerToolFactory
                     throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
                 }
 
-                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, interfaceName, include, topK, ct);
+                return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, traverseLink, interfaceName, include, topK, ct);
             }
 
             if (interfaceName is not null)
