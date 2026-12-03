@@ -90,10 +90,10 @@ public sealed class DurableOutcomeWriter(
         ArgumentNullException.ThrowIfNull(outcome);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
 
-        return transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
-            new RecoveryScope(address.Tenant, address.Scope),
+        return DurableExecutionTelemetry.ObserveOutcomeAsync(() => transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Outcome, address.InvocationId, null, new RecoveryScope(address.Tenant, address.Scope),
             (context, ct) => this.WriteInTransactionAsync(context, address, workId, outcome, result, write, ct, effect, inference),
-            cancellationToken);
+            cancellationToken));
     }
 
     private async Task<OutcomeResult> WriteInTransactionAsync(

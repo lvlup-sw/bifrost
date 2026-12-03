@@ -1,3 +1,5 @@
+using System.Diagnostics.Metrics;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
@@ -60,6 +62,41 @@ public sealed class ScheduleExecutionTests
 
         await Assert.That(recorded).IsEqualTo(observed.Count);
         await Assert.That(string.Join(',', observed)).IsEqualTo(expected);
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task SharedScheduleWakeRecordsCommittedOccurrencesAndCursorLagWithoutIdentity()
+    {
+        var anchor = DateTimeOffset.UnixEpoch;
+        var schedule = Spec(anchor, CadenceDefinition.Once(anchor.AddSeconds(1)));
+        var clock = new FakeTimeProvider(anchor.AddSeconds(5));
+        var journal = new InMemoryWorkflowScheduleJournal();
+        await journal.RegisterAsync(schedule);
+        var runner = new WorkflowScheduleRunner(journal, clock);
+        var samples = new List<(string Name, double Value, KeyValuePair<string, object?>[] Tags)>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = static (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Scheduling")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) => samples.Add((instrument.Name, value, tags.ToArray())));
+        listener.SetMeasurementEventCallback<double>((instrument, value, tags, _) => samples.Add((instrument.Name, value, tags.ToArray())));
+        listener.Start();
+
+        await Assert.That(await runner.WakeDueAsync(schedule.Scope.Service, 5)).IsEqualTo(1);
+        await Assert.That(await runner.WakeDueAsync(schedule.Scope.Service, 5)).IsEqualTo(0);
+        await Assert.That(samples.Single(sample => sample.Name == "bifrost.scheduling.transitions").Value).IsEqualTo(1d);
+        await Assert.That(samples.Single(sample => sample.Name == "bifrost.scheduling.lag").Value).IsEqualTo(4d);
+        await Assert.That(samples.SelectMany(sample => sample.Tags)
+            .All(tag => tag.Key is "provider" or "operation" or "outcome" or "phase")).IsTrue();
+        await Assert.That(samples.SelectMany(sample => sample.Tags)
+            .Any(tag => Equals(tag.Value, schedule.Scope.Service) || Equals(tag.Value, schedule.Scope.Tenant))).IsFalse();
     }
 
     [Test]

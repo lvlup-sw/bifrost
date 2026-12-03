@@ -1,3 +1,5 @@
+using System.Diagnostics.Metrics;
+
 using Strategos.Services.Scheduling;
 
 namespace Strategos.Execution.Scheduling;
@@ -14,6 +16,10 @@ public interface IBatchedWorkflowScheduleJournal : IWorkflowScheduleJournal
 /// <param name="clock">The calendar clock.</param>
 public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, TimeProvider? clock = null)
 {
+    private static readonly Meter Meter = new("Bifrost.Scheduling");
+    private static readonly Counter<long> Transitions = Meter.CreateCounter<long>("bifrost.scheduling.transitions", "{occurrence}");
+    private static readonly Histogram<double> Lag = Meter.CreateHistogram<double>("bifrost.scheduling.lag", "s");
+
     private readonly IWorkflowScheduleJournal journal = journal ?? throw new ArgumentNullException(nameof(journal));
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -27,16 +33,45 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         var now = this.clock.GetUtcNow();
         if (this.journal is IBatchedWorkflowScheduleJournal batched)
         {
-            return await batched.ReconcileDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
+            int count = await batched.ReconcileDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
+            RecordWake("batched", count);
+            return count;
         }
 
         var due = await this.journal.ReadDueAsync(service, now, limit, cancellationToken).ConfigureAwait(false);
         int occurrences = 0;
         foreach (var wake in due)
         {
-            occurrences += await this.journal.ReconcileAsync(wake, now, cancellationToken).ConfigureAwait(false);
+            int count = await this.journal.ReconcileAsync(wake, now, cancellationToken).ConfigureAwait(false);
+            RecordWake("per-schedule", count, now - wake.DueAt);
+            occurrences += count;
         }
 
         return occurrences;
+    }
+
+    private static void RecordWake(string provider, int count, TimeSpan? lag = null)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Transitions.Add(count, new KeyValuePair<string, object?>("provider", provider),
+                new KeyValuePair<string, object?>("operation", "wake"),
+                new KeyValuePair<string, object?>("outcome", "recorded"));
+            if (lag is { } elapsed)
+            {
+                Lag.Record(Math.Max(0, elapsed.TotalSeconds),
+                    new KeyValuePair<string, object?>("provider", provider),
+                    new KeyValuePair<string, object?>("phase", "reconcile"));
+            }
+        }
+        catch (Exception)
+        {
+            // Exporter callbacks are independent from the reconciled schedule state.
+        }
     }
 }

@@ -34,9 +34,9 @@ public sealed class DurableDispatcher(
         ArgumentNullException.ThrowIfNull(message);
         var address = message.Address;
         ArgumentNullException.ThrowIfNull(address);
-        return transactions.ExecuteScopedAsync(
+        return DurableExecutionTelemetry.ObserveAdmissionAsync(() => transactions.ExecuteScopedAsync(
             ExecutionTransaction.Admit, address.InvocationId, incoming, new RecoveryScope(address.Tenant, address.Scope),
-            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken);
+            (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken));
     }
 
     private async Task<AdmissionResult> AdmitCoreAsync(
