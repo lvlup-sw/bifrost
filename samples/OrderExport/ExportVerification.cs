@@ -113,6 +113,17 @@ internal static class ExportVerification
         Require(replay?.InvocationId == current.InvocationId && replay.OperationKey == current.OperationKey &&
                 replay.AdmissionDeadline == current.AdmissionDeadline && replay.InputBytes.SequenceEqual(current.InputBytes) && runner.Starts == 1,
             "Exact ingress replay changed the active request or launched more work.");
+        try
+        {
+            var changedSource = state with { Rows = [new("order-a", 200)] };
+            await publisher.StartAsync(coordinator, newRun, changedSource, activationInputs, ct);
+            throw new InvalidOperationException("Replaying the same export generation accepted a changed source snapshot.");
+        }
+        catch (InvalidOperationException error) when (error.Message == "This workflow generation already has different immutable input.")
+        {
+            // The coordinator retained the first source snapshot. The exact original rows are verified at publication.
+        }
+
         runner.Complete(oldLaunch.LaunchId!.Value);
         Require((await supervisor.AdvanceAsync(oldClaim, ct)).Disposition == SupervisorDisposition.LeaseLost &&
                 (await publisher.PublishAsync(oldRun, paused: false, advisory: false, ct)).Disposition == PublicationDisposition.Superseded &&

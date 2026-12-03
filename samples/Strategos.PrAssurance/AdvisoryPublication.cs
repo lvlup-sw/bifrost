@@ -116,14 +116,19 @@ internal sealed class AdvisoryPublisher(
                 return PublicationDisposition.Stale;
             }
 
-            if (!await slots.BeginWriteAsync(lease, fingerprint, check?.Id, cancellationToken).ConfigureAwait(false))
+            if (!await slots.BeginWriteAsync(lease, review, fingerprint, check?.Id, cancellationToken).ConfigureAwait(false))
             {
                 return PublicationDisposition.Busy;
             }
 
-            await github.WriteAsync(review, slotKey, fingerprint, report, check?.Id, cancellationToken).ConfigureAwait(false);
+            var returnedId = await github.WriteAsync(review, slotKey, fingerprint, report, check?.Id, cancellationToken).ConfigureAwait(false);
+            if (!await slots.RecordWriteReceiptAsync(lease, returnedId, cancellationToken).ConfigureAwait(false))
+            {
+                return PublicationDisposition.Reconcile;
+            }
+
             var published = await github.FindAsync(review, slotKey, cancellationToken).ConfigureAwait(false);
-            if (published.Count != 1 || published[0].Fingerprint != fingerprint ||
+            if (published.Count != 1 || published[0].Id != returnedId || published[0].Fingerprint != fingerprint ||
                 !await slots.ObserveAsync(lease, published[0].Id, cancellationToken).ConfigureAwait(false))
             {
                 return PublicationDisposition.Reconcile;
@@ -163,8 +168,13 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
                 owner uuid,
                 until_at timestamptz,
                 pending text,
-                check_id bigint
+                check_id bigint,
+                reviewed_head text,
+                reviewed_generation bigint
             );
+            ALTER TABLE assurance_private.advisory_slot
+                ADD COLUMN IF NOT EXISTS reviewed_head text,
+                ADD COLUMN IF NOT EXISTS reviewed_generation bigint;
             """);
         await command.ExecuteNonQueryAsync().ConfigureAwait(false);
     }
@@ -192,16 +202,33 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             await result.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(1));
     }
 
-    internal async Task<bool> BeginWriteAsync(SlotLease lease, string pending, long? knownCheck, CancellationToken cancellationToken)
+    internal async Task<bool> BeginWriteAsync(
+        SlotLease lease, ReviewSnapshot review, string pending, long? knownCheck, CancellationToken cancellationToken)
     {
         await using var command = database.CreateCommand(
             """
-            UPDATE assurance_private.advisory_slot SET pending = $3, check_id = coalesce(check_id, $4)
+            UPDATE assurance_private.advisory_slot SET pending = $3, check_id = coalesce(check_id, $4),
+                reviewed_head = $5, reviewed_generation = $6
             WHERE slot = $1 AND owner = $2 AND until_at > statement_timestamp() AND pending IS NULL
             """);
         Scope(command, lease);
         command.Parameters.AddWithValue(pending);
         command.Parameters.AddWithValue(NpgsqlDbType.Bigint, (object?)knownCheck ?? DBNull.Value);
+        command.Parameters.AddWithValue(review.Head);
+        command.Parameters.AddWithValue(review.Generation);
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+    }
+
+    internal async Task<bool> RecordWriteReceiptAsync(SlotLease lease, long checkId, CancellationToken cancellationToken)
+    {
+        await using var command = database.CreateCommand(
+            """
+            UPDATE assurance_private.advisory_slot SET check_id = $3
+            WHERE slot = $1 AND owner = $2 AND until_at > statement_timestamp() AND pending IS NOT NULL
+              AND (check_id IS NULL OR check_id = $3)
+            """);
+        Scope(command, lease);
+        command.Parameters.AddWithValue(checkId);
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 

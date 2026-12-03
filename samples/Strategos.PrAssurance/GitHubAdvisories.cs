@@ -59,7 +59,7 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
         throw new InvalidOperationException("The advisory lookup exceeded the verified page limit.");
     }
 
-    internal async Task WriteAsync(
+    internal async Task<long> WriteAsync(
         ReviewSnapshot review, string slot, string fingerprint, ReviewEvidence evidence, long? checkId, CancellationToken cancellationToken)
     {
         var summary = string.Join("\n", evidence.Observations.Select(note => "- " + note)) + $"\n\n{Marker}{fingerprint}{MarkerEnd}";
@@ -87,6 +87,14 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
         };
         using var response = await github.SendAsync(request, cancellationToken).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
+        using var receipt = await ReadAsync(response, cancellationToken).ConfigureAwait(false);
+        if (!receipt.RootElement.TryGetProperty("id", out var id) || !id.TryGetInt64(out long returned) ||
+            returned <= 0 || checkId is { } expected && expected != returned)
+        {
+            throw new JsonException("The advisory response did not confirm the expected check ID.");
+        }
+
+        return returned;
     }
 
     private static string FingerprintFrom(string summary)

@@ -146,9 +146,17 @@ internal static class AssuranceVerification
             endpoint.Writes == 0, "A base change on the same head could publish stale evidence.");
         endpoint.BaseSha = exactBase;
 
-        endpoint.LoseFirstCreateResponse = true;
+        endpoint.DelayFirstCreate = true;
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Reconcile &&
             endpoint.Writes == 1, "An ambiguous check creation did not enter reconciliation.");
+        Require(endpoint.Checks.Count == 0 &&
+            await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Reconcile &&
+            endpoint.Writes == 1, "An empty check lookup allowed an unsafe retry while the original creation was uncertain.");
+        endpoint.HeadSha = new string('e', 40);
+        endpoint.SettleDelayedCreate();
+        Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Stale &&
+            endpoint.Writes == 1, "An old head still had publication authority after the delayed creation settled.");
+        endpoint.HeadSha = CurrentHead;
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published &&
             await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published,
             "The reconstructed publisher did not reconcile and replay the existing authoritative slot.");
@@ -156,6 +164,21 @@ internal static class AssuranceVerification
             endpoint.Checks[0].Summary.Contains("Use spaces for readable formatting", StringComparison.Ordinal) &&
             !endpoint.Checks[0].Summary.Contains("sha256:", StringComparison.Ordinal),
             "Exactly one eligible advisory check must expose bounded notes, without a private artifact address.");
+        await using (var saved = host.DataSource.CreateCommand(
+            "SELECT reviewed_head, reviewed_generation, check_id FROM assurance_private.advisory_slot WHERE slot = $1"))
+        {
+            saved.Parameters.AddWithValue(endpoint.Checks[0].Slot);
+            await using var read = await saved.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            Require(await read.ReadAsync(ct).ConfigureAwait(false) && read.GetString(0) == CurrentHead &&
+                read.GetInt64(1) == newest.Snapshot.Generation && read.GetInt64(2) == endpoint.Checks[0].Id,
+                "The authoritative slot did not retain its reviewed head, generation and check ID.");
+        }
+
+        var unique = endpoint.Checks[0];
+        endpoint.Checks.Add(unique with { Id = unique.Id + 1 });
+        Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Reconcile &&
+            endpoint.Writes == 1, "Multiple authoritative check matches allowed another write.");
+        endpoint.Checks.RemoveAt(1);
         Console.WriteLine($"PR Assurance verified {compiled.Digest}. Generations=2. Launches={runner.Starts}. Advisory checks={endpoint.Checks.Count}. Writes={endpoint.Writes}.");
     }
 
@@ -270,15 +293,25 @@ internal static class AssuranceVerification
     {
         internal const long AppId = 700;
 
+        private FixtureCheck? delayed;
+
+        internal string HeadSha { get; set; } = head;
+
         internal string BaseSha { get; set; } = baseSha;
 
         internal int Reads { get; private set; }
 
         internal int Writes { get; private set; }
 
-        internal bool LoseFirstCreateResponse { get; set; }
+        internal bool DelayFirstCreate { get; set; }
 
         internal List<FixtureCheck> Checks { get; } = [];
+
+        internal void SettleDelayedCreate()
+        {
+            this.Checks.Add(this.delayed ?? throw new InvalidOperationException("No delayed creation to settle."));
+            this.delayed = null;
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -288,7 +321,7 @@ internal static class AssuranceVerification
                 this.Reads++;
                 if (path.EndsWith("/pulls/42", StringComparison.Ordinal))
                 {
-                    return Response(new { head = new { sha = head }, @base = new { sha = this.BaseSha } });
+                    return Response(new { head = new { sha = this.HeadSha }, @base = new { sha = this.BaseSha } });
                 }
 
                 Require(path.Contains("/commits/", StringComparison.Ordinal) && request.RequestUri.Query.Contains("&filter=all", StringComparison.Ordinal),
@@ -312,15 +345,17 @@ internal static class AssuranceVerification
             var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken).ConfigureAwait(false);
             Require(path == "/repos/fixture/notes/check-runs" && request.Method == HttpMethod.Post,
                 "The fixture expected exactly one advisory creation for the correct repository.");
-            this.Checks.Add(new(900, body.GetProperty("external_id").GetString()!, body.GetProperty("head_sha").GetString()!,
-                body.GetProperty("conclusion").GetString()!, body.GetProperty("output").GetProperty("summary").GetString()!));
-            if (this.LoseFirstCreateResponse)
+            var check = new FixtureCheck(900, body.GetProperty("external_id").GetString()!, body.GetProperty("head_sha").GetString()!,
+                body.GetProperty("conclusion").GetString()!, body.GetProperty("output").GetProperty("summary").GetString()!);
+            if (this.DelayFirstCreate)
             {
-                this.LoseFirstCreateResponse = false;
-                throw new HttpRequestException("Fixture lost the response after creating the advisory.");
+                this.DelayFirstCreate = false;
+                this.delayed = check;
+                throw new HttpRequestException("Fixture lost the response while the first creation was still pending.");
             }
 
-            return Response(new { id = 900 });
+            this.Checks.Add(check);
+            return Response(new { id = check.Id });
         }
 
         private static HttpResponseMessage Response<T>(T value) => new(HttpStatusCode.OK) { Content = JsonContent.Create(value) };
