@@ -45,6 +45,9 @@ public sealed class QuartzWakeOptions(string service, string connectionString)
     /// <summary>Gets whether Quartz can provision missing tables.</summary>
     public bool ProvisionQuartzSchema { get; init; }
 
+    /// <summary>Gets whether the persistent store is enrolled in the PostgreSQL recovery epoch fence.</summary>
+    public bool UseRecoveryFence { get; init; }
+
     internal string SchedulerName =>
         "strategos-schedule-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(this.Service)));
 }
@@ -65,6 +68,15 @@ public static class QuartzWakeRegistration
         if (!ValidPrefix(options.TablePrefix))
         {
             throw new ArgumentException("Use qrtz_ or a lowercase PostgreSQL schema followed by .qrtz_.", nameof(options));
+        }
+
+        if (options.UseRecoveryFence)
+        {
+            _ = PostgresQuartzRecoveryFence.RequireSchema(options.TablePrefix);
+            if (options.ProvisionQuartzSchema)
+            {
+                throw new ArgumentException("An operator must provision the recovery-protected Quartz schema before startup.", nameof(options));
+            }
         }
 
         if (services.Count(descriptor => descriptor.ServiceType == typeof(IWorkflowScheduleJournal)) != 1 ||
@@ -117,7 +129,7 @@ public static class QuartzWakeRegistration
         return services;
     }
 
-    private static bool ValidPrefix(string value)
+    internal static bool ValidPrefix(string value)
     {
         if (value == "qrtz_")
         {
@@ -143,19 +155,27 @@ public static class QuartzWakeRegistration
         ISchedulerFactory factory, QuartzWakeOptions options, IWorkflowScheduleJournal journal,
         RecoveryRuntimeSession? recovery = null) : IHostedLifecycleService
     {
-        public Task StartingAsync(CancellationToken cancellationToken)
+        public async Task StartingAsync(CancellationToken cancellationToken)
         {
-            if (recovery is not null)
+            if (options.UseRecoveryFence != (recovery is not null))
             {
                 throw new InvalidOperationException("A recovery-protected host requires an epoch-aware Quartz relay.");
             }
 
-            if (journal is not PostgresWorkflowScheduleJournal)
+            if (journal is not PostgresWorkflowScheduleJournal postgres)
             {
                 throw new InvalidOperationException("Clustered Quartz wakeups require the shared PostgreSQL schedule journal.");
             }
 
-            return Task.CompletedTask;
+            if (!postgres.UsesRecoverySession(recovery))
+            {
+                throw new RecoveryGateException("Quartz and the schedule journal must share the issued recovery session.");
+            }
+
+            if (recovery is not null)
+            {
+                await PostgresQuartzRecoveryFence.VerifyAsync(options, recovery, cancellationToken).ConfigureAwait(false);
+            }
         }
 
         public async Task StartAsync(CancellationToken cancellationToken)

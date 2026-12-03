@@ -15,7 +15,7 @@ using Strategos.Testing;
 namespace Strategos.Quartz.Tests;
 
 [NotInParallel]
-public sealed class QuartzWakeTests
+public sealed partial class QuartzWakeTests
 {
     private const string ConnectionVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
 
@@ -112,11 +112,16 @@ public sealed class QuartzWakeTests
             throw new InvalidOperationException("Quartz must reject this host before using its schedule gate.");
     }
 
-    private static IHost CreateHost(IWorkflowScheduleJournal journal, QuartzWakeOptions options)
+    private static IHost CreateHost(IWorkflowScheduleJournal journal, QuartzWakeOptions options, RecoveryRuntimeSession? recovery = null)
     {
         var host = Host.CreateApplicationBuilder();
         host.Logging.ClearProviders();
         host.Services.AddSingleton(journal);
+        if (recovery is not null)
+        {
+            host.Services.AddSingleton(recovery);
+        }
+
         host.Services.AddStrategosQuartzWake(options);
         return host.Build();
     }

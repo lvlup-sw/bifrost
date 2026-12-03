@@ -7,6 +7,23 @@ namespace Strategos.Durable.Workflow.Recovery;
 /// <inheritdoc cref="PostgresRecoveryRuntimeGate"/>
 public sealed partial class PostgresRecoveryRuntimeGate
 {
+    internal async Task VerifyControlDatabaseAsync(NpgsqlConnection candidate, CancellationToken cancellationToken)
+    {
+        await this.VerifyIndependentClustersAsync(cancellationToken).ConfigureAwait(false);
+        const string query = """
+            SELECT system_identifier::text || ':' || (SELECT oid::text FROM pg_catalog.pg_database
+                WHERE datname = pg_catalog.current_database()) FROM pg_catalog.pg_control_system()
+            """;
+        await using var expected = this.control.CreateCommand(query);
+        await using var observed = new NpgsqlCommand(query, candidate);
+        var controlIdentity = await expected.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        var candidateIdentity = await observed.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        if (string.IsNullOrEmpty(controlIdentity) || candidateIdentity != controlIdentity)
+        {
+            throw new RecoveryGateException("Protected Quartz must use the independent recovery control database.");
+        }
+    }
+
     private async Task<string> VerifyIndependentClustersAsync(CancellationToken cancellationToken)
     {
         const string query = "SELECT system_identifier::text FROM pg_catalog.pg_control_system()";

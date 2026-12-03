@@ -67,6 +67,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
 
     private bool RecoveryEnabled => recovery is not null;
 
+    internal bool UsesRecoverySession(RecoveryRuntimeSession? session) => ReferenceEquals(recovery, session);
+
     /// <summary>Applies the allocation and schedule schemas before the role starts.</summary>
     /// <param name="cancellationToken">Cancellation for migration.</param>
     /// <returns>A task completing when both schemas are committed.</returns>
