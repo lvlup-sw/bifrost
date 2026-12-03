@@ -72,6 +72,12 @@ public sealed record WorkflowReconciliationDocument(
     string Reason,
     DateTimeOffset OpenedAt)
 {
+    /// <summary>The actor who restored this admission intent to the original queue.</summary>
+    public string? RecoveredBy { get; init; }
+
+    /// <summary>The database time of the authorized recovery.</summary>
+    public DateTimeOffset? RecoveredAt { get; init; }
+
     internal static string Key(Guid invocation, long revision) =>
         string.Create(CultureInfo.InvariantCulture, $"{invocation:N}:{revision}");
 }

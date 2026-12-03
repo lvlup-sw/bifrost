@@ -271,9 +271,58 @@ public sealed class WorkflowCoordinatorTests
         await fixture.Writer.CompleteAsync(first.Address, receipt.WorkId, lease.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(13)));
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(waitA.Address))).Status).IsEqualTo(AdmissionStatus.Full);
-        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(waitB.Address))).Status).IsEqualTo(AdmissionStatus.Accepted);
+        var admittedB = await fixture.Dispatcher.AdmitAsync(new(waitB.Address));
+        await Assert.That(admittedB.Status).IsEqualTo(AdmissionStatus.Accepted);
         await Assert.That(await fixture.FindReceiptAsync(waitA)).IsNull();
         await Assert.That(await fixture.CountIntentsAsync(waitB.Run)).IsEqualTo(1L);
+
+        var grants = new HashSet<string> { DurableCoordinator.RecoverPendingGrant };
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(rejected.Run, rejected.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.Full);
+        var nextLease = (await fixture.ClaimAsync(waitB.Run.Tenant, admittedB.Receipt!.WorkId))!;
+        await fixture.Writer.CompleteAsync(waitB.Address, admittedB.Receipt.WorkId, nextLease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(7)));
+        var retry = (await fixture.ReadVisitAsync(waitA.InvocationId))!;
+        var admittedA = await fixture.Dispatcher.AdmitAsync(new(waitA.Address, retry.WakeAt, retry.WakeToken));
+        await Assert.That(admittedA.Status).IsEqualTo(AdmissionStatus.Accepted);
+
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(rejected.Run, rejected.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.Queued);
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(rejected.Run, rejected.Address, "operator", grants))
+            .IsEqualTo(DurablePendingRecovery.AlreadyQueued);
+        var recovered = (await fixture.ReadVisitAsync(rejected.InvocationId))!;
+        await Assert.That(recovered.Visit.Intent.InvocationId).IsEqualTo(rejected.InvocationId);
+        await Assert.That(recovered.Visit.Intent.AdmissionDeadline).IsEqualTo(rejected.AdmissionDeadline);
+        await Assert.That(recovered.Visit.Intent.OperationKey).IsEqualTo(rejected.OperationKey);
+        await Assert.That(recovered.WakeToken).IsNotNull();
+        await Assert.That(await fixture.CountIntentsAsync(rejected.Run)).IsEqualTo(1L);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+    }
+
+    [Test]
+    public async Task SupersedingOneSaturatedScopePreservesTheIndependentExport()
+    {
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(3, 2));
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        const string tenant = "tenant-a";
+        var active = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(0), window))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(active.Address))).Receipt!;
+        var refresh = fixture.NewRun(tenant);
+        var oldRefresh = (await fixture.Coordinator.StartAsync(refresh, Json(1), window))!;
+        var independentExport = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(2), window))!;
+        var newRefresh = (await fixture.Coordinator.StartAsync(refresh with { Generation = refresh.Generation + 1 }, Json(3), window))!;
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(oldRefresh.Address))).Status)
+            .IsEqualTo(AdmissionStatus.Superseded);
+        await Assert.That((await fixture.ReadVisitAsync(newRefresh.InvocationId))!.PendingReserved).IsTrue();
+
+        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
+        await fixture.Writer.CompleteAsync(active.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(13)));
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(independentExport.Address))).Status)
+            .IsEqualTo(AdmissionStatus.Accepted);
+        await Assert.That(await fixture.FindReceiptAsync(oldRefresh)).IsNull();
+        await Assert.That(await fixture.FindReceiptAsync(independentExport)).IsNotNull();
+        await Assert.That(await fixture.FindReceiptAsync(newRefresh)).IsNull();
     }
 
     [Test]
