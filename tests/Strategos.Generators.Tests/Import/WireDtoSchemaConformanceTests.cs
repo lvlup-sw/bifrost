@@ -21,8 +21,8 @@ namespace Strategos.Generators.Tests.Import;
 /// <remarks>
 /// <para>
 /// The generator is an isolated netstandard2.0 analyzer that cannot reference
-/// <c>Strategos.Contracts</c> or System.Text.Json, so the import reader binds JSON
-/// onto hand-authored twins instead of the real contract types. This test — in the
+/// <c>Strategos.Contracts</c>. The legacy workflow import reader binds JSON onto
+/// hand-authored twins. This test — in the
 /// net-current test project, which CAN load the schemas — is the mechanical parity
 /// gate that keeps those twins honest: it fails when a twin drifts from the schema
 /// in EITHER direction — a missing field, an extra field, or a wrong JSON type.
@@ -235,23 +235,30 @@ public sealed class WireDtoSchemaConformanceTests
     }
 
     /// <summary>
-    /// Packaging invariant: the generator assembly must reference no JSON-serializer
-    /// package (System.Text.Json / Newtonsoft) — the import reader is vendored and
-    /// dependency-free, keeping the isolated netstandard2.0 analyzer at zero package
-    /// dependencies. Mirrors the AssemblyDependency guard pattern.
+    /// The generator references only Roslyn, its platform and the analyzer-local service compiler assets.
     /// </summary>
     /// <returns>A task representing the asynchronous test.</returns>
     [Test]
-    public async Task GeneratorAssembly_HasNoJsonSerializerDependency()
+    public async Task GeneratorAssembly_UsesOnlyAnalyzerHostAndLocalCompilerDependencies()
     {
-        var leaks = GeneratorsAssembly.GetReferencedAssemblies()
-            .Select(a => a.Name ?? string.Empty)
-            .Where(n => n.Contains("System.Text.Json", StringComparison.OrdinalIgnoreCase)
-                || n.Contains("Newtonsoft", StringComparison.OrdinalIgnoreCase))
-            .ToList();
+        string[] allowed =
+        [
+            "Cronos",
+            "Microsoft.CodeAnalysis",
+            "Microsoft.CodeAnalysis.CSharp",
+            "netstandard",
+            "System.Collections.Immutable",
+            "System.Memory",
+            "System.Text.Encodings.Web",
+            "System.Text.Json",
+            "System.Threading.Tasks.Extensions",
+        ];
+        var references = GeneratorsAssembly.GetReferencedAssemblies().Select(assembly => assembly.Name).ToArray();
 
-        await Assert.That(leaks).IsEmpty()
-            .Because("the import reader must be vendored and dependency-free (zero analyzer package deps).");
+        await Assert.That(references.Except(allowed, StringComparer.Ordinal)).IsEmpty()
+            .Because("the analyzer must remain independent of the product runtime.");
+        await Assert.That(references).Contains("Cronos");
+        await Assert.That(references).Contains("System.Text.Json");
     }
 
     /// <summary>
