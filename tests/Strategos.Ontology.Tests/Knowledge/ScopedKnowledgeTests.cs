@@ -31,6 +31,7 @@ public sealed class ScopedKnowledgeTests
         await ScopedKnowledgeFixture.VerifyAsync(query);
         await ScopedKnowledgeFixture.SeedRankingTiesAsync(provider);
         await ScopedKnowledgeFixture.VerifyRankingTiesAsync(query);
+        await ScopedKnowledgeFixture.VerifyLexicalTermsAsync(provider, query);
         await Assert.That(host.GetService<IActionDispatcher>()).IsNull();
     }
 
@@ -150,17 +151,44 @@ public static class ScopedKnowledgeFixture
     {
         await writer.StoreAsync(nameof(Document), new Document("tie-z", "tenant-a", "alice", "equalrank", [1, 0, 0]));
         await writer.StoreAsync(nameof(Document), new Document("tie-a", "tenant-a", "alice", "equalrank", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("tie-\uE000", "tenant-a", "alice", "unicode", [1, 0, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("tie-\U00010000", "tenant-a", "alice", "unicode", [1, 0, 0]));
     }
 
     public static async Task VerifyRankingTiesAsync(KnowledgeQuery query)
     {
-        var candidates = query.For<Document>(GrantedScope(), Subject).Where(item => item.Id == "tie-z" || item.Id == "tie-a");
+        var root = query.For<Document>(GrantedScope(), Subject);
+        var candidates = root.Where(item => item.Id == "tie-z" || item.Id == "tie-a");
+        var unicodeKeys = root.Where(item => item.Id == "tie-\uE000" || item.Id == "tie-\U00010000");
         var profile = new KnowledgeRetrievalProfile("default-v1", "index-v5", "test-model-v2");
         foreach (var mode in Enum.GetValues<KnowledgeSearchMode>())
         {
             var ranked = await candidates.SearchAsync(profile, mode, "equalrank", 1, item => item.Text);
             await Assert.That(ranked.Hits.Single().ObjectId).IsEqualTo("tie-a");
+            var unicode = await unicodeKeys.SearchAsync(profile, mode, "unicode", 1, item => item.Text);
+            await Assert.That(unicode.Hits.Single().ObjectId).IsEqualTo("tie-\U00010000");
         }
+    }
+
+    public static async Task VerifyLexicalTermsAsync(IObjectSetWriter writer, KnowledgeQuery query)
+    {
+        await writer.StoreAsync(nameof(Document), new Document("twice", "tenant-a", "alice", "café; CAFÉ", [0, 1, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("once", "tenant-a", "alice", "molt!", [0, 1, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("substring", "tenant-a", "alice", "decaféiné molten", [0, 1, 0]));
+        await writer.StoreAsync(nameof(Document), new Document("hidden", "tenant-b", "alice", "café molt molt", [0, 1, 0]));
+
+        var root = query.For<Document>(GrantedScope(), Subject);
+        var profile = new KnowledgeRetrievalProfile("default-v1", "index-v5");
+        var result = await root.SearchAsync(profile, KnowledgeSearchMode.Lexical, "CAfé, MOLT? café", 2, item => item.Text);
+        await Assert.That(result.Hits[0].ObjectId).IsEqualTo("twice");
+        await Assert.That(result.Hits[0].Score).IsEqualTo(2d);
+        await Assert.That(result.Hits[1].ObjectId).IsEqualTo("once");
+        await Assert.That(result.Hits[1].Score).IsEqualTo(1d);
+
+        var top = await root.SearchAsync(profile, KnowledgeSearchMode.Lexical, "café molt", 1, item => item.Text);
+        await Assert.That(top.Hits.Single().ObjectId).IsEqualTo("twice");
+        var noTerms = await root.SearchAsync(profile, KnowledgeSearchMode.Lexical, "...", 2, item => item.Text);
+        await Assert.That(noTerms.Abstained).IsTrue();
     }
 
     public static async Task VerifyAsync(KnowledgeQuery query)

@@ -47,6 +47,7 @@ public sealed class KnowledgeObjectSet<T> where T : class
         => _provider.ReadScopedAsync<T>(new PageExpression(_source.Expression, offset, limit), ct);
 
     /// <summary>Searches the visible set and records the host's retrieval profile with the result.</summary>
+    /// <remarks>Lexical scores count occurrences of any complete query term, ignoring case and punctuation.</remarks>
     public Task<KnowledgeSearchResult<T>> SearchAsync(
         KnowledgeRetrievalProfile profile,
         KnowledgeSearchMode mode,

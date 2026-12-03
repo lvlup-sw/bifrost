@@ -700,11 +700,17 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ObjectSetExpression source, Expression<Func<T, string>> field, string query, int topK, CancellationToken ct)
     {
         RequireKnowledgeGraph();
+        var terms = KnowledgeLexicalTerms.Read(query).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (terms.Count == 0)
+        {
+            return new([], 0, ObjectSetInclusion.Properties, []);
+        }
+
         var read = await ExecuteAsync<T>(source, ct);
         var selectText = field.Compile(preferInterpretation: true);
         var descriptor = _descriptorIndex![source.RootObjectTypeName];
         var hits = read.Items
-            .Select(item => (Item: item, Score: CalculateKeywordScore(query, selectText(item))))
+            .Select(item => (Item: item, Score: (double)KnowledgeLexicalTerms.Read(selectText(item)).Count(terms.Contains)))
             .Where(hit => hit.Score > 0)
             .OrderByDescending(hit => hit.Score)
             .ThenBy(hit => _idProjector.ProjectId(descriptor, hit.Item), StringComparer.Ordinal)

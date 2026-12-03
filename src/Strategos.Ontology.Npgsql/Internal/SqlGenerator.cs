@@ -151,15 +151,35 @@ internal static class SqlGenerator
         return sb.ToString();
     }
 
+    // PostgreSQL UTF-8 binary order puts supplementary characters after the
+    // high BMP. Transform those two ranges to preserve .NET UTF-16 ordinal
+    // order. Ordinary keys retain their original form and sort path.
+    private const string ScopedRankingKey =
+        """
+        (CASE WHEN (data ->> @rankingKey) COLLATE "C" ~ '[\uE000-\U0010FFFF]'
+              THEN (SELECT string_agg(
+                               chr(CASE WHEN codepoint >= 65536 THEN codepoint - 8192
+                                        WHEN codepoint >= 57344 THEN codepoint + 1048576
+                                        ELSE codepoint END), '' ORDER BY sequence_number)
+                      FROM unnest(string_to_array(data ->> @rankingKey, NULL))
+                           WITH ORDINALITY AS part(symbol, sequence_number)
+                     CROSS JOIN LATERAL (SELECT ascii(symbol) AS codepoint) AS ordinal)
+              ELSE data ->> @rankingKey END) COLLATE "C"
+        """;
+
     internal static string BuildLexicalQuery(string filteredSource) =>
         $"""
         WITH visible AS MATERIALIZED ({filteredSource}),
-             terms AS (SELECT plainto_tsquery('simple', @keywords) AS query),
-             indexed AS (SELECT id, data, to_tsvector('simple', coalesce(data ->> @lexicalField, '')) AS document FROM visible)
-        SELECT id, data, ts_rank_cd(document, query)::double precision AS score
-          FROM indexed CROSS JOIN terms
-         WHERE document @@ query
-         ORDER BY score DESC, (data ->> @rankingKey) COLLATE "C", id
+             keywords AS (SELECT upper(word) COLLATE "C" AS term FROM unnest(@keywords) AS input(word)),
+             scored AS (
+                 SELECT id, data, (SELECT count(*) FROM regexp_split_to_table(
+                     coalesce(data ->> @lexicalField, ''), '[^[:alnum:]]+') AS terms(word)
+                     WHERE upper(word) COLLATE "C" IN (SELECT term FROM keywords)) AS matches
+                   FROM visible)
+        SELECT id, data, matches::double precision AS score
+          FROM scored
+         WHERE matches > 0
+         ORDER BY matches DESC, {ScopedRankingKey}, id
          LIMIT @topK
         """;
 
@@ -173,7 +193,7 @@ internal static class SqlGenerator
                   WHERE target.embedding IS NOT NULL)
         SELECT id, data, (embedding {GetDistanceOperator(metric)} @query) AS distance
           FROM eligible
-         ORDER BY distance, (data ->> @rankingKey) COLLATE "C", id
+         ORDER BY distance, {ScopedRankingKey}, id
          LIMIT @topK
         """;
 

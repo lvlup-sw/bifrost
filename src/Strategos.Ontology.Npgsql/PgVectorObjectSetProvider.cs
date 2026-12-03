@@ -216,12 +216,18 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             throw new ArgumentException("PostgreSQL lexical search needs one direct text property.", nameof(field));
         }
 
+        var terms = KnowledgeLexicalTerms.Read(query).Distinct(StringComparer.Ordinal).ToArray();
+        if (terms.Length == 0)
+        {
+            return new([], 0, ObjectSetInclusion.Properties, []);
+        }
+
         var (selection, parameters) = LowerScopedSelection(source);
         await using var cmd = _dataSource.CreateCommand(SqlGenerator.BuildLexicalQuery(selection));
         AddTranslatedParameters(cmd, parameters);
         cmd.Parameters.AddWithValue("lexicalField", property.Member.Name);
         BindScopedRankingKey(cmd, source);
-        cmd.Parameters.AddWithValue("keywords", query);
+        cmd.Parameters.AddWithValue("keywords", terms);
         cmd.Parameters.AddWithValue("topK", topK);
 
         var items = new List<T>();
