@@ -121,6 +121,13 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(await InTransactionAsync(connection,
             tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, work, 2))).IsNull();
 
+        var snapshot = await InTransactionAsync(connection,
+            tx => this.allocator.ObserveVisitAsync(tx, request.Tenant, request.Scope, request.InvocationId));
+        await Assert.That(snapshot!.ActiveGeneration).IsEqualTo(request.Generation + 1);
+        await Assert.That(snapshot.VisitGeneration).IsEqualTo(request.Generation);
+        await Assert.That(snapshot.WorkId).IsEqualTo(work);
+        await Assert.That(snapshot.CurrentOutcome).IsEqualTo(original.Receipt);
+
         var duplicate = await InTransactionAsync(connection,
             tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, review));
         await Assert.That(duplicate.Status).IsEqualTo(OutcomeStatus.Duplicate);

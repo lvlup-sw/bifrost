@@ -80,6 +80,14 @@ public sealed record AllocationReceipt(Guid InvocationId, Guid WorkId, DateTimeO
 /// <param name="Receipt">The allocated or retained receipt.</param>
 public readonly record struct AdmissionResult(AdmissionStatus Status, AllocationReceipt? Receipt = null);
 
+/// <summary>The current allocation and outcome observed under the scope generation lock.</summary>
+/// <param name="ActiveGeneration">Generation that currently owns the scope.</param>
+/// <param name="VisitGeneration">Generation that created this visit.</param>
+/// <param name="WorkId">Work identifier if the visit passed admission.</param>
+/// <param name="CurrentOutcome">Current outcome revision if recorded.</param>
+public sealed record AllocationVisitSnapshot(
+    long ActiveGeneration, long VisitGeneration, Guid? WorkId, AllocationOutcomeReceipt? CurrentOutcome);
+
 /// <summary>The worker's authority until expiry or completion.</summary>
 /// <param name="WorkId">The work identifier.</param>
 /// <param name="LeaseId">Fence token for this worker attempt.</param>

@@ -124,6 +124,51 @@ public sealed partial class PostgresAllocator
         return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? ReadOutcome(reader) : null;
     }
 
+    /// <summary>Reads a visit's current outcome while holding its generation lock.</summary>
+    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="tenant">Authorized tenant.</param>
+    /// <param name="scope">The workflow generation scope.</param>
+    /// <param name="invocationId">The exact dispatch visit.</param>
+    /// <param name="cancellationToken">Cancellation for the guarded read.</param>
+    /// <returns>The visit and current revision if the scope and visit exist.</returns>
+    /// <remarks>Hold this transaction through the workflow continuation write.</remarks>
+    public async Task<AllocationVisitSnapshot?> ObserveVisitAsync(
+        NpgsqlTransaction transaction, string tenant, string scope, Guid invocationId,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateKey(tenant, nameof(tenant));
+        ValidateKey(scope, nameof(scope));
+        ValidateId(invocationId, nameof(invocationId));
+        var activeGeneration = await LockGenerationAsync(transaction, tenant, scope, cancellationToken)
+            .ConfigureAwait(false);
+        if (activeGeneration is null)
+        {
+            return null;
+        }
+
+        await using var command = Command(
+            transaction,
+            """
+            SELECT o.revision, o.outcome_kind, o.result_reference, o.reason, o.recorded_at,
+                   i.generation, i.work_id
+            FROM strategos_allocation.intent i
+            LEFT JOIN strategos_allocation.outcome o
+              ON o.tenant = i.tenant AND o.work_id = i.work_id AND o.revision = i.revision
+            WHERE i.tenant = $1 AND i.scope = $2 AND i.invocation_id = $3
+            """,
+            tenant, scope, invocationId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var outcome = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : ReadOutcome(reader);
+        var generation = reader.GetInt64(5);
+        Guid? workId = await reader.IsDBNullAsync(6, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(6);
+        return new AllocationVisitSnapshot(activeGeneration.Value, generation, workId, outcome);
+    }
+
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
         AllocationDecision? decision, CancellationToken cancellationToken)
