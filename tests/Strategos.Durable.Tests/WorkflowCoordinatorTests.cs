@@ -437,6 +437,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
 
+        public IRemoteJobAdmission Remote => scope.ServiceProvider.GetRequiredService<IRemoteJobAdmission>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -542,6 +544,8 @@ public sealed partial class WorkflowCoordinatorTests
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton<IDurableCompensationEvidence, FixtureEvidence>();
                 options.Services.AddSingleton(catalog);
+                options.Services.AddSingleton<IRemoteWorkflowVisitAccess, RemoteVisitAccess>();
+                options.Services.AddStrategosDurableRemoteJobAdmission();
                 if (effects)
                 {
                     options.Services.AddStrategosWorkflowEffects(

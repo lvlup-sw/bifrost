@@ -1,0 +1,53 @@
+using Bifrost.Contracts;
+
+namespace Strategos.Execution;
+
+/// <summary>The tenant and actor established by the host's authorization policy.</summary>
+public sealed record RemoteJobPrincipal(string TenantId, string ActorId);
+
+/// <summary>The authoritative decision for a remote job admission or lookup.</summary>
+public enum RemoteJobAdmissionDisposition
+{
+    /// <summary>The original request admitted new work before its deadline.</summary>
+    Admitted,
+
+    /// <summary>An exact request already has a committed receipt.</summary>
+    Existing,
+
+    /// <summary>The authorized request has no retained receipt.</summary>
+    NotFound,
+
+    /// <summary>The operation or invocation key belongs to a different request.</summary>
+    Conflict,
+
+    /// <summary>The deadline elapsed before new work was admitted.</summary>
+    DeadlineElapsed,
+
+    /// <summary>The pool's admission quota prevented allocation.</summary>
+    Full,
+
+    /// <summary>The deadline exceeds the allocator's receipt guarantee.</summary>
+    ReplayWindowTooLong,
+
+    /// <summary>The input cannot be represented by the selected store.</summary>
+    InvalidPayload,
+
+    /// <summary>A distinct invocation already owns the exact operation key in the authorized scope.</summary>
+    OperationKeyCollision,
+}
+
+/// <summary>An admission disposition and its receipt when work committed.</summary>
+public sealed record RemoteJobAdmission(RemoteJobAdmissionDisposition Disposition, ReceiptV1? Receipt = null);
+
+/// <summary>Accepts an authorized typed request independently of its carrier.</summary>
+/// <remarks>The host authorizes the principal, job and operation before calling this port.</remarks>
+public interface IRemoteJobAdmission
+{
+    /// <summary>Admits a new job or returns an exact retained admission.</summary>
+    ValueTask<RemoteJobAdmission> SubmitAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default);
+
+    /// <summary>Reads an exact retained admission without allocating work.</summary>
+    ValueTask<RemoteJobAdmission> FindReceiptAsync(
+        RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default);
+}
