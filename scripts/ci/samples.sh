@@ -28,3 +28,6 @@ dotnet run --project samples/MultiModelRouter --configuration Release
 echo "--- Running approved and rejected typed content pipelines"
 dotnet run --project samples/ContentPipeline --configuration Release
 dotnet run --project samples/ContentPipeline --configuration Release -- --reject
+
+echo "--- Running the typed AgenticCoder sample"
+dotnet run --project samples/AgenticCoder --configuration Release
