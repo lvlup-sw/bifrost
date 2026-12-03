@@ -522,6 +522,11 @@ public sealed partial class WorkflowCoordinatorTests
             return document.RootElement.Clone();
         }
 
+        public async Task<bool> RemoveSupervisorLaunchTimestampsAsync(Guid launchId) =>
+            await this.ExecuteEffectFixtureSqlAsync(
+                $"UPDATE {documentSchema}.mt_doc_workflowsupervisorlaunch SET data = data - 'ReservedAt' - 'ClosedAt' WHERE id = $1 RETURNING id",
+                launchId) is Guid;
+
         public async Task<bool> RemoveSupervisorLaunchAsync(Guid launchId) =>
             await this.ExecuteEffectFixtureSqlAsync(
                 $"DELETE FROM {documentSchema}.mt_doc_workflowsupervisorlaunch WHERE id = $1 RETURNING id", launchId) is Guid;

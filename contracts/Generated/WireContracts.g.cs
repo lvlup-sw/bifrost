@@ -203,6 +203,40 @@ public sealed record JobStatusV1(
     JobStateV1 State,
     long Revision);
 
+/// <summary>A bounded page of supervisor launches for one retained admission, ordered by launch number.</summary>
+public sealed record JobWorkerLaunchHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobWorkerLaunchV1[] Entries,
+    long? NextAfter = null);
+
+/// <summary>Allowed JobWorkerLaunchStateV1 wire values.</summary>
+public enum JobWorkerLaunchStateV1
+{
+    /// <summary>Wire value reserved.</summary>
+    [JsonStringEnumMemberName("reserved")]
+    Reserved,
+    /// <summary>Wire value externalWait.</summary>
+    [JsonStringEnumMemberName("externalWait")]
+    ExternalWait,
+    /// <summary>Wire value closed.</summary>
+    [JsonStringEnumMemberName("closed")]
+    Closed,
+    /// <summary>Wire value retired.</summary>
+    [JsonStringEnumMemberName("retired")]
+    Retired,
+}
+
+/// <summary>One persisted supervisor launch. Historical records can lack reservation or closure time.</summary>
+public sealed record JobWorkerLaunchV1(
+    string LaunchId,
+    long Number,
+    JobWorkerLaunchStateV1 State,
+    DateTimeOffset? ReservedAt = null,
+    DateTimeOffset? ClosedAt = null,
+    DateTimeOffset? RetryAt = null,
+    OutcomeKindV1? Outcome = null);
+
 /// <summary>Allowed OutcomeKindV1 wire values.</summary>
 public enum OutcomeKindV1
 {
@@ -268,6 +302,9 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobScopeSearchV1))]
 [JsonSerializable(typeof(JobStateV1))]
 [JsonSerializable(typeof(JobStatusV1))]
+[JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
+[JsonSerializable(typeof(JobWorkerLaunchStateV1))]
+[JsonSerializable(typeof(JobWorkerLaunchV1))]
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]

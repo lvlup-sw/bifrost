@@ -18,6 +18,7 @@ internal static class JobHttpProtocol
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
     internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
+    internal const string WorkerLaunchHistoryPattern = WorkPattern + "/launches";
     internal const string OperationHeader = "Idempotency-Key";
 
     private const string CollisionKind = "operationKeyCollision";
@@ -36,6 +37,9 @@ internal static class JobHttpProtocol
     internal static string AttemptHistoryPath(JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished = false) =>
         WorkPath(job, workId) + (includeFinished ? "/attempts/v2" : "/attempts") +
         string.Create(CultureInfo.InvariantCulture, $"?after={after}&limit={limit}");
+
+    internal static string WorkerLaunchHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/launches?after={after}&limit={limit}");
 
     private static string WorkPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
         $"{WorkResource}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}");
@@ -113,6 +117,39 @@ internal static class JobHttpProtocol
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
     }
+
+    internal static bool Matches(JobKeyV1 job, Guid workId, long after, int limit, JobWorkerLaunchHistoryV1 page)
+    {
+        if (!Matches(job, workId, page.Receipt) || page.Entries is null || page.Entries.Length > limit)
+        {
+            return false;
+        }
+
+        long previous = after;
+        var seen = new HashSet<Guid>();
+        foreach (var item in page.Entries)
+        {
+            if (item is null || item.Number <= previous || !Guid.TryParseExact(item.LaunchId, "N", out Guid id) ||
+                id == Guid.Empty || !seen.Add(id) || !ValidLaunchState(item))
+            {
+                return false;
+            }
+
+            previous = item.Number;
+        }
+
+        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    private static bool ValidLaunchState(JobWorkerLaunchV1 launch) => launch.State switch
+    {
+        JobWorkerLaunchStateV1.Reserved or JobWorkerLaunchStateV1.ExternalWait =>
+            launch.Outcome is null && launch.ClosedAt is null && launch.RetryAt is null,
+        JobWorkerLaunchStateV1.Closed =>
+            launch.Outcome is not null && (launch.RetryAt is null || launch.Outcome == OutcomeKindV1.Failed),
+        JobWorkerLaunchStateV1.Retired => launch.Outcome is null && launch.RetryAt is null,
+        _ => false,
+    };
 
     internal static bool IsValid(JobScopeSearchV1 query) =>
         !string.IsNullOrWhiteSpace(query.Scope) && !query.Scope.Contains('\0') &&

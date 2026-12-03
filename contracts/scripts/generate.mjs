@@ -27,7 +27,7 @@ const declaredSchemaNames = [
   'ArtifactLocation', 'ArtifactRefV1', 'DispatchConflictV2', 'HostRoleV1', 'Identifier', 'JobActionAuditV1', 'JobAttemptEventKindV1', 'JobAttemptEventKindV2', 'JobAttemptEventV1', 'JobAttemptEventV2',
   'JobAttemptHistoryV1', 'JobAttemptHistoryV2', 'JobKeyV1',
   'JobOutcomeHistoryEntryV1', 'JobOutcomeHistoryV1', 'JobRequestV1', 'JobResultV1', 'JobScopeSearchPageV1', 'JobScopeSearchV1', 'JobStateV1',
-  'JobStatusV1', 'MediaType', 'NonnegativeInteger',
+  'JobStatusV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',
   'UtcInstant', 'WorkSearchCursor',
 ];

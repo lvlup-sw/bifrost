@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "receipt": {
+      "$ref": "#/$defs/ReceiptV1"
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobWorkerLaunchV1"
+      },
+      "maxItems": 200
+    },
+    "nextAfter": {
+      "$ref": "#/$defs/SequenceNumber"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "receipt",
+    "entries"
+  ],
+  "description": "A bounded page of supervisor launches for one retained admission, ordered by launch number.",
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "JobWorkerLaunchStateV1": {
+      "type": "string",
+      "enum": [
+        "reserved",
+        "externalWait",
+        "closed",
+        "retired"
+      ]
+    },
+    "JobWorkerLaunchV1": {
+      "type": "object",
+      "properties": {
+        "launchId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "number": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "state": {
+          "$ref": "#/$defs/JobWorkerLaunchStateV1"
+        },
+        "reservedAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "closedAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "retryAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "outcome": {
+          "$ref": "#/$defs/OutcomeKindV1"
+        }
+      },
+      "required": [
+        "launchId",
+        "number",
+        "state"
+      ],
+      "description": "One persisted supervisor launch. Historical records can lack reservation or closure time.",
+      "additionalProperties": false
+    },
+    "OutcomeKindV1": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "failed",
+        "cancelled",
+        "superseded",
+        "reviewRequired"
+      ]
+    },
+    "ReceiptV1": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "job": {
+          "$ref": "#/$defs/JobKeyV1"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "invocationId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "operationKey": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "workId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "generation": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "acceptedAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "admissionDeadline": {
+          "$ref": "#/$defs/UtcInstant"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "job",
+        "tenantId",
+        "invocationId",
+        "operationKey",
+        "workId",
+        "generation",
+        "acceptedAt",
+        "admissionDeadline"
+      ],
+      "description": "Retained record of the decision that admitted a job.",
+      "additionalProperties": false
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    },
+    "UtcInstant": {
+      "type": "string",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+      "format": "date-time",
+      "description": "An absolute UTC instant with zero to seven fractional-second digits."
+    }
+  }
+}

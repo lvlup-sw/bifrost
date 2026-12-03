@@ -460,5 +460,23 @@
     "contract": "JobActionAuditV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\",\"leaseId\":\"hidden-fence\"}"
+  },
+  {
+    "name": "historic supervisor retry can omit both timestamps",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":1,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\"}]}"
+  },
+  {
+    "name": "supervisor history excludes the provider evidence",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":1,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\",\"providerEvidence\":\"private\"}]}"
+  },
+  {
+    "name": "supervisor launch number is positive",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":0,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\"}]}"
   }
 ]

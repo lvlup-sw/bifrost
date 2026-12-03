@@ -18,7 +18,7 @@ internal sealed record WorkflowSupervisorLaunch(
     long? ActualSpend = null, AllocationOutcomeKind? Outcome = null, string? Reason = null,
     WorkerResultArtifact? Artifact = null, string? ResultJson = null, WorkflowEffectIntent? CompensableEffect = null,
     WorkerInferenceCandidate? InferenceCandidate = null, bool RequiresInferenceEvidence = false,
-    RecoveryArtifactRegistration? ArtifactRegistration = null);
+    RecoveryArtifactRegistration? ArtifactRegistration = null, DateTimeOffset? ReservedAt = null, DateTimeOffset? ClosedAt = null);
 
 internal sealed record WorkflowSupervisorBudget(
     string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);

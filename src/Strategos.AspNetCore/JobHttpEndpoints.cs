@@ -63,6 +63,13 @@ public static partial class JobHttpEndpoints
         }
 
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
+        if (registered?.IsService(typeof(IRemoteJobWorkerLaunchHistory)) == true)
+        {
+            group.MapGet(JobHttpProtocol.WorkerLaunchHistoryPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadWorkerLaunchHistoryAsync(context, new(service, job, version), workId));
+        }
+
         if (registered?.IsService(typeof(ScopeSearchHttpRegistration)) == true &&
             registered.IsService(typeof(IRemoteWorkflowWorkSearch)))
         {

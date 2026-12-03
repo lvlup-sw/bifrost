@@ -108,7 +108,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(run, intent.Job));
+                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(run, intent.Job), ReservedAt: now);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
                 await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
@@ -187,6 +187,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Phase = SupervisorLaunchPhase.Closed,
                 ActualSpend = actualSpend,
                 Reason = "The retired launch was stopped by the supervisor.",
+                ClosedAt = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false),
             }, actualSpend);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", ct).ConfigureAwait(false);
             return true;
@@ -284,6 +285,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
+                ClosedAt = now,
                 RetryAt = canRetry && launch.Number < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null,
                 ActualSpend = actualSpend,
                 Outcome = outcome,

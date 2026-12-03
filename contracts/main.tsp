@@ -183,6 +183,33 @@ model JobAttemptHistoryV2 {
   nextAfter?: SequenceNumber;
 }
 
+enum JobWorkerLaunchStateV1 {
+  reserved,
+  externalWait,
+  closed,
+  retired,
+}
+
+@doc("One persisted supervisor launch. Historical records can lack reservation or closure time.")
+model JobWorkerLaunchV1 {
+  launchId: Identifier;
+  number: SequenceNumber;
+  state: JobWorkerLaunchStateV1;
+  reservedAt?: UtcInstant;
+  closedAt?: UtcInstant;
+  retryAt?: UtcInstant;
+  outcome?: OutcomeKindV1;
+}
+
+@doc("A bounded page of supervisor launches for one retained admission, ordered by launch number.")
+model JobWorkerLaunchHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  @maxItems(200)
+  entries: JobWorkerLaunchV1[];
+  nextAfter?: SequenceNumber;
+}
+
 @doc("The externally visible facts of a committed outcome revision.")
 model JobOutcomeHistoryEntryV1 {
   revision: SequenceNumber;

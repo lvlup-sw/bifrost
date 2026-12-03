@@ -46,6 +46,15 @@ public static class DurableRemoteJobRegistration
         return services;
     }
 
+    /// <summary>Enables authorized worker launch history for retained, supervised work.</summary>
+    public static IServiceCollection AddStrategosDurableWorkerLaunchHistory(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddStrategosDurableRemoteJobAdmission();
+        services.TryAddScoped<IRemoteJobWorkerLaunchHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        return services;
+    }
+
     /// <summary>Enables retained-work discovery with the application's explicit scope search policy.</summary>
     public static IServiceCollection AddStrategosDurableWorkSearch<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowSearchAccess

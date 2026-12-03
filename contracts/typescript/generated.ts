@@ -145,6 +145,25 @@ export interface JobStatusV1 {
   readonly revision: NonnegativeInteger;
 }
 
+export interface JobWorkerLaunchHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly entries: ReadonlyArray<JobWorkerLaunchV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
+export type JobWorkerLaunchStateV1 = "reserved" | "externalWait" | "closed" | "retired";
+
+export interface JobWorkerLaunchV1 {
+  readonly launchId: Identifier;
+  readonly number: SequenceNumber;
+  readonly state: JobWorkerLaunchStateV1;
+  readonly reservedAt?: UtcInstant;
+  readonly closedAt?: UtcInstant;
+  readonly retryAt?: UtcInstant;
+  readonly outcome?: OutcomeKindV1;
+}
+
 export type MediaType = string;
 
 export type NonnegativeInteger = number;
@@ -200,6 +219,9 @@ export interface WireTypes {
   readonly JobScopeSearchV1: JobScopeSearchV1;
   readonly JobStateV1: JobStateV1;
   readonly JobStatusV1: JobStatusV1;
+  readonly JobWorkerLaunchHistoryV1: JobWorkerLaunchHistoryV1;
+  readonly JobWorkerLaunchStateV1: JobWorkerLaunchStateV1;
+  readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
@@ -225,6 +247,9 @@ export const schemaIds = {
   JobScopeSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
   JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
+  JobWorkerLaunchHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
+  JobWorkerLaunchStateV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
+  JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
@@ -827,6 +852,83 @@ export const schemaDocuments = {
       "revision"
     ],
     "description": "The current state of an exact retained admission. Revision is zero until an outcome commits.",
+    "additionalProperties": false
+  },
+  "JobWorkerLaunchHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "entries"
+    ],
+    "description": "A bounded page of supervisor launches for one retained admission, ordered by launch number.",
+    "additionalProperties": false
+  },
+  "JobWorkerLaunchStateV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
+    "type": "string",
+    "enum": [
+      "reserved",
+      "externalWait",
+      "closed",
+      "retired"
+    ]
+  },
+  "JobWorkerLaunchV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
+    "type": "object",
+    "properties": {
+      "launchId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "number": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json"
+      },
+      "reservedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "closedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "retryAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "outcome": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json"
+      }
+    },
+    "required": [
+      "launchId",
+      "number",
+      "state"
+    ],
+    "description": "One persisted supervisor launch. Historical records can lack reservation or closure time.",
     "additionalProperties": false
   },
   "MediaType": {

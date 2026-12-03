@@ -35,3 +35,9 @@ Each packaged JSON Schema is self-contained. Configure your Draft 2020-12 valida
 - Timestamps use an uppercase `T` and `Z` with up to seven fractional digits. The .NET writer converts a `DateTimeOffset` to UTC before serializing. UTC offsets expressed as digits are invalid on the wire.
 - Optional envelope fields are omitted when absent. `input` and `result` may contain explicit JSON null. A present result and its schema ID travel together. In C#, an omitted optional `JsonElement` has `ValueKind.Undefined`.
 - `WireJson` rejects duplicate JSON member names while reading UTF-8. TypeScript receives parsed values. A caller that requires the same duplicate policy must reject duplicates during parsing, before invoking `isWire`.
+
+## Supervisor launch history
+
+A dispatcher host can register `AddStrategosDurableWorkerLaunchHistory()` before mapping the Bifrost job routes. `BifrostClient.FindWorkerLaunchHistoryByWorkIdAsync` reads separately numbered supervisor launches for an authorized retained work receipt. Use `NextAfter` as the exclusive launch number for the same work ID.
+
+The state describes the durable supervisor record. A reserved launch can be running at the provider. A closed launch with a retry time records when the next launch becomes eligible. Older rows can omit the reservation and closure times. Allocator lease history remains available through the separate attempt endpoints.
