@@ -35,7 +35,8 @@ public static class DurableRemoteJobRegistration
         services.TryAddScoped(provider => new DurableRemoteJobAdmission(
             provider.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
-            provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>()));
+            provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
+            provider.GetService<IRemoteWorkflowSearchAccess>()));
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
@@ -43,11 +44,24 @@ public static class DurableRemoteJobRegistration
         services.TryAddScoped<IRemoteJobAttemptHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
+
+    /// <summary>Enables retained-work discovery with the application's explicit scope search policy.</summary>
+    public static IServiceCollection AddStrategosDurableWorkSearch<TAccess>(this IServiceCollection services)
+        where TAccess : class, IRemoteWorkflowSearchAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddStrategosDurableRemoteJobAdmission();
+        services.TryAddScoped<IRemoteWorkflowSearchAccess, TAccess>();
+        services.TryAddScoped<IRemoteWorkflowWorkSearch>(provider =>
+            provider.GetRequiredService<DurableRemoteJobAdmission>());
+        return services;
+    }
 }
 
-internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
-    WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access)
-    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory
+internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
+    WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
+    IRemoteWorkflowSearchAccess? searchAccess) : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
+    IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteWorkflowWorkSearch
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -147,7 +161,13 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             return null;
         }
 
-        var visit = await this.LoadVisitAsync(id, ct).ConfigureAwait(false);
+        return await this.ResolveLinkedVisitAsync(principal, job, workId, id, ct).ConfigureAwait(false);
+    }
+
+    private async Task<WorkflowVisitDocument?> ResolveLinkedVisitAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid invocationId, CancellationToken ct)
+    {
+        var visit = await this.LoadVisitAsync(invocationId, ct).ConfigureAwait(false);
         return visit is { Visit: { WorkId: var linked, Intent: var intent } } && linked == workId &&
             intent.Job.Name == job.Job && intent.Job.Version == job.Version &&
             await this.AllowsVisitAsync(principal, intent, submit: false, ct).ConfigureAwait(false)

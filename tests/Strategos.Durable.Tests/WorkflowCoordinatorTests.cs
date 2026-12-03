@@ -467,6 +467,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
+        public IRemoteWorkflowWorkSearch? RemoteWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowWorkSearch>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -596,7 +598,8 @@ public sealed partial class WorkflowCoordinatorTests
             PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null,
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
-            IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null)
+            IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
+            IRemoteWorkflowSearchAccess? searchAccess = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -647,6 +650,12 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(remoteAccess ?? new RemoteVisitAccess());
                 options.Services.AddStrategosDurableRemoteJobAdmission();
+                if (searchAccess is not null)
+                {
+                    options.Services.AddSingleton(searchAccess);
+                    options.Services.AddStrategosDurableWorkSearch<FixtureWorkAccess>();
+                }
+
                 if (effects)
                 {
                     options.Services.AddStrategosWorkflowEffects(
