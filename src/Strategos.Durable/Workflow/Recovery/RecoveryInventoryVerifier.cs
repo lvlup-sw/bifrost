@@ -17,9 +17,14 @@ public sealed record IsolatedRecoveryInventory(string BackupId, string BackupMan
 public interface IRecoveryArtifactReader
 {
     /// <summary>Opens the exact location and version using the required recoverable decryption key.</summary>
-    /// <remarks>Never fetch a mutable alias. The caller disposes an available stream.</remarks>
+    /// <remarks>Never fetch a mutable alias. Supply provider-attested retention for catalog operations.
+    /// The caller disposes an available stream.</remarks>
     ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference, CancellationToken cancellationToken);
 }
+
+/// <summary>Provider-attested retention for the exact artifact version and its decryption key.</summary>
+/// <remarks>The key horizon is required for an encrypted reference.</remarks>
+public sealed record RecoveryArtifactRetention(RecoveryReference Reference, DateTimeOffset VersionRetainUntil, DateTimeOffset? KeyRetainUntil = null);
 
 /// <summary>The result of opening the exact retained artifact version.</summary>
 public abstract record RecoveryArtifactRead
@@ -29,7 +34,11 @@ public abstract record RecoveryArtifactRead
     }
 
     /// <summary>The independently restored bytes, decrypted with the requested key if applicable.</summary>
-    public sealed record Available(Stream Content) : RecoveryArtifactRead;
+    public sealed record Available(Stream Content) : RecoveryArtifactRead
+    {
+        /// <summary>Retention independently verified by the reader for the opened version and key.</summary>
+        public RecoveryArtifactRetention? Retention { get; init; }
+    }
 
     /// <summary>The exact immutable object or executable version cannot be recovered.</summary>
     public sealed record VersionUnavailable : RecoveryArtifactRead;
@@ -47,8 +56,12 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
     private readonly IRecoveryArtifactReader artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
 
     /// <summary>Returns all failures that prevent treating the proposed inventory as recoverable.</summary>
-    public async Task<ImmutableArray<RecoveryVerificationFailure>> VerifyAsync(RecoveryInventory proposed,
-        IsolatedRecoveryInventory isolated, CancellationToken cancellationToken = default)
+    public Task<ImmutableArray<RecoveryVerificationFailure>> VerifyAsync(RecoveryInventory proposed,
+        IsolatedRecoveryInventory isolated, CancellationToken cancellationToken = default) =>
+        this.VerifyAsync(proposed, isolated, requiredRetention: null, cancellationToken);
+
+    internal async Task<ImmutableArray<RecoveryVerificationFailure>> VerifyAsync(RecoveryInventory proposed,
+        IsolatedRecoveryInventory isolated, DateTimeOffset? requiredRetention, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(proposed);
         ArgumentNullException.ThrowIfNull(isolated);
@@ -88,7 +101,8 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         foreach (var reference in references.OrderBy(entry => entry.Scope, StringComparer.Ordinal)
             .ThenBy(entry => entry.Kind).ThenBy(entry => entry.Location, StringComparer.Ordinal).ThenBy(entry => entry.Version, StringComparer.Ordinal))
         {
-            if (await this.VerifyReferenceAsync(reference, buffer, cancellationToken).ConfigureAwait(false) is { } failure)
+            var verification = await this.VerifyReferenceAsync(reference, buffer, requiredRetention, cancellationToken).ConfigureAwait(false);
+            if (verification.Failure is { } failure)
             {
                 failures.Add(failure);
             }
@@ -97,12 +111,13 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         return failures.ToImmutable();
     }
 
-    internal Task<RecoveryVerificationFailure?> VerifyReferenceAsync(RecoveryReference reference, CancellationToken ct) =>
-        this.VerifyReferenceAsync(reference, new byte[64 * 1024], ct);
+    internal Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, DateTimeOffset requiredRetention,
+        CancellationToken ct) => this.VerifyReferenceAsync(reference, new byte[64 * 1024], requiredRetention, ct);
 
-    private async Task<RecoveryVerificationFailure?> VerifyReferenceAsync(RecoveryReference reference, byte[] buffer, CancellationToken ct)
+    private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, byte[] buffer,
+        DateTimeOffset? requiredRetention, CancellationToken ct)
     {
-        RecoveryVerificationFailure Failure(string code) => new(code, reference.Scope, reference.Kind);
+        (RecoveryVerificationFailure, DateTimeOffset?) Failure(string code) => (new(code, reference.Scope, reference.Kind), null);
 
         try
         {
@@ -112,8 +127,21 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
                 case RecoveryArtifactRead.Available { Content: not null } available:
                     await using (var content = available.Content)
                     {
+                        DateTimeOffset? retainedThrough = null;
+                        if (requiredRetention is { } horizon)
+                        {
+                            var retention = VerifyRetention(reference, available.Retention, horizon);
+                            if (retention.Code is { } code)
+                            {
+                                return Failure(code);
+                            }
+
+                            retainedThrough = retention.RetainedThrough;
+                        }
+
                         return await MatchesAsync(content, reference, buffer, ct).ConfigureAwait(false)
-                            ? null : Failure("artifact-integrity-mismatch");
+                            ? (null, retainedThrough)
+                            : Failure("artifact-integrity-mismatch");
                     }
 
                 case RecoveryArtifactRead.VersionUnavailable:
@@ -128,6 +156,37 @@ public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
         {
             return Failure("artifact-unreadable");
         }
+    }
+
+    private static (string? Code, DateTimeOffset? RetainedThrough) VerifyRetention(
+        RecoveryReference reference, RecoveryArtifactRetention? retention, DateTimeOffset horizon)
+    {
+        if (retention is null)
+        {
+            return ("artifact-retention-unverified", null);
+        }
+
+        if (retention.Reference != reference)
+        {
+            return ("artifact-retention-mismatch", null);
+        }
+
+        if (retention.VersionRetainUntil < horizon)
+        {
+            return ("artifact-retention-insufficient", null);
+        }
+
+        if (reference.KeyVersion is null)
+        {
+            return (null, retention.VersionRetainUntil);
+        }
+
+        if (retention.KeyRetainUntil is not { } keyUntil || keyUntil < horizon)
+        {
+            return ("artifact-key-retention-insufficient", null);
+        }
+
+        return (null, keyUntil < retention.VersionRetainUntil ? keyUntil : retention.VersionRetainUntil);
     }
 
     private static async Task<bool> MatchesAsync(Stream content, RecoveryReference reference, byte[] buffer, CancellationToken ct)

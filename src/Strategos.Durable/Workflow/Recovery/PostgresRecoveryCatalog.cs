@@ -93,7 +93,8 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
     public async Task<RecoveryCatalogResult> SealAsync(RecoveryInventory proposed, IsolatedRecoveryInventory isolated,
         DateTimeOffset retainUntil, CancellationToken cancellationToken = default)
     {
-        var failures = await this.verifier.VerifyAsync(proposed, isolated, cancellationToken).ConfigureAwait(false);
+        var horizon = NormalizeCatalogTime(retainUntil);
+        var failures = await this.verifier.VerifyAsync(proposed, isolated, horizon, cancellationToken).ConfigureAwait(false);
         if (!failures.IsEmpty)
         {
             return new(null, failures);
@@ -104,7 +105,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             .ThenBy(reference => reference.Version, StringComparer.Ordinal).ThenBy(reference => reference.Size)
             .ThenBy(reference => reference.Sha256, StringComparer.Ordinal).ThenBy(reference => reference.KeyVersion, StringComparer.Ordinal);
         var normalized = proposed with { RecordedAt = proposed.RecordedAt.ToUniversalTime(), References = [.. references] };
-        var persisted = new CatalogPayload(normalized, isolated.ArchivedThrough, NormalizeCatalogTime(retainUntil));
+        var persisted = new CatalogPayload(normalized, isolated.ArchivedThrough, horizon);
         var payload = JsonSerializer.SerializeToUtf8Bytes(persisted);
         var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
 

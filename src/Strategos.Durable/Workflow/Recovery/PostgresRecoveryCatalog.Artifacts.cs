@@ -28,7 +28,9 @@ public sealed partial class PostgresRecoveryCatalog
     {
         ArgumentNullException.ThrowIfNull(workload);
         ArgumentNullException.ThrowIfNull(reference);
-        if (await this.verifier.VerifyReferenceAsync(reference, cancellationToken).ConfigureAwait(false) is { } failure)
+        var horizon = NormalizeCatalogTime(retainUntil);
+        var verification = await this.verifier.VerifyReferenceAsync(reference, horizon, cancellationToken).ConfigureAwait(false);
+        if (verification.Failure is { } failure)
         {
             return new(null, failure);
         }
@@ -39,7 +41,6 @@ public sealed partial class PostgresRecoveryCatalog
             return new(null, new("catalog-shares-workload-system", reference.Scope, reference.Kind));
         }
 
-        var horizon = NormalizeCatalogTime(retainUntil);
         var payload = JsonSerializer.SerializeToUtf8Bytes(reference);
         var id = ArtifactRegistrationId(workload, reference);
         await using (var command = new NpgsqlCommand("""
@@ -77,9 +78,12 @@ public sealed partial class PostgresRecoveryCatalog
         }
 
         DateTimeOffset retainedUntil = row.GetDateTime(1);
-        return retainedUntil >= horizon
-            ? new(new(id, reference, retainedUntil, row.GetDateTime(2)), null)
-            : new(null, new("artifact-retention-insufficient", reference.Scope, reference.Kind));
+        if (retainedUntil < horizon || verification.RetainedThrough is not { } verifiedUntil || retainedUntil > verifiedUntil)
+        {
+            return new(null, new("artifact-retention-insufficient", reference.Scope, reference.Kind));
+        }
+
+        return new(new(id, reference, retainedUntil, row.GetDateTime(2)), null);
     }
 
     internal async Task<bool> MatchesSnapshotRegistrationAsync(RecoveryPosition workload, RecoveryArtifactRegistration expected,
@@ -110,6 +114,24 @@ public sealed partial class PostgresRecoveryCatalog
         var payload = await row.GetFieldValueAsync<byte[]>(0, ct).ConfigureAwait(false);
         return payload.AsSpan().SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(expected.Reference))
             && row.GetDateTime(1) == expected.RetainUntil.UtcDateTime && row.GetDateTime(2) == expected.RegisteredAt.UtcDateTime;
+    }
+
+    internal async Task<bool> VerifySavedArtifactAsync(RecoveryPosition workload, RecoveryArtifactRegistration registration,
+        bool recentlyVerified, CancellationToken ct)
+    {
+        if (!await this.MatchesSnapshotRegistrationAsync(workload, registration, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        if (recentlyVerified)
+        {
+            return true;
+        }
+
+        var verified = await this.verifier.VerifyReferenceAsync(registration.Reference, registration.RetainUntil, ct).ConfigureAwait(false);
+        return verified.Failure is null
+            && await this.MatchesSnapshotRegistrationAsync(workload, registration, ct).ConfigureAwait(false);
     }
 
     private static string ArtifactRegistrationId(RecoveryPosition workload, RecoveryReference reference)

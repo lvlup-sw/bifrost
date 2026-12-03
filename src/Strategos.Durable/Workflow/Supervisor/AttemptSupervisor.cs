@@ -267,7 +267,7 @@ public sealed class AttemptSupervisor
             verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired, reason,
             verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken, candidate, registration)
             .ConfigureAwait(false);
-        var result = await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+        var result = await this.FinishAsync(claim, closed, cancellationToken, registration).ConfigureAwait(false);
         if (callback is not null)
         {
             if (closed is not null)
@@ -314,7 +314,8 @@ public sealed class AttemptSupervisor
         return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch, CancellationToken cancellationToken)
+    private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
+        CancellationToken cancellationToken, RecoveryArtifactRegistration? recentlyVerified = null)
     {
         if (launch is null)
         {
@@ -335,9 +336,9 @@ public sealed class AttemptSupervisor
             }
             else if (this.recovery is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
                 !RecoveryWorkerArtifactRegistrar.Matches(launch.Request.Address, saved, receipt.Reference) ||
-                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, cancellationToken).ConfigureAwait(false)))
+                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken).ConfigureAwait(false)))
             {
-                outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result lacks its independent artifact registration.");
+                outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result could not be verified against its independent artifact registration.");
             }
         }
 

@@ -280,6 +280,52 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    [NotInParallel]
+    public async Task ProtectedSupervisorRechecksKeyRetentionWhenResumingAClosedLaunch()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"supervisor-retention-{Guid.NewGuid():N}");
+        var authority = new SupervisorArtifactAuthority(keyAvailable: true);
+        var artifactCatalog = new PostgresRecoveryCatalog(control, new(authority));
+        await using var systemQuery = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
+        var systemId = (string)(await systemQuery.ExecuteScalarAsync())!;
+        await artifactCatalog.InitializeAsync(new RecoveryPosition(systemId, 1, "0/0"));
+        var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            recovery: new(gate, epoch), recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var started = await fixture.Supervisor.AdvanceAsync(claim);
+        await Assert.That(started.LaunchId).IsNotNull();
+        runner.Succeed(started.LaunchId!.Value, 27);
+
+        // The closure and independent receipt commit before the interrupted workflow result.
+        fixture.Fault.Cut(ExecutionTransaction.Outcome, "workflow-result");
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
+        var closed = await fixture.ReadSupervisorLaunchAsync(started.LaunchId.Value);
+        await Assert.That(closed.GetProperty("ArtifactRegistration").ValueKind).IsEqualTo(JsonValueKind.Object);
+        await Assert.That(await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1)).IsNull();
+        authority.KeyRetention = DateTimeOffset.UtcNow.AddMinutes(2);
+        var artifact = runner.VerifiedArtifact!;
+        var retryRegistrar = new RecoveryWorkerArtifactRegistrar(workload, artifactCatalog, authority);
+        var retried = await retryRegistrar.RegisterAsync(runner.Assignment(started.LaunchId.Value), artifact);
+        await Assert.That(retried.Failure?.Code).IsEqualTo("artifact-key-retention-insufficient");
+        var saved = closed.GetProperty("ArtifactRegistration").Deserialize<RecoveryArtifactRegistration>()!;
+        var shortRetry = await artifactCatalog.RegisterArtifactAsync(new RecoveryPosition(systemId, 1, "0/0"),
+            saved.Reference, DateTimeOffset.UtcNow.AddMinutes(1));
+        await Assert.That(shortRetry.Failure?.Code).IsEqualTo("artifact-retention-insufficient");
+
+        var outcome = await fixture.Supervisor.AdvanceAsync(claim);
+        await Assert.That(outcome.Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var recorded = await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1);
+        await Assert.That(recorded!.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+        await Assert.That(recorded.Outcome.Reason).Contains("could not be verified");
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedSupervisorRefusesStartupWithoutAnIndependentArtifactRegistrar()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
@@ -296,6 +342,8 @@ public sealed partial class WorkflowCoordinatorTests
     {
         private readonly DateTimeOffset horizon = DateTimeOffset.UtcNow.AddHours(2);
 
+        public DateTimeOffset? KeyRetention { get; set; }
+
         public ValueTask<WorkerRecoveryArtifact?> FindAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact,
             CancellationToken cancellationToken) => ValueTask.FromResult<WorkerRecoveryArtifact?>(new(new(request.Address.Tenant,
                 RecoveryReferenceKind.Object, $"immutable/{request.LaunchId:N}", "version-one", 2, Digest("27"), "fixture-offsite-key"),
@@ -304,6 +352,9 @@ public sealed partial class WorkflowCoordinatorTests
         public ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference, CancellationToken cancellationToken) =>
             ValueTask.FromResult<RecoveryArtifactRead>(keyAvailable
                 ? new RecoveryArtifactRead.Available(new MemoryStream("27"u8.ToArray()))
+                {
+                    Retention = new(reference, this.horizon, this.KeyRetention ?? this.horizon),
+                }
                 : new RecoveryArtifactRead.KeyUnavailable());
     }
 

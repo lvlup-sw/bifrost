@@ -55,10 +55,11 @@ public sealed class RecoveryWorkerArtifactRegistrar(
         return await this.catalog.RegisterArtifactAsync(position, reference, metadata.RetainUntil, cancellationToken).ConfigureAwait(false);
     }
 
-    internal async Task<bool> IsRegistrationCurrentAsync(RecoveryArtifactRegistration registration, CancellationToken cancellationToken)
+    internal async Task<bool> IsRegistrationCurrentAsync(RecoveryArtifactRegistration registration, bool recentlyVerified,
+        CancellationToken cancellationToken)
     {
         var position = await this.ReadWorkloadPositionAsync(cancellationToken).ConfigureAwait(false);
-        return await this.catalog.MatchesSnapshotRegistrationAsync(position, registration, cancellationToken).ConfigureAwait(false);
+        return await this.catalog.VerifySavedArtifactAsync(position, registration, recentlyVerified, cancellationToken).ConfigureAwait(false);
     }
 
     internal static bool Matches(DispatchAddress address, WorkerResultArtifact artifact, RecoveryReference reference) =>

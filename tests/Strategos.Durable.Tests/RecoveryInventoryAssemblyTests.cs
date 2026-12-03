@@ -53,6 +53,23 @@ public sealed class RecoveryInventoryAssemblyTests
         await Assert.That(missingKey.Failures.Single().Code).IsEqualTo("artifact-key-unavailable");
         authority.RemoveKey = false;
 
+        authority.AttestRetention = false;
+        var noRetention = await assembly.SealAsync(target);
+        await Assert.That(noRetention.Failures.Single().Code).IsEqualTo("artifact-retention-unverified");
+        authority.AttestRetention = true;
+        authority.ShortVersionRetention = true;
+        var shortVersion = await assembly.SealAsync(target);
+        await Assert.That(shortVersion.Failures.Single().Code).IsEqualTo("artifact-retention-insufficient");
+        authority.ShortVersionRetention = false;
+        authority.ShortKeyRetention = true;
+        var shortKey = await assembly.SealAsync(target);
+        await Assert.That(shortKey.Failures.Single().Code).IsEqualTo("artifact-key-retention-insufficient");
+        authority.ShortKeyRetention = false;
+        authority.RedirectRetention = true;
+        var redirectedRetention = await assembly.SealAsync(target);
+        await Assert.That(redirectedRetention.Failures.Single().Code).IsEqualTo("artifact-retention-mismatch");
+        authority.RedirectRetention = false;
+
         await using var resultRedirect = source.CreateCommand("""
             UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = jsonb_set(data, '{Schema}', '"other.schema.v1"')
             """);
@@ -95,6 +112,14 @@ public sealed class RecoveryInventoryAssemblyTests
         internal bool OmitCoverage { get; set; }
 
         internal bool RemoveKey { get; set; }
+
+        internal bool AttestRetention { get; set; } = true;
+
+        internal bool ShortVersionRetention { get; set; }
+
+        internal bool ShortKeyRetention { get; set; }
+
+        internal bool RedirectRetention { get; set; }
 
         public ValueTask<RecoverySnapshotWitness?> VerifySnapshotAsync(RecoveryAssemblyTarget target, RecoverySnapshotRole snapshotRole,
             CancellationToken cancellationToken)
@@ -140,8 +165,27 @@ public sealed class RecoveryInventoryAssemblyTests
             }
 
             var payload = reference.Kind == RecoveryReferenceKind.Object ? Encoding.UTF8.GetBytes("fixture artifact") : this.bytes.GetValueOrDefault(reference);
-            return ValueTask.FromResult<RecoveryArtifactRead>(payload is null ? new RecoveryArtifactRead.VersionUnavailable()
-                : new RecoveryArtifactRead.Available(new MemoryStream(payload)));
+            if (payload is null)
+            {
+                return ValueTask.FromResult<RecoveryArtifactRead>(new RecoveryArtifactRead.VersionUnavailable());
+            }
+
+            bool isObject = reference.Kind == RecoveryReferenceKind.Object;
+            var attestedReference = isObject && this.RedirectRetention
+                ? new RecoveryReference(reference.Scope, reference.Kind, reference.Location, reference.Version, reference.Size,
+                    reference.Sha256, "another-key")
+                : reference;
+            DateTimeOffset? keyUntil = isObject ? this.Horizon : null;
+            if (isObject && this.ShortKeyRetention)
+            {
+                keyUntil = this.Horizon.AddHours(-1);
+            }
+
+            var versionUntil = isObject && this.ShortVersionRetention ? this.Horizon.AddHours(-1) : this.Horizon;
+            return ValueTask.FromResult<RecoveryArtifactRead>(new RecoveryArtifactRead.Available(new MemoryStream(payload))
+            {
+                Retention = !isObject || this.AttestRetention ? new(attestedReference, versionUntil, keyUntil) : null,
+            });
         }
 
         private static string ComponentPayload(RecoveryComponentRequirement component) => component.Kind switch
