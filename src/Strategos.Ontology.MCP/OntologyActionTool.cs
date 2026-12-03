@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using Strategos.Ontology.Actions;
 using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Identity;
 using Strategos.Ontology.ObjectSets;
 
 namespace Strategos.Ontology.MCP;
@@ -24,6 +25,8 @@ public sealed class OntologyActionTool
     private readonly IActionDispatcher _actionDispatcher;
     private readonly IObjectSetProvider _objectSetProvider;
     private readonly ILogger<OntologyActionTool> _logger;
+
+    internal bool RequireDescriptorIdentity { get; init; }
 
     /// <summary>
     /// Initializes a new instance of the <see cref="OntologyActionTool"/> class.
@@ -180,10 +183,28 @@ public sealed class OntologyActionTool
                 CurrentMeta());
         }
 
-        var results = new List<ActionResult>(queryResult.Items.Count);
-        foreach (var item in queryResult.Items)
+        string[] objectIds;
+        if (this.RequireDescriptorIdentity)
         {
-            var itemId = item?.ToString() ?? string.Empty;
+            var descriptor = _graph.GetObjectType(domain, objectType)!;
+            var projector = new ObjectIdentityProjector();
+            try
+            {
+                objectIds = queryResult.Items.Select(item => projector.ProjectId(descriptor, item)).ToArray();
+            }
+            catch (Exception error) when (error is MissingIdAccessorException or NullKeyValueException)
+            {
+                return new ActionToolResult([new ActionResult(false, Error: "Action target identity unavailable.")], CurrentMeta());
+            }
+        }
+        else
+        {
+            objectIds = queryResult.Items.Select(item => item?.ToString() ?? string.Empty).ToArray();
+        }
+
+        var results = new List<ActionResult>(objectIds.Length);
+        foreach (var itemId in objectIds)
+        {
             var context = new ActionContext(principal, domain, objectType, itemId, action.Name)
             {
                 ActionDescriptor = action,

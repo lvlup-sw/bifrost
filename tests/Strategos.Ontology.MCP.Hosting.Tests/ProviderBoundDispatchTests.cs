@@ -1,4 +1,5 @@
 using System.IO.Pipelines;
+using System.Linq.Expressions;
 using System.Security.Claims;
 using System.Text.Json;
 
@@ -12,6 +13,8 @@ using ModelContextProtocol.Server;
 
 using Strategos.Ontology;
 using Strategos.Ontology.Actions;
+using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.MCP.Hosting;
 using Strategos.Ontology.ObjectSets;
 
@@ -23,7 +26,7 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 /// drive the tool end-to-end over the in-memory MCP duplex transport against an in-memory provider
 /// double (NO live database).
 /// </summary>
-public sealed class ProviderBoundDispatchTests
+public sealed partial class ProviderBoundDispatchTests
 {
     /// <summary>
     /// Boots an MCP client/server pair over an in-memory duplex transport with the ontology tools
@@ -209,32 +212,57 @@ public sealed class ProviderBoundDispatchTests
     }
 
     [Test]
-    public async Task ScopedCatalog_BindsAuthorizedCallsToTenantAndPreservesActionChecks()
+    public async Task ScopedCatalog_AppliesTenantAndActorPolicyBeforeReadsAndBeforeBothActionShapes()
     {
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
-        var north = new InMemoryObjectSetProvider(graph);
-        var south = new InMemoryObjectSetProvider(graph);
-        north.Seed(new TestPosition { Id = "P-1", Symbol = "NORTH" }, "North position");
-        south.Seed(new TestPosition { Id = "P-1", Symbol = "SOUTH" }, "South position");
+        var rows = new InMemoryObjectSetProvider(graph);
+        await SeedScopedRowsAsync(rows);
+        await VerifyScopedCatalogAsync(graph, rows);
+    }
 
-        var dispatcher = new DenyingActionDispatcher();
-        await using var northServices = new ServiceCollection().AddSingleton<IObjectSetProvider>(north)
-            .AddSingleton<IActionDispatcher>(dispatcher).BuildServiceProvider();
-        await using var southServices = new ServiceCollection().AddSingleton<IObjectSetProvider>(south)
-            .BuildServiceProvider();
+    private static async Task SeedScopedRowsAsync(IObjectSetWriter rows)
+    {
+        await rows.StoreAsync("TestPosition", new TestPosition
+            { Id = "P-1", Symbol = "NORTH-REVIEWER", Tenant = "north", Owner = "reviewer" });
+        await rows.StoreAsync("TestPosition", new TestPosition
+            { Id = "P-2", Symbol = "NORTH-SECOND", Tenant = "north", Owner = "second" });
+        await rows.StoreAsync("TestPosition", new TestPosition
+            { Id = "P-3", Symbol = "SOUTH-REVIEWER", Tenant = "south", Owner = "reviewer" });
+        await rows.StoreAsync("TestPosition", new TestPosition
+            { Id = "P-4", Symbol = "NORTH-BLOCKED-MUTATION", Tenant = "north", Owner = "reviewer" });
+        await rows.StoreAsync("TestOrder", new TestOrder
+            { OrderId = "ORDER-ALLOWED", Tenant = "north", Owner = "reviewer" });
+        await rows.StoreAsync("TestOrder", new TestOrder
+            { OrderId = "ORDER-WRONG-ACTOR", Tenant = "north", Owner = "second" });
+        await rows.StoreAsync("TestOrder", new TestOrder
+            { OrderId = "ORDER-WRONG-ROOT", Tenant = "north", Owner = "reviewer" });
+        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-ACTOR");
+        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-ALLOWED");
+        await rows.RelateAsync("TestPosition", "P-3", "Orders", "TestOrder", "ORDER-WRONG-ROOT");
+    }
 
+    private static async Task VerifyScopedCatalogAsync(OntologyGraph graph, IObjectSetProvider rows)
+    {
+        var mutations = new RecordingDispatcher();
+        var authority = new AuthorityAuthorizationActionDispatcher(mutations, graph);
+        var currentGrants = new LiveGrants();
         var services = new ServiceCollection();
-        ClaimsPrincipal current = Principal("north", "read", "act");
+        services.AddSingleton(graph);
+        services.AddSingleton<IObjectSetProvider>(rows);
+        services.AddSingleton<IActionDispatcher>(mutations);
+        services.AddSingleton<IScopedOntologyToolAuthorizer>(currentGrants);
+        services.AddSingleton<IScopedOntologyActionDispatcher>(new ScopedFixtureDispatcher(authority));
+        services.AddKnowledgeQueries<RowVisibility>();
+        ClaimsPrincipal current = Principal("north", "read", "act", "advanced");
         services.AddMcpServer()
             .AddScopedOntologyTools(
                 graph,
-                new Dictionary<string, string> { ["ontology_query"] = "read", ["ontology_action"] = "act" },
-                (_, tenant, actor) => (tenant, actor.PrincipalId) switch
+                new Dictionary<string, string>
                 {
-                    ("north", "reviewer") => northServices,
-                    ("south", "reviewer") => southServices,
-                    _ => null,
-                })
+                    ["ontology_query"] = "read", ["ontology_action"] = "act",
+                    ["ontology_validate"] = "advanced", ["ontology_traverse"] = "advanced",
+                },
+                static (provider, _, _) => provider)
             .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
             {
                 request.User = current;
@@ -246,43 +274,65 @@ public sealed class ProviderBoundDispatchTests
         {
             var tools = await client.ListToolsAsync();
             await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(new[] { "ontology_query", "ontology_action" });
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>()).AsTask());
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_validate", new Dictionary<string, object?>()).AsTask());
 
-            var queryArgs = new Dictionary<string, object?> { ["objectType"] = "TestPosition" };
-            var response = await client.CallToolAsync("ontology_query", queryArgs);
-            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH");
-            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("SOUTH");
+            var args = new Dictionary<string, object?> { ["objectType"] = "TestPosition" };
+            var response = await client.CallToolAsync("ontology_query", args);
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH-REVIEWER");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-SECOND");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("SOUTH-REVIEWER");
 
-            var action = await client.CallToolAsync("ontology_action", new Dictionary<string, object?>
+            var link = await client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { ["traverseLink"] = "Orders" });
+            var linked = link.StructuredContent!.Value.GetRawText();
+            await Assert.That(linked).Contains("ORDER-ALLOWED");
+            await Assert.That(linked).DoesNotContain("ORDER-WRONG-ACTOR");
+            await Assert.That(linked).DoesNotContain("ORDER-WRONG-ROOT");
+
+            foreach (string option in new[] { "filter", "semanticQuery", "include", "interfaceName" })
             {
-                ["objectType"] = "TestPosition",
-                ["objectId"] = "P-1",
-                ["action"] = "execute_trade",
-                ["request"] = new TestTradeExecutionRequest { Symbol = "NORTH", Quantity = 1 },
-            });
-            await Assert.That(action.StructuredContent!.Value.GetRawText()).Contains("Denied by the action policy.");
-            await Assert.That(dispatcher.Principal?.PrincipalId).IsEqualTo("reviewer");
-            await Assert.That(dispatcher.Principal?.GrantedAuthorities.Contains("act")).IsEqualTo(true);
+                await Assert.ThrowsAsync<McpProtocolException>(() =>
+                    client.CallToolAsync("ontology_query", new Dictionary<string, object?>(args) { [option] = "anything" }).AsTask());
+            }
+
+            foreach (string unavailable in new[] { "P-2", "P-3", "P-4" })
+            {
+                var denied = await client.CallToolAsync("ontology_action", ActionArgs(unavailable));
+                await Assert.That(denied.StructuredContent!.Value.GetRawText()).Contains("Action target unavailable.");
+            }
+
+            await Assert.That(mutations.Targets).IsEmpty();
+            var allowed = await client.CallToolAsync("ontology_action", ActionArgs("P-1"));
+            await Assert.That(allowed.StructuredContent!.Value.GetRawText()).Contains("P-1");
+            var filtered = ActionArgs();
+            filtered["filter"] = "unlowered caller filter";
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_action", filtered).AsTask());
+            await Assert.That(mutations.Targets).IsEquivalentTo(new[] { "P-1" });
+            await client.CallToolAsync("ontology_action", ActionArgs());
+            await Assert.That(mutations.Targets).IsEquivalentTo(new[] { "P-1", "P-1" });
+
+            currentGrants.Revoked = "act";
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_action", ActionArgs("P-1")).AsTask());
+            await Assert.That(mutations.Targets).IsEquivalentTo(new[] { "P-1", "P-1" });
+
+            current = ScopedPrincipal("north", "second", "read");
+            response = await client.CallToolAsync("ontology_query", args);
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("NORTH-SECOND");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
 
             current = Principal("south", "read");
-            response = await client.CallToolAsync("ontology_query", queryArgs);
-            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH");
-            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH");
+            response = await client.CallToolAsync("ontology_query", args);
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).Contains("SOUTH-REVIEWER");
+            await Assert.That(response.StructuredContent!.Value.GetRawText()).DoesNotContain("NORTH-REVIEWER");
 
-            foreach (var denied in new[]
-            {
-                Principal("north"),
-                Principal("unknown", "read"),
-                new ClaimsPrincipal(),
-                new ClaimsPrincipal(
-                    new[] { Principal("north", "read").Identity!, Principal("south", "read").Identity! }
-                        .Cast<ClaimsIdentity>()),
-            })
-            {
-                current = denied;
-                await Assert.That(await client.ListToolsAsync()).IsEmpty();
-                await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_query", queryArgs).AsTask());
-            }
+            current = Principal("north", "read");
+            ((ClaimsIdentity)current.Identity!).AddClaim(new Claim("sub", "conflicting-actor"));
+            await Assert.That(await client.ListToolsAsync()).IsEmpty();
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", args).AsTask());
         }
         finally
         {
@@ -292,6 +342,49 @@ public sealed class ProviderBoundDispatchTests
             }
         }
     }
+
+    [Test]
+    public async Task ScopedCatalog_DoesNotFallBackToRawServices()
+    {
+        var graph = TestOntologyGraphFactory.CreateTradingGraph();
+        var services = new ServiceCollection();
+        services.AddSingleton<IObjectSetProvider>(new InMemoryObjectSetProvider(graph));
+        services.AddSingleton<IActionDispatcher, RecordingDispatcher>();
+        services.AddSingleton<IScopedOntologyToolAuthorizer, LiveGrants>();
+        services.AddMcpServer()
+            .AddScopedOntologyTools(graph,
+                new Dictionary<string, string> { ["ontology_query"] = "read", ["ontology_action"] = "act" },
+                static (provider, _, _) => provider)
+            .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+            {
+                request.User = Principal("north", "read", "act");
+                return next(request, token);
+            }));
+
+        var (client, disposables, _) = await ConnectAsync(services);
+        try
+        {
+            await Assert.That(await client.ListToolsAsync()).IsEmpty();
+            await Assert.ThrowsAsync<McpProtocolException>(() =>
+                client.CallToolAsync("ontology_query", new Dictionary<string, object?> { ["objectType"] = "TestPosition" }).AsTask());
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_action", ActionArgs("P-1")).AsTask());
+        }
+        finally
+        {
+            foreach (var disposable in disposables)
+            {
+                await disposable.DisposeAsync();
+            }
+        }
+    }
+
+    private static Dictionary<string, object?> ActionArgs(string? objectId = null) => new()
+    {
+        ["objectType"] = "TestPosition",
+        ["objectId"] = objectId,
+        ["action"] = "execute_trade",
+        ["request"] = new TestTradeExecutionRequest { Symbol = "fixture", Quantity = 1 },
+    };
 
     [Test]
     public async Task ScopedCatalog_RejectsAdditionalSdkTools()
@@ -307,23 +400,63 @@ public sealed class ProviderBoundDispatchTests
             () => _ = provider.GetRequiredService<IOptions<McpServerOptions>>().Value);
     }
 
-    private static ClaimsPrincipal Principal(string tenant, params string[] grants) => new(new ClaimsIdentity(
+    private static ClaimsPrincipal Principal(string tenant, params string[] grants) => ScopedPrincipal(tenant, "reviewer", grants);
+
+    private static ClaimsPrincipal ScopedPrincipal(string tenant, string actor, params string[] grants) => new(new ClaimsIdentity(
         new[]
         {
             new Claim(ActionPrincipalClaimTypes.Tenant, tenant),
             new Claim(ActionPrincipalClaimTypes.PrincipalType, "User"),
-            new Claim(ClaimTypes.NameIdentifier, "reviewer"),
+            new Claim(ClaimTypes.NameIdentifier, actor),
         }.Concat(grants.Select(grant => new Claim(ActionPrincipalClaimTypes.Authority, grant))),
         authenticationType: "test-transport"));
 
-    private sealed class DenyingActionDispatcher : IActionDispatcher
+    private sealed class LiveGrants : IScopedOntologyToolAuthorizer
     {
-        public ActionPrincipal? Principal { get; private set; }
+        internal string? Revoked { get; set; }
+
+        public ValueTask<bool> HasGrantAsync(KnowledgeScope scope, string grant, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(grant != this.Revoked);
+    }
+
+    private sealed class RowVisibility : IKnowledgeAccessPolicy
+    {
+        public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
+        {
+            var tenant = scope.TenantId;
+            var owner = scope.Actor.PrincipalId;
+            if (typeof(T) == typeof(TestPosition))
+            {
+                Expression<Func<TestPosition, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                return (Expression<Func<T, bool>>)(object)filter;
+            }
+
+            if (typeof(T) == typeof(TestOrder))
+            {
+                Expression<Func<TestOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                return (Expression<Func<T, bool>>)(object)filter;
+            }
+
+            return null;
+        }
+    }
+
+    private sealed class ScopedFixtureDispatcher(IActionDispatcher pipeline) : IScopedOntologyActionDispatcher
+    {
+        public Task<ActionResult> DispatchAsync(KnowledgeScope scope, ActionContext context, object request, CancellationToken cancellationToken) =>
+            scope.TenantId == "north" && scope.Actor.PrincipalId == "reviewer" && context.ObjectId == "P-1"
+                ? pipeline.DispatchAsync(context, request, cancellationToken)
+                : Task.FromResult(new ActionResult(false, Error: "Action target unavailable."));
+    }
+
+    private sealed class RecordingDispatcher : IActionDispatcher
+    {
+        internal List<string> Targets { get; } = [];
 
         public Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default)
         {
-            Principal = context.Principal;
-            return Task.FromResult(new ActionResult(false, Error: "Denied by the action policy."));
+            this.Targets.Add(context.ObjectId);
+            return Task.FromResult(new ActionResult(true, new TestTradeExecutionResult { Success = true, TradeId = context.ObjectId }));
         }
     }
 }

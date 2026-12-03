@@ -6,12 +6,14 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
 using Strategos.Ontology.Actions;
 using Strategos.Ontology.Events;
 using Strategos.Ontology.MCP;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Query;
 using Strategos.Ontology.Retrieval;
@@ -172,6 +174,12 @@ public static class OntologyServerToolFactory
             string? cursor = null,
             CancellationToken ct = default) =>
         {
+            if (context.Services?.GetService<KnowledgeScope>() is not null &&
+                (filter is not null || interfaceName is not null || include is not null || semanticQuery is not null))
+            {
+                throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
+            }
+
             var tool = new OntologyQueryTool(
                 graph,
                 ResolveObjectSetProvider(context),
@@ -206,7 +214,16 @@ public static class OntologyServerToolFactory
                 ?? throw new InvalidOperationException(
                     "ontology_action requires an IActionDispatcher to be registered in the host's service provider.");
 
-            var tool = new OntologyActionTool(graph, dispatcher, ResolveObjectSetProvider(context));
+            bool scoped = context.Services?.GetService<KnowledgeScope>() is not null;
+            if (scoped && filter is not null)
+            {
+                throw new McpProtocolException("Scoped action filters are unavailable.", McpErrorCode.InvalidParams);
+            }
+
+            var tool = new OntologyActionTool(graph, dispatcher, ResolveObjectSetProvider(context))
+            {
+                RequireDescriptorIdentity = scoped,
+            };
             var principalResolver = context.Services?.GetService<IActionPrincipalResolver>()
                 ?? ClaimsActionPrincipalResolver.Instance;
             var principal = context.User?.Identity?.IsAuthenticated is not true

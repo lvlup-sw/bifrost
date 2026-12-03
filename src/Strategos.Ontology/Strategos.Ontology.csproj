@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="$(AssemblyName).MCP.Hosting" />
     <!-- The Npgsql traversal SQL-shape tests (t10, DR-7/DR-10) construct
          adversarial multi-registration / SymbolKey-only ontology graphs via the
          internal OntologyGraph constructor — the SAME fixtures the in-memory

@@ -343,7 +343,7 @@ public sealed class ObjectSet<T> where T : class
         return item?.ToString() ?? string.Empty;
     }
 
-    private ObjectTypeDescriptor? ResolveTraversalTarget<TLinked>(
+    internal ObjectTypeDescriptor? ResolveTraversalTarget<TLinked>(
         string linkName,
         string? explicitDescriptorName)
         where TLinked : class

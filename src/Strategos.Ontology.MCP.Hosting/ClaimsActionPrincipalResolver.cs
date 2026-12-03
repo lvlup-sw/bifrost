@@ -26,9 +26,12 @@ public sealed class ClaimsActionPrincipalResolver : IActionPrincipalResolver
             return null;
         }
 
-        var principalType = identity.FindFirst(ActionPrincipalClaimTypes.PrincipalType)?.Value;
-        var principalId = identity.FindFirst(ClaimTypes.NameIdentifier)?.Value
-            ?? identity.FindFirst("sub")?.Value;
+        var principalTypes = identity.FindAll(ActionPrincipalClaimTypes.PrincipalType)
+            .Select(claim => claim.Value).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        var principalIds = identity.FindAll(ClaimTypes.NameIdentifier).Concat(identity.FindAll("sub"))
+            .Select(claim => claim.Value).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+        var principalType = principalTypes is [var type] ? type : null;
+        var principalId = principalIds is [var id] ? id : null;
 
         return string.IsNullOrWhiteSpace(principalType) || string.IsNullOrWhiteSpace(principalId)
             ? null

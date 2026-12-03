@@ -4,7 +4,7 @@ using Strategos.Ontology.ObjectSets;
 namespace Strategos.Ontology.Knowledge;
 
 /// <summary>Opens immutable, query-only object sets with an explicit authorization policy.</summary>
-public sealed class KnowledgeQuery
+public sealed partial class KnowledgeQuery
 {
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _provider;

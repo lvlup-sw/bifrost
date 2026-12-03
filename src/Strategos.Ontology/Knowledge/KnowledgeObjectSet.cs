@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Linq.Expressions;
+using Strategos.Ontology.Descriptors;
 using Strategos.Ontology.ObjectSets;
 using Strategos.Ontology.Retrieval;
 
@@ -33,6 +34,13 @@ public sealed class KnowledgeObjectSet<T> where T : class
     /// <summary>Traverses a registered link and authorizes access to the target descriptor.</summary>
     public KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string name) where TLinked : class
         => _query.Scope(_scope, _source.TraverseLink<TLinked>(name));
+
+    internal KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string target) where TLinked : class
+        => _query.Scope(_scope, _source.TraverseLink<TLinked>(linkName, target));
+
+    internal ObjectTypeDescriptor ResolveTraversalTarget(string linkName) =>
+        _source.ResolveTraversalTarget<object>(linkName, explicitDescriptorName: null)
+        ?? throw new NotSupportedException("The traversal target has no registered descriptor.");
 
     /// <summary>Materializes a bounded page of visible objects.</summary>
     public Task<ObjectSetResult<T>> ReadAsync(int limit, int offset = 0, CancellationToken ct = default)

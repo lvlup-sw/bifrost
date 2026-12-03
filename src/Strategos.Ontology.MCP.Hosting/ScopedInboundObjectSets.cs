@@ -1,0 +1,65 @@
+using System.Diagnostics.CodeAnalysis;
+
+using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.Knowledge;
+using Strategos.Ontology.ObjectSets;
+
+namespace Strategos.Ontology.MCP.Hosting;
+
+// The legacy MCP wire adapter still constructs its paging expression. Bound
+// services translate only the approved shape into the typed Knowledge path.
+internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope) : IObjectSetProvider
+{
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
+    public async Task<ObjectSetResult<T>> ExecuteAsync<T>(ObjectSetExpression expression, CancellationToken ct) where T : class
+    {
+        if (expression is not PageExpression page)
+        {
+            throw new NotSupportedException("Scoped MCP reads require a bounded page.");
+        }
+
+        var (root, link) = page.Source switch
+        {
+            RootExpression direct => (direct, (string?)null),
+            TraverseLinkExpression { Source: RootExpression origin, TargetDescriptorName: null } hop => (origin, hop.LinkName),
+            _ => throw new NotSupportedException("The requested query cannot be authorized by the scoped MCP adapter."),
+        };
+
+        var descriptors = graph.ObjectTypes.Where(type => type.Name == root.ObjectTypeName).Take(2).ToArray();
+        if (descriptors is not [var descriptor])
+        {
+            throw new NotSupportedException("The query has no unique storage partition.");
+        }
+
+        var bounded = await knowledge.ReadByDescriptorAsync(scope, descriptor, link, null, page.Limit, page.Offset, ct);
+        return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
+    }
+
+    [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
+    [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
+    internal async Task<bool> CanSeeAsync(ObjectTypeDescriptor descriptor, string id, CancellationToken ct)
+    {
+        try
+        {
+            var result = await knowledge.ReadByDescriptorAsync(scope, descriptor, null, id, 2, 0, ct);
+            return result.Items.Count == 1;
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    public IAsyncEnumerable<T> StreamAsync<T>(ObjectSetExpression expression, CancellationToken ct) where T : class =>
+        throw new NotSupportedException("Scoped MCP streaming is unavailable.");
+
+    public Task<ScoredObjectSetResult<T>> ExecuteSimilarityAsync<T>(SimilarityExpression expression, CancellationToken ct) where T : class =>
+        throw new NotSupportedException("Scoped MCP requires an approved semantic retrieval profile.");
+
+    public Task EnsureSchemaAsync<T>(CancellationToken ct) where T : class =>
+        throw new NotSupportedException("MCP cannot provision schema.");
+
+    public Task EnsureAllSchemasAsync(CancellationToken ct) =>
+        throw new NotSupportedException("MCP cannot provision schema.");
+}

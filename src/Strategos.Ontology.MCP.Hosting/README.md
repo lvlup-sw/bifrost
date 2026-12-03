@@ -58,9 +58,21 @@ Each tool preserves the originating descriptor's `OutputSchema`, annotations, an
 
 MIT
 
-For a tenant-scoped MCP endpoint, use `AddScopedOntologyTools` with an explicit
-map of tool names to required grants. The transport supplies the authenticated
-caller, including one `strategos:tenant` claim. The host binds request services to
-that tenant and the resolved ontology actor. Return no services for an unknown
-tenant or actor. Action calls still run through the scoped services'
-`IActionDispatcher` and its ontology authorization policy.
+For a tenant-scoped MCP endpoint, use `AddScopedOntologyTools` with a map of
+tool names to required grants. The transport supplies one authenticated identity
+with one `strategos:tenant` claim and a consistent actor identifier. Bind services
+for that tenant and actor. The scoped catalog requires
+`IScopedOntologyToolAuthorizer` and checks its live grant at discovery and execution.
+
+Register the shared `KnowledgeQuery` with `AddKnowledgeQueries<TPolicy>()` and
+the same graph passed to the MCP catalog. `ontology_query` supports bounded
+structural reads and a named direct link. Knowledge applies its tenant and actor
+policy to the root and every returned link target before paging.
+
+To expose `ontology_action`, also register `IScopedOntologyActionDispatcher`.
+Both explicit-ID and batch calls check Knowledge visibility. The host dispatcher
+must authorize the tenant, actor and exact target at mutation time and then
+invoke the existing ontology action pipeline under that authority.
+
+Scoped semantic queries, raw filters, interface narrowing, include options,
+validation, and edge-attribute traversal are unavailable through this catalog.

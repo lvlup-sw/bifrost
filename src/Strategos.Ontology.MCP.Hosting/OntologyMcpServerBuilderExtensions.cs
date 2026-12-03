@@ -10,7 +10,9 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Strategos.Ontology;
 using Strategos.Ontology.Actions;
+using Strategos.Ontology.Knowledge;
 using Strategos.Ontology.MCP.Hosting;
+using Strategos.Ontology.ObjectSets;
 
 namespace Microsoft.Extensions.DependencyInjection;
 
@@ -86,7 +88,7 @@ public static class OntologyMcpServerBuilderExtensions
     /// <param name="builder">The MCP server builder.</param>
     /// <param name="graph">The ontology graph for tool descriptors.</param>
     /// <param name="requiredGrants">Maps each intentionally exposed tool name to its required grant.</param>
-    /// <param name="bindServices">Selects request services scoped to the authenticated tenant and actor.</param>
+    /// <param name="bindServices">Selects request services with the live grant authorizer, Knowledge query and, if exposed, scoped action dispatcher.</param>
     /// <returns>The same server builder for transport registration.</returns>
     [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types; not safe under trimming.")]
     [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
@@ -111,42 +113,65 @@ public static class OntologyMcpServerBuilderExtensions
             throw new ArgumentException("Every exposed ontology tool requires a known name and a nonempty grant.", nameof(requiredGrants));
         }
 
-        McpRequestHandler<ListToolsRequestParams, ListToolsResult> list = (request, cancellationToken) =>
+        McpRequestHandler<ListToolsRequestParams, ListToolsResult> list = async (request, cancellationToken) =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var scope = ResolveScope(request);
-            var authorized = scope is not null && bindServices(scope.Services, scope.Tenant, scope.Principal) is not null
-                ? tools.Values.Where(tool => HasGrant(scope.Principal, grants[tool.ProtocolTool.Name]))
-                    .Select(tool => tool.ProtocolTool).OrderBy(tool => tool.Name, StringComparer.Ordinal).ToArray()
-                : [];
-            return ValueTask.FromResult(new ListToolsResult { Tools = authorized });
+            var binding = ResolveBinding(request);
+            if (binding is null)
+            {
+                return new ListToolsResult { Tools = [] };
+            }
+
+            List<Tool> authorized = [];
+            foreach (var (name, tool) in tools.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            {
+                if (binding.Supports(name) && await binding.HasGrantAsync(grants[name], cancellationToken))
+                {
+                    authorized.Add(tool.ProtocolTool);
+                }
+            }
+
+            return new ListToolsResult { Tools = authorized };
         };
 
         McpRequestHandler<CallToolRequestParams, CallToolResult> call = async (request, cancellationToken) =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var scope = ResolveScope(request);
-            if (scope is null
-                || request.Params is not { } parameters
+            if (request.Params is not { } parameters
                 || !tools.TryGetValue(parameters.Name, out var tool)
-                || !HasGrant(scope.Principal, grants[parameters.Name])
-                || bindServices(scope.Services, scope.Tenant, scope.Principal) is not { } scopedServices)
+                || ResolveBinding(request) is not { } binding
+                || !binding.Supports(parameters.Name)
+                || !await binding.HasGrantAsync(grants[parameters.Name], cancellationToken))
             {
                 throw new McpProtocolException("Tool unavailable.", McpErrorCode.InvalidParams);
             }
 
-            // Keep existing provider-bound handlers and authorization on the dispatched action.
-            // The outer MCP grant never replaces ontology action policy.
-            request.Services = new ScopedToolServices(scopedServices, scope.Principal);
+            var originalServices = request.Services;
+            request.Services = binding.ForTool(grants[parameters.Name]);
             try
             {
                 return await tool.InvokeAsync(request, cancellationToken);
             }
             finally
             {
-                request.Services = scope.Services;
+                request.Services = originalServices;
             }
         };
+
+        ScopedToolBinding? ResolveBinding(MessageContext request)
+        {
+            if (ResolveScope(request) is not { } scope ||
+                bindServices(scope.Services, scope.Tenant, scope.Principal) is not { } services ||
+                services.GetService<IScopedOntologyToolAuthorizer>() is not { } authorizer)
+            {
+                return null;
+            }
+
+            var identity = new KnowledgeScope(scope.Tenant, scope.Principal);
+            var knowledge = services.GetService<KnowledgeQuery>();
+            var sets = knowledge?.UsesGraph(graph) == true ? new ScopedInboundObjectSets(graph, knowledge, identity) : null;
+            return new ScopedToolBinding(graph, identity, authorizer, sets, services.GetService<IScopedOntologyActionDispatcher>());
+        }
 
         builder.WithListToolsHandler(list).WithCallToolHandler(call);
         builder.Services.AddOptions<McpServerOptions>().Validate(
@@ -182,17 +207,80 @@ public static class OntologyMcpServerBuilderExtensions
             : null;
     }
 
-    private static bool HasGrant(ActionPrincipal principal, string grant) =>
-        principal.GrantedAuthorities.Contains(grant, StringComparer.Ordinal);
-
     private sealed record CallerScope(IServiceProvider Services, string Tenant, ActionPrincipal Principal);
 
-    private sealed class ScopedToolServices(IServiceProvider tenantServices, ActionPrincipal principal)
+    private sealed class ScopedToolBinding(
+        OntologyGraph graph,
+        KnowledgeScope scope,
+        IScopedOntologyToolAuthorizer authorizer,
+        ScopedInboundObjectSets? sets,
+        IScopedOntologyActionDispatcher? actions)
+    {
+        public bool Supports(string name) => name switch
+        {
+            "ontology_query" => sets is not null,
+            "ontology_action" => sets is not null && actions is not null,
+            "ontology_explore" => true,
+            _ => false,
+        };
+
+        public ValueTask<bool> HasGrantAsync(string grant, CancellationToken ct) =>
+            scope.Actor.GrantedAuthorities.Contains(grant, StringComparer.Ordinal)
+                ? authorizer.HasGrantAsync(scope, grant, ct)
+                : ValueTask.FromResult(false);
+
+        [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
+        [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
+        public IServiceProvider ForTool(string grant) =>
+            new ScopedToolServices(scope, sets, actions is null || sets is null ? null : new ScopedAction(this, grant));
+
+        private sealed class ScopedAction(ScopedToolBinding binding, string grant) : IActionDispatcher
+        {
+            [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
+            [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
+            public Task<ActionResult> DispatchAsync(ActionContext context, object request, CancellationToken ct = default) =>
+                binding.DispatchAsync(grant, context, request, ct);
+        }
+
+        [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
+        [RequiresUnreferencedCode("Runtime descriptor types are required by the MCP host.")]
+        private async Task<ActionResult> DispatchAsync(string grant, ActionContext context, object request, CancellationToken ct)
+        {
+            if (sets is null || actions is null || string.IsNullOrWhiteSpace(context.ObjectId) ||
+                graph.GetObjectType(context.Domain, context.ObjectType) is not { } descriptor ||
+                !await sets.CanSeeAsync(descriptor, context.ObjectId, ct) ||
+                !await this.HasGrantAsync(grant, ct))
+            {
+                return new ActionResult(false, Error: "Action target unavailable.");
+            }
+
+            return await actions.DispatchAsync(scope, context with { Principal = scope.Actor }, request, ct);
+        }
+    }
+
+    private sealed class ScopedToolServices(KnowledgeScope scope, ScopedInboundObjectSets? sets, IActionDispatcher? dispatcher)
         : IServiceProvider, IActionPrincipalResolver
     {
-        public object? GetService(Type serviceType) =>
-            serviceType == typeof(IActionPrincipalResolver) ? this : tenantServices.GetService(serviceType);
+        public object? GetService(Type serviceType)
+        {
+            if (serviceType == typeof(IActionPrincipalResolver))
+            {
+                return this;
+            }
 
-        public ActionPrincipal Resolve(ClaimsPrincipal caller) => principal;
+            if (serviceType == typeof(KnowledgeScope))
+            {
+                return scope;
+            }
+
+            if (serviceType == typeof(IObjectSetProvider))
+            {
+                return sets;
+            }
+
+            return serviceType == typeof(IActionDispatcher) ? dispatcher : null;
+        }
+
+        public ActionPrincipal Resolve(ClaimsPrincipal caller) => scope.Actor;
     }
 }

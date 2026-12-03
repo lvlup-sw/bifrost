@@ -10,6 +10,8 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 // ontology classes are sealed.
 public sealed record TestPosition
 {
+    public string Tenant { get; init; } = "";
+    public string Owner { get; init; } = "";
     public string Id { get; init; } = "";
     public string Symbol { get; init; } = "";
     public decimal Quantity { get; init; }
@@ -17,6 +19,8 @@ public sealed record TestPosition
 
 public sealed record TestOrder
 {
+    public string Tenant { get; init; } = "";
+    public string Owner { get; init; } = "";
     public string OrderId { get; init; } = "";
     public string PositionId { get; init; } = "";
     public decimal Amount { get; init; }
