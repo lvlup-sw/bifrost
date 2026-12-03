@@ -27,6 +27,8 @@ internal static class CalendarMath
             ? null : FromUtcTicks(ticks + duration.Ticks);
     }
 
+    // Treat Cronos as a wall-clock matcher. The compiled contract skips nonexistent
+    // wall times and selects the earlier UTC instant of a repeated wall time.
     internal static DateTimeOffset? NextCron(CronExpression expression, TimeZoneInfo zone, DateTimeOffset after, bool preserveCronosTransitions)
     {
         if (preserveCronosTransitions)
@@ -34,8 +36,6 @@ internal static class CalendarMath
             return expression.GetNextOccurrence(after, zone);
         }
 
-        // Treat Cronos as a wall-clock matcher. The compiled contract skips nonexistent
-        // wall times and selects the earlier UTC instant of a repeated wall time.
         var wall = new DateTimeOffset(TimeZoneInfo.ConvertTime(after, zone).DateTime, TimeSpan.Zero);
         while (expression.GetNextOccurrence(wall, TimeZoneInfo.Utc) is { } candidate)
         {

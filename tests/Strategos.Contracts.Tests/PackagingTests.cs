@@ -70,6 +70,16 @@ public class PackagingTests
         }
     }
 
+    // The fixtures are content (T32): ensure they exist on disk first — the
+    // #53 export writes them under artifacts/builder-fixtures/.
+    // Read the packed version from the canonical file name.
+    // The package manifest must carry the same version.
+    // All four families' schemas embedded under contentFiles/.../schemas/.
+    // 0.13.0 — the #193 kernel. The authority lattice must cross the wire (it
+    // was CLR-only), and the #204 manifest root must ship, or the kernel is
+    // present in TypeSpec and absent from the artifact consumers actually read.
+    // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
+    // The compiled contracts assembly ships under lib/.
     /// <summary>
     /// Verifies that the NuGet package matches the npm version and includes the
     /// contracts assembly, schemas, and fixtures used by downstream consumers.
@@ -84,8 +94,6 @@ public class PackagingTests
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
 
-        // The fixtures are content (T32): ensure they exist on disk first — the
-        // #53 export writes them under artifacts/builder-fixtures/.
         await EnsureFixturesExportedAsync();
 
         var outputDir = Directory.CreateTempSubdirectory("contracts-pack-").FullName;
@@ -102,14 +110,12 @@ public class PackagingTests
                 .FirstOrDefault(p => !p.EndsWith(".symbols.nupkg", StringComparison.Ordinal));
             await Assert.That(nupkg).IsNotNull();
 
-            // Read the packed version from the canonical file name.
             var fileName = Path.GetFileName(nupkg!);
             await Assert.That(fileName).IsEqualTo($"LevelUp.Strategos.Contracts.{expectedVersion}.nupkg")
                 .Because($"the package must version at exactly {expectedVersion}. Found {fileName}.");
 
             using var archive = ZipFile.OpenRead(nupkg!);
 
-            // The package manifest must carry the same version.
             var nuspec = archive.Entries.First(e =>
                 e.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
             using (var reader = new StreamReader(nuspec.Open()))
@@ -125,7 +131,6 @@ public class PackagingTests
                 await Assert.That(entries).Contains("contentFiles/any/any/invariant-fixtures/" + fixture);
             }
 
-            // All four families' schemas embedded under contentFiles/.../schemas/.
             const string schemaPath = "contentFiles/any/any/schemas/";
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryForkFrameConflict.json");
             await Assert.That(entries).Contains(e =>
@@ -173,9 +178,6 @@ public class PackagingTests
                 && e.EndsWith("agwf-catalog.json", StringComparison.Ordinal))
                 .Because("the AGWF catalog must ship under diagnostics/ for Exarchos extract.");
 
-            // 0.13.0 — the #193 kernel. The authority lattice must cross the wire (it
-            // was CLR-only), and the #204 manifest root must ship, or the kernel is
-            // present in TypeSpec and absent from the artifact consumers actually read.
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("/AuthorityLatticeV1.json", StringComparison.Ordinal))
@@ -193,7 +195,6 @@ public class PackagingTests
                 && e.EndsWith("/ProofCatalogV1.json", StringComparison.Ordinal))
                 .Because("the #204 portable proof manifest root must be embedded.");
 
-            // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
             var fixtureEntries = entries
                 .Where(e => e.StartsWith("contentFiles/any/any/fixtures/", StringComparison.Ordinal)
                     && e.EndsWith(".json", StringComparison.Ordinal))
@@ -201,7 +202,6 @@ public class PackagingTests
             await Assert.That(fixtureEntries.Count).IsGreaterThanOrEqualTo(100)
                 .Because("Exarchos extracts the ≥100 builder fixtures from the package.");
 
-            // The compiled contracts assembly ships under lib/.
             await Assert.That(entries).Contains(e =>
                 e.StartsWith("lib/", StringComparison.Ordinal)
                 && e.EndsWith("Strategos.Contracts.dll", StringComparison.Ordinal))

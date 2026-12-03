@@ -106,6 +106,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    // The typed handler can execute arbitrary service code. Run it outside the admission lock.
     private void SelectWork()
     {
         while (this.active < limits.Concurrency && this.turns.First is { Value: var tenant })
@@ -127,7 +128,6 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
 
-            // The typed handler can execute arbitrary service code. Run it outside the admission lock.
             _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
     }
@@ -153,6 +153,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
     private void UpdateTurn(TenantQueue tenant, KeyQueue key)
     {
         bool keyEligible = key.Pending.Count > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency);
@@ -160,7 +161,6 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         bool tenantHasSlot = tenant.Active < perTenantConcurrency;
         tenant.Turn = UpdateQueue(this.turns, tenant, tenant.Turn, tenant.ReadyKeys.Count != 0 && tenantHasSlot);
 
-        // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
         var keyReady = keyEligible ? key.Pending.Count : 0;
         tenant.ReadyPending += keyReady - key.ReadyPending;
         key.ReadyPending = keyReady;

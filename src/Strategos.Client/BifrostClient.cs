@@ -269,6 +269,8 @@ public sealed class BifrostClient
         return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    // Older hosts and intermediaries can return plain or malformed 409 bodies.
+    // Preserve the HTTP error when the typed payload cannot be verified.
     private static async Task<DispatchConflictV2?> ReadCollisionAsync(
         HttpContent content, JobRequestV1 request, CancellationToken cancellationToken)
     {
@@ -285,8 +287,6 @@ public sealed class BifrostClient
         }
         catch (Exception error) when (IsLookupError(error, cancellationToken))
         {
-            // Older hosts and intermediaries can return plain or malformed 409 bodies.
-            // Preserve the HTTP error when the typed payload cannot be verified.
             return null;
         }
     }

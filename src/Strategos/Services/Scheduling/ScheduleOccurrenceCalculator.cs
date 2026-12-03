@@ -75,6 +75,7 @@ public static class ScheduleOccurrenceCalculator
     /// <summary>Calculates a bounded batch from the persisted cursor and an explicit clock.</summary>
     public static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now) => Reconcile(state, now, null);
 
+    // No remaining missed intervals qualify for replay. Advance without scanning them individually.
     internal static WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now,
         Func<DateTimeOffset, DateTimeOffset?>? registered)
     {
@@ -107,7 +108,6 @@ public static class ScheduleOccurrenceCalculator
         if (next is { } late && late < window.LateBefore && scanned < ScanLimit && occurrences.Count < BatchLimit &&
             CanSkipIntervals())
         {
-            // No remaining missed intervals qualify for replay. Advance without scanning them individually.
             var (last, count) = IntervalScheduleJitter.LastBefore(state.Schedule, late, window.LateBefore);
             window = window with { LatestLate = last, LateCount = window.LateCount + count };
             next = Next(state.Schedule, cadence, last, registered);

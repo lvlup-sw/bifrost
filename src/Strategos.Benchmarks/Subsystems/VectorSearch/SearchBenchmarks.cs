@@ -37,6 +37,7 @@ public class SearchBenchmarks
     [Params(100, 1000, 10000)]
     public int DocumentCount { get; set; }
 
+    // Use a consistent query for all benchmarks
     /// <summary>
     /// Sets up the benchmark by populating the vector store with test documents.
     /// </summary>
@@ -45,7 +46,6 @@ public class SearchBenchmarks
     {
         this.search = new SeededDocumentSearch(this.DocumentCount);
 
-        // Use a consistent query for all benchmarks
         var queries = TestDocuments.CreateQueries(1);
         this.query = queries[0];
     }

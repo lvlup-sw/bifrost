@@ -8,6 +8,7 @@ namespace Strategos.Durable.Workflow.Effects;
 public sealed partial class WorkflowEffectJournal
 {
     // The caller already holds the generation lock and staged this exact success.
+    // An outcome committed without a link cannot acquire one on replay.
     internal static async Task<bool> BindSuccessfulOutcomeAsync(
         WorkflowTransactionContext context, OutcomeNotification outcome, WorkflowEffectIntent expected, OutcomeStatus status,
         CancellationToken cancellationToken)
@@ -25,7 +26,6 @@ public sealed partial class WorkflowEffectJournal
 
         if (status == OutcomeStatus.Duplicate)
         {
-            // An outcome committed without a link cannot acquire one on replay.
             return await ReadBoundAppliedCaseAsync(tx, outcome, cancellationToken).ConfigureAwait(false) == id;
         }
 

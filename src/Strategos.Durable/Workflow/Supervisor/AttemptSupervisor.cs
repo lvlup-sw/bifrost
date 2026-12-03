@@ -118,6 +118,7 @@ public sealed class AttemptSupervisor
         return this.store.IsRetiredAsync(launchId, cancellationToken);
     }
 
+    // Unknown or quarantined scopes retain the durable reservation.
     /// <summary>Reconciles open launches after their work has permanently lost eligibility.</summary>
     /// <remarks>Expired leases remain available for takeover. Ambiguous stop results retain their capacity and spend.</remarks>
     public async Task<int> SweepRetiredAsync(int limit, CancellationToken cancellationToken = default)
@@ -146,7 +147,6 @@ public sealed class AttemptSupervisor
             }
             catch (Exception error) when (error is WorkerLaunchUncertainException or RecoveryGateException)
             {
-                // Unknown or quarantined scopes retain the durable reservation.
             }
         }
 
@@ -178,6 +178,9 @@ public sealed class AttemptSupervisor
         }
     }
 
+    // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
+    // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
+    // Require a provider tombstone before a new attempt can reuse the stable effect identity.
     private async Task<SupervisorResult> AdvanceLaunchAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
@@ -200,7 +203,6 @@ public sealed class AttemptSupervisor
                 return new(SupervisorDisposition.Waiting, launch.Id);
             }
 
-            // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
             seen = await this.CallRunnerAsync(launch, ct => this.launcher.StartAsync(launch.Request, claim, ct),
                 observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
                 cancellationToken).ConfigureAwait(false);
@@ -209,7 +211,6 @@ public sealed class AttemptSupervisor
         switch (seen.State)
         {
             case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
-                // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
                 return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
             case IsolatedWorkerState.ExternalWait:
                 if (!await this.store.WaitAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
@@ -221,7 +222,6 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Succeeded:
                 return await this.CompleteAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
             case IsolatedWorkerState.Failed:
-                // Require a provider tombstone before a new attempt can reuse the stable effect identity.
                 return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
             case IsolatedWorkerState.Stopped:
                 return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);

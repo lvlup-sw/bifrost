@@ -13,6 +13,8 @@ namespace Strategos.Ontology.Npgsql.Tests.Integration;
 
 public sealed class ScopedKnowledgeNpgsqlTests
 {
+    // Regression for the existing optional ANN path: an out-of-scope nearest
+    // neighbor must not consume the only slot in the scoped result.
     [Test]
     [SkipIfNoPostgres]
     public async Task RankingAndTraversalApplyTenantAndActorScopeBeforeTopK()
@@ -47,8 +49,6 @@ public sealed class ScopedKnowledgeNpgsqlTests
             var query = scope.ServiceProvider.GetRequiredService<KnowledgeQuery>();
             await ScopedKnowledgeFixture.VerifyAsync(query);
 
-            // Regression for the existing optional ANN path: an out-of-scope nearest
-            // neighbor must not consume the only slot in the scoped result.
             var root = new RootExpression(typeof(ScopedKnowledgeFixture.Document), ScopedKnowledgeFixture.Subject.ObjectTypeName);
             var filter = policy.ReadFilter<ScopedKnowledgeFixture.Document>(
                 ScopedKnowledgeFixture.GrantedScope(), ScopedKnowledgeFixture.Subject)!;

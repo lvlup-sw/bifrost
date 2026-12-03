@@ -24,6 +24,8 @@ public sealed partial class ScheduleJournalTests
     private static readonly string Digest = new('a', 64);
     private static readonly VersionedKey Job = new("export", 1);
 
+    // Simulate a committed workload transaction whose independent acknowledgement was lost.
+    // Represent the restored snapshot for the other scope by removing its post-point registration and receipt.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task RecoveryQuarantinesAcknowledgedIngressMissingFromTheRestoredWorkload()
@@ -44,7 +46,6 @@ public sealed partial class ScheduleJournalTests
         var retainedScope = PostgresWorkflowScheduleJournal.GetRecoveryScope(retained.Scope);
         var lostScope = PostgresWorkflowScheduleJournal.GetRecoveryScope(lost.Scope);
 
-        // Simulate a committed workload transaction whose independent acknowledgement was lost.
         await using (var unknown = control.CreateCommand("""
             UPDATE strategos_recovery_control.permit SET disposition = 3
             WHERE installation = $1 AND scope = $2 AND mutation = 0 AND disposition = 1
@@ -59,7 +60,6 @@ public sealed partial class ScheduleJournalTests
         const string restorePoint = "schedule-ingress-restore-point";
         var current = await gate.FenceAsync(new(original, "verified-fence", restorePoint, restore));
 
-        // Represent the restored snapshot for the other scope by removing its post-point registration and receipt.
         Guid lostPermit;
         Guid lostOperation;
         await using var restored = await source.OpenConnectionAsync();

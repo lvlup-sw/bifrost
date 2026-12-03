@@ -105,6 +105,7 @@ public sealed partial class KnowledgeQuery
         predicate as Expression<Func<T, bool>>
             ?? throw new NotSupportedException("The filter does not match the scoped descriptor.");
 
+    // An implementation can record the CLR name while the interface is published under an ontology alias.
     internal bool MatchesInterface(ActionSubject subject, string? interfaceName)
     {
         if (interfaceName is null)
@@ -120,7 +121,6 @@ public sealed partial class KnowledgeQuery
 
         var descriptor = _graph.GetObjectType(subject.DomainName, subject.ObjectTypeName)
             ?? throw new NotSupportedException("The query requires a registered object type.");
-        // An implementation can record the CLR name while the interface is published under an ontology alias.
         return descriptor.ImplementedInterfaces.Any(item => item.InterfaceType == requested.InterfaceType);
     }
 

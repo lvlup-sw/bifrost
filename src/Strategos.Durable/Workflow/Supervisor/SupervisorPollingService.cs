@@ -68,6 +68,7 @@ internal sealed partial class SupervisorPollingService(
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
     }
 
+    // The allocator row remains eligible when its independent recovery scope is cleared.
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -126,7 +127,6 @@ internal sealed partial class SupervisorPollingService(
             }
             catch (RecoveryGateException)
             {
-                // The allocator row remains eligible when its independent recovery scope is cleared.
             }
         }
     }

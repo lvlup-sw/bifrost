@@ -26,6 +26,7 @@ internal static class DurableExecutionTelemetry
     private static readonly Counter<long> ScheduleArchives =
         Meter.CreateCounter<long>("bifrost.scheduling.archived", "{occurrence}");
 
+    // Measurement listeners cannot change a committed archive.
     internal static void RecordScheduleArchive(int count)
     {
         try
@@ -34,10 +35,10 @@ internal static class DurableExecutionTelemetry
         }
         catch (Exception)
         {
-            // Measurement listeners cannot change a committed archive.
         }
     }
 
+    // A measurement listener cannot change the committed claim.
     internal static void RecordFirstClaimDelay(TimeSpan delay)
     {
         try
@@ -46,10 +47,10 @@ internal static class DurableExecutionTelemetry
         }
         catch (Exception)
         {
-            // A measurement listener cannot change the committed claim.
         }
     }
 
+    // Measurement listeners cannot change a committed schedule disposition.
     internal static void RecordScheduleSettlement(WorkflowOccurrenceStatus status, int count, TimeSpan? deliveryLag = null)
     {
         if (count == 0)
@@ -67,10 +68,10 @@ internal static class DurableExecutionTelemetry
         }
         catch (Exception)
         {
-            // Measurement listeners cannot change a committed schedule disposition.
         }
     }
 
+    // An in-process measurement listener cannot change the committed receipt.
     internal static async Task<AdmissionResult> ObserveAdmissionAsync(Func<Task<AdmissionResult>> work)
     {
         var result = await work().ConfigureAwait(false);
@@ -88,12 +89,12 @@ internal static class DurableExecutionTelemetry
         }
         catch (Exception)
         {
-            // An in-process measurement listener cannot change the committed receipt.
         }
 
         return result;
     }
 
+    // Preserve the original committed outcome even if a listener fails.
     internal static async Task<OutcomeResult> ObserveOutcomeAsync(Func<Task<OutcomeResult>> work)
     {
         var result = await work().ConfigureAwait(false);
@@ -109,7 +110,6 @@ internal static class DurableExecutionTelemetry
             }
             catch (Exception)
             {
-                // Preserve the original committed outcome even if a listener fails.
             }
         }
 

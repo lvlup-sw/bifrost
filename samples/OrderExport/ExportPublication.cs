@@ -33,6 +33,7 @@ internal sealed class ExportPublication(
         fence.ExecuteAsync(run.Tenant, run.Scope, (_, token) =>
             coordinator.StartAsync(run, JsonSerializer.SerializeToElement(initial, ExportJson.Default.ExportState), inputs, token), ct);
 
+    // An uncertain send stays in the journal until the exact destination can prove its result.
     internal Task<PublicationResult> PublishAsync(WorkflowRunIdentity run, bool paused, bool advisory, CancellationToken ct) =>
         fence.ExecuteAsync(run.Tenant, run.Scope, async (connection, token) =>
         {
@@ -74,11 +75,11 @@ internal sealed class ExportPublication(
             }
             catch (Exception error) when (error is IOException or ExportDestinationConflictException)
             {
-                // An uncertain send stays in the journal until the exact destination can prove its result.
                 return new PublicationResult(PublicationDisposition.Reconcile);
             }
         }, ct);
 
+    // A file with no authorized case is not evidence of an Order Export send.
     private async Task<PublicationResult> PublishVerifiedAsync(PinnedPublication publication, byte[] bytes, CancellationToken ct)
     {
         var (anchor, _, receipt, intent) = publication;
@@ -91,7 +92,6 @@ internal sealed class ExportPublication(
 
         if (await destination.ReadAsync(receipt.RelativePath, ct).ConfigureAwait(false) is not null)
         {
-            // A file with no authorized case is not evidence of an Order Export send.
             return new(PublicationDisposition.Reconcile);
         }
 

@@ -6,6 +6,7 @@ using global::Bifrost.Contracts;
 
 public sealed class WireConformanceTests
 {
+    // Malformed envelopes and unsupported schema revisions must be rejected.
     [Test]
     public void SharedFixtures_HaveMatchingWireBehavior()
     {
@@ -40,7 +41,6 @@ public sealed class WireConformanceTests
             }
             catch (JsonException) when (!valid)
             {
-                // Malformed envelopes and unsupported schema revisions must be rejected.
             }
 
             if (valid != (written is not null))

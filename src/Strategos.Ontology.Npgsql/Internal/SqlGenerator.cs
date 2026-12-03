@@ -75,6 +75,7 @@ internal static class SqlGenerator
         return sb.ToString();
     }
 
+    // Apply scope and content filters before the top-K limit.
     /// <summary>
     /// Builds a similarity query with pgvector ITERATIVE-SCAN knobs (DR-13/R8): the
     /// supplied <see cref="IterativeScanOptions"/> are emitted as transaction-scoped
@@ -143,7 +144,6 @@ internal static class SqlGenerator
             sb.Append($"SET LOCAL hnsw.ef_search = {efSearch}; ");
         }
 
-        // Apply scope and content filters before the top-K limit.
         sb.Append("WITH ann AS (");
         sb.Append(BuildSimilarityQuery(schema, tableName, metric, whereClause));
         sb.Append(") SELECT id, data, distance FROM ann ORDER BY distance");

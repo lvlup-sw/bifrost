@@ -101,6 +101,8 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         this.authority = authority;
     }
 
+    // Runtime mutations lock the installation before touching permits. Take the same
+    // lock order during migration, and avoid taking DDL locks for a current schema.
     /// <summary>Provision an installation initialized at epoch one. Use an operator credential for this migration.</summary>
     public async Task<RecoveryEpoch> InitializeAsync(string installation, CancellationToken cancellationToken = default)
     {
@@ -124,8 +126,6 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         {
             if (await current.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
             {
-                // Runtime mutations lock the installation before touching permits. Take the same
-                // lock order during migration, and avoid taking DDL locks for a current schema.
                 await using var migration = new NpgsqlCommand(Schema, connection, transaction);
                 await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }

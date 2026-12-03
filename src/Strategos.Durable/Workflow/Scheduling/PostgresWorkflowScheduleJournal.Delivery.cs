@@ -200,6 +200,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return admission;
     }
 
+    // Keep the original payload and key even while the shared queue has no pending capacity.
     private async Task<AdmissionResult> AdmitOccurrenceAsync(NpgsqlTransaction transaction, AllocationRequest request,
         DurableJobRoute route, CancellationToken cancellationToken)
     {
@@ -210,7 +211,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
             : await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         if (intent == IntentStatus.PendingOverloaded)
         {
-            // Keep the original payload and key even while the shared queue has no pending capacity.
             intent = await this.allocator.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
             if (intent == IntentStatus.Recorded)
             {

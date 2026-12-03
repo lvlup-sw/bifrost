@@ -71,6 +71,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(0L);
     }
 
+    // Only the Wolverine timeout handler sends this inbox acknowledgement. No timeout is called by the test.
     [Test]
     public async Task ScheduledApprovalTimeoutCommitsScopedInboxAcknowledgementAfterTheWinningDecision()
     {
@@ -93,7 +94,6 @@ public sealed partial class WorkflowCoordinatorTests
         var committed = harness.StopAt(new(ExecutionTransaction.Resume, TransactionMoment.AfterCommit, invocation));
         try
         {
-            // Only the Wolverine timeout handler sends this inbox acknowledgement. No timeout is called by the test.
             await acknowledged.Reached.WaitAsync(ct);
             acknowledged.Continue();
             await beforeCommit.Reached.WaitAsync(ct);

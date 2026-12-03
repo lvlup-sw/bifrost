@@ -4,6 +4,8 @@ namespace Strategos.Durable.Allocation;
 
 public sealed partial class PostgresAllocator
 {
+    // A physical pool may switch to keyed operation only after unkeyed work has drained.
+    // The caller holds the pool lock while checking or first setting this policy.
     private static async Task CheckFairnessPolicyAsync(
         NpgsqlTransaction transaction, AllocationRequest request, DurableFairnessLimits? limits, CancellationToken cancellationToken)
     {
@@ -17,8 +19,6 @@ public sealed partial class PostgresAllocator
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Pending);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(keyed.Concurrency);
 
-            // A physical pool may switch to keyed operation only after unkeyed work has drained.
-            // The caller holds the pool lock while checking or first setting this policy.
             await using var configure = Command(transaction, """
                 UPDATE strategos_allocation.pool SET fairness_pending = $2, fairness_concurrency = $3
                 WHERE pool = $1 AND relaxed_version = 0 AND fairness_pending IS NULL AND NOT EXISTS (

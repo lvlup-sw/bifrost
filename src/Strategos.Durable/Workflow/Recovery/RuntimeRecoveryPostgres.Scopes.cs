@@ -112,6 +112,8 @@ public sealed partial class PostgresRecoveryRuntimeGate
         return permits;
     }
 
+    // Pause new permits for this comparison. A previously cleared scope must also be idle
+    // before comparing its local state to an independently observed boundary.
     /// <summary>Record reconciliation or quarantine for one exact scope in a recovering installation.</summary>
     public async Task<RecoveryScopeReconciliation> ReconcileScopeAsync(RecoveryEpoch epoch, RecoveryScope scope,
         IRecoveryReconciliationAuthority reconciliation, CancellationToken cancellationToken = default)
@@ -135,8 +137,6 @@ public sealed partial class PostgresRecoveryRuntimeGate
             throw new RecoveryGateException("Scope reconciliation requires an externally fenced recovery epoch.");
         }
 
-        // Pause new permits for this comparison. A previously cleared scope must also be idle
-        // before comparing its local state to an independently observed boundary.
         await using (var active = new NpgsqlCommand("""
             SELECT EXISTS (SELECT 1 FROM strategos_recovery_control.permit
                 WHERE installation = $1 AND epoch = $2 AND disposition = 0

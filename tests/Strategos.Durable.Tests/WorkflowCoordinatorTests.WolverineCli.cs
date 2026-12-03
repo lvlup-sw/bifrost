@@ -99,6 +99,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // Wait for the child's SQLite schema before querying its delivery tables.
     [Test]
     public async Task WolverineCliDeadLettersAPermanentRemoteRejection()
     {
@@ -121,7 +122,6 @@ public sealed partial class WorkflowCoordinatorTests
             var stderr = producer.StandardError.ReadToEndAsync(ct);
             try
             {
-                // Wait for the child's SQLite schema before querying its delivery tables.
                 while (!File.Exists(dbFile))
                 {
                     if (producer.HasExited)
@@ -169,6 +169,7 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    // The test output uses the shared ASP.NET framework instead of copying its matching hosting assemblies.
     private static Process StartProducer(string bearer, params string[] command)
     {
         string testsPath = typeof(WorkflowCoordinatorTests).Assembly.Location;
@@ -178,7 +179,6 @@ public sealed partial class WorkflowCoordinatorTests
             RedirectStandardOutput = true,
             RedirectStandardError = true,
         };
-        // The test output uses the shared ASP.NET framework instead of copying its matching hosting assemblies.
         start.ArgumentList.Add("exec");
         start.ArgumentList.Add("--runtimeconfig");
         start.ArgumentList.Add(Path.ChangeExtension(testsPath, ".runtimeconfig.json"));
@@ -213,6 +213,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public Task Reached => this.reached.Task;
 
+        // Killing the producer interrupts the request without providing a response.
         public async Task InvokeAsync(HttpContext context, RequestDelegate next)
         {
             if (context.Request.Path != "/bifrost/v1/jobs")
@@ -251,7 +252,6 @@ public sealed partial class WorkflowCoordinatorTests
             }
             catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
             {
-                // Killing the producer interrupts the request without providing a response.
             }
             catch (Exception failure)
             {

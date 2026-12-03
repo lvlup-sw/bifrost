@@ -31,6 +31,7 @@ public sealed class DurableDispatchRoutes
     {
     }
 
+    // PostgreSQL stores intervals with microsecond precision.
     /// <summary>Registers routes and exact dispatcher-side projections for their declared fairness keys.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
         IEnumerable<DurableFairnessBinding> fairness)
@@ -102,7 +103,6 @@ public sealed class DurableDispatchRoutes
             if (route.Limits.ReceiptRetention is { } retention)
             {
                 ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
-                // PostgreSQL stores intervals with microsecond precision.
                 long storedTicks = retention.Ticks - retention.Ticks % TimeSpan.TicksPerMicrosecond;
                 if (job.ReceiptRetention is { } minimum && storedTicks < minimum.Ticks)
                 {

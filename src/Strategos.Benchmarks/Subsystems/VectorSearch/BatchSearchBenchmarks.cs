@@ -40,6 +40,7 @@ public class BatchSearchBenchmarks
     [Params(1000)]
     public int DocumentCount { get; set; }
 
+    // Create 10 queries for batch operations
     /// <summary>
     /// Sets up the benchmark by populating the vector store with test documents.
     /// </summary>
@@ -48,7 +49,6 @@ public class BatchSearchBenchmarks
     {
         this.search = new SeededDocumentSearch(this.DocumentCount);
 
-        // Create 10 queries for batch operations
         this.queries = TestDocuments.CreateQueries(10);
     }
 

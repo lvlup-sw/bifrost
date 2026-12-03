@@ -14,6 +14,7 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 using Strategos.Services.Scheduling;
 
+// The handler timed out. A timeout waiting for the smoke case itself fails the probe.
 var builder = Service.Create(RuntimeProbe.Name);
 RuntimeProbe.Define(builder);
 var compiled = Require(ServiceCompiler.Compile(builder.Build()));
@@ -152,7 +153,6 @@ try
     }
     catch (TimeoutException error) when (ReferenceEquals(timedCompletion.Exception?.InnerException, error))
     {
-        // The handler timed out. A timeout waiting for the smoke case itself fails the probe.
     }
 
     Check(await successor.Ticket!.Completion.WaitAsync(smokeDeadline) == "A-successor" &&

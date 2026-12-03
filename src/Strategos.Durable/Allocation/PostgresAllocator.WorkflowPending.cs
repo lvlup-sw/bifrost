@@ -119,6 +119,7 @@ public sealed partial class PostgresAllocator
             : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
     }
 
+    // All dispatchers under the pool lock use the same samples until an admission advances the cursor.
     private static async Task<bool> IsNextWorkflowAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits,
         RelaxedDispatchTopology? topology, long lastPosition, CancellationToken cancellationToken)
@@ -161,7 +162,6 @@ public sealed partial class PostgresAllocator
         }
         while (await selected.ReadAsync(cancellationToken).ConfigureAwait(false) && selected.GetString(0) == request.Tenant);
 
-        // All dispatchers under the pool lock use the same samples until an admission advances the cursor.
         var draw = new Random(unchecked((int)(lastPosition ^ (lastPosition >> 32))));
         return topology.SelectEligible(stripe => heads[stripe], head => head.Rank, draw)?.InvocationId == request.InvocationId;
     }
@@ -175,6 +175,7 @@ public sealed partial class PostgresAllocator
         await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
     }
 
+    // The caller holds the occurrence locks, so a late delivery cannot reserve these rows again.
     internal static async Task CloseScheduledPendingAsync(NpgsqlTransaction transaction,
         IReadOnlyList<ScheduledPendingIdentity> scheduled, CancellationToken cancellationToken)
     {
@@ -183,7 +184,6 @@ public sealed partial class PostgresAllocator
             return;
         }
 
-        // The caller holds the occurrence locks, so a late delivery cannot reserve these rows again.
         await using var close = Command(transaction, """
             DELETE FROM strategos_allocation.workflow_pending AS p
             USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])

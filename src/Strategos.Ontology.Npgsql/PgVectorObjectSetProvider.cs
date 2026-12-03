@@ -269,20 +269,26 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         SimilarityExpression expression, CancellationToken ct = default) where T : class
         => await ExecuteSimilarityCoreAsync<T>(expression, exactScope: false, ct);
 
+    // 1. Resolve table name from the expression's declared descriptor name
+    //    (honors explicit names supplied via GetObjectSet<T>(descriptorName);
+    //    see ResolveTableName docs / bug #31). Resolved before embedding so an
+    //    unregistered descriptor is refused without any provider work.
+    // 2. Get query vector: use expression.QueryVector if provided, else embed QueryText
+    // 3. Translate Source expression (handles Filter, Include, Root transparently)
+    // 4. Execute. When iterative-scan knobs are configured (DR-13/R8) the search
+    //    is an ANN CTE run inside a transaction so the SET LOCAL knobs take
+    //    effect; otherwise the pre-DR-13 single-statement query is used.
+    // SET LOCAL is transaction-scoped: the knobs apply only inside this
+    // transaction and never leak onto the pooled connection.
     private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
         SimilarityExpression expression, bool exactScope, CancellationToken ct) where T : class
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        // 1. Resolve table name from the expression's declared descriptor name
-        //    (honors explicit names supplied via GetObjectSet<T>(descriptorName);
-        //    see ResolveTableName docs / bug #31). Resolved before embedding so an
-        //    unregistered descriptor is refused without any provider work.
         var tableName = exactScope
             ? ResolveTableName(expression.Source.ScopedSelectionDescriptor, _graph)
             : ResolveTableName(expression, _graph);
 
-        // 2. Get query vector: use expression.QueryVector if provided, else embed QueryText
         var queryVector = expression.QueryVector
             ?? await _embeddingProvider.EmbedAsync(expression.QueryText, ct);
 
@@ -301,14 +307,10 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return new(scopedItems, scopedItems.Count, ObjectSetInclusion.Properties, scopedScores);
         }
 
-        // 3. Translate Source expression (handles Filter, Include, Root transparently)
         var sourceTranslation = ExpressionTranslator.Translate(expression.Source);
         var whereClause = sourceTranslation.WhereClause;
         var filterParams = sourceTranslation.Parameters;
 
-        // 4. Execute. When iterative-scan knobs are configured (DR-13/R8) the search
-        //    is an ANN CTE run inside a transaction so the SET LOCAL knobs take
-        //    effect; otherwise the pre-DR-13 single-statement query is used.
         var items = new List<T>();
         var scores = new List<double>();
 
@@ -317,8 +319,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             var composedSql = SqlGenerator.BuildIterativeScanSimilarityQuery(
                 _options.Schema, tableName, expression.Metric, iterativeScan, whereClause);
 
-            // SET LOCAL is transaction-scoped: the knobs apply only inside this
-            // transaction and never leak onto the pooled connection.
             await using var connection = await _dataSource.OpenConnectionAsync(ct);
             await using var transaction = await connection.BeginTransactionAsync(ct);
             await using var scopedCmd = new NpgsqlCommand(composedSql, connection, transaction);
@@ -444,6 +444,9 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return new ObjectSetResult<T>(items, items.Count, ObjectSetInclusion.Properties);
     }
 
+    // DR-12: a link traversal lowers to a junction-aware, depth-tiered
+    // vertex ⋈ junction ⋈ vertex statement (graph-driven), NOT a plain
+    // WHERE-over-one-table select — route it through the traversal seam.
     /// <summary>
     /// Lowers a read expression for <see cref="ExecuteAsync{T}"/> and
     /// <see cref="StreamAsync{T}"/>. An outermost <see cref="PageExpression"/> is pushed
@@ -457,9 +460,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         if (expression is PageExpression page)
         {
-            // DR-12: a link traversal lowers to a junction-aware, depth-tiered
-            // vertex ⋈ junction ⋈ vertex statement (graph-driven), NOT a plain
-            // WHERE-over-one-table select — route it through the traversal seam.
             if (ExpressionTranslator.IsTraversal(page.Source))
             {
                 var (traversalSql, traversalParameters) = LowerTraversal(page.Source, exactScope);
@@ -2179,6 +2179,13 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         return new TraversalLowering(sql, parameters);
     }
 
+    // Collect the traversal nodes anchor-outward (the expression nests
+    // outermost-first, so reverse the walk).
+    // The anchor's source descriptor name + its single-id filter come from the
+    // FIRST hop's own source chain (walk to the root, translating any filter).
+    // The next step's source is THIS step's resolved target. A polymorphic
+    // step has several targets, so a further chained hop is ambiguous —
+    // refuse it rather than silently picking one descriptor.
     /// <summary>
     /// Resolves a (possibly chained) <see cref="ObjectSets.TraverseLinkExpression"/>
     /// into an anchor-outward <see cref="TraversalPlan"/> (DR-12): one
@@ -2204,8 +2211,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     {
         ArgumentNullException.ThrowIfNull(expression);
 
-        // Collect the traversal nodes anchor-outward (the expression nests
-        // outermost-first, so reverse the walk).
         var hopsOuterFirst = new List<ObjectSets.TraverseLinkExpression>();
         var vertexFilters = new List<List<LambdaExpression>> { new() };
         var cursor = expression;
@@ -2243,8 +2248,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         hopsOuterFirst.Reverse();
         var hopsAnchorFirst = hopsOuterFirst;
 
-        // The anchor's source descriptor name + its single-id filter come from the
-        // FIRST hop's own source chain (walk to the root, translating any filter).
         var firstHop = hopsAnchorFirst[0];
         var anchorSourceDescriptor = ResolveImmediateSourceDescriptorName(firstHop.Source);
         var (sourceTable, sourceKeyProperty, sourceId) = exactScope
@@ -2267,9 +2270,6 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 graph, currentSourceDescriptor, hop.LinkName, hop.TargetDescriptorName);
             steps.Add(new TraversalStep(hop.LinkName, resolvedHops));
 
-            // The next step's source is THIS step's resolved target. A polymorphic
-            // step has several targets, so a further chained hop is ambiguous —
-            // refuse it rather than silently picking one descriptor.
             if (i + 1 < hopsAnchorFirst.Count)
             {
                 if (resolvedHops.Count != 1)

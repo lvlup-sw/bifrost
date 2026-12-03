@@ -92,6 +92,7 @@ public sealed partial class DurableCoordinator
         await context.ObserveWriteAsync("workflow-approval", cancellationToken).ConfigureAwait(false);
     }
 
+    // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
     private Task<DurableApprovalResult> ResolveApprovalAsync(
         WorkflowRunIdentity run, Guid cursorId, DurableApprovalOutcome outcome, WorkflowApprovalDecision? decision, Guid? wakeToken,
         Envelope? incoming, CancellationToken cancellationToken)
@@ -139,7 +140,6 @@ public sealed partial class DurableCoordinator
                 throw new UnauthorizedAccessException("The actor does not have the declared approval grant.");
             }
 
-            // Older unbounded cursors recorded only the workflow position. Persist the recovered evidence with the decision.
             ticket ??= new(cursorId, run, approvalNode, now, Deadline: null, WakeToken: null);
             if (ticket.Outcome is not null)
             {

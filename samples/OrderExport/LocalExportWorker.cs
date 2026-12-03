@@ -118,9 +118,9 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         return bytes.LongLength == artifact.Reference.Length && Digest(bytes) == artifact.Reference.Sha256;
     }
 
+    // Only the publisher can write to the final destination. The fixture has no uncertain worker-side external effect.
     public ValueTask<WorkerEffectDecision> ReconcileAsync(
         WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken) =>
-        // Only the publisher can write to the final destination. The fixture has no uncertain worker-side external effect.
         ValueTask.FromResult(WorkerEffectDecision.SafeToRetry);
 
     internal void Complete(Guid id)

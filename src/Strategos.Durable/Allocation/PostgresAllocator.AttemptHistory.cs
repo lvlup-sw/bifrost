@@ -10,10 +10,10 @@ internal sealed record AllocationAttemptHistory(AllocationReceipt Receipt, IRead
 
 public sealed partial class PostgresAllocator
 {
+    // Read the retained receipt and its bounded projection in one database snapshot.
     internal static async Task<AllocationAttemptHistory?> FindAttemptHistoryAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, Guid workId, long after, int limit, CancellationToken cancellationToken)
     {
-        // Read the retained receipt and its bounded projection in one database snapshot.
         await using var command = Command(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.sequence, o.attempt, o.kind, o.recorded_at
             FROM strategos_allocation.intent i

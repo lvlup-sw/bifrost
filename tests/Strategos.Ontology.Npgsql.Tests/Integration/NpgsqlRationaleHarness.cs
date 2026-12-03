@@ -161,15 +161,15 @@ internal sealed class NpgsqlRationaleHarness : IAsyncDisposable
         }
     }
 
+    // NODE object tables get a minimal (id + data jsonb) table. ASSOCIATION
+    // descriptors are NOT plain object tables — they lower to association-OBJECT
+    // tables (id + data + endpoint FK columns) created below, so creating a
+    // plain table here first would shadow the FK columns (CREATE ... IF NOT
+    // EXISTS would no-op the richer DDL).
     private async Task CreateSchemaAsync()
     {
         await ExecuteAsync($"CREATE SCHEMA \"{_schema}\";");
 
-        // NODE object tables get a minimal (id + data jsonb) table. ASSOCIATION
-        // descriptors are NOT plain object tables — they lower to association-OBJECT
-        // tables (id + data + endpoint FK columns) created below, so creating a
-        // plain table here first would shadow the FK columns (CREATE ... IF NOT
-        // EXISTS would no-op the richer DDL).
         foreach (var descriptor in _graph.ObjectTypes.Where(d => d.Kind != ObjectKind.Association))
         {
             var table = TypeMapper.ToSnakeCase(descriptor.Name);

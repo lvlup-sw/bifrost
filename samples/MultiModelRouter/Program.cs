@@ -18,6 +18,8 @@ using Strategos.Selection;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
+// Sample queries representing different categories
+// The next query uses the beliefs recorded for this answer.
 Console.WriteLine("==============================================");
 Console.WriteLine("  Multi-Model Router Sample");
 Console.WriteLine("  Thompson Sampling for Model Selection");
@@ -65,7 +67,6 @@ await host.StartAsync();
 var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
 var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
 
-// Sample queries representing different categories
 var queries = new[]
 {
     ("What is the capital of France?", QueryCategory.Factual, 5),
@@ -110,7 +111,6 @@ try
         var userFeedback = new UserFeedback(rating, rating >= 4 ? "Good!" : "Could be better", DateTimeOffset.UtcNow);
         Console.WriteLine($"User Rating: {rating}/5");
 
-        // The next query uses the beliefs recorded for this answer.
         await DispatchAsync(feedback, Guid.NewGuid(), new($"feedback-{workflowId:N}"), state with { Feedback = userFeedback });
         Console.WriteLine();
     }

@@ -150,6 +150,8 @@ internal static partial class RecoveryPostgresSnapshot
 
     private sealed record ResultReceipt(DispatchAddress Address, Guid WorkId, long Revision, string Digest);
 
+    // Archive segment switches and checkpoints can advance the fenced writer's WAL after the named point.
+    // The external witness attests that workload writes settled at that point and stayed fenced during the scan.
     private static async Task CheckPositionAsync(NpgsqlTransaction tx, RecoverySnapshotWitness witness, CancellationToken ct)
     {
         await using var command = Command(tx, PositionQuery);
@@ -169,8 +171,6 @@ internal static partial class RecoveryPostgresSnapshot
         }
 
         var current = new RecoveryPosition(row.GetString(0), timeline, row.GetString(5));
-        // Archive segment switches and checkpoints can advance the fenced writer's WAL after the named point.
-        // The external witness attests that workload writes settled at that point and stayed fenced during the scan.
         if (isolated ? current != witness.Target.Position || row.GetString(7) != (witness.Target.NamedPoint ?? string.Empty)
                 || !row.GetBoolean(8) || !row.GetBoolean(9)
             : !current.IsAtLeast(witness.Target.Position))

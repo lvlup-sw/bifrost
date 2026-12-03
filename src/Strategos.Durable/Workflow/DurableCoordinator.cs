@@ -81,11 +81,11 @@ public sealed partial class DurableCoordinator(
             (context, ct) => this.ResumeCoreAsync(context, notice, ct), cancellationToken);
     }
 
+    // All writers acquire the allocator's generation lock before loading mutable documents.
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
         WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken)
     {
-        // All writers acquire the allocator's generation lock before loading mutable documents.
         var advance = await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
             cancellationToken).ConfigureAwait(false);
         var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken).ConfigureAwait(false);

@@ -42,19 +42,19 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// <summary>The placeholder surfaced in a version-skew diagnostic when no schemaVersion was declared.</summary>
     private const string MissingSchemaVersionText = "(none)";
 
+    // DR-12 (#100) — the JSON import front-end (ingestion half). Discover
+    // workflow-definition AdditionalFiles by the *.workflow.json convention, parse each
+    // through task 026's vendored WireWorkflowReader, and surface malformed input and
+    // schemaVersion skew as stable build diagnostics instead of crashing the generator.
+    // The wire-IR -> WorkflowModel bridge and moniker resolution are separate tasks; here
+    // the parsed DTO is only validated and its failure modes reported. The read step
+    // (path + content) is separated from the analysis step so the incremental driver can
+    // cache the parse when a file's content is unchanged and re-run it when it is edited.
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
         ServiceDeclarationPipeline.Register(context);
 
-        // DR-12 (#100) — the JSON import front-end (ingestion half). Discover
-        // workflow-definition AdditionalFiles by the *.workflow.json convention, parse each
-        // through task 026's vendored WireWorkflowReader, and surface malformed input and
-        // schemaVersion skew as stable build diagnostics instead of crashing the generator.
-        // The wire-IR -> WorkflowModel bridge and moniker resolution are separate tasks; here
-        // the parsed DTO is only validated and its failure modes reported. The read step
-        // (path + content) is separated from the analysis step so the incremental driver can
-        // cache the parse when a file's content is unchanged and re-run it when it is edited.
         var importReads = context.AdditionalTextsProvider
             .Where(static text => IsWorkflowDefinitionFile(text.Path))
             .Select(static (text, ct) => ReadImportFile(text, ct))
@@ -385,6 +385,12 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         }
     }
 
+    // Pre-allocate with estimated capacity to avoid reallocations
+    // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
+    // Pre-allocate with estimated capacity to avoid reallocations
+    // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
+    //
+    //
     private static WorkflowGeneratorResult TransformToResult(
         GeneratorAttributeSyntaxContext context,
         CancellationToken ct)
@@ -663,11 +669,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             var estimatedAdditionalSteps = forkModels.Sum(f =>
                 f.Paths.Sum(p => p.StepNames.Count) + (string.IsNullOrEmpty(f.JoinStepName) ? 0 : 1));
 
-            // Pre-allocate with estimated capacity to avoid reallocations
             var allStepNames = new List<string>(stepNames.Count + estimatedAdditionalSteps);
             allStepNames.AddRange(stepNames);
 
-            // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
             var existingStepNames = new HashSet<string>(stepNames, StringComparer.Ordinal);
 
             foreach (var fork in forkModels)
@@ -705,11 +709,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 .Where(l => l.BranchOnExit is not null)
                 .Sum(l => l.BranchOnExit!.Cases.Sum(c => c.StepNames.Count));
 
-            // Pre-allocate with estimated capacity to avoid reallocations
             var allStepNames = new List<string>(stepNames.Count + estimatedAdditionalSteps);
             allStepNames.AddRange(stepNames);
 
-            // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
             var existingStepNames = new HashSet<string>(stepNames, StringComparer.Ordinal);
 
             foreach (var loop in loopModels)
@@ -926,7 +928,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         // Use EffectiveName (= InstanceName ?? StepName). Same type with different instance
         // names is not a duplicate-name error. A BranchPath-only group is not either —
         // but ONLY under the two conditions the shared live-case handler actually relies on:
-        //
         //  1. Every occurrence resolves to the SAME step TYPE. ExtractStepModels groups by
         //     phase name and keeps the first StepModel, so `.Then<ManualReview>("Review")`
         //     and `.Then<AutoReview>("Review")` collapse to one Review artifact and the
@@ -936,7 +937,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         //     name shared across them is not exclusive. The shared handler resolves the live
         //     case by re-reading that branch's discriminator, and the saga records no
         //     branch-path identity that could say which branch it is currently in.
-        //
         // Either condition failing is a genuine duplicate name that routing cannot
         // disambiguate, so it is reported as WorkflowDiagnostics.DuplicateStepName at the
         // analyzer tier (INV-5: the earliest tier that can catch it).
@@ -1154,6 +1154,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         return new WorkflowGeneratorResult(model, diagnostics);
     }
 
+    //
+    //
     /// <summary>
     /// Reports the per-step resilience diagnostics (DR-8 / INV-5) over the parsed step
     /// models. Each reported diagnostic carries a stable, suppressible AGWF id.
@@ -1249,13 +1251,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         // completed handler becomes the approval-request handler, which asks for the decision and
         // returns. The threshold comparison is never emitted, so the declared handler chain is
         // unreachable and the score is silently ignored.
-        //
         // Scoped deliberately: every other position where confidence can be declared now lowers.
         // Intermediate path and loop-body steps reach the generic completed handler, whose gate
         // applies no position test; a fork path's last step is gated by the fork path-completed
         // handler, a loop body's last step by the loop completed handler, and a branch case's
         // last step — either kind — by the branch path-end handler.
-        //
         // Top-level only, by construction — do NOT recurse into NestedEscalationApprovals here,
         // even though the neighbouring approval walks (CountApprovalSteps, AddApprovalSteps,
         // MainFlowClassification.ClassifyApprovalSteps) all do. Two independent reasons:

@@ -97,6 +97,8 @@ public sealed partial class WorkflowTransactions
             _ => throw new RecoveryGateException("Protected external sends require an independent send journal."),
         };
 
+    // A request cancellation must not interrupt the caller-owned commit after it starts.
+    // Durable envelope delivery can recover separately. The transaction already committed.
     /// <summary>Executes a workflow transition under the corresponding independently recoverable scope.</summary>
     public async Task<T> ExecuteScopedAsync<T>(
         ExecutionTransaction step,
@@ -158,7 +160,6 @@ public sealed partial class WorkflowTransactions
 
         try
         {
-            // A request cancellation must not interrupt the caller-owned commit after it starts.
             await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
         }
         catch (NpgsqlException exception) when (exception is not PostgresException server
@@ -185,7 +186,6 @@ public sealed partial class WorkflowTransactions
         }
         catch (Exception exception)
         {
-            // Durable envelope delivery can recover separately. The transaction already committed.
             LogFlushFailure(this.logger, step, invocationId, exception);
         }
 

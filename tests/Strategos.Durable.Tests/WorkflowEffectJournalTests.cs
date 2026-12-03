@@ -227,6 +227,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.Effects.DecideAsync(expired.Address, reviewed.Id, decision)).IsEqualTo(written);
     }
 
+    // Simulate pending metadata left behind by an earlier dispatcher.
     [Test]
     public async Task EffectJournalClosesAnUnadmittedCursorAndReleasesPendingStateAtomically()
     {
@@ -235,7 +236,6 @@ public sealed partial class WorkflowCoordinatorTests
         var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(-1))))!;
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
 
-        // Simulate pending metadata left behind by an earlier dispatcher.
         await fixture.ExecuteEffectFixtureSqlAsync("""
             INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
             SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2

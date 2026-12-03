@@ -111,10 +111,10 @@ public sealed partial class PostgresWorkflowScheduleJournal
         }
     }
 
+    // Release the discovery connection before waiting on the independent permit or opening a write transaction.
     private async Task<List<ScheduleCandidate>> ReadCandidatePageAsync(string service, string[]? graphs, DateTimeOffset now,
         bool expire, ScheduleCandidate? cursor, CancellationToken cancellationToken)
     {
-        // Release the discovery connection before waiting on the independent permit or opening a write transaction.
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var command = new NpgsqlCommand("""
             SELECT o.tenant, o.schedule_key, o.generation, o.id, rank.due_at

@@ -282,6 +282,7 @@ public sealed partial class WorkflowCoordinatorTests
         bool IsMissing(string property) => !launchDocument.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null;
     }
 
+    // The closure and independent receipt commit before the interrupted workflow result.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     [NotInParallel]
@@ -305,7 +306,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(started.LaunchId).IsNotNull();
         runner.Succeed(started.LaunchId!.Value, 27);
 
-        // The closure and independent receipt commit before the interrupted workflow result.
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "workflow-result");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Supervisor.AdvanceAsync(claim));
         var closed = await fixture.ReadSupervisorLaunchAsync(started.LaunchId.Value);

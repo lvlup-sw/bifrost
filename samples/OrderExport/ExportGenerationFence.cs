@@ -8,11 +8,11 @@ namespace Strategos.Samples.OrderExport;
 
 internal sealed class ExportGenerationFence(NpgsqlDataSource source)
 {
+    // The sample ingress, worker and publisher serialize generation changes and file acceptance.
+    // A key collision only adds serialization. Each caller still checks the full identity.
     internal async Task<T> ExecuteAsync<T>(
         string tenant, string scope, Func<NpgsqlConnection, CancellationToken, Task<T>> work, CancellationToken ct)
     {
-        // The sample ingress, worker and publisher serialize generation changes and file acceptance.
-        // A key collision only adds serialization. Each caller still checks the full identity.
         long key = BinaryPrimitives.ReadInt64BigEndian(SHA256.HashData(
             Encoding.UTF8.GetBytes($"order-export-publication\0{tenant}\0{scope}")));
         await using var connection = await source.OpenConnectionAsync(ct);

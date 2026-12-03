@@ -13,6 +13,7 @@ namespace Strategos.Ontology.MCP.Hosting.Tests;
 
 public sealed partial class ProviderBoundDispatchTests
 {
+    // The host preflights the grant, then the canonical store revokes it before binding.
     [Test]
     [SkipIfNoPostgres]
     public async Task ScopedMcpActionRechecksLiveGrantAndTargetInTheMutationTransaction()
@@ -108,7 +109,6 @@ public sealed partial class ProviderBoundDispatchTests
                 domain.FailAfterWrite = false;
                 await Assert.That(await CountTransactionsAsync()).IsEqualTo(1);
 
-                // The host preflights the grant, then the canonical store revokes it before binding.
                 domain.BeforeBinding = async () =>
                 {
                     await using var revoke = source.CreateCommand("""

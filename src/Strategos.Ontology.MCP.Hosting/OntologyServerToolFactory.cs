@@ -76,6 +76,9 @@ public static class OntologyServerToolFactory
     [RequiresDynamicCode("OntologyToolDiscovery.Discover() may require runtime code generation.")]
     public static IEnumerable<McpServerTool> CreateServerTools(OntologyGraph graph) => CreateServerTools(graph, scoped: false);
 
+    // DR-15: the instance-anchored traversal tool is a distinct capability layered
+    // on top of the four discovered tools. It is registered here (not via
+    // OntologyToolDiscovery) so the core four-tool descriptor contract is unchanged.
     [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types.")]
     [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
     internal static IEnumerable<McpServerTool> CreateServerTools(OntologyGraph graph, bool scoped)
@@ -104,9 +107,6 @@ public static class OntologyServerToolFactory
             tools.Add(CreateServerTool(graph, tool, scoped));
         }
 
-        // DR-15: the instance-anchored traversal tool is a distinct capability layered
-        // on top of the four discovered tools. It is registered here (not via
-        // OntologyToolDiscovery) so the core four-tool descriptor contract is unchanged.
         tools.Add(CreateTraverseTool(graph));
 
         return tools;
@@ -129,6 +129,8 @@ public static class OntologyServerToolFactory
         return new OntologyAnswerComposer(new LoggingOntologyAuditSink(logger));
     }
 
+    // The SDK only surfaces an explicitly provided OutputSchema on the protocol
+    // Tool when structured content is opted in; otherwise it is silently dropped.
     internal static McpServerTool CreateServerTool(OntologyGraph graph, OntologyToolDescriptor descriptor, bool scoped = false)
     {
         var handler = BuildHandler(graph, descriptor.Name, scoped);
@@ -139,8 +141,6 @@ public static class OntologyServerToolFactory
             Description = descriptor.Description,
             Title = descriptor.Title,
             OutputSchema = descriptor.OutputSchema,
-            // The SDK only surfaces an explicitly provided OutputSchema on the protocol
-            // Tool when structured content is opted in; otherwise it is silently dropped.
             UseStructuredContent = descriptor.OutputSchema.HasValue,
             Meta = BuildMeta(descriptor),
         };
@@ -154,6 +154,8 @@ public static class OntologyServerToolFactory
     // Maps each ontology tool name to a provider-bound handler. The backing providers are
     // resolved from the per-call RequestContext.Services so a single registration serves any
     // configured IObjectSetProvider (in-memory, Npgsql, ...) without re-binding tools (DR-14).
+    // OntologyToolDiscovery only ever yields the four names above; an unrecognized name is a
+    // discovery/factory drift bug, surfaced loudly rather than silently echoed.
     private static Delegate BuildHandler(OntologyGraph graph, string toolName, bool scoped) => toolName switch
     {
         "ontology_explore" => ExploreHandler(graph),
@@ -161,8 +163,6 @@ public static class OntologyServerToolFactory
         "ontology_action" => ActionHandler(graph),
         "ontology_validate" => ValidateHandler(graph),
 
-        // OntologyToolDiscovery only ever yields the four names above; an unrecognized name is a
-        // discovery/factory drift bug, surfaced loudly rather than silently echoed.
         _ => throw new InvalidOperationException(
             $"No provider-bound handler is registered for ontology tool '{toolName}'."),
     };

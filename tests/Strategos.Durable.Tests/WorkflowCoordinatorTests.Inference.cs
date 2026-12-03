@@ -23,6 +23,7 @@ public sealed partial class WorkflowCoordinatorTests
         },
     });
 
+    // A deployed index/provider swap cannot rewrite the evidence already supplied to inference.
     [Test]
     public async Task InferenceCompletionFencesActorAndPinsAndCommitsFinalWithItsEvidence()
     {
@@ -59,7 +60,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await worker.RunAndCommitAsync(7, actor, connector)).IsEqualTo(AgentCommitStatus.Stale);
         source.Index = "index-v3";
         var retained = (await worker.RunAsync(7, actor))!;
-        // A deployed index/provider swap cannot rewrite the evidence already supplied to inference.
         source.Index = "replacement";
         var wrongActivation = new AgentFinalOutputConnector<int>(actor, (candidate, ct) =>
             fixture.Inference.CommitAsync(admission with { ActivationId = Digest("untrusted-activation") }, candidate, ct));

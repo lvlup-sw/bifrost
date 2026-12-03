@@ -16,6 +16,14 @@ using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
+// Create initial state with a FizzBuzz task
+// Refinement proceeds from the latest dispatched test result.
+// Generate Code
+// Run Tests
+// Review Results (always run, even on success)
+// Human approval checkpoint
+// Complete
+// Audit trail
 Console.WriteLine("=".PadRight(70, '='));
 Console.WriteLine(" AgenticCoder Sample - Iterative Code Generation Workflow");
 Console.WriteLine("=".PadRight(70, '='));
@@ -44,7 +52,6 @@ finally
 
 async Task RunDemoAsync()
 {
-    // Create initial state with a FizzBuzz task
     var state = new CoderState
     {
         WorkflowId = Guid.NewGuid(),
@@ -74,7 +81,6 @@ async Task RunDemoAsync()
     Console.WriteLine(state.Plan);
     Console.WriteLine();
 
-    // Refinement proceeds from the latest dispatched test result.
     const int maxIterations = CoderWorkflow.MaxRefinementAttempts;
     for (var iteration = 1; iteration <= maxIterations; iteration++)
     {
@@ -82,7 +88,6 @@ async Task RunDemoAsync()
         Console.WriteLine($" Refinement Loop - Iteration {iteration}/{maxIterations}");
         Console.WriteLine("-".PadRight(70, '-'));
 
-        // Generate Code
         Console.WriteLine();
         Console.WriteLine("[GenerateCode]");
         state = await DispatchAsync(jobs.Generate, state);
@@ -92,7 +97,6 @@ async Task RunDemoAsync()
         Console.WriteLine(state.Attempts[^1].Code);
         Console.WriteLine();
 
-        // Run Tests
         Console.WriteLine("[RunTests]");
         state = await DispatchAsync(jobs.Test, state);
 
@@ -112,7 +116,6 @@ async Task RunDemoAsync()
 
         Console.WriteLine();
 
-        // Review Results (always run, even on success)
         Console.WriteLine("[ReviewResults]");
         state = await DispatchAsync(jobs.Review, state);
 
@@ -135,7 +138,6 @@ async Task RunDemoAsync()
         Console.WriteLine();
     }
 
-    // Human approval checkpoint
     Console.WriteLine("-".PadRight(70, '-'));
     Console.WriteLine(" Human Checkpoint: AwaitApproval<HumanDeveloper>");
     Console.WriteLine("-".PadRight(70, '-'));
@@ -168,7 +170,6 @@ async Task RunDemoAsync()
 
     Console.WriteLine();
 
-    // Complete
     Console.WriteLine("-".PadRight(70, '-'));
     Console.WriteLine(" Step: Complete");
     Console.WriteLine("-".PadRight(70, '-'));
@@ -176,7 +177,6 @@ async Task RunDemoAsync()
     Console.WriteLine("Workflow completed.");
     Console.WriteLine();
 
-    // Audit trail
     Console.WriteLine("=".PadRight(70, '='));
     Console.WriteLine(" Audit Trail - All Attempts");
     Console.WriteLine("=".PadRight(70, '='));

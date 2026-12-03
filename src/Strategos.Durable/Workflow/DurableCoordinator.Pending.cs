@@ -186,11 +186,11 @@ public sealed partial class DurableCoordinator
         return DurablePendingRecovery.Queued;
     }
 
+    // Reserve SQL capacity for every sibling before staging any visit documents or admission wakes.
     private async Task<PendingBatchReservation> ReservePendingBatchAsync(
         WorkflowTransactionContext context, IReadOnlyList<WorkflowVisitDocument> visits, bool recovering,
         CancellationToken cancellationToken)
     {
-        // Reserve SQL capacity for every sibling before staging any visit documents or admission wakes.
         const string reservation = "strategos_workflow_pending_batch";
         await context.Transaction.SaveAsync(reservation, cancellationToken).ConfigureAwait(false);
         var result = PendingBatchReservation.Reserved;

@@ -59,6 +59,7 @@ public static class WireJson
     private static void Validate(JsonElement value, JsonElement schema) =>
         ValidateValue(value, schema, schema, "$");
 
+    // An application contract defines the structure of this opaque JSON value.
     private static void ValidateValue(JsonElement value, JsonElement rule, JsonElement schema, string path)
     {
         if (rule.TryGetProperty("$ref", out var reference))
@@ -70,7 +71,6 @@ public static class WireJson
 
         if (!rule.TryGetProperty("type", out var type))
         {
-            // An application contract defines the structure of this opaque JSON value.
             return;
         }
 

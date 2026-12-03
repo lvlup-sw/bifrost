@@ -114,12 +114,12 @@ internal static class SchedulingOverheadProbe
         }
     }
 
+    // The allocation measurement is confined to a thread and requires the synchronous local provider.
     private static async ValueTask RegisterAgainAsync(IWorkflowScheduleJournal journal, WorkflowSchedule schedule, CancellationToken ct)
     {
         var replay = journal.RegisterAsync(schedule, ct);
         if (!replay.IsCompletedSuccessfully)
         {
-            // The allocation measurement is confined to a thread and requires the synchronous local provider.
             _ = await replay.ConfigureAwait(false);
             throw new InvalidOperationException("The local registration replay did not finish synchronously.");
         }

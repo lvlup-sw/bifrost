@@ -59,6 +59,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await receipt.ExecuteScalarAsync()).IsEqualTo(overloaded.InvocationId);
     }
 
+    // Model a lost acknowledgment while preserving the actual workload commit.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedOutcomeRequiresItsExactReceiptAfterRewind()
@@ -79,7 +80,6 @@ public sealed partial class WorkflowCoordinatorTests
             new AllocationOutcome(AllocationOutcomeKind.Succeeded), new DurableTypedResult(Schema, Json(17)));
         await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
 
-        // Model a lost acknowledgment while preserving the actual workload commit.
         await using var uncertain = control.CreateCommand("""
             UPDATE strategos_recovery_control.permit SET disposition = 3
             WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4

@@ -727,6 +727,13 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         }
     }
 
+    // Partition lookups route through the expression's declared descriptor
+    // name so queries honor the same dispatch as ExecuteAsync / StreamAsync
+    // (bug #31). The walk-to-root helper on ObjectSetExpression surfaces
+    // the name from the root even when wrapped by filters, includes, etc.
+    // Apply Source expression (filters, includes, etc.)
+    // When an embedding provider is available and non-placeholder embeddings exist, use cosine similarity
+    // Fall back to keyword scoring for the legacy similarity API.
     private async Task<ScoredObjectSetResult<T>> ExecuteSimilarityCoreAsync<T>(
         SimilarityExpression expression, bool requireVectors, CancellationToken ct)
         where T : class
@@ -737,10 +744,6 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             throw new InvalidOperationException("Knowledge vector search requires an embedding provider.");
         }
 
-        // Partition lookups route through the expression's declared descriptor
-        // name so queries honor the same dispatch as ExecuteAsync / StreamAsync
-        // (bug #31). The walk-to-root helper on ObjectSetExpression surfaces
-        // the name from the root even when wrapped by filters, includes, etc.
         var partitionKey = requireVectors ? expression.Source.ScopedSelectionDescriptor : expression.RootObjectTypeName;
         var items = GetSeededItems<T>(partitionKey);
 
@@ -750,12 +753,10 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 Array.Empty<T>(), 0, ObjectSetInclusion.Properties, Array.Empty<double>());
         }
 
-        // Apply Source expression (filters, includes, etc.)
         items = _evaluator is not null
             ? _evaluator.Evaluate<T>(expression.Source, GetSeededItems)
             : ApplyExpressionLegacy(items, expression.Source);
 
-        // When an embedding provider is available and non-placeholder embeddings exist, use cosine similarity
         if (_embeddingProvider is not null
             && _embeddings.TryGetValue(partitionKey, out var storedEmbeddings)
             && storedEmbeddings.Any(static e => e.Length > 0))
@@ -768,10 +769,11 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             return new([], 0, ObjectSetInclusion.Properties, []);
         }
 
-        // Fall back to keyword scoring for the legacy similarity API.
         return ExecuteKeywordSimilarity(items, partitionKey, expression);
     }
 
+    // Honor QueryVector if provided, otherwise embed QueryText
+    // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
     private async Task<ScoredObjectSetResult<T>> ExecuteCosineSimilarityAsync<T>(
         List<T> items,
         List<float[]> storedEmbeddings,
@@ -780,7 +782,6 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         bool requireVectors,
         CancellationToken ct) where T : class
     {
-        // Honor QueryVector if provided, otherwise embed QueryText
         var queryEmbedding = expression.QueryVector
             ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, ct);
         if (requireVectors && (queryEmbedding.Length != _embeddingProvider!.Dimensions || !queryEmbedding.All(float.IsFinite)))
@@ -788,7 +789,6 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             throw new InvalidOperationException("The query embedding does not match the provider's vector format.");
         }
 
-        // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
         var allItems = GetSeededItems<T>(partitionKey);
         var indexMap = BuildIdentityIndexMap(allItems);
 

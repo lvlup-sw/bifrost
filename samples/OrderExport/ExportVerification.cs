@@ -101,6 +101,8 @@ internal static class ExportVerification
         }
     }
 
+    // Even equal bytes do not change the version pinned by the original generation.
+    // Restore the original destination evidence in the fixture.
     private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix, DurableCoordinator coordinator,
         AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
         IServiceProvider services, string sourcePath, ExportFileDestination destination, string destinationPath,
@@ -145,7 +147,6 @@ internal static class ExportVerification
         }
         catch (InvalidOperationException error) when (error.Message == "This workflow generation already has different immutable input.")
         {
-            // Even equal bytes do not change the version pinned by the original generation.
         }
 
         runner.Complete(oldLaunch.LaunchId!.Value);
@@ -234,7 +235,7 @@ internal static class ExportVerification
                 Directory.GetFiles(destinationPath, "*.csv", SearchOption.AllDirectories).Length == 1,
             "Unresolved evidence for the earlier generation did not block a newer send.");
 
-        await File.WriteAllBytesAsync(firstPath, originalCsv, ct); // Restore the original destination evidence in the fixture.
+        await File.WriteAllBytesAsync(firstPath, originalCsv, ct);
         var published = await publisher.PublishAsync(newestRun, paused: false, advisory: false, ct);
         var repeated = await publisher.PublishAsync(newestRun, paused: false, advisory: false, ct);
         var settledPrior = await ReadCaseAsync(effects, documents, newRun, result, ct);

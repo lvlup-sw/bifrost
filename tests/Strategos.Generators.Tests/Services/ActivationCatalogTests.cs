@@ -180,6 +180,7 @@ public sealed class ActivationCatalogTests
         await Assert.That(invalidName.ToString().Contains("private-value", StringComparison.Ordinal)).IsFalse();
     }
 
+    // CreateCompilation prepends a global using to the declaration.
     /// <summary>Locates a conflicting portable schema signature in both declaration formats.</summary>
     /// <returns>A task that completes after checking signature diagnostic parity.</returns>
     [Test]
@@ -202,7 +203,6 @@ public sealed class ActivationCatalogTests
         await Assert.That(csharpDiagnostic.Code).IsEqualTo("BF105");
         await Assert.That(csharpDiagnostic.Path).IsEqualTo("bindings/coordinator/arm-one");
         var sourceLine = csharpDiagnostic.Source!.Line!.Value;
-        // CreateCompilation prepends a global using to the declaration.
         await Assert.That(source.Split('\n')[sourceLine - 2].Trim()).StartsWith("other.Step");
         await Assert.That(wireDiagnostic.Source!.JsonPointer).IsEqualTo("/workflows/2/nodes/1/function");
     }

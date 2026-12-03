@@ -47,6 +47,7 @@ public sealed partial class DurableCoordinator
         return this.ResumeChildAuthorizedAsync(message, incoming, cancellationToken);
     }
 
+    // The independent permit is issued for the saved parent, even before the workflow transaction opens.
     private async Task<ContinuationDisposition> ResumeChildAuthorizedAsync(
         DurableChildOutcomeMessage message, Envelope? incoming, CancellationToken cancellationToken)
     {
@@ -59,7 +60,6 @@ public sealed partial class DurableCoordinator
             return ContinuationDisposition.Reconcile;
         }
 
-        // The independent permit is issued for the saved parent, even before the workflow transaction opens.
         var parent = protectedRecovery ? original?.Parent : message.Parent;
         var scope = parent is null ? null : new RecoveryScope(parent.Tenant, parent.Scope);
         return await transactions.ExecuteScopedAsync(

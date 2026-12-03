@@ -14,9 +14,9 @@ internal sealed class SeededDocumentSearch
 
     private readonly InMemoryObjectSetProvider provider = new();
 
+    // The original fixture added documents on one thread and enumerated its bag newest first.
     public SeededDocumentSearch(int documentCount)
     {
-        // The original fixture added documents on one thread and enumerated its bag newest first.
         foreach (var document in TestDocuments.CreateDocuments(documentCount).Reverse())
         {
             this.provider.Seed(document, document.Content);

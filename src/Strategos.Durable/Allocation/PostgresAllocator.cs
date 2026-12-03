@@ -122,6 +122,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         CancellationToken cancellationToken = default) =>
         (await this.AdvanceGenerationAsync(transaction, tenant, scope, generation, cancellationToken).ConfigureAwait(false)).Active;
 
+    // Read committed obtains a fresh snapshot after any wait on the generation row.
     /// <summary>Advances a generation and stages a superseded outcome for each older open allocation.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="tenant">Authorized tenant.</param>
@@ -153,7 +154,6 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         var checkpoint = $"{tenant}/{scope}";
         await this.ObserveWriteAsync(ExecutionTransaction.Request, checkpoint, "generation", cancellationToken).ConfigureAwait(false);
 
-        // Read committed obtains a fresh snapshot after any wait on the generation row.
         await using var retire = Command(
             transaction,
             """

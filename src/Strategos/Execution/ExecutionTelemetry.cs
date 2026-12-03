@@ -36,6 +36,7 @@ internal static class ExecutionTelemetry
         Canceled,
     }
 
+    // Measurement callbacks cannot undo an accepted queue entry.
     internal static void ObserveAdmission(PoolWorkClass workClass, LocalAdmissionOutcome outcome)
     {
         try
@@ -52,7 +53,6 @@ internal static class ExecutionTelemetry
         }
         catch (Exception)
         {
-            // Measurement callbacks cannot undo an accepted queue entry.
         }
     }
 
@@ -62,6 +62,7 @@ internal static class ExecutionTelemetry
 
     internal static void ChangeActive(int delta) => Interlocked.Add(ref active, delta);
 
+    // Keep the selected handler attempt even if a listener fails.
     internal static void StartHandler(PoolWorkClass workClass, TimeSpan wait)
     {
         Interlocked.Increment(ref attempts);
@@ -71,10 +72,10 @@ internal static class ExecutionTelemetry
         }
         catch (Exception)
         {
-            // Keep the selected handler attempt even if a listener fails.
         }
     }
 
+    // Return the original handler result even if a listener fails.
     internal static void Finish(Terminal outcome, TimeSpan? duration = null)
     {
         switch (outcome)
@@ -99,7 +100,6 @@ internal static class ExecutionTelemetry
             }
             catch (Exception)
             {
-                // Return the original handler result even if a listener fails.
             }
         }
     }

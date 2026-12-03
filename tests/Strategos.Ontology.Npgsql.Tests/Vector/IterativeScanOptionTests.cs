@@ -78,10 +78,10 @@ public class IterativeScanOptionTests
         await Assert.That(sql).DoesNotContain("ef_search");
     }
 
+    // Rows outside the filter cannot consume the visible set's top-K slots.
     [Test]
     public async Task ComposedQuery_WithFilter_AppliesWhereBeforeLimit()
     {
-        // Rows outside the filter cannot consume the visible set's top-K slots.
         var options = new IterativeScanOptions { Mode = IterativeScanMode.RelaxedOrder };
 
         var sql = SqlGenerator.BuildIterativeScanSimilarityQuery(

@@ -19,6 +19,13 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 using Strategos.Steps;
 
+// Step 1: Generate Draft
+// Step 2: AI Review Content
+// Step 3: Await Human Approval
+// Step 4: Publish Content
+// Display Audit Trail
+// Demonstrate compensation (unpublish)
+// Final audit entry from compensation
 Console.WriteLine("===========================================");
 Console.WriteLine("  Content Pipeline Sample Application");
 Console.WriteLine("===========================================");
@@ -84,21 +91,18 @@ var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().Appl
 
 try
 {
-    // Step 1: Generate Draft
     Console.WriteLine("--- Step 1: Generate Draft ---");
     var currentState = await RunAsync(draftJob, initialState);
     Console.WriteLine($"Draft generated: {currentState.Draft.Length} characters");
     Console.WriteLine($"Preview: {currentState.Draft[..Math.Min(200, currentState.Draft.Length)]}...");
     Console.WriteLine();
 
-    // Step 2: AI Review Content
     Console.WriteLine("--- Step 2: AI Review Content ---");
     currentState = await RunAsync(reviewJob, currentState);
     Console.WriteLine($"AI Quality Score: {currentState.AiQualityScore:P0}");
     Console.WriteLine($"AI Feedback: {currentState.AiReviewFeedback}");
     Console.WriteLine();
 
-    // Step 3: Await Human Approval
     Console.WriteLine("--- Step 3: Await Human Approval ---");
     currentState = await RunAsync(approvalJob, currentState);
     Console.WriteLine($"Reviewer: {currentState.HumanDecision?.ReviewerId}");
@@ -106,14 +110,12 @@ try
     Console.WriteLine($"Feedback: {currentState.HumanDecision?.Feedback}");
     Console.WriteLine();
 
-    // Step 4: Publish Content
     Console.WriteLine("--- Step 4: Publish Content ---");
     currentState = await RunAsync(publishJob, currentState);
     Console.WriteLine($"Published URL: {currentState.PublishedUrl}");
     Console.WriteLine($"Published At: {currentState.PublishedAt}");
     Console.WriteLine();
 
-    // Display Audit Trail
     Console.WriteLine("===========================================");
     Console.WriteLine("             AUDIT TRAIL");
     Console.WriteLine("===========================================");
@@ -141,7 +143,6 @@ try
         return;
     }
 
-    // Demonstrate compensation (unpublish)
     Console.WriteLine("===========================================");
     Console.WriteLine("     DEMONSTRATING COMPENSATION");
     Console.WriteLine("===========================================");
@@ -163,7 +164,6 @@ try
     Console.WriteLine($"Content unpublished: {compensatedState.PublishedUrl is null}");
     Console.WriteLine();
 
-    // Final audit entry from compensation
     var lastAuditEntry = compensatedState.AuditEntries.Last();
     Console.WriteLine($"Compensation audit entry:");
     Console.WriteLine($"  Action: {lastAuditEntry.Action}");

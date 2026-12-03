@@ -17,6 +17,7 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
+    // The common allocator already has the exact receipt when this delivery transaction starts.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     public async Task ProtectedKeyedSchedulesShareCapacityAndRecoverTheOriginalReceipt()
@@ -57,7 +58,6 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(retry.Token).IsNotEqualTo(original.Token);
         await Assert.That(await fixture.Bindings.DeliverAsync(journal, original, now + Lease, Lease)).IsNull();
 
-        // The common allocator already has the exact receipt when this delivery transaction starts.
         var expected = await fixture.CommitOriginalReceiptAsync(source, allocator, retry, blocker);
         var replay = await fixture.Bindings.DeliverAsync(restarted, retry, now + Lease, Lease);
         await Assert.That(replay?.Status).IsEqualTo(AdmissionStatus.Duplicate);
@@ -69,6 +69,7 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(await fixture.Bindings.DeliverAsync(restarted, retry, now + Lease, Lease)).IsNull();
     }
 
+    // A replacement fences a live old-generation claim and removes its pending reservation.
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     [Arguments(true)]
@@ -105,7 +106,6 @@ public sealed partial class ScheduleJournalTests
         await Assert.That((await journal.ReadOccurrenceAsync(expiring.Occurrence.Scope, expiring.Occurrence.Id))!.Status)
             .IsEqualTo(WorkflowOccurrenceStatus.NeedsReview);
 
-        // A replacement fences a live old-generation claim and removes its pending reservation.
         var nextFixture = KeyedScheduleFixture.Create(now, "replace");
         await nextFixture.BlockAsync(source, allocator);
         var old = await nextFixture.StartAsync(journal, "replace");

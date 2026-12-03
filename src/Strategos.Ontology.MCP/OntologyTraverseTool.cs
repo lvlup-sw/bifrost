@@ -73,6 +73,25 @@ public sealed class OntologyTraverseTool
     public Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken ct = default) =>
         TraverseAsync(request, readScoped: null, ct);
 
+    // Closed-vocabulary validation. Each failure returns a structured error
+    // result (the host maps it to isError:true) rather than throwing.
+    // Validate any edge-attribute filter keys against the association's own
+    // properties — closed vocabulary on the filter, too.
+    // F2: real multi-hop chaining — the far node of each level is re-rooted as
+    // the source of the next association hop, matching the in-memory chained
+    // traversal (.TraverseLink(association).TraverseLink(farRole) per level).
+    // F1: an edge-view sub-expression that stops one hop short of the far hop —
+    // it surfaces the surviving association objects in the SAME GetRelations-
+    // ordered, edge-filtered row order as the far endpoints. The two lists pair
+    // positionally, so we zip them and read edge-attribute values off each
+    // association object (reflection getters; INV-8 governs IDENTITY only).
+    // F3: decode any incoming cursor to an offset, page from it, and emit the
+    // next offset as the continuation cursor. The first page has offset 0.
+    // Self-imposed row budget: page the endpoints from the decoded offset and,
+    // when more remain, flag truncation so the host emits a resource_link + the
+    // opaque continuation cursor for the next page. The next-offset addition is
+    // done in `long` so a crafted near-int.MaxValue decoded offset cannot
+    // overflow `int` and corrupt the Truncated / NextCursor pagination state.
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
     internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ReadScopedAssociation? readScoped, CancellationToken ct)
     {
@@ -80,8 +99,6 @@ public sealed class OntologyTraverseTool
 
         var meta = ResponseMeta.ForGraph(_graph);
 
-        // Closed-vocabulary validation. Each failure returns a structured error
-        // result (the host maps it to isError:true) rather than throwing.
         if (request.Depth is < 1 or > OntologyTraversalLimits.MaxDepth)
         {
             return Error(meta, $"depth {request.Depth} is out of range; must be 1..{OntologyTraversalLimits.MaxDepth}.");
@@ -122,8 +139,6 @@ public sealed class OntologyTraverseTool
             return Error(meta, $"object type '{request.ObjectType}' has no key accessor; cannot anchor a traversal by instance id.");
         }
 
-        // Validate any edge-attribute filter keys against the association's own
-        // properties — closed vocabulary on the filter, too.
         if (request.EdgeFilter is { Count: > 0 })
         {
             var unknown = request.EdgeFilter.Keys
@@ -161,16 +176,8 @@ public sealed class OntologyTraverseTool
 
         var farClrType = farDescriptor?.ClrType ?? typeof(object);
 
-        // F2: real multi-hop chaining — the far node of each level is re-rooted as
-        // the source of the next association hop, matching the in-memory chained
-        // traversal (.TraverseLink(association).TraverseLink(farRole) per level).
         var farExpression = BuildTraversalExpression(sourceDescriptor, request, association, farRole, farClrType);
 
-        // F1: an edge-view sub-expression that stops one hop short of the far hop —
-        // it surfaces the surviving association objects in the SAME GetRelations-
-        // ordered, edge-filtered row order as the far endpoints. The two lists pair
-        // positionally, so we zip them and read edge-attribute values off each
-        // association object (reflection getters; INV-8 governs IDENTITY only).
         var edgeExpression = BuildEdgeViewExpression(sourceDescriptor, request, association, farRole, farClrType);
 
         var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, ct);
@@ -185,15 +192,8 @@ public sealed class OntologyTraverseTool
             farDescriptor,
             edgeAttributeReaders);
 
-        // F3: decode any incoming cursor to an offset, page from it, and emit the
-        // next offset as the continuation cursor. The first page has offset 0.
         var offset = DecodeCursorOffset(request);
 
-        // Self-imposed row budget: page the endpoints from the decoded offset and,
-        // when more remain, flag truncation so the host emits a resource_link + the
-        // opaque continuation cursor for the next page. The next-offset addition is
-        // done in `long` so a crafted near-int.MaxValue decoded offset cannot
-        // overflow `int` and corrupt the Truncated / NextCursor pagination state.
         var paged = endpoints.Skip(offset).Take(RowBudget).ToList();
         return ShapePage(meta, request, paged, offset, endpoints.Count > (long)offset + RowBudget);
     }

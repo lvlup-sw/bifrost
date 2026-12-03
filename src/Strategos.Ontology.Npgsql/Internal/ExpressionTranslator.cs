@@ -151,11 +151,11 @@ internal static class ExpressionTranslator
         return $"{lhs} {sqlOp} {paramName}";
     }
 
+    // Only ordinal string.Contains(string) is a substring test. Collection
+    // membership and comparison overloads cannot be translated with LIKE.
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static string TranslateMethodCall(MethodCallExpression methodCall, ParameterExpression param, List<SqlParameter> parameters)
     {
-        // Only ordinal string.Contains(string) is a substring test. Collection
-        // membership and comparison overloads cannot be translated with LIKE.
         if (methodCall.Method.DeclaringType == typeof(string)
             && methodCall.Method.Name == nameof(string.Contains)
             && methodCall.Object is MemberExpression member

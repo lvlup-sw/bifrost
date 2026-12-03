@@ -20,6 +20,7 @@ internal static class IntervalScheduleJitter
         return CalendarMath.Add(NominalAt(schedule, previousDue), interval) is { } next ? Shift(schedule, next) : null;
     }
 
+    // The minimum positive spacing caps every shift below half a period. The nearest grid instant is unique.
     internal static DateTimeOffset NominalAt(WorkflowSchedule schedule, DateTimeOffset due)
     {
         if (schedule.Definition.Cadence.Jitter is not { Fraction: > 0 })
@@ -27,12 +28,12 @@ internal static class IntervalScheduleJitter
             return due;
         }
 
-        // The minimum positive spacing caps every shift below half a period. The nearest grid instant is unique.
         long interval = schedule.Definition.Cadence.Interval!.Value.Ticks;
         long ordinal = Math.DivRem((due - schedule.Anchor).Ticks, interval, out long remainder);
         return schedule.Anchor.AddTicks((remainder > interval / 2 ? ordinal + 1 : ordinal) * interval);
     }
 
+    // Only the grid points on either side of the cutoff can move across it.
     internal static (DateTimeOffset Last, long Count) LastBefore(WorkflowSchedule schedule, DateTimeOffset firstDue, DateTimeOffset cutoff)
     {
         var interval = schedule.Definition.Cadence.Interval!.Value;
@@ -46,7 +47,6 @@ internal static class IntervalScheduleJitter
         long nearest = Math.Max(0, (cutoff - firstNominal).Ticks / interval.Ticks);
         var nominal = firstNominal.AddTicks(nearest * interval.Ticks);
         var due = Shift(schedule, nominal);
-        // Only the grid points on either side of the cutoff can move across it.
         if (CalendarMath.Add(nominal, interval) is { } following)
         {
             var followingDue = Shift(schedule, following);

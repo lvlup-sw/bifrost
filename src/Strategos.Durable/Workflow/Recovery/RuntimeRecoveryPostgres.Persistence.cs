@@ -169,6 +169,7 @@ public sealed partial class PostgresRecoveryRuntimeGate
             await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        // The already-registered permit remains unresolved, or the external fence converted it to uncertain.
         public async ValueTask DisposeAsync()
         {
             if (this.completed)
@@ -182,7 +183,6 @@ public sealed partial class PostgresRecoveryRuntimeGate
             }
             catch (Exception error) when (error is NpgsqlException or RecoveryGateException or TimeoutException)
             {
-                // The already-registered permit remains unresolved, or the external fence converted it to uncertain.
             }
         }
 

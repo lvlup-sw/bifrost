@@ -57,6 +57,7 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         return occurrences;
     }
 
+    // Measurement listeners are independent of the settled occurrence.
     internal static void RecordSettlement(WorkflowOccurrenceStatus status, int count, TimeSpan? lag = null)
     {
         if (count <= 0)
@@ -74,10 +75,10 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         }
         catch (Exception)
         {
-            // Measurement listeners are independent of the settled occurrence.
         }
     }
 
+    // Measurement listeners are independent of the archived occurrence.
     internal static void RecordArchive(int count)
     {
         if (count > 0)
@@ -88,11 +89,11 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
             }
             catch (Exception)
             {
-                // Measurement listeners are independent of the archived occurrence.
             }
         }
     }
 
+    // Exporter callbacks are independent from the reconciled schedule state.
     private static void RecordWake(string provider, int count, TimeSpan? lag = null)
     {
         if (count <= 0)
@@ -114,7 +115,6 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         }
         catch (Exception)
         {
-            // Exporter callbacks are independent from the reconciled schedule state.
         }
     }
 }
