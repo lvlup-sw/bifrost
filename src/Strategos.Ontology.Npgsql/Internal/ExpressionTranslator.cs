@@ -154,16 +154,22 @@ internal static class ExpressionTranslator
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static string TranslateMethodCall(MethodCallExpression methodCall, ParameterExpression param, List<SqlParameter> parameters)
     {
-        if (methodCall.Method.Name == "Contains" && methodCall.Object is MemberExpression member)
+        // Only ordinal string.Contains(string) is a substring test. Collection
+        // membership and comparison overloads cannot be translated with LIKE.
+        if (methodCall.Method.DeclaringType == typeof(string)
+            && methodCall.Method.Name == nameof(string.Contains)
+            && methodCall.Object is MemberExpression member
+            && methodCall.Arguments.Count == 1
+            && methodCall.Arguments[0].Type == typeof(string))
         {
             var propertyName = ExtractPropertyName(member, param);
-            var value = ExtractConstantValue(methodCall.Arguments[0]);
-            var paramName = $"@p{parameters.Count}";
+            if (ExtractConstantValue(methodCall.Arguments[0]) is not string value)
+            {
+                throw new NotSupportedException("A string search requires a non-null value.");
+            }
 
-            // Escape LIKE wildcards in the search value to prevent unintended pattern matching
-            var escapedValue = value is string s
-                ? s.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_")
-                : value;
+            var paramName = $"@p{parameters.Count}";
+            var escapedValue = value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
             parameters.Add(new SqlParameter(paramName, escapedValue));
 
             // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable

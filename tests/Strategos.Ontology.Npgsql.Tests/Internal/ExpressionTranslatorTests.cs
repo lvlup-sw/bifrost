@@ -116,6 +116,34 @@ public class ExpressionTranslatorTests
     }
 
     [Test]
+    public async Task Translate_StringSubstring_EscapesPostgreSqlPatternCharacters()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+        Expression<Func<TestEntity, bool>> predicate = item => item.Name.Contains(@"a%b_c\d");
+
+        var result = ExpressionTranslator.Translate(new FilterExpression(root, predicate));
+
+        await Assert.That(result.WhereClause).Contains("LIKE '%' || @p0 || '%'");
+        await Assert.That(result.Parameters.Single().Value).IsEqualTo(@"a\%b\_c\\d");
+    }
+
+    [Test]
+    public async Task Translate_UnsupportedContainsSignatures_FailClosedForScopedQueries()
+    {
+        var root = new RootExpression(typeof(TestEntity), nameof(TestEntity));
+        Expression<Func<TestEntity, bool>> member = item => item.Readers.Contains("reader");
+        Expression<Func<TestEntity, bool>> comparison = item => item.Name.Contains("reader", StringComparison.OrdinalIgnoreCase);
+
+        foreach (var predicate in new[] { member, comparison })
+        {
+            await Assert.That(() => ExpressionTranslator.Translate(new FilterExpression(root, predicate)))
+                .Throws<NotSupportedException>();
+            await Assert.That(() => ExpressionTranslator.TranslateFilters([predicate], []))
+                .Throws<NotSupportedException>();
+        }
+    }
+
+    [Test]
     public async Task EscapeStringLiteral_KeyWithApostrophe_DoublesQuoteForJsonPathLiteral()
     {
         // F4: the LINQ-derived property name is interpolated into a single-quoted
@@ -155,6 +183,8 @@ public class ExpressionTranslatorTests
         public string Name { get; set; } = string.Empty;
 
         public int Age { get; set; }
+
+        public List<string> Readers { get; } = [];
     }
 
     private sealed class IdentifierDomain : DomainOntology
