@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -22,6 +24,7 @@ namespace Strategos.Durable.Tests;
 public sealed partial class ScheduleJournalTests
 {
     [Test]
+    [NotInParallel]
     [Arguments(false)]
     [Arguments(true)]
     public async Task ArchivedManualOccurrenceRetainsItsWorkAndRejectsASecondAdmission(bool postgres)
@@ -51,6 +54,30 @@ public sealed partial class ScheduleJournalTests
         var history = host.Services.GetRequiredService<IWorkflowScheduleHistory>();
         var archive = host.Services.GetRequiredService<IWorkflowScheduleArchive>();
         await Assert.That(ReferenceEquals(archive, journal)).IsTrue();
+        var observations = new ConcurrentQueue<(string Instrument, long Value, KeyValuePair<string, object?>[] Tags)>();
+        var lag = new ConcurrentQueue<(double Seconds, int TagCount)>();
+        string meter = postgres ? "Bifrost.Dispatch.PostgreSql" : "Bifrost.Scheduling";
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == meter && instrument.Name is
+                    "bifrost.scheduling.settlements" or "bifrost.scheduling.nominal_to_delivery" or "bifrost.scheduling.archived")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            observations.Enqueue((instrument.Name, value, tags.ToArray()));
+            if (instrument.Name == "bifrost.scheduling.archived")
+            {
+                throw new ArchiveFixtureException();
+            }
+        });
+        listener.SetMeasurementEventCallback<double>((_, seconds, tags, _) => lag.Enqueue((seconds, tags.Length)));
+        listener.Start();
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
         workerOptions.Clock.SetUtcNow(now);
         var spec = new WorkflowSchedule(scope, graph.Dispatcher.Schedules.Single(), graph.Digest, now, TimeSpan.Zero, TimeSpan.FromSeconds(4));
@@ -73,6 +100,12 @@ public sealed partial class ScheduleJournalTests
         var original = (await operations.ReadOccurrenceAsync(scope, id, ct))!;
         await Assert.That(original.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
         await Assert.That(original.WorkId).IsNotNull();
+        var settled = observations.Single();
+        await Assert.That(settled.Instrument).IsEqualTo("bifrost.scheduling.settlements");
+        await Assert.That(settled.Value).IsEqualTo(1L);
+        await Assert.That(settled.Tags).IsEquivalentTo([new KeyValuePair<string, object?>("outcome", "Delivered")]);
+        await Assert.That(lag.Single().Seconds).IsGreaterThanOrEqualTo(0d);
+        await Assert.That(lag.Single().TagCount).IsEqualTo(0);
         var foreign = scope with { Tenant = "tenant-b" };
         await journal.RegisterAsync(spec with { Scope = foreign }, ct);
         var neighbor = (await operations.TriggerAsync(foreign, new(1, 0), "isolated", now, ct)).OccurrenceId!;
@@ -105,11 +138,15 @@ public sealed partial class ScheduleJournalTests
             await Assert.That(await archive.ArchiveDeliveredAsync(scope, ids, deadline, cancellationToken: ct)).IsEquivalentTo([id]);
         }
 
+        await Assert.That(observations.Count).IsEqualTo(1);
         var overlapping = await Task.WhenAll(
             archive.ArchiveDeliveredAsync(scope, ids, deadline, dryRun: false, cancellationToken: ct).AsTask(),
             archive.ArchiveDeliveredAsync(scope, ids, deadline, dryRun: false, cancellationToken: ct).AsTask());
         await Assert.That(overlapping.SelectMany(result => result)).IsEquivalentTo([id]);
         await Assert.That(await archive.ArchiveDeliveredAsync(scope, ids, deadline, dryRun: false, cancellationToken: ct)).IsEmpty();
+        var archived = observations.Where(measurement => measurement.Instrument == "bifrost.scheduling.archived").Single();
+        await Assert.That(archived.Value).IsEqualTo(1L);
+        await Assert.That(archived.Tags).IsEmpty();
 
         if (postgres)
         {

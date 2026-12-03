@@ -68,6 +68,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             await this.ObserveAsync(ExecutionTransaction.Resume, operation.ToString("N"), "schedule-occurrence-archive", cancellationToken)
                 .ConfigureAwait(false);
             await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+            DurableExecutionTelemetry.RecordScheduleArchive(matches.Count);
         }
 
         matches.Sort(StringComparer.Ordinal);

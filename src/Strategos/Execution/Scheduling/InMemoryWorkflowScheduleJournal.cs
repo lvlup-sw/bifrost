@@ -163,12 +163,15 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         ScheduleDeliveryRules.ValidateLease(lease);
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var expiresAt = ScheduleDeliveryRules.ExpireAt(now, lease);
+        int expiredCount = 0;
+        ScheduleDeliveryClaim? claim = null;
         lock (this.gate)
         {
             foreach (var expired in this.deliveries.Values.Where(delivery => delivery.Pending &&
                          delivery.Occurrence.Scope.Service == service && delivery.Occurrence.AdmissionDeadline <= now))
             {
                 expired.Status = WorkflowOccurrenceStatus.NeedsReview;
+                expiredCount++;
             }
 
             var next = this.deliveries.Values.Where(delivery => delivery.Pending && delivery.AvailableAt <= now &&
@@ -178,15 +181,16 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 .ThenBy(delivery => delivery.Occurrence.Scope.Tenant, StringComparer.Ordinal)
                 .ThenBy(delivery => delivery.Occurrence.Scope.Key, StringComparer.Ordinal)
                 .FirstOrDefault();
-            if (next is null)
+            if (next is not null)
             {
-                return ValueTask.FromResult<ScheduleDeliveryClaim?>(null);
+                next.Lease = Guid.NewGuid();
+                next.LeaseExpiresAt = expiresAt;
+                claim = new(next.Occurrence, next.Lease, expiresAt);
             }
-
-            next.Lease = Guid.NewGuid();
-            next.LeaseExpiresAt = expiresAt;
-            return ValueTask.FromResult<ScheduleDeliveryClaim?>(new(next.Occurrence, next.Lease, expiresAt));
         }
+
+        WorkflowScheduleRunner.RecordSettlement(WorkflowOccurrenceStatus.NeedsReview, expiredCount);
+        return ValueTask.FromResult(claim);
     }
 
     /// <inheritdoc />
@@ -197,6 +201,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var retry = ScheduleDeliveryRules.RetryAt(settlement, now, retryAt);
+        WorkflowOccurrenceStatus status;
         lock (this.gate)
         {
             var delivery = this.FindLiveDelivery(claim, now);
@@ -206,8 +211,11 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             }
 
             Settle(delivery, settlement, retry);
-            return ValueTask.FromResult(true);
+            status = delivery.Status;
         }
+
+        WorkflowScheduleRunner.RecordSettlement(status, 1, now - claim.Occurrence.NominalAt);
+        return ValueTask.FromResult(true);
     }
 
     /// <summary>Offers a live occurrence to a non-waiting local queue before a generation can be replaced.</summary>
@@ -228,6 +236,8 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay.Ticks, TimeSpan.TicksPerMicrosecond, nameof(retryDelay));
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
+        WorkflowOccurrenceStatus status;
+        bool offered;
         lock (this.gate)
         {
             var delivery = this.FindLiveDelivery(claim, now);
@@ -236,18 +246,24 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 return false;
             }
 
-            if (delivery.Occurrence.AdmissionDeadline <= now)
+            offered = delivery.Occurrence.AdmissionDeadline > now;
+            if (offered)
+            {
+                var (result, workId) = offer(delivery.Occurrence);
+                DateTimeOffset? retry = result == ScheduleSettlement.Deferred ? now + retryDelay : null;
+                Settle(delivery, result, ScheduleDeliveryRules.RetryAt(result, now, retry));
+                delivery.WorkId = workId;
+            }
+            else
             {
                 delivery.Status = WorkflowOccurrenceStatus.NeedsReview;
-                return false;
             }
 
-            var (result, workId) = offer(delivery.Occurrence);
-            DateTimeOffset? retry = result == ScheduleSettlement.Deferred ? now + retryDelay : null;
-            Settle(delivery, result, ScheduleDeliveryRules.RetryAt(result, now, retry));
-            delivery.WorkId = workId;
-            return true;
+            status = delivery.Status;
         }
+
+        WorkflowScheduleRunner.RecordSettlement(status, 1, now - claim.Occurrence.NominalAt);
+        return offered;
     }
 
     /// <inheritdoc />
@@ -377,9 +393,9 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         var now = this.archiveClock.GetUtcNow();
         var cutoff = ScheduleOccurrenceCalculator.CanonicalUtc(admissionCutoff <= now ? admissionCutoff : now);
+        var archived = new List<string>(ids.Length);
         lock (this.gate)
         {
-            var archived = new List<string>(ids.Length);
             foreach (string id in ids)
             {
                 if (this.deliveries.GetValueOrDefault(id) is not { Status: WorkflowOccurrenceStatus.Delivered, WorkId: not null } delivery ||
@@ -396,9 +412,14 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
                 archived.Add(id);
             }
-
-            return ValueTask.FromResult<IReadOnlyList<string>>(archived.AsReadOnly());
         }
+
+        if (!dryRun)
+        {
+            WorkflowScheduleRunner.RecordArchive(archived.Count);
+        }
+
+        return ValueTask.FromResult<IReadOnlyList<string>>(archived.AsReadOnly());
     }
 
     private WorkflowOccurrenceReceipt? ReadReceipt(ScheduleScope scope, string occurrenceId)

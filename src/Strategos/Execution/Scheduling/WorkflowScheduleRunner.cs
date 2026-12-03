@@ -20,6 +20,13 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
     private static readonly Counter<long> Transitions = Meter.CreateCounter<long>("bifrost.scheduling.transitions", "{occurrence}");
     private static readonly Histogram<double> Lag = Meter.CreateHistogram<double>("bifrost.scheduling.lag", "s");
 
+    private static readonly Counter<long> Settlements =
+        Meter.CreateCounter<long>("bifrost.scheduling.settlements", "{occurrence}");
+    private static readonly Histogram<double> DeliveryLag =
+        Meter.CreateHistogram<double>("bifrost.scheduling.nominal_to_delivery", "s");
+    private static readonly Counter<long> Archived =
+        Meter.CreateCounter<long>("bifrost.scheduling.archived", "{occurrence}");
+
     private readonly IWorkflowScheduleJournal journal = journal ?? throw new ArgumentNullException(nameof(journal));
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -48,6 +55,42 @@ public sealed class WorkflowScheduleRunner(IWorkflowScheduleJournal journal, Tim
         }
 
         return occurrences;
+    }
+
+    internal static void RecordSettlement(WorkflowOccurrenceStatus status, int count, TimeSpan? lag = null)
+    {
+        if (count <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            Settlements.Add(count, new KeyValuePair<string, object?>("outcome", status.ToString()));
+            if (status == WorkflowOccurrenceStatus.Delivered && lag is { } elapsed)
+            {
+                DeliveryLag.Record(Math.Max(0, elapsed.TotalSeconds));
+            }
+        }
+        catch (Exception)
+        {
+            // Measurement listeners are independent of the settled occurrence.
+        }
+    }
+
+    internal static void RecordArchive(int count)
+    {
+        if (count > 0)
+        {
+            try
+            {
+                Archived.Add(count);
+            }
+            catch (Exception)
+            {
+                // Measurement listeners are independent of the archived occurrence.
+            }
+        }
     }
 
     private static void RecordWake(string provider, int count, TimeSpan? lag = null)

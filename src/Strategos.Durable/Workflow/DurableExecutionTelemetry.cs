@@ -23,6 +23,21 @@ internal static class DurableExecutionTelemetry
     private static readonly Histogram<double> ScheduleDeliveryLag =
         Meter.CreateHistogram<double>("bifrost.scheduling.nominal_to_delivery", "s");
 
+    private static readonly Counter<long> ScheduleArchives =
+        Meter.CreateCounter<long>("bifrost.scheduling.archived", "{occurrence}");
+
+    internal static void RecordScheduleArchive(int count)
+    {
+        try
+        {
+            ScheduleArchives.Add(count);
+        }
+        catch (Exception)
+        {
+            // Measurement listeners cannot change a committed archive.
+        }
+    }
+
     internal static void RecordFirstClaimDelay(TimeSpan delay)
     {
         try
