@@ -99,6 +99,35 @@ public sealed partial class PostgresAllocatorTests
     }
 
     [Test]
+    public async Task ReplacedGenerationRejectsNewDecisionsButRetainsCommittedOutcomes()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var request = NewRequest();
+        var work = await this.AdmitAsync(connection, request);
+        var lease = await InTransactionAsync(connection,
+            tx => this.allocator.ClaimAsync(tx, request.Tenant, work, TimeSpan.FromMinutes(1)));
+        var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "manual review");
+        var original = await InTransactionAsync(connection,
+            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, review));
+        await Assert.That(original.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        await InTransactionAsync(connection,
+            tx => this.allocator.AdvanceGenerationAsync(tx, request.Tenant, request.Scope, request.Generation + 1));
+        var decision = new AllocationDecision(Guid.NewGuid(), 1, "operator", "result supplied", Success);
+        var late = await InTransactionAsync(connection,
+            tx => this.allocator.DecideAsync(tx, request.Tenant, work, decision));
+        await Assert.That(late.Status).IsEqualTo(OutcomeStatus.Stale);
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.FindOutcomeAsync(tx, request.Tenant, work, 2))).IsNull();
+
+        var duplicate = await InTransactionAsync(connection,
+            tx => this.allocator.CompleteAsync(tx, request.Tenant, work, lease!.LeaseId, review));
+        await Assert.That(duplicate.Status).IsEqualTo(OutcomeStatus.Duplicate);
+        await Assert.That(duplicate.Receipt).IsEqualTo(original.Receipt);
+    }
+
+    [Test]
     public async Task InterruptionAfterEachAllocationWriteLeavesNoPartialState()
     {
         await using var dataSource = await this.StartAsync();

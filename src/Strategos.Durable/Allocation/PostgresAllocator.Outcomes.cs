@@ -163,9 +163,9 @@ public sealed partial class PostgresAllocator
                 UPDATE strategos_allocation.intent i
                 SET outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
                 FROM timing
-                WHERE i.tenant = $1 AND i.work_id = $2 AND (
+                WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11 AND (
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
-                        AND i.generation = $11 AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
+                        AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
                         AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))
                 )
