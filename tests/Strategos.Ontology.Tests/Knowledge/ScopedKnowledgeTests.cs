@@ -46,6 +46,21 @@ public sealed class ScopedKnowledgeTests
     }
 
     [Test]
+    public async Task VectorSearchExcludesUnembeddedRowsEvenAtZeroRelevance()
+    {
+        var graph = ScopedKnowledgeFixture.Graph();
+        var provider = new InMemoryObjectSetProvider(graph, new ScopedKnowledgeFixture.Embedding());
+        await provider.StoreAsync(new ScopedKnowledgeFixture.Document("no-vector", "tenant-a", "alice", "alpha", []));
+        await provider.StoreAsync(new ScopedKnowledgeFixture.Document("with-vector", "tenant-a", "alice", "alpha", [0, 1, 0]));
+
+        var query = new KnowledgeQuery(graph, provider, new ScopedKnowledgeFixture.Visibility());
+        var source = query.For<ScopedKnowledgeFixture.Document>(ScopedKnowledgeFixture.GrantedScope(), ScopedKnowledgeFixture.Subject);
+        var result = await source.SearchAsync(
+            new("profile-v1", "index-v1", "model-v1"), KnowledgeSearchMode.Vector, "alpha", 2, minimumVectorRelevance: 0);
+        await Assert.That(result.Hits.Select(hit => hit.ObjectId)).IsEquivalentTo(new[] { "with-vector" });
+    }
+
+    [Test]
     public async Task OnlyAuthorizedActionIngestsIntoTheCallerScope()
     {
         var graph = ScopedKnowledgeFixture.Graph();

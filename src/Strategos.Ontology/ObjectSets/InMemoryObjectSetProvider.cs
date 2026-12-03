@@ -754,7 +754,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             && _embeddings.TryGetValue(partitionKey, out var storedEmbeddings)
             && storedEmbeddings.Any(static e => e.Length > 0))
         {
-            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, ct);
+            return await ExecuteCosineSimilarityAsync(items, storedEmbeddings, partitionKey, expression, requireVectors, ct);
         }
 
         if (requireVectors)
@@ -771,11 +771,16 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         List<float[]> storedEmbeddings,
         string partitionKey,
         SimilarityExpression expression,
+        bool requireVectors,
         CancellationToken ct) where T : class
     {
         // Honor QueryVector if provided, otherwise embed QueryText
         var queryEmbedding = expression.QueryVector
             ?? await _embeddingProvider!.EmbedAsync(expression.QueryText, ct);
+        if (requireVectors && (queryEmbedding.Length != _embeddingProvider!.Dimensions || !queryEmbedding.All(float.IsFinite)))
+        {
+            throw new InvalidOperationException("The query embedding does not match the provider's vector format.");
+        }
 
         // Build identity-based index map to avoid O(n^2) IndexOf lookups and duplicate-item misalignment
         var allItems = GetSeededItems<T>(partitionKey);
@@ -787,8 +792,10 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 var embedding = indexMap.TryGetValue(item, out var idx) && idx < storedEmbeddings.Count
                     ? storedEmbeddings[idx]
                     : [];
-                return (Item: item, Score: CosineSimilarity(queryEmbedding, embedding));
+                return (Item: item, Embedding: embedding);
             })
+            .Where(pair => !requireVectors || (pair.Embedding.Length == queryEmbedding.Length && pair.Embedding.All(float.IsFinite)))
+            .Select(pair => (pair.Item, Score: CosineSimilarity(queryEmbedding, pair.Embedding)))
             .Where(pair => pair.Score >= expression.MinRelevance)
             .OrderByDescending(pair => pair.Score)
             .ToList();
