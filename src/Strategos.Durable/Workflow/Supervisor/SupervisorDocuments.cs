@@ -1,5 +1,6 @@
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
 
 namespace Strategos.Durable.Workflow.Supervisor;
@@ -16,7 +17,8 @@ internal sealed record WorkflowSupervisorLaunch(
     int MaxAttempts, TimeSpan RetryDelay, DateTimeOffset? WaitUntil = null, DateTimeOffset? RetryAt = null,
     long? ActualSpend = null, AllocationOutcomeKind? Outcome = null, string? Reason = null,
     WorkerResultArtifact? Artifact = null, string? ResultJson = null, WorkflowEffectIntent? CompensableEffect = null,
-    WorkerInferenceCandidate? InferenceCandidate = null, bool RequiresInferenceEvidence = false);
+    WorkerInferenceCandidate? InferenceCandidate = null, bool RequiresInferenceEvidence = false,
+    RecoveryArtifactRegistration? ArtifactRegistration = null);
 
 internal sealed record WorkflowSupervisorBudget(
     string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);

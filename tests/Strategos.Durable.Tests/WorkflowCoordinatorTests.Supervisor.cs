@@ -206,17 +206,25 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
-    public async Task AutomaticPollingRecordsScopedRunnerAndCallbackPermitsInTheIndependentEpoch()
+    [NotInParallel]
+    [Arguments(true)]
+    [Arguments(false)]
+    public async Task ProtectedPollingRequiresIndependentWorkerArtifactRegistration(bool keyAvailable)
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
         await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"supervisor-{Guid.NewGuid():N}");
         var session = new RecoveryRuntimeSession(gate, epoch);
+        var authority = new SupervisorArtifactAuthority(keyAvailable);
+        var artifactCatalog = new PostgresRecoveryCatalog(control, new(authority));
+        await using var systemQuery = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
+        var systemId = (string)(await systemQuery.ExecuteScalarAsync())!;
+        await artifactCatalog.InitializeAsync(new RecoveryPosition(systemId, 1, "0/0"));
         var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
         var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(100), maxOwned: 1, scanBatch: 8);
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            polling: polling, recovery: session);
+            polling: polling, recovery: session, recoveryCatalog: artifactCatalog, recoveryArtifacts: authority);
         runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
         var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var launch = await fixture.WaitForAsync("protected automatic launch", () => Task.FromResult(runner.LaunchFor(intent.Address)));
@@ -236,10 +244,67 @@ public sealed partial class WorkflowCoordinatorTests
             return await query.ExecuteScalarAsync() is true ? launch : null;
         });
         await Assert.That(runner.CountFor(intent.Address)).IsEqualTo(1);
+        var launchDocument = await fixture.ReadSupervisorLaunchAsync(launch);
+        var work = await fixture.WaitForAsync("protected admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
+        var outcome = await fixture.FindOutcomeAsync(intent.Run.Tenant, work, 1);
+        await Assert.That(outcome?.Outcome.Kind).IsEqualTo(keyAvailable ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired);
+        if (keyAvailable)
+        {
+            var receipt = launchDocument.GetProperty("ArtifactRegistration").Deserialize<RecoveryArtifactRegistration>()!;
+            await Assert.That(receipt.Reference.Version).IsEqualTo("version-one");
+            await Assert.That(receipt.Reference.KeyVersion).IsEqualTo("fixture-offsite-key");
+            await Assert.That(receipt.Reference.Sha256).IsEqualTo(Digest("27"));
+            await using var lookup = control.CreateCommand("SELECT EXISTS (SELECT 1 FROM strategos_recovery.artifact_registration WHERE id = $1)");
+            lookup.Parameters.AddWithValue(receipt.Id);
+            await Assert.That(await lookup.ExecuteScalarAsync()).IsEqualTo(true);
+            var artifact = runner.VerifiedArtifact!;
+            var registrar = new RecoveryWorkerArtifactRegistrar(workload, artifactCatalog, authority);
+            var redirected = await registrar.RegisterAsync(runner.Assignment(launch), artifact with { ObjectVersion = "redirected-version" });
+            await Assert.That(redirected.Failure?.Code).IsEqualTo("worker-artifact-retention-mismatch");
+            var replayed = await registrar.RegisterAsync(runner.Assignment(launch), artifact);
+            await Assert.That(replayed.Registration?.Id).IsEqualTo(receipt.Id);
+            await Assert.That((await fixture.ReadSupervisorLaunchAsync(launch)).GetProperty("ArtifactRegistration").GetRawText())
+                .IsEqualTo(launchDocument.GetProperty("ArtifactRegistration").GetRawText());
+        }
+        else
+        {
+            await Assert.That(IsMissing("ArtifactRegistration") && IsMissing("Artifact") && IsMissing("ResultJson")).IsTrue();
+        }
 
         await gate.PauseClaimsAsync(epoch);
         await Assert.ThrowsAsync<RecoveryGateException>(() => fixture.Coordinator.StartAsync(
             fixture.NewRun(), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))));
+
+        bool IsMissing(string property) => !launchDocument.TryGetProperty(property, out var value) || value.ValueKind == JsonValueKind.Null;
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedSupervisorRefusesStartupWithoutAnIndependentArtifactRegistrar()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"no-registrar-{Guid.NewGuid():N}");
+        var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
+        var error = await Assert.ThrowsAsync<RecoveryGateException>(() => Fixture.StartAsync(
+            supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), recovery: new(gate, epoch)));
+        await Assert.That(error!.Message.Contains("independent worker artifact registrar", StringComparison.Ordinal)).IsTrue();
+    }
+
+    private sealed class SupervisorArtifactAuthority(bool keyAvailable) : IWorkerRecoveryArtifactSource, IRecoveryArtifactReader
+    {
+        private readonly DateTimeOffset horizon = DateTimeOffset.UtcNow.AddHours(2);
+
+        public ValueTask<WorkerRecoveryArtifact?> FindAsync(IsolatedWorkerRequest request, WorkerResultArtifact artifact,
+            CancellationToken cancellationToken) => ValueTask.FromResult<WorkerRecoveryArtifact?>(new(new(request.Address.Tenant,
+                RecoveryReferenceKind.Object, $"immutable/{request.LaunchId:N}", "version-one", 2, Digest("27"), "fixture-offsite-key"),
+                this.horizon));
+
+        public ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<RecoveryArtifactRead>(keyAvailable
+                ? new RecoveryArtifactRead.Available(new MemoryStream("27"u8.ToArray()))
+                : new RecoveryArtifactRead.KeyUnavailable());
     }
 
     private sealed class SupervisorRevocationAuthority : IRecoveryFenceAuthority
@@ -328,7 +393,7 @@ public sealed partial class WorkflowCoordinatorTests
         public void Succeed(Guid launchId, int result)
         {
             var request = this.launches[launchId].Request;
-            var artifact = new WorkerResultArtifact(new ArtifactRefV1(1, "immutable/response", Digest("fixture-object"),
+            var artifact = new WorkerResultArtifact(new ArtifactRefV1(1, $"immutable/{launchId:N}", Digest("27"),
                 "application/json", 2), "version-one");
             this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.Succeeded, 1, artifact, Json(result), request.ActivationId,
                 request.Executable.ArtifactDigest) { RecoveryEpoch = request.RecoveryEpoch });
@@ -366,7 +431,7 @@ public sealed partial class WorkflowCoordinatorTests
             return ValueTask.FromResult(
                 (this.inference.TryGetValue(request.LaunchId, out var pinned) && pinned.Artifact == artifact) ||
                 (request.LaunchId != Guid.Empty && artifact.ObjectVersion == "version-one" &&
-                 artifact.Reference.Sha256 == Digest("fixture-object") && result.GetInt32() == 27));
+                 artifact.Reference.Sha256 == Digest("27") && result.GetInt32() == 27));
         }
 
         public ValueTask<WorkerEffectDecision> ReconcileAsync(

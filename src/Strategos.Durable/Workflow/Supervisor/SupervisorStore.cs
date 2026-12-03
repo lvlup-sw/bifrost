@@ -219,7 +219,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     internal Task<WorkflowSupervisorLaunch?> CloseAsync(
         SupervisedClaim claim, Guid launchId, long actualSpend, AllocationOutcomeKind outcome, string? reason,
         WorkerResultArtifact? artifact, string? resultJson, IWorkerEffectReconciler? stoppedEffects, CancellationToken cancellationToken,
-        WorkerInferenceCandidate? candidate = null) =>
+        WorkerInferenceCandidate? candidate = null, RecoveryArtifactRegistration? registration = null) =>
         transactions.ExecuteScopedAsync<WorkflowSupervisorLaunch?>(ExecutionTransaction.Outcome, claim.Address.InvocationId, null,
             Scope(claim.Address), async (context, ct) =>
         {
@@ -262,6 +262,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 resultJson = null;
             }
 
+            if (outcome == AllocationOutcomeKind.Succeeded && recoveryEpoch is not null &&
+                (artifact is null || registration is null || registration.RetainUntil <= now ||
+                    !RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference)))
+            {
+                outcome = AllocationOutcomeKind.ReviewRequired;
+                reason = "The independent artifact registration was unavailable at worker closure.";
+                artifact = null;
+                resultJson = null;
+            }
+
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
@@ -270,6 +280,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Outcome = outcome,
                 Reason = reason,
                 Artifact = artifact,
+                ArtifactRegistration = outcome == AllocationOutcomeKind.Succeeded ? registration : null,
                 ResultJson = resultJson,
                 InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
             };

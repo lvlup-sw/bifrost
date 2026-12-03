@@ -64,6 +64,15 @@ def seed(primary, catalog):
         INSERT INTO strategos_recovery.artifact_registration VALUES ({quote(receipt_id)},
             convert_to({quote(encoded(reference))}, 'UTF8'), {quote(receipt['RetainUntil'])}, {quote(receipt['RegisteredAt'])});
     """)
+    launch_id = str(uuid.uuid4())
+    launch = encoded({"Id": launch_id, "WorkId": work,
+                      "Request": {"Address": {"Tenant": "tenant", "Scope": "fixture-scope", "Generation": 1,
+                                              "InvocationId": str(uuid.uuid4())}},
+                      "Artifact": {"ObjectVersion": reference["Version"],
+                                   "Reference": {"SchemaVersion": 1, "Location": reference["Location"],
+                                                 "Sha256": reference["Sha256"], "MediaType": "text/plain",
+                                                 "Length": reference["Size"]}},
+                      "ArtifactRegistration": receipt})
     sql_statement(primary, f"""
         CREATE SCHEMA fixture_documents;
         CREATE SCHEMA fixture_bus;
@@ -71,6 +80,7 @@ def seed(primary, catalog):
         CREATE TABLE fixture_documents.mt_doc_workflowrundocument (data jsonb NOT NULL);
         CREATE TABLE fixture_documents.mt_doc_workflowresultdocument (data jsonb NOT NULL);
         CREATE TABLE fixture_documents.mt_doc_workflowvisitdocument (data jsonb NOT NULL);
+        CREATE TABLE fixture_documents.mt_doc_workflowsupervisorlaunch (id uuid PRIMARY KEY, data jsonb NOT NULL);
         CREATE TABLE fixture_bus.messages (id uuid PRIMARY KEY, body jsonb);
         CREATE TABLE strategos_allocation.migration (version integer PRIMARY KEY);
         CREATE TABLE fixture_bus.artifacts (id text PRIMARY KEY, registration jsonb NOT NULL);
@@ -78,7 +88,7 @@ def seed(primary, catalog):
         INSERT INTO fixture_documents.mt_doc_workflowresultdocument VALUES ({quote(result)});
         INSERT INTO fixture_documents.mt_doc_workflowvisitdocument VALUES ({quote(visit)});
         INSERT INTO strategos_allocation.migration VALUES (3);
-        INSERT INTO fixture_bus.artifacts VALUES ({quote(receipt_id)}, {quote(encoded(receipt))});
+        INSERT INTO fixture_documents.mt_doc_workflowsupervisorlaunch VALUES ({quote(launch_id)}, {quote(launch)});
     """)
     return system
 

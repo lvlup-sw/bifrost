@@ -64,6 +64,19 @@ public sealed class RecoveryInventoryAssemblyTests
             """);
         await resetResult.ExecuteNonQueryAsync();
 
+        await using var artifactRedirect = source.CreateCommand("""
+            UPDATE fixture_documents.mt_doc_workflowsupervisorlaunch
+            SET data = jsonb_set(data, '{Artifact,ObjectVersion}', '"other_object_version"')
+            """);
+        await artifactRedirect.ExecuteNonQueryAsync();
+        var wrongArtifact = await assembly.SealAsync(target);
+        await Assert.That(wrongArtifact.Failures.Single().Code).IsEqualTo("snapshot-supervisor-artifact-unregistered");
+        await using var restoreArtifact = source.CreateCommand("""
+            UPDATE fixture_documents.mt_doc_workflowsupervisorlaunch
+            SET data = jsonb_set(data, '{Artifact,ObjectVersion}', '"object_version_1"')
+            """);
+        await restoreArtifact.ExecuteNonQueryAsync();
+
         await using var mismatch = independent.CreateCommand("UPDATE strategos_recovery.artifact_registration SET reference = '\\x00'::bytea");
         await mismatch.ExecuteNonQueryAsync();
         var staleReceipt = await assembly.SealAsync(target);

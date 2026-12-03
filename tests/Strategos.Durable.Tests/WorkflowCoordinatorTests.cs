@@ -429,7 +429,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static string Digest(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
 
-    private sealed class Fixture(IHost host, AsyncServiceScope scope, NpgsqlDataSource inspector, string digest, string pool, FaultObserver fault)
+    private sealed class Fixture(IHost host, AsyncServiceScope scope, NpgsqlDataSource inspector, string digest, string pool, FaultObserver fault, string documentSchema)
         : IAsyncDisposable
     {
         public DurableCoordinator Coordinator => scope.ServiceProvider.GetRequiredService<DurableCoordinator>();
@@ -481,6 +481,15 @@ public sealed partial class WorkflowCoordinatorTests
             await using var tx = await connection.BeginTransactionAsync();
             return await scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()
                 .FindAppliedEffectAsync(tx, proof, CancellationToken.None);
+        }
+
+        public async Task<JsonElement> ReadSupervisorLaunchAsync(Guid launchId)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var query = new NpgsqlCommand($"SELECT data::text FROM {documentSchema}.mt_doc_workflowsupervisorlaunch WHERE id = $1", connection);
+            query.Parameters.AddWithValue(launchId);
+            using var document = JsonDocument.Parse((string)(await query.ExecuteScalarAsync())!);
+            return document.RootElement.Clone();
         }
 
         public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
@@ -541,7 +550,8 @@ public sealed partial class WorkflowCoordinatorTests
             SupervisorRunner? supervisedRunner = null, SupervisorLimits? supervisedLimits = null, AllocationLimits? allocationLimits = null,
             bool effects = false, bool supervisedRetry = false, IWorkerEffectPlan? effectPlan = null, bool terminalFirst = false,
             bool exactEvidence = false, SupervisorPollingPolicy? polling = null, JsonElement? workerInference = null,
-            RecoveryRuntimeSession? recovery = null, bool isolatedInference = false)
+            RecoveryRuntimeSession? recovery = null, bool isolatedInference = false,
+            PostgresRecoveryCatalog? recoveryCatalog = null, IWorkerRecoveryArtifactSource? recoveryArtifacts = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -568,6 +578,11 @@ public sealed partial class WorkflowCoordinatorTests
                 if (recovery is not null)
                 {
                     options.Services.AddSingleton(recovery);
+                }
+
+                if (recoveryCatalog is not null)
+                {
+                    options.Services.AddStrategosRecoveryWorkerArtifacts(recoveryCatalog, recoveryArtifacts!);
                 }
 
                 if (isolatedInference)
@@ -648,7 +663,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 await host.StartAsync();
-                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault);
+                return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc");
             }
             catch
             {
