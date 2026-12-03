@@ -47,7 +47,8 @@ internal sealed class ScopedInboundObjectSets(OntologyGraph graph, KnowledgeQuer
             .Take(2).ToArray();
         if (string.IsNullOrWhiteSpace(query) || query.Length > 4096 ||
             descriptors is not [var descriptor] ||
-            services.GetKeyedService<ScopedOntologySearch>(new ActionSubject(descriptor.DomainName, descriptor.Name)) is not { } search ||
+            services is not IKeyedServiceProvider profiles ||
+            profiles.GetKeyedService(typeof(ScopedOntologySearch), new ActionSubject(descriptor.DomainName, descriptor.Name)) is not ScopedOntologySearch search ||
             descriptor.ClrType != search.ObjectType)
         {
             throw new McpProtocolException("Scoped semantic retrieval is unavailable for this query.", McpErrorCode.InvalidParams);
