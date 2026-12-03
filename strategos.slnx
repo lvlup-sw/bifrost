@@ -17,6 +17,7 @@
     <Project Path="samples/Strategos.EntityFrameworkCore/Strategos.EntityFrameworkCore.csproj" />
     <Project Path="samples/Strategos.RelaxedDispatch/Strategos.RelaxedDispatch.csproj" />
     <Project Path="samples/Strategos.RuntimeParity/Strategos.RuntimeParity.csproj" />
+    <Project Path="samples/Strategos.Wolverine/Strategos.Wolverine.csproj" />
     <Project Path="samples/Strategos.PrAssurance/Strategos.PrAssurance.csproj" />
   </Folder>
   <Folder Name="/src/">

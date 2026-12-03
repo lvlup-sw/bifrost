@@ -13,11 +13,11 @@ using Wolverine.EntityFrameworkCore;
 using Wolverine.ErrorHandling;
 using Wolverine.Sqlite;
 
-namespace Strategos.Durable.Tests;
+namespace Strategos.Wolverine;
 
-internal static class SqliteOutboxProducer
+public static class SqliteOutboxProducer
 {
-    internal static async Task<IHost> BuildAsync(string connection, HttpClient http, CancellationToken ct)
+    public static async Task<IHost> BuildAsync(string connection, HttpClient http, CancellationToken ct)
     {
         var settings = new DbContextOptionsBuilder<ProducerStore>().UseSqlite(connection).Options;
         await using var store = new ProducerStore(settings);
@@ -50,7 +50,7 @@ internal static class SqliteOutboxProducer
             }).Build();
     }
 
-    internal static async Task EnqueueAsync(IServiceProvider services, JobRequestV1 request, CancellationToken ct)
+    public static async Task EnqueueAsync(IServiceProvider services, JobRequestV1 request, CancellationToken ct)
     {
         await using var scope = services.CreateAsyncScope();
         var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();

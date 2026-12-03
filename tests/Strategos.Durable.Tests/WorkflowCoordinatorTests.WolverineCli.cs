@@ -1,0 +1,267 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+
+using Bifrost.Contracts;
+
+using Microsoft.AspNetCore.Http;
+using Microsoft.Data.Sqlite;
+
+using Strategos.Wolverine;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WolverineCliReplaysTheIssuedRequestAfterProducerProcessDeath(bool afterCommit)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(75));
+        var ct = timeout.Token;
+        var compiled = Compile();
+        await using var fixture = await Fixture.StartAsync(service: compiled);
+        var run = fixture.NewRun();
+        var visit = (await fixture.Coordinator.StartAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        byte[] request = WireJson.Serialize(ToWire(visit));
+        var boundary = new ProducerProcessBoundary(afterCommit);
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, boundary.InvokeAsync);
+        var scratch = Directory.CreateTempSubdirectory("strategos-wolverine-cli-");
+        string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
+        string requestFile = Path.Combine(scratch.FullName, "issued-visit.json");
+        var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
+        try
+        {
+            await File.WriteAllBytesAsync(requestFile, request, ct);
+            var address = app.Urls.Single();
+            Guid? committed;
+            using (var producer = StartProducer("producer-fixture", "enqueue", dbFile, address, requestFile, "--foreground"))
+            {
+                var stdout = producer.StandardOutput.ReadToEndAsync(ct);
+                var stderr = producer.StandardError.ReadToEndAsync(ct);
+                try
+                {
+                    var exited = producer.WaitForExitAsync(ct);
+                    if (await Task.WhenAny(boundary.Reached, exited).WaitAsync(ct) == exited)
+                    {
+                        throw new InvalidOperationException($"The producer exited before reaching admission. {await stdout} {await stderr}");
+                    }
+
+                    await boundary.Reached.WaitAsync(ct);
+                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT InvocationId FROM Documents", ct))
+                        .IsEqualTo(visit.InvocationId.ToString("N"));
+                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents WHERE WorkId IS NOT NULL", ct))
+                        .IsEqualTo(0L);
+                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT status FROM wolverine_incoming_envelopes", ct))
+                        .IsEqualTo("Incoming");
+                    committed = (await fixture.FindReceiptAsync(visit))?.WorkId;
+                    await Assert.That(committed.HasValue).IsEqualTo(afterCommit);
+                }
+                finally
+                {
+                    await KillProducerAsync(producer);
+                }
+            }
+
+            using var restarted = StartProducer("producer-fixture", "run", dbFile, address);
+            try
+            {
+                var stdout = restarted.StandardOutput.ReadToEndAsync(ct);
+                var stderr = restarted.StandardError.ReadToEndAsync(ct);
+                var pending = WaitForProducerReceiptAsync(sqlite, ct);
+                var exited = restarted.WaitForExitAsync(ct);
+                if (await Task.WhenAny(pending, exited).WaitAsync(ct) == exited)
+                {
+                    throw new InvalidOperationException($"The restarted producer exited before settling. {await stdout} {await stderr}");
+                }
+
+                var work = (await fixture.FindReceiptAsync(visit))!;
+                await Assert.That(await pending).IsEqualTo(work.WorkId.ToString("N"));
+                if (committed is { } original)
+                {
+                    await Assert.That(work.WorkId).IsEqualTo(original);
+                }
+
+                await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+                var requests = boundary.Requests.ToArray();
+                await Assert.That(requests.Length).IsGreaterThanOrEqualTo(2);
+                await Assert.That(requests.All(body => body.AsSpan().SequenceEqual(request))).IsTrue();
+            }
+            finally
+            {
+                await KillProducerAsync(restarted);
+            }
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    [Test]
+    public async Task WolverineCliDeadLettersAPermanentRemoteRejection()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var compiled = Compile();
+        await using var fixture = await Fixture.StartAsync(service: compiled);
+        var run = fixture.NewRun();
+        var visit = (await fixture.Coordinator.StartAsync(run, Json(27), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
+        var scratch = Directory.CreateTempSubdirectory("strategos-wolverine-rejected-");
+        string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
+        string requestFile = Path.Combine(scratch.FullName, "issued-visit.json");
+        var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
+        try
+        {
+            await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(ToWire(visit)), ct);
+            using var producer = StartProducer("other-actor-fixture", "enqueue", dbFile, app.Urls.Single(), requestFile, "--foreground");
+            var stdout = producer.StandardOutput.ReadToEndAsync(ct);
+            var stderr = producer.StandardError.ReadToEndAsync(ct);
+            try
+            {
+                // Wait for the child's SQLite schema before querying its delivery tables.
+                while (!File.Exists(dbFile))
+                {
+                    if (producer.HasExited)
+                    {
+                        throw new InvalidOperationException($"The producer exited before opening SQLite. {await stdout} {await stderr}");
+                    }
+
+                    await Task.Delay(50, ct);
+                }
+
+                while (true)
+                {
+                    if (producer.HasExited)
+                    {
+                        throw new InvalidOperationException($"The producer exited before dead-lettering. {await stdout} {await stderr}");
+                    }
+
+                    var count = await ReadProducerSqliteAsync(sqlite, """
+                        SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'wolverine_dead_letters'
+                        """, ct);
+                    if (count is 1L &&
+                        await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_dead_letters", ct) is 1L)
+                    {
+                        break;
+                    }
+
+                    await Task.Delay(50, ct);
+                }
+
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT InvocationId FROM Documents", ct))
+                    .IsEqualTo(visit.InvocationId.ToString("N"));
+                await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents WHERE WorkId IS NOT NULL", ct))
+                    .IsEqualTo(0L);
+                await Assert.That(await fixture.FindReceiptAsync(visit)).IsNull();
+            }
+            finally
+            {
+                await KillProducerAsync(producer);
+            }
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private static Process StartProducer(string bearer, params string[] command)
+    {
+        string testsPath = typeof(WorkflowCoordinatorTests).Assembly.Location;
+        var start = new ProcessStartInfo("dotnet")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        // The test output uses the shared ASP.NET framework instead of copying its matching hosting assemblies.
+        start.ArgumentList.Add("exec");
+        start.ArgumentList.Add("--runtimeconfig");
+        start.ArgumentList.Add(Path.ChangeExtension(testsPath, ".runtimeconfig.json"));
+        start.ArgumentList.Add("--depsfile");
+        start.ArgumentList.Add(Path.ChangeExtension(testsPath, ".deps.json"));
+        start.ArgumentList.Add(typeof(SqliteOutboxProducer).Assembly.Location);
+        foreach (var argument in command)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        start.Environment["BIFROST_SAMPLE_BEARER_TOKEN"] = bearer;
+        return Process.Start(start) ?? throw new InvalidOperationException("The fixture could not start the producer console.");
+    }
+
+    private static async Task KillProducerAsync(Process child)
+    {
+        if (!child.HasExited)
+        {
+            child.Kill(entireProcessTree: true);
+        }
+
+        await child.WaitForExitAsync();
+    }
+
+    private sealed class ProducerProcessBoundary(bool afterCommit)
+    {
+        private readonly TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int selected;
+
+        public ConcurrentQueue<byte[]> Requests { get; } = new();
+
+        public Task Reached => this.reached.Task;
+
+        public async Task InvokeAsync(HttpContext context, RequestDelegate next)
+        {
+            if (context.Request.Path != "/bifrost/v1/jobs")
+            {
+                await next(context);
+                return;
+            }
+
+            context.Request.EnableBuffering();
+            using var request = new MemoryStream();
+            await context.Request.Body.CopyToAsync(request, context.RequestAborted);
+            context.Request.Body.Position = 0;
+            this.Requests.Enqueue(request.ToArray());
+            if (Interlocked.Exchange(ref this.selected, 1) != 0)
+            {
+                await next(context);
+                return;
+            }
+
+            var originalResponse = context.Response.Body;
+            using var bufferedResponse = new MemoryStream();
+            context.Response.Body = bufferedResponse;
+            try
+            {
+                if (afterCommit)
+                {
+                    await next(context);
+                    if (context.Response.StatusCode != StatusCodes.Status202Accepted)
+                    {
+                        throw new InvalidOperationException("The fixture did not observe a committed receipt.");
+                    }
+                }
+
+                this.reached.TrySetResult();
+                await Task.Delay(Timeout.InfiniteTimeSpan, context.RequestAborted);
+            }
+            catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+            {
+                // Killing the producer interrupts the request without providing a response.
+            }
+            catch (Exception failure)
+            {
+                this.reached.TrySetException(failure);
+                throw;
+            }
+            finally
+            {
+                context.Response.Body = originalResponse;
+            }
+        }
+    }
+}

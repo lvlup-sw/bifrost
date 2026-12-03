@@ -11,6 +11,7 @@ using Bifrost.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 using Strategos.Services.Compilation;
+using Strategos.Wolverine;
 
 namespace Strategos.Durable.Tests;
 
@@ -96,7 +98,8 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
-    private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct)
+    private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct,
+        Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -108,6 +111,11 @@ public sealed partial class WorkflowCoordinatorTests
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
         var app = builder.Build();
+        if (beforeAdmission is not null)
+        {
+            app.Use(beforeAdmission);
+        }
+
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
