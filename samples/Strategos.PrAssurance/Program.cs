@@ -78,7 +78,8 @@ var limits = role == AssuranceRole.Dispatcher
     : null;
 await using var host = await AssuranceHost.StartAsync(Required("STRATEGOS_ASSURANCE_POSTGRES"), compiled, role, controls, capacity,
     runnerClient is null ? null : new HttpIsolatedWorkerLauncher(runnerClient, enforcesLaunchAuthority: true),
-    evidence, limits, migrate: args[0] == "--migrate", start: args[0] != "--migrate", cancellationToken: stopping.Token);
+    evidence, limits, migrate: args[0] == "--migrate", start: args[0] != "--migrate",
+    automaticPolling: args[0] == "--dispatcher", cancellationToken: stopping.Token);
 try
 {
     switch (args[0])
@@ -107,10 +108,6 @@ try
                 Console.WriteLine(publication);
                 return publication == PublicationDisposition.Published ? 0 : 1;
             }
-
-        case "--dispatcher":
-            await host.PollAsync(stopping.Token);
-            return 0;
 
         default:
             await host.WaitAsync(stopping.Token);

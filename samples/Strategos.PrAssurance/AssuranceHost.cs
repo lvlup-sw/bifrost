@@ -38,7 +38,8 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
     internal static async Task<AssuranceHost> StartAsync(string database, CompiledService service, AssuranceRole role,
         AssuranceControls controls, int poolCapacity, IIsolatedWorkerLauncher? runner = null, PrivateEvidence? evidence = null,
-        SupervisorLimits? limits = null, bool migrate = false, bool start = true, CancellationToken cancellationToken = default)
+        SupervisorLimits? limits = null, bool migrate = false, bool start = true, bool automaticPolling = false,
+        CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(poolCapacity, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(poolCapacity, 64);
@@ -94,7 +95,15 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                             evidence ?? throw new ArgumentNullException(nameof(evidence))));
                         options.Services.AddSingleton<IWorkerEffectReconciler, ReadOnlyReviewEffects>();
                         options.Services.AddSingleton(limits ?? throw new ArgumentNullException(nameof(limits)));
-                        options.UseStrategosWorkflowSupervisor();
+                        if (automaticPolling)
+                        {
+                            options.UseStrategosWorkflowSupervisor(new SupervisorPollingPolicy(TimeSpan.FromSeconds(1),
+                                maxOwned: Math.Min(poolCapacity, 16), scanBatch: 64));
+                        }
+                        else
+                        {
+                            options.UseStrategosWorkflowSupervisor();
+                        }
                     }
                 }
             }).Build();
@@ -125,45 +134,6 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
         new(this.DataSource, this.Services.GetRequiredService<IDocumentStore>(), this.Service.Digest);
 
     internal Task WaitAsync(CancellationToken cancellationToken) => host.WaitForShutdownAsync(cancellationToken);
-
-    internal async Task PollAsync(CancellationToken cancellationToken)
-    {
-        var supervisor = this.Services.GetRequiredService<AttemptSupervisor>();
-        var claims = new Dictionary<Guid, SupervisedClaim>();
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
-        do
-        {
-            await supervisor.SweepRetiredAsync(16, cancellationToken).ConfigureAwait(false);
-            var open = await this.StateReader().ReadAdmittedAsync(cancellationToken).ConfigureAwait(false);
-            foreach (var visit in open)
-            {
-                var work = visit.Visit.WorkId!.Value;
-                if (!claims.TryGetValue(work, out var claim))
-                {
-                    claim = await supervisor.ClaimAsync(visit.Visit.Intent.Address, work, cancellationToken).ConfigureAwait(false);
-                    if (claim is null)
-                    {
-                        continue;
-                    }
-
-                    claims.Add(work, claim);
-                }
-
-                if ((await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false)).Disposition
-                    is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost)
-                {
-                    claims.Remove(work);
-                }
-            }
-
-            var live = open.Select(visit => visit.Visit.WorkId!.Value).ToHashSet();
-            foreach (var work in claims.Keys.Where(work => !live.Contains(work)).ToArray())
-            {
-                claims.Remove(work);
-            }
-        }
-        while (await timer.WaitForNextTickAsync(cancellationToken).ConfigureAwait(false));
-    }
 
     public async ValueTask DisposeAsync()
     {
@@ -253,14 +223,6 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     {
         await using var read = documents.QuerySession();
         return await read.LoadAsync<WorkflowVisitDocument>(invocation, cancellationToken).ConfigureAwait(false);
-    }
-
-    internal async Task<IReadOnlyList<WorkflowVisitDocument>> ReadAdmittedAsync(CancellationToken cancellationToken)
-    {
-        await using var read = documents.QuerySession();
-        return await read.Query<WorkflowVisitDocument>().Where(row => row.Route.GraphDigest == graphDigest &&
-            row.Visit.Phase == DispatchPhase.AwaitingOutcome && row.Visit.WorkId != null)
-            .OrderBy(row => row.Id).Take(64).ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 }
 

@@ -113,34 +113,9 @@ internal static class AssuranceVerification
             "A paused admission allocated after capacity became available.");
         controls.AdmissionsPaused = false;
 
-        Bifrost.Contracts.ArtifactRefV1 latestEvidence;
-        using (var stopPolling = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            var polling = host.PollAsync(stopPolling.Token);
-            try
-            {
-                var read = WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct);
-                if (await Task.WhenAny(read, polling).ConfigureAwait(false) == polling)
-                {
-                    await polling.ConfigureAwait(false);
-                    throw new InvalidOperationException("The dispatcher stopped before the admitted review completed.");
-                }
-
-                latestEvidence = await read.ConfigureAwait(false);
-            }
-            finally
-            {
-                await stopPolling.CancelAsync().ConfigureAwait(false);
-                try
-                {
-                    await polling.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (stopPolling.IsCancellationRequested)
-                {
-                }
-            }
-        }
-
+        await using var automaticDispatcher = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Dispatcher,
+            controls, 1, runner, evidence, limits, automaticPolling: true, cancellationToken: ct).ConfigureAwait(false);
+        var latestEvidence = await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct).ConfigureAwait(false);
         Require(latestEvidence.Location == "sha256:" + latestEvidence.Sha256 && runner.Starts == 3, "The eligible result had no immutable artifact.");
 
         async Task<SupervisedClaim> ClaimAsync(DispatchIntent intent, string subject)
