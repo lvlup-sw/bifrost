@@ -37,7 +37,14 @@ unzip -q "$work/package.nupkg" 'contentFiles/any/any/schemas/*' -d "$work/packag
 mkdir "$work/base"
 git archive "$base" "$SCHEMAS" | tar -x -C "$work/base"
 
-node scripts/contracts-schema-diff.mjs "$work/package/contentFiles/any/any/schemas" "$SCHEMAS" \
-  "$latest" "$candidate" --allowlist "$ALLOWLIST"
+published_schemas="$work/package/contentFiles/any/any/schemas"
+if [[ "$latest" == "$candidate" ]]; then
+  diff -qr --no-dereference "$published_schemas" "$SCHEMAS" \
+    || die "Contracts $candidate differs from the published schema files. Increase ContractsVersion."
+  echo "Contracts $candidate schema files match the published package."
+else
+  node scripts/contracts-schema-diff.mjs "$published_schemas" "$SCHEMAS" \
+    "$latest" "$candidate" --allowlist "$ALLOWLIST"
+fi
 node scripts/contracts-schema-diff.mjs "$work/base/$SCHEMAS" "$SCHEMAS" \
   "$baseline" "$candidate" --allowlist "$ALLOWLIST" --allow-equal-versions
