@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="Fixtures/BifrostQuartzBridge.sql" />
+    <EmbeddedResource Include="Fixtures/BifrostInboxRetention.sql" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="TUnit" />
     <ProjectReference Include="..\..\src\Strategos.Quartz\Strategos.Quartz.csproj" />

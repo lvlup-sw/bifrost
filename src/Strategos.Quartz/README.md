@@ -22,6 +22,12 @@ Use `LegacyQuartzBridgeReader` with a read-only PostgreSQL connection to the exi
 
 `Unknown` means the legacy schema or scheduler identity could not be confirmed, or an occurrence has inconsistent delivery markers. `Outstanding` means the source contains active schedules or unresolved occurrences. `NoOutstanding` means neither was observed in the named scheduler's snapshot. The resource owner must separately verify that legacy producers and relays are fenced and reconcile retained or archived admissions before authorizing handover. The reader issues no migration, delivery, or cleanup commands.
 
+### Reconcile retained admissions
+
+Use `LegacyQuartzAdmissionReader` with read-only connections to the original legacy inbox and bridge. Supply the owner-verified association between the original scheduler and the inbox pool, tenant, schedule and exact generation. The legacy inbox has no scheduler-name column. Page the original scheduled-source request IDs, work IDs and statuses. The reader compares any surviving outbox row to the inbox identity and admission deadline. It reports pending acknowledgements, conflicting identities, missing bounded outbox rows and unbounded inbox-only work.
+
+Legacy Quartz removes the outbox row after acknowledging an unbounded receipt. Such an admission can still be running after the bridge reader reports `NoOutstanding`. The two readers observe separate snapshots. Before handover, independently fence former publishers and relays, verify all original generations and retained admissions, and resolve missing or inconsistent evidence. These readers leave rows and routing untouched.
+
 ## Close reviews and compact legacy payloads
 
 Use `LegacyQuartzBridgeMaintenance` with a separately authorized legacy database connection and the original scheduler, tenant and pool. Pass a rejected occurrence from the reader and the authenticated operator's actor and reason to `CloseReviewAsync`. It retains the same decision on exact replay. A different decision, scope or occurrence identity cannot replace it.
