@@ -59,6 +59,24 @@ public sealed class DurableDispatchRoutesTests
         await Assert.That(job!.Message).IsEqualTo(graph.Message);
     }
 
+    [Test]
+    public async Task DurableRoutesRejectKeyedJobsWithoutRejectingOrdinaryJobsInTheSameGraph()
+    {
+        var service = Service.Create("mixed-dispatch");
+        var input = new Schema<string>("job.input");
+        var keyedPool = service.Pool("keyed").FairnessKey("arbitrary.key", input, FairnessKey);
+        var ordinaryPool = service.Pool("ordinary");
+        var keyed = service.Job("keyed", 1, input, input).In(keyedPool).Handler("keyed.worker");
+        var ordinary = service.Job("ordinary", 1, input, input).In(ordinaryPool).Handler("ordinary.worker");
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var ordinaryRoutes = new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, ordinary.Key, "ordinary", new(1, 1))]);
+        var failure = Assert.Throws<NotSupportedException>(() => new DurableDispatchRoutes([graph.Dispatcher],
+            [new(graph.Digest, keyed.Key, "keyed", new(1, 1))]));
+
+        await Assert.That(ordinaryRoutes).IsNotNull();
+        await Assert.That(failure!.Message).Contains("does not implement arbitrary fairness keys");
+    }
+
     private static CompiledService Compile(TimeSpan minimum)
     {
         var service = Service.Create("retention-test");
@@ -79,4 +97,6 @@ public sealed class DurableDispatchRoutesTests
             [route]);
 
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
+
+    private static string FairnessKey(string input) => input;
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -21,8 +22,12 @@ var dispatcher = RoleArtifacts.ReadDispatcher(RoleArtifacts.Write(portable.Dispa
 var worker = RoleArtifacts.ReadWorker(generated.ManifestJson, 1, generated.GraphDigest);
 var direct = new TypedJob<string, string>(new("direct", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
 var scheduled = new TypedJob<string, string>(new("scheduled", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
+var keyed = new TypedJob<string, string>(new("keyed", 1), RuntimeProbe.Schema, RuntimeProbe.Schema);
 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var enteredKey = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var releaseKey = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+var keyedOrder = new ConcurrentQueue<string>();
 var delivered = new TaskCompletionSource<(string Input, string Operation)>(TaskCreationOptions.RunContinuationsAsynchronously);
 var bindings = new WorkerBindings(worker, compiled.Digest)
     .Bind(direct, "probe.direct", async (_, input, cancellation) =>
@@ -39,12 +44,28 @@ var bindings = new WorkerBindings(worker, compiled.Digest)
         }
 
         return ValueTask.FromResult("scheduled:" + input);
+    })
+    .Bind(keyed, "probe.keyed", async (_, input, cancellation) =>
+    {
+        keyedOrder.Enqueue(input);
+        if (input == "A1")
+        {
+            enteredKey.SetResult();
+            await releaseKey.Task.WaitAsync(cancellation);
+        }
+
+        return input;
     }).Build();
 var deliveryBindings = new LocalScheduleBindings(dispatcher,
     [LocalScheduleBinding.Create("report", "probe.input", scheduled, RuntimeProbe.Project)]);
 var clock = new ProbeClock();
 await using var local = new LocalDispatcher(dispatcher, bindings, compiled.Digest,
-    new Dictionary<string, LocalPoolLimits> { ["probe"] = new(1, 1, 1, TimeSpan.Zero) }, clock, schedules: deliveryBindings);
+    new Dictionary<string, LocalPoolLimits>
+    {
+        ["probe"] = new(1, 1, 1, TimeSpan.Zero),
+        ["keyed"] = new(4, 4, 2, TimeSpan.Zero) { FairnessKey = new(2, 1) },
+    }, clock, schedules: deliveryBindings,
+    fairness: [LocalFairnessBinding.Create("keyed", "probe.key", RuntimeProbe.Schema, RuntimeProbe.KeyOf)]);
 var first = local.TryDispatch(direct, Request("busy", "first"));
 try
 {
@@ -61,6 +82,28 @@ try
 finally
 {
     release.TrySetResult();
+}
+
+try
+{
+    var held = local.TryDispatch(keyed, Request("one-tenant", "A1"));
+    await enteredKey.Task.WaitAsync(TimeSpan.FromSeconds(10));
+    var second = local.TryDispatch(keyed, Request("one-tenant", "A2"));
+    var third = local.TryDispatch(keyed, Request("one-tenant", "A3"));
+    Check(second.Outcome == LocalAdmissionOutcome.Accepted && third.Outcome == LocalAdmissionOutcome.Accepted &&
+        local.TryDispatch(keyed, Request("one-tenant", "A4")).Outcome == LocalAdmissionOutcome.FairnessKeyFull,
+        "The installed dispatcher did not enforce the arbitrary key pending limit.");
+    var other = local.TryDispatch(keyed, Request("one-tenant", "B1"));
+    Check(await other.Ticket!.Completion.WaitAsync(TimeSpan.FromSeconds(10)) == "B1" && !held.Ticket!.Completion.IsCompleted,
+        "A saturated key consumed the slot available to another key in the same tenant.");
+    releaseKey.SetResult();
+    await Task.WhenAll(held.Ticket!.Completion, second.Ticket!.Completion, third.Ticket!.Completion).WaitAsync(TimeSpan.FromSeconds(10));
+    Check(keyedOrder.Where(value => value[0] == 'A').SequenceEqual(new[] { "A1", "A2", "A3" }),
+        "The installed dispatcher did not preserve per-key admission order.");
+}
+finally
+{
+    releaseKey.TrySetResult();
 }
 
 var scope = new ScheduleScope(RuntimeProbe.Name, "quiet", "report");
@@ -101,7 +144,7 @@ var plan = ScheduleOccurrenceCalculator.Reconcile(ScheduleOccurrenceCalculator.I
 Check(plan.Occurrences is [{ NominalAt: var instant }] && instant == new DateTimeOffset(2026, 11, 1, 5, 30, 0, TimeSpan.Zero) &&
     plan.State.NextAt == new DateTimeOffset(2026, 11, 2, 6, 30, 0, TimeSpan.Zero),
     "The portable calendar did not choose the earlier fold instant once.");
-Console.WriteLine("Installed Bifrost dispatch and portable scheduling passed.");
+Console.WriteLine("Installed Bifrost dispatch, arbitrary keys, and portable scheduling passed.");
 
 static CompiledService Require(ServiceCompilation result) => result.Service ??
     throw new InvalidOperationException(string.Join('\n', result.Diagnostics));
@@ -135,9 +178,13 @@ public static partial class RuntimeProbe
         var pool = service.Pool("probe");
         service.Job("direct", 1, schema, schema).In(pool).Handler("probe.direct");
         var scheduled = service.Job("scheduled", 1, schema, schema).In(pool).Handler("probe.scheduled");
+        var keyed = service.Pool("keyed").PerTenantConcurrency(2).FairnessKey("probe.key", schema, KeyOf);
+        service.Job("keyed", 1, schema, schema).In(keyed).Handler("probe.keyed");
         service.Schedule("report", 1, scheduled, CadenceDefinition.Once(new DateTimeOffset(2038, 4, 27, 5, 0, 0, TimeSpan.Zero)))
             .Input("probe.input", Project);
     }
 
     public static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
+
+    public static string KeyOf(string input) => input[..1];
 }

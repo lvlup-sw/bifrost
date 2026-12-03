@@ -8,7 +8,16 @@ namespace Strategos.Execution;
 /// <param name="PendingPerTenant">The maximum waiting jobs for one tenant.</param>
 /// <param name="Concurrency">The number of handlers that may run in parallel.</param>
 /// <param name="InteractiveBoost">How far to advance an interactive admission within its tenant's ranking.</param>
-public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost);
+public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost)
+{
+    /// <summary>The deployment's limits for an individual fairness key within a tenant.</summary>
+    public LocalFairnessKeyLimits? FairnessKey { get; init; }
+}
+
+/// <summary>Limits waiting and running work for one fairness key within a tenant.</summary>
+/// <param name="Pending">The maximum jobs waiting for one key.</param>
+/// <param name="Concurrency">The maximum concurrent handlers for one key.</param>
+public sealed record LocalFairnessKeyLimits(int Pending, int Concurrency);
 
 /// <summary>Submits one trusted, typed workflow or producer request to the local dispatcher.</summary>
 /// <param name="Tenant">The authenticated tenant, enforced independently of job input.</param>
@@ -49,6 +58,9 @@ public enum LocalAdmissionOutcome
 
     /// <summary>The pool stopped accepting new requests.</summary>
     Stopped,
+
+    /// <summary>The selected fairness key has no pending capacity within the tenant.</summary>
+    FairnessKeyFull,
 }
 
 /// <summary>The local admission result and typed execution ticket when accepted.</summary>

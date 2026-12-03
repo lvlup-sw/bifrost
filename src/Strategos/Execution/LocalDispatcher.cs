@@ -15,6 +15,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private readonly BoundWorker worker;
     private readonly ImmutableDictionary<VersionedKey, DispatchJobContract> jobs;
     private readonly ImmutableDictionary<string, LocalPool> pools;
+    private readonly ImmutableDictionary<string, LocalFairnessBinding> fairness;
 
     /// <summary>Checks the compiled role, worker bindings, and supported deployment policy.</summary>
     /// <param name="manifest">The compiled dispatcher manifest.</param>
@@ -24,9 +25,11 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <param name="clock">The host clock for admission and virtual time.</param>
     /// <param name="capabilities">The capabilities registered by the host.</param>
     /// <param name="schedules">The explicit typed local schedule bindings when the role declares schedules.</param>
+    /// <param name="fairness">The explicitly bound fairness projections for keyed local pools.</param>
     public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock = null,
-        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null)
+        IReadOnlySet<string>? capabilities = null, LocalScheduleBindings? schedules = null,
+        IEnumerable<LocalFairnessBinding>? fairness = null)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(worker);
@@ -45,6 +48,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         this.jobs = manifest.Jobs.ToImmutableDictionary(job => job.Key);
+        this.fairness = (fairness ?? []).ToImmutableDictionary(binding => binding.Pool, StringComparer.Ordinal);
         var workerJobs = worker.Manifest.Jobs.ToImmutableDictionary(job => job.Key);
         var availablePools = manifest.Pools.Select(pool => pool.Key).ToImmutableHashSet(StringComparer.Ordinal);
         if (limits.Count != availablePools.Count || this.jobs.Count != workerJobs.Count)
@@ -69,7 +73,11 @@ public sealed class LocalDispatcher : IAsyncDisposable
         this.worker = worker;
         var actualClock = clock ?? TimeProvider.System;
         this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key,
-            pool => new LocalPool(pool.PerTenantConcurrency, CheckLimits(pool, limits), actualClock), StringComparer.Ordinal);
+            pool => new LocalPool(pool.PerTenantConcurrency, this.CheckLimits(pool, limits), actualClock), StringComparer.Ordinal);
+        if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
+        {
+            throw new ArgumentException("A fairness projection names an unknown dispatcher pool.", nameof(fairness));
+        }
     }
 
     /// <summary>Attempts to admit one request without waiting for a pending slot.</summary>
@@ -99,7 +107,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         this.worker.RequireActivation(job, request.ActivationId, request.Executable);
-        return this.pools[dispatch.Pool].Admit(request, this.worker.Resolve(job), cancellationToken);
+        string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
+        return this.pools[dispatch.Pool].Admit(request, key, this.worker.Resolve(job), cancellationToken);
     }
 
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
@@ -109,9 +118,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
         await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
     }
 
-    private static LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
+    private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
     {
-        if (pool.Ordering != PoolOrdering.TenantRotation || pool.Tenant is not null || pool.FairnessKey is not null)
+        if (pool.Ordering != PoolOrdering.TenantRotation || pool.Tenant is not null)
         {
             throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and tenant rotation with priority.");
         }
@@ -122,6 +131,20 @@ public sealed class LocalDispatcher : IAsyncDisposable
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {
             throw new ArgumentException($"Pool '{pool.Key}' is missing valid deployment limits.", nameof(limits));
+        }
+
+        var binding = this.fairness.GetValueOrDefault(pool.Key);
+        if ((pool.FairnessKey is null) != (binding is null) || (binding is null) != (configured.FairnessKey is null) ||
+            (pool.FairnessKey is { } contract && (!binding!.Matches(contract) ||
+                this.jobs.Values.Any(job => job.Pool == pool.Key && !contract.InputSchemas.SequenceEqual([job.InputSchema])))))
+        {
+            throw new ArgumentException("The dispatcher needs a matching fairness projection and key limits for each keyed pool.", nameof(limits));
+        }
+
+        if (configured.FairnessKey is { } key && (key.Pending <= 0 || key.Concurrency <= 0 ||
+            key.Pending > configured.PendingPerTenant || key.Concurrency > pool.PerTenantConcurrency))
+        {
+            throw new ArgumentException("Fairness-key limits must be positive and within the tenant limits.", nameof(limits));
         }
 
         return configured;

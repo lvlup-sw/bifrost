@@ -38,7 +38,8 @@ public sealed class DurableDispatchRoutes
             }
 
             return digest;
-        }, manifest => manifest.Jobs.ToFrozenDictionary(job => job.Key), StringComparer.Ordinal);
+        }, manifest => (Jobs: manifest.Jobs.ToFrozenDictionary(job => job.Key),
+            Pools: manifest.Pools.ToFrozenDictionary(pool => pool.Key, StringComparer.Ordinal)), StringComparer.Ordinal);
 
         this.routes = routes.ToFrozenDictionary(route =>
         {
@@ -49,9 +50,15 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A route needs a valid graph digest.", nameof(routes));
             }
 
-            if (!jobs.TryGetValue(route.GraphDigest, out var graph) || !graph.TryGetValue(route.Job, out var job))
+            if (!jobs.TryGetValue(route.GraphDigest, out var graph) || !graph.Jobs.TryGetValue(route.Job, out var job) ||
+                !graph.Pools.TryGetValue(job.Pool, out var pool))
             {
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
+            }
+
+            if (pool.FairnessKey is not null)
+            {
+                throw new NotSupportedException("Durable route allocation does not implement arbitrary fairness keys.");
             }
 
             _ = new OperationKey(route.Pool);

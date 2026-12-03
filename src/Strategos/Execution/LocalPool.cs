@@ -13,7 +13,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private int active;
     private bool stopped;
 
-    internal LocalAdmission<TResult> Admit<TRequest, TResult>(LocalDispatchRequest<TRequest> request,
+    internal LocalAdmission<TResult> Admit<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
     {
         lock (this.gate)
@@ -43,19 +43,30 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 tenant = new(request.Tenant);
                 this.tenants.Add(request.Tenant, tenant);
             }
-            else if (tenant.Pending.Count >= limits.PendingPerTenant)
+            else if (tenant.Pending >= limits.PendingPerTenant)
             {
                 return new(LocalAdmissionOutcome.TenantFull);
+            }
+
+            if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
+            {
+                key = new(fairnessKey);
+                tenant.Keys.Add(fairnessKey, key);
+            }
+            else if (limits.FairnessKey is { } keyLimit && key.Pending.Count >= keyLimit.Pending)
+            {
+                return new(LocalAdmissionOutcome.FairnessKeyFull);
             }
 
             var elapsed = ((Int128)clock.GetTimestamp() - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             var rank = DispatchRank.Create(admittedAt, checked(++this.admissionSequence), request.Class, limits.InteractiveBoost);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, cancellationToken);
-            tenant.Pending.Add(attempt);
+            key.Pending.Add(attempt);
+            ++tenant.Pending;
             ++this.pending;
-            this.UpdateTurn(tenant);
-            attempt.Watch(() => this.CancelQueued(tenant, attempt), cancellationToken);
+            this.UpdateTurn(tenant, key);
+            attempt.Watch(() => this.CancelQueued(tenant, key, attempt), cancellationToken);
             this.SelectWork();
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
         }
@@ -71,18 +82,19 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
-    private void CancelQueued(TenantQueue tenant, QueuedAttempt attempt)
+    private void CancelQueued(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
     {
         lock (this.gate)
         {
-            if (!tenant.Pending.Remove(attempt))
+            if (!key.Pending.Remove(attempt))
             {
                 return;
             }
 
             --this.pending;
+            --tenant.Pending;
             attempt.LeaveQueue();
-            this.UpdateTurn(tenant);
+            this.UpdateTurn(tenant, key);
             attempt.Cancel();
             this.SignalDrained();
         }
@@ -94,20 +106,25 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         {
             this.turns.RemoveFirst();
             tenant.Turn = null;
-            var attempt = tenant.Pending.Min!;
-            tenant.Pending.Remove(attempt);
+            var key = tenant.ReadyKeys.First!.Value;
+            tenant.ReadyKeys.RemoveFirst();
+            key.Turn = null;
+            var attempt = key.Pending.Min!;
+            key.Pending.Remove(attempt);
+            --tenant.Pending;
             --this.pending;
             ++this.active;
             ++tenant.Active;
+            ++key.Active;
             attempt.LeaveQueue();
-            this.UpdateTurn(tenant);
+            this.UpdateTurn(tenant, key);
 
             // The typed handler can execute arbitrary service code. Run it outside the admission lock.
-            _ = Task.Run(() => this.RunAsync(tenant, attempt));
+            _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
     }
 
-    private async Task RunAsync(TenantQueue tenant, QueuedAttempt attempt)
+    private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
     {
         try
         {
@@ -118,31 +135,45 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             lock (this.gate)
             {
                 --tenant.Active;
+                --key.Active;
                 --this.active;
-                this.UpdateTurn(tenant);
+                this.UpdateTurn(tenant, key);
                 this.SelectWork();
                 this.SignalDrained();
             }
         }
     }
 
-    private void UpdateTurn(TenantQueue tenant)
+    private void UpdateTurn(TenantQueue tenant, KeyQueue key)
     {
-        bool eligible = tenant.Pending.Count > 0 && tenant.Active < perTenantConcurrency;
-        if (!eligible && tenant.Turn is { } current)
+        key.Turn = UpdateQueue(tenant.ReadyKeys, key, key.Turn,
+            key.Pending.Count > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency));
+        tenant.Turn = UpdateQueue(this.turns, tenant, tenant.Turn,
+            tenant.ReadyKeys.Count != 0 && tenant.Active < perTenantConcurrency);
+        if (key.Active == 0 && key.Pending.Count == 0)
         {
-            this.turns.Remove(current);
-            tenant.Turn = null;
-        }
-        else if (eligible && tenant.Turn is null)
-        {
-            tenant.Turn = this.turns.AddLast(tenant);
+            tenant.Keys.Remove(key.Name);
         }
 
-        if (tenant.Active == 0 && tenant.Pending.Count == 0)
+        if (tenant.Active == 0 && tenant.Pending == 0)
         {
             this.tenants.Remove(tenant.Name);
         }
+    }
+
+    private static LinkedListNode<T>? UpdateQueue<T>(LinkedList<T> turns, T item, LinkedListNode<T>? turn, bool eligible)
+    {
+        if (eligible)
+        {
+            return turn ?? turns.AddLast(item);
+        }
+
+        if (turn is not null)
+        {
+            turns.Remove(turn);
+        }
+
+        return null;
     }
 
     private void SignalDrained()
@@ -159,7 +190,22 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal int Active { get; set; }
 
+        internal int Pending { get; set; }
+
         internal LinkedListNode<TenantQueue>? Turn { get; set; }
+
+        internal Dictionary<string, KeyQueue> Keys { get; } = new(StringComparer.Ordinal);
+
+        internal LinkedList<KeyQueue> ReadyKeys { get; } = new();
+    }
+
+    private sealed class KeyQueue(string name)
+    {
+        internal string Name { get; } = name;
+
+        internal int Active { get; set; }
+
+        internal LinkedListNode<KeyQueue>? Turn { get; set; }
 
         internal SortedSet<QueuedAttempt> Pending { get; } =
             new(Comparer<QueuedAttempt>.Create((left, right) => left.Rank.CompareTo(right.Rank)));

@@ -24,10 +24,12 @@ public static partial class LocalExecutionRegistration
     /// <param name="schedules">The explicit typed local schedule bindings when the dispatcher declares schedules.</param>
     /// <param name="file">The source file of the registration.</param>
     /// <param name="line">The source line of the registration.</param>
+    /// <param name="fairness">The typed projection binding for each declared local fairness key.</param>
     /// <returns>The same service collection.</returns>
     public static IServiceCollection AddStrategosLocalExecution(this IServiceCollection services, CompiledService compiled,
         BoundWorker worker, IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities = null,
-        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
+        LocalScheduleBindings? schedules = null, [CallerFilePath] string file = "", [CallerLineNumber] int line = 0,
+        IEnumerable<LocalFairnessBinding>? fairness = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
@@ -53,19 +55,21 @@ public static partial class LocalExecutionRegistration
         }
 
         var dispatcherRequirements = RoleArtifacts.Requirements(compiled.Dispatcher);
-        var projections = schedules?.Projections ?? [];
+        var fairnessBindings = fairness?.ToArray() ?? [];
+        var projections = (schedules?.Projections ?? []).Concat(fairnessBindings.Select(binding => binding.Requirement))
+            .DistinctBy(binding => binding.Id, StringComparer.Ordinal).ToArray();
         var schemas = compiled.Dispatcher.Jobs.Select(job => job.InputSchema)
             .Concat(projections.SelectMany(projection => projection.InputSchemas.Append(projection.OutputSchema)))
             .Distinct(StringComparer.Ordinal);
         var resources = configuredLimits.Keys.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool))
             .Concat(schedules?.Resources ?? []);
         services.AddStrategosHostPreflight(new(dispatcherRequirements,
-            new(HostExecutionMode.Local, projections, [.. schemas], [.. registeredCapabilities], [.. resources]),
+            new(HostExecutionMode.Local, [.. projections], [.. schemas], [.. registeredCapabilities], [.. resources]),
             ServiceRole.Dispatcher, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
         services.AddSingleton(worker);
         services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
-            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules));
+            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings));
         services.AddHostedService<LocalStartup>();
         if (schedules is not null)
         {
