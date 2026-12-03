@@ -1,0 +1,185 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Npgsql;
+
+namespace Strategos.Durable.Workflow.Recovery;
+
+internal static partial class RecoveryPostgresSnapshot
+{
+    private const string ActivationInvalid = "snapshot-activation-invalid";
+
+    private static async Task<ImmutableArray<RecoveryComponentRequirement>> ReadComponentsAsync(NpgsqlTransaction snapshot,
+        RecoverySnapshotWitness witness, CancellationToken ct)
+    {
+        var output = new HashSet<RecoveryComponentRequirement>();
+        var schema = QuoteIdentifier(witness.Enrollment.DocumentSchema);
+        await using (var command = Command(snapshot, $"SELECT data::text FROM {schema}.mt_doc_workflowrundocument"))
+        await using (var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await rows.ReadAsync(ct).ConfigureAwait(false))
+            {
+                using var document = Parse(rows.GetString(0), ActivationInvalid);
+                foreach (var component in ReadActivation(document.RootElement))
+                {
+                    output.Add(component);
+                }
+            }
+        }
+
+        var migrationState = await ReadMigrationStateAsync(snapshot, witness.Enrollment.InventorySchemas, ct).ConfigureAwait(false);
+        output.Add(new($"database:{witness.Target.Position.SystemIdentifier}", RecoveryReferenceKind.MigrationManifest,
+            "migration-state-v1", Digest(migrationState), migrationState));
+        return [.. output.OrderBy(value => value.Scope, StringComparer.Ordinal).ThenBy(value => value.Kind)
+            .ThenBy(value => value.Component, StringComparer.Ordinal).ThenBy(value => value.Sha256, StringComparer.Ordinal)];
+    }
+
+    private sealed record PinnedResult(string ActivationId, string ResultSchema);
+
+    private static async Task<Dictionary<Guid, PinnedResult>> ReadPinnedVisitsAsync(NpgsqlTransaction tx, string schema,
+        ImmutableArray<RecoveryComponentRequirement> definitions, CancellationToken ct)
+    {
+        const string diagnostic = "visit-activation-uncovered";
+        var known = definitions.Select(value => (value.Scope, value.Kind, value.Component, value.Sha256)).ToHashSet();
+        var results = new Dictionary<Guid, PinnedResult>();
+        await using var command = Command(tx, $"SELECT data::text FROM {schema}.mt_doc_workflowvisitdocument");
+        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        {
+            using var document = Parse(rows.GetString(0), diagnostic);
+            var visit = ReadMember(document.RootElement, "Visit", diagnostic, insensitive: true);
+            var intent = ReadMember(visit, "Intent", diagnostic, insensitive: true);
+            var run = ReadMember(intent, "Run", diagnostic, insensitive: true);
+            string tenant = ReadText(run, "Tenant", diagnostic, insensitive: true);
+            string activationId = ReadText(run, "ActivationId", diagnostic, insensitive: true);
+            var job = ReadMember(intent, "Job", diagnostic, insensitive: true);
+            var version = ReadMember(job, "Version", diagnostic, insensitive: true);
+            if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int number) || number <= 0)
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, tenant);
+            }
+
+            var executable = ReadMember(intent, "Executable", diagnostic, insensitive: true);
+            string name = ReadText(job, "Name", diagnostic, insensitive: true);
+            string handler = ReadText(executable, "Handler", diagnostic, insensitive: true);
+            string key = string.Create(CultureInfo.InvariantCulture, $"{activationId}:worker:{name}:{number}");
+            if (!known.Contains((tenant, RecoveryReferenceKind.ActivationManifest, activationId, activationId))
+                || !known.Contains((tenant, RecoveryReferenceKind.WorkerExecutable, key,
+                    ReadText(executable, "ArtifactDigest", diagnostic, insensitive: true)))
+                || !known.Contains((tenant, RecoveryReferenceKind.WorkerHandler, $"{key}:handler:{handler}",
+                    ReadText(executable, "HandlerDigest", diagnostic, insensitive: true)))
+                || !known.Contains((tenant, RecoveryReferenceKind.SchemaReader, $"{key}:input",
+                    ReadText(executable, "InputReaderDigest", diagnostic, insensitive: true)))
+                || !known.Contains((tenant, RecoveryReferenceKind.SchemaReader, $"{key}:result",
+                    ReadText(executable, "ResultReaderDigest", diagnostic, insensitive: true))))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, tenant);
+            }
+
+            var linked = ReadMember(visit, "WorkId", diagnostic, insensitive: true);
+            if (linked.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) &&
+                (linked.ValueKind != JsonValueKind.String || !linked.TryGetGuid(out var work) || work == Guid.Empty
+                 || !results.TryAdd(work, new(activationId, ReadText(intent, "ResultSchema", diagnostic, insensitive: true)))))
+            {
+                throw new RecoveryAssemblyFailure(diagnostic, tenant);
+            }
+        }
+
+        return results;
+    }
+
+    private static IEnumerable<RecoveryComponentRequirement> ReadActivation(JsonElement document)
+    {
+        var run = ReadMember(document, "Run", ActivationInvalid, insensitive: true);
+        var captured = ReadMember(document, "ActivationManifest", ActivationInvalid, insensitive: true);
+        if (captured.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            throw new RecoveryAssemblyFailure("snapshot-unpinned-legacy-run");
+        }
+
+        string scope = ReadText(run, "Tenant", ActivationInvalid, insensitive: true);
+        string graph = ReadText(run, "GraphDigest", ActivationInvalid, insensitive: true);
+        string identity = ReadText(run, "ActivationId", ActivationInvalid, insensitive: true);
+        string json = ReadText(document, "ActivationManifest", ActivationInvalid, insensitive: true);
+        if (Digest(json) != identity)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
+
+        using var manifest = Parse(json, ActivationInvalid);
+        var root = manifest.RootElement;
+        var version = ReadMember(root, "formatVersion", ActivationInvalid);
+        if (version.ValueKind != JsonValueKind.Number || !version.TryGetInt32(out int format) || format != 1
+            || !RecoveryReference.IsSha256(graph) || ReadText(root, "graphDigest", ActivationInvalid) != graph
+            || ReadMember(root, "settings", ActivationInvalid).ValueKind != JsonValueKind.Object)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
+
+        yield return new(scope, RecoveryReferenceKind.ActivationManifest, identity, identity, json);
+        yield return Component(scope, RecoveryReferenceKind.CoordinatorExecutable, $"{identity}:coordinator", ReadText(root, "coordinatorArtifact", ActivationInvalid));
+        foreach (var entry in Components(root, "coordinatorBindings", scope, identity, RecoveryReferenceKind.CoordinatorBinding))
+        {
+            yield return entry;
+        }
+
+        foreach (var entry in Components(root, "coordinatorReaders", scope, identity, RecoveryReferenceKind.SchemaReader))
+        {
+            yield return entry;
+        }
+
+        var workers = ReadMember(root, "workers", ActivationInvalid);
+        if (workers.ValueKind != JsonValueKind.Array)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+        }
+
+        var jobs = new HashSet<(string Name, int Version)>();
+        foreach (var worker in workers.EnumerateArray())
+        {
+            string job = ReadText(worker, "job", ActivationInvalid);
+            var workerVersion = ReadMember(worker, "version", ActivationInvalid);
+            if (workerVersion.ValueKind != JsonValueKind.Number || !workerVersion.TryGetInt32(out int number) || number < 1
+                || !jobs.Add((job, number)))
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope);
+            }
+
+            string key = string.Create(CultureInfo.InvariantCulture, $"{identity}:worker:{job}:{number}");
+            yield return Component(scope, RecoveryReferenceKind.WorkerExecutable, key, ReadText(worker, "artifactDigest", ActivationInvalid));
+            string handler = ReadText(worker, "handler", ActivationInvalid);
+            yield return Component(scope, RecoveryReferenceKind.WorkerHandler, $"{key}:handler:{handler}",
+                ReadText(worker, "handlerDigest", ActivationInvalid));
+            yield return Component(scope, RecoveryReferenceKind.SchemaReader, $"{key}:input", ReadText(worker, "inputReaderDigest", ActivationInvalid));
+            yield return Component(scope, RecoveryReferenceKind.SchemaReader, $"{key}:result", ReadText(worker, "resultReaderDigest", ActivationInvalid));
+        }
+    }
+
+    private static IEnumerable<RecoveryComponentRequirement> Components(JsonElement root, string property, string scope, string identity,
+        RecoveryReferenceKind kind)
+    {
+        var items = ReadMember(root, property, ActivationInvalid);
+        if (items.ValueKind != JsonValueKind.Object)
+        {
+            throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+        }
+
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var entry in items.EnumerateObject())
+        {
+            if (!names.Add(entry.Name) || string.IsNullOrWhiteSpace(entry.Name) || entry.Value.ValueKind != JsonValueKind.String)
+            {
+                throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+            }
+
+            yield return Component(scope, kind, $"{identity}:{property}:{entry.Name}", entry.Value.GetString()!);
+        }
+    }
+
+    private static RecoveryComponentRequirement Component(string scope, RecoveryReferenceKind kind, string identity, string digest) =>
+        RecoveryReference.IsSha256(digest) ? new(scope, kind, identity, digest) : throw new RecoveryAssemblyFailure(ActivationInvalid, scope, kind);
+
+    private static string Digest(string value) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
+}

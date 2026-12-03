@@ -1,0 +1,151 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Strategos.Durable.Workflow.Recovery;
+using Npgsql;
+
+namespace Strategos.Durable.Tests;
+
+/// <summary>Assembles persisted workload and physical-restore data against an independent recovery catalog.</summary>
+[InventoryAssemblyFixtureRequired]
+public sealed class RecoveryInventoryAssemblyTests
+{
+    internal const string TargetVariable = "STRATEGOS_INVENTORY_RECOVERY_TARGET";
+
+    /// <summary>Seals exact executable and artifact requirements and rejects missing typed coverage or redirected versions.</summary>
+    /// <returns>The test task.</returns>
+    [Test]
+    public async Task BuildsInventoryFromThreePostgresInstances()
+    {
+        var fields = Environment.GetEnvironmentVariable(TargetVariable)!.Split('|');
+        var point = new RecoveryPosition(fields[0], uint.Parse(fields[1], CultureInfo.InvariantCulture), fields[2]);
+        var target = new RecoveryAssemblyTarget("physical_fixture", fields[3], point, "inventory_fixture_point",
+            DateTimeOffset.Parse(fields[4], CultureInfo.InvariantCulture));
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_PROTECTED")!);
+        await using var isolated = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_ISOLATED")!);
+        await using var independent = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_CATALOG")!);
+        var authority = new FixtureAuthority();
+        var catalog = new PostgresRecoveryCatalog(independent, new RecoveryInventoryVerifier(authority));
+        await catalog.InitializeAsync(point);
+        var assembly = new RecoveryInventoryAssembly(source, isolated, catalog, authority);
+        var success = await assembly.SealAsync(target);
+        await Assert.That(success.Failures.Length).IsEqualTo(0);
+        var references = success.Point!.Inventory.References;
+        await Assert.That(references.Select(item => item.Kind).Distinct().Count()).IsEqualTo(8);
+        var registered = references.Single(item => item.Kind == RecoveryReferenceKind.Object);
+        await Assert.That(registered.Version).IsEqualTo("object_version_1");
+        await Assert.That(registered.KeyVersion).IsEqualTo("key_version_1");
+        await Assert.That(success.Point.RetainUntil < authority.Horizon).IsTrue();
+
+        authority.OmitCoverage = true;
+        var missing = await assembly.SealAsync(target);
+        await Assert.That(missing.Failures.Single().Code).IsEqualTo("application-result-schema-uncovered");
+        authority.OmitCoverage = false;
+        authority.RedirectIsolatedReader = true;
+        var redirected = await assembly.SealAsync(target);
+        await Assert.That(redirected.Failures.Single().Code).IsEqualTo("restored-references-mismatch");
+        authority.RedirectIsolatedReader = false;
+        authority.RemoveKey = true;
+        var missingKey = await assembly.SealAsync(target);
+        await Assert.That(missingKey.Failures.Single().Code).IsEqualTo("artifact-key-unavailable");
+        authority.RemoveKey = false;
+
+        await using var resultRedirect = source.CreateCommand("""
+            UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = jsonb_set(data, '{Schema}', '"other.schema.v1"')
+            """);
+        await resultRedirect.ExecuteNonQueryAsync();
+        var wrongResultReader = await assembly.SealAsync(target);
+        await Assert.That(wrongResultReader.Failures.Single().Code).IsEqualTo("result-activation-uncovered");
+        await using var resetResult = source.CreateCommand("""
+            UPDATE fixture_documents.mt_doc_workflowresultdocument SET data = jsonb_set(data, '{Schema}', '"fixture.result.v1"')
+            """);
+        await resetResult.ExecuteNonQueryAsync();
+
+        await using var mismatch = independent.CreateCommand("UPDATE strategos_recovery.artifact_registration SET reference = '\\x00'::bytea");
+        await mismatch.ExecuteNonQueryAsync();
+        var staleReceipt = await assembly.SealAsync(target);
+        await Assert.That(staleReceipt.Failures.Single().Code).IsEqualTo("artifact-registration-unverified");
+    }
+
+    private sealed class FixtureAuthority : IRecoveryInventoryAssemblyAuthority, IRecoveryArtifactReader
+    {
+        private readonly Dictionary<RecoveryReference, byte[]> bytes = [];
+        private RecoverySnapshotRole role;
+
+        internal DateTimeOffset Horizon { get; } = DateTimeOffset.UtcNow.AddHours(1);
+
+        internal bool RedirectIsolatedReader { get; set; }
+
+        internal bool OmitCoverage { get; set; }
+
+        internal bool RemoveKey { get; set; }
+
+        public ValueTask<RecoverySnapshotWitness?> VerifySnapshotAsync(RecoveryAssemblyTarget target, RecoverySnapshotRole snapshotRole,
+            CancellationToken cancellationToken)
+        {
+            string instance = snapshotRole == RecoverySnapshotRole.Protected ? "protected_fixture" : "isolated_fixture";
+            return ValueTask.FromResult<RecoverySnapshotWitness?>(new(target, snapshotRole, instance, $"observed-{instance}", target.Position,
+                this.Horizon, new("fixture_documents", ["fixture_documents", "strategos_allocation", "fixture_bus"], ["fixture_application"]),
+                WorkloadWritesSettled: true, SourceDenied: snapshotRole == RecoverySnapshotRole.Isolated));
+        }
+
+        public ValueTask<RecoveryRetainedReference?> ResolveComponentAsync(RecoveryComponentRequirement component, CancellationToken cancellationToken)
+        {
+            byte[] content = Encoding.UTF8.GetBytes(component.CanonicalJson ?? ComponentPayload(component));
+            string version = this.RedirectIsolatedReader && this.role == RecoverySnapshotRole.Isolated && component.Kind == RecoveryReferenceKind.SchemaReader
+                ? "another_version" : "component_version";
+            var reference = new RecoveryReference(component.Scope, component.Kind, component.Sha256, version, content.LongLength, Digest(content));
+            this.bytes[reference] = content;
+            return ValueTask.FromResult<RecoveryRetainedReference?>(new(reference, this.Horizon));
+        }
+
+        public async ValueTask<RecoveryApplicationReferenceEvidence?> EnumerateApplicationReferencesAsync(string domain,
+            RecoveryApplicationReferenceContext snapshot, CancellationToken cancellationToken)
+        {
+            this.role = snapshot.Witness.Role;
+            var references = ImmutableArray.CreateBuilder<RecoveryArtifactRegistration>();
+            await using var query = new NpgsqlCommand("SELECT registration::text FROM fixture_bus.artifacts ORDER BY id",
+                snapshot.Snapshot.Connection, snapshot.Snapshot);
+            await using var rows = await query.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
+            {
+                references.Add(JsonSerializer.Deserialize<RecoveryArtifactRegistration>(rows.GetString(0))!);
+            }
+
+            return new(domain, snapshot.Witness.Target, snapshot.Witness.Role,
+                "fixture-domain-proof", references.ToImmutable(), this.OmitCoverage ? [] : snapshot.ResultSchemas);
+        }
+
+        public ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference, CancellationToken cancellationToken)
+        {
+            if (reference.Kind == RecoveryReferenceKind.Object && this.RemoveKey)
+            {
+                return ValueTask.FromResult<RecoveryArtifactRead>(new RecoveryArtifactRead.KeyUnavailable());
+            }
+
+            var payload = reference.Kind == RecoveryReferenceKind.Object ? Encoding.UTF8.GetBytes("fixture artifact") : this.bytes.GetValueOrDefault(reference);
+            return ValueTask.FromResult<RecoveryArtifactRead>(payload is null ? new RecoveryArtifactRead.VersionUnavailable()
+                : new RecoveryArtifactRead.Available(new MemoryStream(payload)));
+        }
+
+        private static string ComponentPayload(RecoveryComponentRequirement component) => component.Kind switch
+        {
+            RecoveryReferenceKind.CoordinatorExecutable => "fixture coordinator",
+            RecoveryReferenceKind.CoordinatorBinding => "fixture binding",
+            RecoveryReferenceKind.WorkerExecutable => "fixture worker",
+            RecoveryReferenceKind.WorkerHandler => "fixture handler",
+            _ => "fixture reader",
+        };
+
+        private static string Digest(byte[] content) => Convert.ToHexStringLower(SHA256.HashData(content));
+    }
+}
+
+internal sealed class InventoryAssemblyFixtureRequiredAttribute() : SkipAttribute("Requires protected and isolated PostgreSQL snapshots and an independent catalog")
+{
+    public override Task<bool> ShouldSkip(TestRegisteredContext testContext) =>
+        Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(RecoveryInventoryAssemblyTests.TargetVariable)));
+}
