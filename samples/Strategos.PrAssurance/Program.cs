@@ -4,6 +4,7 @@ using System.Text.Json;
 
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.PrAssurance;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -70,6 +71,9 @@ using var runnerClient = role == AssuranceRole.Dispatcher
     ? Client(new Uri(Required("STRATEGOS_ASSURANCE_LAUNCHER_URL")), Required("STRATEGOS_ASSURANCE_LAUNCHER_TOKEN"))
     : null;
 var evidence = role == AssuranceRole.Dispatcher ? new PrivateEvidence(Required("STRATEGOS_ASSURANCE_EVIDENCE")) : null;
+var publisherAuthority = role == AssuranceRole.Publisher ? Authority(AdvisoryPublisher.Grant) : null;
+var publisherPolicy = publisherAuthority is { } authority
+    ? AdvisoryPublisher.Protection(authority, Required("STRATEGOS_ASSURANCE_REPOSITORY")) : null;
 var limits = role == AssuranceRole.Dispatcher
     ? new SupervisorLimits(Required("STRATEGOS_ASSURANCE_BUDGET"), 1, 1,
         long.Parse(Required("STRATEGOS_ASSURANCE_SPEND"), CultureInfo.InvariantCulture),
@@ -79,7 +83,7 @@ var limits = role == AssuranceRole.Dispatcher
 await using var host = await AssuranceHost.StartAsync(Required("STRATEGOS_ASSURANCE_POSTGRES"), compiled, role, controls, capacity,
     runnerClient is null ? null : new HttpIsolatedWorkerLauncher(runnerClient, enforcesLaunchAuthority: true),
     evidence, limits, migrate: args[0] == "--migrate", start: args[0] != "--migrate",
-    automaticPolling: args[0] == "--dispatcher", cancellationToken: stopping.Token);
+    automaticPolling: args[0] == "--dispatcher", publication: publisherPolicy, cancellationToken: stopping.Token);
 try
 {
     switch (args[0])
@@ -102,9 +106,9 @@ try
             {
                 github.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
                 var publisher = new AdvisoryPublisher(host.StateReader(), new PrivateEvidence(Required("STRATEGOS_ASSURANCE_EVIDENCE")),
-                    new AdvisorySlots(host.DataSource),
+                    new AdvisorySlots(host.DataSource), host.Services.GetRequiredService<WorkflowEffectJournal>(),
                     new GitHubAdvisories(github, long.Parse(Required("STRATEGOS_ASSURANCE_GITHUB_APP_ID"), CultureInfo.InvariantCulture)), controls);
-                var publication = await publisher.PublishAsync(Authority(AdvisoryPublisher.Grant), snapshot, stopping.Token);
+                var publication = await publisher.PublishAsync(publisherAuthority!, snapshot, stopping.Token);
                 Console.WriteLine(publication);
                 return publication == PublicationDisposition.Published ? 0 : 1;
             }

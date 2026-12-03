@@ -8,6 +8,7 @@ using Npgsql;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -39,6 +40,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     internal static async Task<AssuranceHost> StartAsync(string database, CompiledService service, AssuranceRole role,
         AssuranceControls controls, int poolCapacity, IIsolatedWorkerLauncher? runner = null, PrivateEvidence? evidence = null,
         SupervisorLimits? limits = null, bool migrate = false, bool start = true, bool automaticPolling = false,
+        WorkflowEffectProtection? publication = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(poolCapacity, 1);
@@ -60,6 +62,11 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(catalog);
                 options.Services.AddSingleton(controls);
+                if (publication is not null)
+                {
+                    options.Services.AddStrategosWorkflowEffects([publication]);
+                }
+
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [service.Dispatcher],
                     [
@@ -113,6 +120,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
             if (migrate)
             {
                 await host.Services.MigrateStrategosWorkflowStorageAsync(cancellationToken).ConfigureAwait(false);
+                await host.Services.MigrateStrategosWorkflowEffectsAsync(cancellationToken).ConfigureAwait(false);
                 await new AdvisorySlots(dataSource).MigrateAsync().ConfigureAwait(false);
             }
 
@@ -207,17 +215,33 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
     }
 
     internal async Task<ReviewState?> ReadAsync(ReviewSnapshot review, CancellationToken cancellationToken)
+        => (await this.ReadPublicationAsync(review, cancellationToken).ConfigureAwait(false))?.State;
+
+    internal async Task<(WorkflowRunIdentity Run, ReviewState State)?> ReadPublicationAsync(
+        ReviewSnapshot review, CancellationToken cancellationToken)
     {
-        await using var read = documents.QuerySession();
-        var run = AssuranceDefinition.Run(review, graphDigest);
-        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken).ConfigureAwait(false);
-        if (row is null || row.Run with { ActivationId = run.ActivationId } != run)
+        var row = await this.LoadRunAsync(AssuranceDefinition.Run(review, graphDigest), cancellationToken).ConfigureAwait(false);
+        if (row is null)
         {
             return null;
         }
 
         var state = AssuranceJson.Read<ReviewState>(row.State);
-        return state.Snapshot == review ? state : null;
+        return state.Snapshot == review ? (row.Run, state) : null;
+    }
+
+    internal async Task<ReviewSnapshot?> ReadPinnedSnapshotAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
+    {
+        var row = await this.LoadRunAsync(run, cancellationToken).ConfigureAwait(false);
+        return row is null ? null : AssuranceJson.Read<ReviewState>(row.State).Snapshot;
+    }
+
+    private async Task<WorkflowRunDocument?> LoadRunAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
+    {
+        await using var read = documents.QuerySession();
+        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), cancellationToken).ConfigureAwait(false);
+        return row is not null && (run.ActivationId is null ? row.Run with { ActivationId = null } == run : row.Run == run)
+            ? row : null;
     }
 
     internal async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation, CancellationToken cancellationToken)

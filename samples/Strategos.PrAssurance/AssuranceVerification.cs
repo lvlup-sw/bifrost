@@ -6,6 +6,7 @@ using Strategos.Durable.Allocation;
 using Strategos.Services.Compilation;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Effects;
 using Strategos.Execution.Continuation;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
@@ -58,13 +59,14 @@ internal static class AssuranceVerification
         var runner = new LocalIsolatedLauncher(new AssuranceWorker(evidence));
         var limits = new SupervisorLimits("fixture-advisory", 1, 1, 10, 2, 1,
             TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        var publisher = new AssuranceAuthority(Tenant, Installation, [Repository], [AdvisoryPublisher.Grant]);
         await using var host = await AssuranceHost.StartAsync(database, compiled, AssuranceRole.Coordinator | AssuranceRole.Dispatcher,
-            controls, poolCapacity: 1, runner, evidence, limits, migrate: true, cancellationToken: ct).ConfigureAwait(false);
+            controls, poolCapacity: 1, runner, evidence, limits, migrate: true,
+            publication: AdvisoryPublisher.Protection(publisher, Repository), cancellationToken: ct).ConfigureAwait(false);
         var supervisor = host.Services.GetRequiredService<AttemptSupervisor>();
         runner.Supervisor = supervisor;
         var ingress = new AssuranceIngress(host.Services.GetRequiredService<DurableCoordinator>(), compiled.Digest);
         var submitter = new AssuranceAuthority(Tenant, Installation, [Repository], [AssuranceIngress.Grant]);
-        var publisher = new AssuranceAuthority(Tenant, Installation, [Repository], [AdvisoryPublisher.Grant]);
         var fork = new AssuranceAuthority(Tenant, Installation, ["fixture/other"], [AssuranceIngress.Grant]);
         var received = DateTimeOffset.UtcNow;
         var firstEvent = new AssuranceEvent(Repository, 42, FirstHead, Base, "review-v1", 1, "note", received.AddMinutes(4), received);
@@ -128,7 +130,9 @@ internal static class AssuranceVerification
 
         var endpoint = new ControlledGitHub(CurrentHead, Base);
         using var github = new HttpClient(endpoint) { BaseAddress = new Uri("https://fixture.invalid/") };
-        AdvisoryPublisher NewPublisher() => new(reads, evidence, new AdvisorySlots(host.DataSource), new GitHubAdvisories(github, ControlledGitHub.AppId), controls);
+        var effectJournal = host.Services.GetRequiredService<WorkflowEffectJournal>();
+        AdvisoryPublisher NewPublisher() => new(reads, evidence, new AdvisorySlots(host.DataSource), effectJournal,
+            new GitHubAdvisories(github, ControlledGitHub.AppId), controls);
 
         await UnauthorizedAsync(async () => await NewPublisher().PublishAsync(submitter, newest.Snapshot, ct).ConfigureAwait(false)).ConfigureAwait(false);
         var foreignInstallation = new AssuranceAuthority(Tenant, Installation + 1, [Repository], [AdvisoryPublisher.Grant]);
@@ -175,6 +179,13 @@ internal static class AssuranceVerification
         }
 
         var unique = endpoint.Checks[0];
+        var savedPublication = (await reads.ReadPublicationAsync(newest.Snapshot, ct).ConfigureAwait(false))!.Value;
+        var anchor = (await effectJournal.ReadPublicationAnchorAsync(savedPublication.Run, ct).ConfigureAwait(false))!;
+        var publicationCase = await effectJournal.ReadPublicationCaseAsync(anchor,
+            new(anchor.Outcome.Address.InvocationId, unique.Slot), ct).ConfigureAwait(false);
+        Require(publicationCase is { Intent: { } intent, Observation: WorkflowEffectObservation.Applied applied } &&
+            applied.Receipt == FormattableString.Invariant($"{unique.Id}:{unique.Slot}:{intent.PayloadDigest}"),
+            "The shared journal did not retain the exact authorized check receipt after publisher restart.");
         endpoint.Checks.Add(unique with { Id = unique.Id + 1 });
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Reconcile &&
             endpoint.Writes == 1, "Multiple authoritative check matches allowed another write.");

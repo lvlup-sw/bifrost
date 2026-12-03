@@ -3,6 +3,8 @@ using System.Globalization;
 using Npgsql;
 using NpgsqlTypes;
 
+using Strategos.Durable.Workflow.Effects;
+
 namespace Strategos.PrAssurance;
 
 internal enum PublicationDisposition
@@ -37,10 +39,15 @@ internal sealed class AdvisoryPublisher(
     AssuranceStateReader states,
     PrivateEvidence evidence,
     AdvisorySlots slots,
+    WorkflowEffectJournal effects,
     GitHubAdvisories github,
     AssuranceControls controls)
 {
     internal const string Grant = "assurance.publish";
+
+    internal static WorkflowEffectProtection Protection(AssuranceAuthority authority, string repository) =>
+        new(authority.Tenant, Destination(authority.Installation, authority.RequireRepository(repository, Grant)),
+            TimeSpan.Zero, new GitHubPublicationEvidence());
 
     internal async Task<PublicationDisposition> PublishAsync(
         AssuranceAuthority authority, ReviewSnapshot review, CancellationToken cancellationToken = default)
@@ -56,21 +63,34 @@ internal sealed class AdvisoryPublisher(
             return PublicationDisposition.Paused;
         }
 
-        var state = await states.ReadAsync(review, cancellationToken).ConfigureAwait(false);
-        if (state?.Evidence is not { } artifact)
+        var state = await states.ReadPublicationAsync(review, cancellationToken).ConfigureAwait(false);
+        if (state is not { } saved || saved.State.Evidence is not { } artifact ||
+            await effects.ReadPublicationAnchorAsync(saved.Run, cancellationToken).ConfigureAwait(false) is not { } anchor)
         {
             return PublicationDisposition.MissingEvidence;
         }
 
         var report = await evidence.ReadAsync(artifact, cancellationToken).ConfigureAwait(false);
-        if (report.Snapshot != review || !await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
+        if (report.Snapshot != review)
         {
             return PublicationDisposition.Stale;
         }
 
-        var slotKey = "bifrost-advisory." + AssuranceIdentity.Digest(review.Scope, review.Head);
+        var slotKey = Slot(review);
         var fingerprint = AssuranceIdentity.Digest(review.Scope, review.Generation.ToString(CultureInfo.InvariantCulture),
             review.Head, review.Base, review.Policy, artifact.Sha256);
+        var intent = new WorkflowEffectIntent(new(anchor.Outcome.Address.InvocationId, slotKey),
+            Destination(review.Installation, review.Repository), fingerprint, TimeSpan.Zero);
+        if (!await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
+        {
+            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken).ConfigureAwait(false) is { } previous)
+            {
+                await this.ObservePriorAsync(review, previous, cancellationToken).ConfigureAwait(false);
+            }
+
+            return PublicationDisposition.Stale;
+        }
+
         var lease = await slots.ClaimAsync(slotKey, cancellationToken).ConfigureAwait(false);
         if (lease is null)
         {
@@ -87,23 +107,21 @@ internal sealed class AdvisoryPublisher(
             }
 
             var check = existing.SingleOrDefault();
-            if (lease.Pending is { } outstanding)
+            if (await effects.ReadPublicationCaseAsync(anchor, intent.Key, cancellationToken).ConfigureAwait(false) is { } recorded)
             {
-                if (check?.Fingerprint != outstanding || !await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false))
-                {
-                    return PublicationDisposition.Reconcile;
-                }
-            }
-
-            if (check?.Fingerprint == fingerprint)
-            {
-                if (lease.Pending is null && !await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false))
+                if (check is null || !await this.ObserveCheckAsync(anchor, recorded, check, cancellationToken).ConfigureAwait(false) ||
+                    !await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false))
                 {
                     return PublicationDisposition.Reconcile;
                 }
 
                 return await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false)
                     ? PublicationDisposition.Published : PublicationDisposition.Stale;
+            }
+
+            if (lease.Pending is not null || check?.Fingerprint == fingerprint)
+            {
+                return PublicationDisposition.Reconcile;
             }
 
             if (controls.PublicationPaused)
@@ -116,9 +134,18 @@ internal sealed class AdvisoryPublisher(
                 return PublicationDisposition.Stale;
             }
 
-            if (!await slots.BeginWriteAsync(lease, review, fingerprint, check?.Id, cancellationToken).ConfigureAwait(false))
+            var grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken).ConfigureAwait(false);
+            if (grant is { Disposition: WorkflowEffectDisposition.BlockedByPriorPublication, Case: { } prior } &&
+                await this.ObservePriorAsync(review, prior, cancellationToken).ConfigureAwait(false) &&
+                await this.EligibleAsync(review, cancellationToken).ConfigureAwait(false))
             {
-                return PublicationDisposition.Busy;
+                grant = await effects.AuthorizePublicationAsync(anchor, intent, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (grant is not { Disposition: WorkflowEffectDisposition.SendAuthorized, Case: { } authorized } ||
+                !await slots.BeginWriteAsync(lease, review, fingerprint, check?.Id, cancellationToken).ConfigureAwait(false))
+            {
+                return PublicationDisposition.Reconcile;
             }
 
             var returnedId = await github.WriteAsync(review, slotKey, fingerprint, report, check?.Id, cancellationToken).ConfigureAwait(false);
@@ -129,6 +156,7 @@ internal sealed class AdvisoryPublisher(
 
             var published = await github.FindAsync(review, slotKey, cancellationToken).ConfigureAwait(false);
             if (published.Count != 1 || published[0].Id != returnedId || published[0].Fingerprint != fingerprint ||
+                !await this.ObserveCheckAsync(anchor, authorized, published[0], cancellationToken).ConfigureAwait(false) ||
                 !await slots.ObserveAsync(lease, published[0].Id, cancellationToken).ConfigureAwait(false))
             {
                 return PublicationDisposition.Reconcile;
@@ -146,6 +174,53 @@ internal sealed class AdvisoryPublisher(
         {
             await slots.ReleaseAsync(lease).ConfigureAwait(false);
         }
+    }
+
+    private async Task<bool> ObservePriorAsync(ReviewSnapshot current, WorkflowEffectCase prior, CancellationToken cancellationToken)
+    {
+        if (await effects.ReadPublicationAnchorAsync(prior.Address, prior.Id, cancellationToken).ConfigureAwait(false) is not { } anchor ||
+            await states.ReadPinnedSnapshotAsync(anchor.Run, cancellationToken).ConfigureAwait(false) is not { } original ||
+            original.Scope != current.Scope || original.Tenant != current.Tenant || original.Installation != current.Installation ||
+            original.Repository != current.Repository || prior.Intent?.Key.ItemKey != Slot(original))
+        {
+            return false;
+        }
+
+        var matches = await github.FindAsync(original, Slot(original), cancellationToken).ConfigureAwait(false);
+        return matches is [{ } check] && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<bool> ObserveCheckAsync(WorkflowPublicationAnchor anchor, WorkflowEffectCase record, ExistingCheck check,
+        CancellationToken cancellationToken)
+    {
+        if (record.Intent is not { } intent || check.Fingerprint != intent.PayloadDigest)
+        {
+            return false;
+        }
+
+        var receipt = FormattableString.Invariant($"{check.Id}:{intent.Key.ItemKey}:{check.Fingerprint}");
+        if (record.Observation is WorkflowEffectObservation.Applied applied)
+        {
+            return applied.Receipt == receipt;
+        }
+
+        var committed = await effects.ObservePublicationAsync(anchor, record.Id, record.Revision,
+            new WorkflowEffectObservation.Applied(receipt), cancellationToken).ConfigureAwait(false);
+        return committed.Case?.Observation is WorkflowEffectObservation.Applied saved && saved.Receipt == receipt;
+    }
+
+    private static WorkflowEffectDestination Destination(long installation, string repository) =>
+        new("github-check", FormattableString.Invariant($"{installation}:{repository}"), "pr-assurance-v1");
+
+    private static string Slot(ReviewSnapshot review) => "bifrost-advisory." + AssuranceIdentity.Digest(review.Scope, review.Head);
+
+    private sealed class GitHubPublicationEvidence : IWorkflowEffectEvidenceVerifier
+    {
+        public bool Accepts(WorkflowEffectCase effect, WorkflowEffectObservation observation) =>
+            effect.Intent is { } intent && observation is WorkflowEffectObservation.Applied applied &&
+            applied.Receipt.Split(':') is [var id, var slot, var fingerprint] &&
+            long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out long check) && check > 0 &&
+            slot == intent.Key.ItemKey && fingerprint == intent.PayloadDigest;
     }
 
     private async Task<bool> EligibleAsync(ReviewSnapshot review, CancellationToken cancellationToken)
