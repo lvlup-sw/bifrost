@@ -159,6 +159,7 @@ public static partial class PostgresScheduleRegistration
             recovery: provider.GetService<RecoveryRuntimeSession>(), limits: provider.GetService<WorkflowScheduleLimits>() ?? new()));
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
+        services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.TryAddSingleton<WorkflowScheduleRunner>();
         return services;
     }

@@ -132,6 +132,34 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return await ReadOccurrenceAsync(connection, null, scope, occurrenceId, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public async ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
+    {
+        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("""
+            SELECT body, disposition, work_id FROM strategos_schedule.occurrence
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3
+              AND ($4 IS NULL OR (nominal_at, id) > ($4, $5))
+              AND ($6 IS NULL OR disposition = $6)
+            ORDER BY nominal_at, id LIMIT $7
+            """, connection);
+        BindScope(command, scope);
+        Timestamp(command, after?.NominalAt);
+        command.Parameters.AddWithValue(NpgsqlDbType.Text, after is null ? DBNull.Value : after.OccurrenceId);
+        command.Parameters.AddWithValue(NpgsqlDbType.Smallint, status.HasValue ? (short)status.Value : DBNull.Value);
+        command.Parameters.AddWithValue(limit + 1);
+        await using var row = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var matches = new List<WorkflowOccurrenceReceipt>(limit + 1);
+        while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            matches.Add(await ReadOccurrenceReceiptAsync(row, cancellationToken).ConfigureAwait(false));
+        }
+
+        return ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit);
+    }
+
     private static async Task<WorkflowScheduleState?> ReadScheduleAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
         ScheduleScope scope, CancellationToken cancellationToken)
     {
@@ -173,9 +201,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        return new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,
-            ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2));
+        return await ReadOccurrenceReceiptAsync(row, cancellationToken).ConfigureAwait(false);
     }
+
+    private static async ValueTask<WorkflowOccurrenceReceipt> ReadOccurrenceReceiptAsync(NpgsqlDataReader row, CancellationToken cancellationToken) =>
+        new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,
+            ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2));
 
     private static WorkflowOccurrenceStatus ReadDisposition(short value) => value switch
     {

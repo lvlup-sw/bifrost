@@ -232,26 +232,47 @@ public sealed record ManualScheduleResult(ManualScheduleOutcome Outcome, string?
 public enum WorkflowOccurrenceStatus
 {
     /// <summary>The occurrence awaits delivery or retry.</summary>
-    Pending,
+    Pending = 0,
 
     /// <summary>The destination accepted the occurrence.</summary>
-    Delivered,
+    Delivered = 1,
 
     /// <summary>The delivery expired or requires reconciliation.</summary>
-    NeedsReview,
+    NeedsReview = 2,
 
     /// <summary>A newer generation retired this obligation before delivery.</summary>
-    Superseded,
+    Superseded = 3,
 
     /// <summary>The destination definitively refused admission.</summary>
-    Rejected,
+    Rejected = 4,
 
     /// <summary>The calendar advanced, but the journal could not reserve pending capacity.</summary>
-    Throttled,
+    Throttled = 5,
 }
 
 /// <summary>A recorded occurrence and its allocation identity if known.</summary>
 public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, WorkflowOccurrenceStatus Status, Guid? WorkId);
+
+/// <summary>The exclusive position in one scoped occurrence history query.</summary>
+public sealed record WorkflowOccurrenceHistoryCursor(
+    ScheduleScope Scope, WorkflowOccurrenceStatus? Status, DateTimeOffset NominalAt, string OccurrenceId);
+
+/// <summary>A bounded page of retained occurrences in nominal time and occurrence ID order.</summary>
+public sealed record WorkflowOccurrenceHistoryPage(
+    IReadOnlyList<WorkflowOccurrenceReceipt> Occurrences, WorkflowOccurrenceHistoryCursor? NextCursor);
+
+/// <summary>Reads retained occurrence receipts from the authoritative schedule journal.</summary>
+/// <remarks>The calling host supplies an independently authorized scope on every read.</remarks>
+public interface IWorkflowScheduleHistory
+{
+    /// <summary>Lists retained receipts, including superseded generations and removed schedules.</summary>
+    /// <remarks>
+    /// Each page observes current dispositions. Status changes and newly recorded rows can affect future pages.
+    /// Use the same scope and filter when continuing the query.
+    /// </remarks>
+    ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default);
+}
 
 /// <summary>Bounds installed calendars and outstanding deliveries in the same journal.</summary>
 public sealed record WorkflowScheduleLimits

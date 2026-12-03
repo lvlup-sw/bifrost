@@ -104,6 +104,7 @@ public static partial class LocalExecutionRegistration
             services.AddSingleton<InMemoryWorkflowScheduleJournal>();
             services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
+            services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<LocalScheduleDelivery>();
             services.AddHostedService<LocalScheduleHost>();
         }

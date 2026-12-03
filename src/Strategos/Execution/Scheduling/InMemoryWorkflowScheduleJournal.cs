@@ -4,7 +4,7 @@ using Strategos.Services.Scheduling;
 namespace Strategos.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
-public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations
+public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory
 {
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
@@ -332,6 +332,28 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         }
     }
 
+    /// <inheritdoc />
+    public ValueTask<WorkflowOccurrenceHistoryPage> ReadHistoryAsync(ScheduleScope scope, WorkflowOccurrenceStatus? status = null,
+        WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default)
+    {
+        ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            var matches = this.deliveries.Values.Where(delivery => delivery.Occurrence.Scope == scope &&
+                    (!status.HasValue || delivery.Status == status) &&
+                    (after is null || delivery.Occurrence.NominalAt > after.NominalAt ||
+                        (delivery.Occurrence.NominalAt == after.NominalAt &&
+                         string.CompareOrdinal(delivery.Occurrence.Id, after.OccurrenceId) > 0)))
+                .OrderBy(delivery => delivery.Occurrence.NominalAt)
+                .ThenBy(delivery => delivery.Occurrence.Id, StringComparer.Ordinal)
+                .Take(limit + 1)
+                .Select(delivery => new WorkflowOccurrenceReceipt(delivery.Occurrence, delivery.Status, delivery.WorkId))
+                .ToList();
+            return ValueTask.FromResult(ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit));
+        }
+    }
+
     private int AvailableDeliveries(ScheduleScope scope, out int manual)
     {
         var pending = this.deliveries.Values.Where(delivery => delivery.Pending &&
@@ -410,6 +432,41 @@ public static class ScheduleDeliveryRules
 
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
+    }
+
+    /// <summary>Validates a bounded history seek within the trusted scope and requested status.</summary>
+    public static void ValidateHistoryPage(ScheduleScope scope, WorkflowOccurrenceStatus? status,
+        WorkflowOccurrenceHistoryCursor? after, int limit)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ValidateSchedulePage(scope.Service, scope.Tenant, scope.Key, limit);
+        if (status.HasValue && !Enum.IsDefined(status.Value))
+        {
+            throw new ArgumentOutOfRangeException(nameof(status));
+        }
+
+        if (after is not null && (after.Scope != scope || after.Status != status ||
+            after.NominalAt.Offset != TimeSpan.Zero || after.NominalAt != ScheduleOccurrenceCalculator.CanonicalUtc(after.NominalAt) ||
+            after.OccurrenceId is not { Length: 64 } || !after.OccurrenceId.All(char.IsAsciiHexDigitLower)))
+        {
+            throw new ArgumentException("Use a history cursor for the same schedule scope and status filter.", nameof(after));
+        }
+    }
+
+    /// <summary>Returns the selected receipts and an exclusive cursor when another receipt exists.</summary>
+    /// <remarks>The journal supplies the ordered matches with at most one lookahead row.</remarks>
+    public static WorkflowOccurrenceHistoryPage HistoryPage(ScheduleScope scope, WorkflowOccurrenceStatus? status,
+        List<WorkflowOccurrenceReceipt> matches, int limit)
+    {
+        WorkflowOccurrenceHistoryCursor? next = null;
+        if (matches.Count > limit)
+        {
+            var last = matches[limit - 1].Occurrence;
+            next = new(scope, status, last.NominalAt, last.Id);
+            matches.RemoveAt(limit);
+        }
+
+        return new(matches.AsReadOnly(), next);
     }
 
     /// <summary>Requires a positive lease representable in both journals.</summary>
