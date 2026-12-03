@@ -277,6 +277,35 @@ public sealed partial class PostgresAllocator
         return new(OutcomeStatus.Applied, receipt);
     }
 
+    private const string PrunableReceiptPredicate =
+        "i.outcome_kind IN (1, 2, 3, 5) AND i.pruned_at IS NULL AND i.receipt_replay_until <= timing.now";
+
+    /// <summary>Previews one bounded batch of closed receipts eligible for pruning in an authorized tenant and pool.</summary>
+    /// <remarks>Run with the trusted allocator role. The preview holds no claims and each explicit prune rechecks eligibility.</remarks>
+    public async Task<IReadOnlyList<Guid>> PreviewReceiptPruningAsync(NpgsqlTransaction transaction,
+        string tenant, string pool, int limit, CancellationToken cancellationToken = default)
+    {
+        ValidateKey(tenant, nameof(tenant));
+        ValidateKey(pool, nameof(pool));
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 1000);
+        await using var preview = Command(transaction, $$"""
+            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
+            SELECT i.work_id
+            FROM strategos_allocation.intent AS i CROSS JOIN timing
+            WHERE i.tenant = $1 AND i.pool = $2 AND {{PrunableReceiptPredicate}}
+            ORDER BY i.receipt_replay_until, i.work_id LIMIT $3
+            """, tenant, pool, limit);
+        var work = new List<Guid>();
+        await using var rows = await preview.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            work.Add(rows.GetGuid(0));
+        }
+
+        return work;
+    }
+
     /// <summary>Prunes an expired closed receipt and its payload while retaining its deduplication identity.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="tenant">Authorized tenant.</param>
@@ -294,12 +323,11 @@ public sealed partial class PostgresAllocator
 
         await using var prune = Command(
             transaction,
-            """
+            $$"""
             WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
             UPDATE strategos_allocation.intent i SET payload = NULL, pruned_at = timing.now
             FROM timing
-            WHERE i.tenant = $1 AND i.work_id = $2 AND i.outcome_kind IN (1, 2, 3, 5)
-                AND i.pruned_at IS NULL AND i.receipt_replay_until <= timing.now
+            WHERE i.tenant = $1 AND i.work_id = $2 AND {{PrunableReceiptPredicate}}
             """,
             tenant, workId);
         if (await prune.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)

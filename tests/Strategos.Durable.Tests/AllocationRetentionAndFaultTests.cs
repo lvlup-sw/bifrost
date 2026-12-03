@@ -29,9 +29,22 @@ public sealed partial class PostgresAllocatorTests
         var early = await InTransactionAsync(connection, tx => this.allocator.PruneReceiptAsync(tx, request.Tenant, receipt.WorkId));
         await Assert.That(early).IsFalse();
 
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.PreviewReceiptPruningAsync(tx, request.Tenant, request.Pool, 1))).IsEmpty();
         await ExpireReceiptAsync(connection, request.Tenant, receipt.WorkId);
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.PreviewReceiptPruningAsync(tx, "another-tenant", request.Pool, 1))).IsEmpty();
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.PreviewReceiptPruningAsync(tx, request.Tenant, "another-pool", 1))).IsEmpty();
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.PreviewReceiptPruningAsync(tx, request.Tenant, request.Pool, 1)))
+            .IsEquivalentTo(new[] { receipt.WorkId });
+        await Assert.That((await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, request, limits))).Receipt)
+            .IsEqualTo(receipt);
         var pruned = await InTransactionAsync(connection, tx => this.allocator.PruneReceiptAsync(tx, request.Tenant, receipt.WorkId));
         await Assert.That(pruned).IsTrue();
+        await Assert.That(await InTransactionAsync(connection,
+            tx => this.allocator.PreviewReceiptPruningAsync(tx, request.Tenant, request.Pool, 1))).IsEmpty();
 
         var late = await InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, request, Limits));
         await Assert.That(late.Status).IsEqualTo(AdmissionStatus.Pruned);
