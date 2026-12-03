@@ -1,4 +1,10 @@
+using System.Security.Claims;
 using System.Text.Json;
+
+using Bifrost.AspNetCore;
+
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 
 using Marten;
 
@@ -43,7 +49,39 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Request);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs));
         await Assert.That(await fixture.ReadRunAsync(run)).IsNull();
-        var intent = (await fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(2), inputs))!;
+        const string ingressPolicy = "workflow-review-start";
+        await using var ingressServices = new ServiceCollection().AddLogging().AddBifrostWorkflowHttpIngress()
+            .AddAuthorization(options => options.AddPolicy(ingressPolicy, policy => policy.RequireAuthenticatedUser()
+                .RequireClaim("review-grant", "start")
+                .RequireAssertion(check => check.Resource is WorkflowHttpStartResource target &&
+                    target.Run == run && target.Principal == principal)))
+            .BuildServiceProvider();
+        var authorized = Ingress(principal, true, true);
+        if (observation == "verified")
+        {
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Ingress(principal, false, true)
+                .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            var ungranted = Ingress(principal, true, false);
+            ungranted.User.AddIdentity(new ClaimsIdentity([new Claim("review-grant", "start")]));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ungranted
+                .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Ingress(principal with { TenantId = "other" }, true, true)
+                .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => Ingress(principal with { ActorId = "impersonator" }, true, true)
+                .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            var ambiguous = Ingress(principal, true, true);
+            ((ClaimsIdentity)ambiguous.User.Identity!).AddClaim(new Claim(ClaimTypes.NameIdentifier, "impersonator"));
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => ambiguous
+                .StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            var otherScope = run with { Scope = "other" };
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() => authorized
+                .StartBifrostWorkflowAsync(ingressPolicy, otherScope, Json(2), inputs, fixture.Coordinator.StartAuthenticatedAsync));
+            await Assert.That(await fixture.ReadRunAsync(run)).IsNull();
+            await Assert.That(await fixture.ReadRunAsync(otherScope)).IsNull();
+        }
+
+        var intent = (await authorized.StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs,
+            fixture.Coordinator.StartAuthenticatedAsync))!;
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Coordinator.StartAuthenticatedAsync(
             principal with { ActorId = "impersonator" }, run, Json(2), inputs));
         await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
@@ -105,6 +143,19 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await Assert.That(outcome.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
             await Assert.That(await documents.Query<WorkflowInferenceEvidenceDocument>().AnyAsync()).IsFalse();
+        }
+
+        DefaultHttpContext Ingress(RemoteJobPrincipal actor, bool authenticated, bool granted)
+        {
+            var identity = new ClaimsIdentity(
+                [new(JobHttpClaimsResolver.TenantClaim, actor.TenantId), new(ClaimTypes.NameIdentifier, actor.ActorId)],
+                authenticated ? "fixture" : null);
+            if (granted)
+            {
+                identity.AddClaim(new Claim("review-grant", "start"));
+            }
+
+            return new DefaultHttpContext { RequestServices = ingressServices, User = new ClaimsPrincipal(identity) };
         }
     }
 

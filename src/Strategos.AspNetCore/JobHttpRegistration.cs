@@ -18,10 +18,16 @@ public static class JobHttpRegistration
     /// <remarks>The host supplies authentication and an <see cref="IJobAdmissionStore"/>.</remarks>
     public static IServiceCollection AddBifrostJobHttp(this IServiceCollection services)
     {
+        AddHttpAuthorization(services);
+        services.TryAddSingleton<JobHttpCatalog>();
+        return services;
+    }
+
+    internal static IServiceCollection AddHttpAuthorization(IServiceCollection services)
+    {
         ArgumentNullException.ThrowIfNull(services);
         services.AddAuthorization();
         services.TryAddSingleton<IJobHttpPrincipalResolver, JobHttpClaimsResolver>();
-        services.TryAddSingleton<JobHttpCatalog>();
         return services;
     }
 

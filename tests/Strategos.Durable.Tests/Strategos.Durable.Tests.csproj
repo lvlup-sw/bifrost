@@ -9,5 +9,6 @@
     <ProjectReference Include="..\..\src\Strategos.Agents\Strategos.Agents.csproj" />
     <ProjectReference Include="..\..\src\Strategos.Testing\Strategos.Testing.csproj" />
     <ProjectReference Include="..\..\src\Strategos.WorkerRunner.Hosting\Strategos.WorkerRunner.Hosting.csproj" />
+    <ProjectReference Include="..\..\src\Strategos.AspNetCore\Strategos.AspNetCore.csproj" />
   </ItemGroup>
 </Project>
