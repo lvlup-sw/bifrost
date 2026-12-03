@@ -49,6 +49,7 @@ public sealed partial class ProviderBoundDispatchTests
             var graph = provider.GetRequiredService<OntologyGraph>();
             await VerifyScopedCatalogAsync(graph, store, KnowledgeSearchMode.Hybrid, associations: true);
             await VerifyScopedRankedLinksAsync(graph, store, rows, KnowledgeSearchMode.Hybrid);
+            await VerifySharedCursorCatalogAsync(graph, store);
         }
         finally
         {

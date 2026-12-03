@@ -17,7 +17,27 @@ internal sealed class ScopedQueryCursorKey
     private const int TokenBytes = NonceBytes + sizeof(int) + TagBytes;
     private const int EncodedLength = ((TokenBytes + 2) / 3) * 4;
 
-    private readonly byte[] key = RandomNumberGenerator.GetBytes(32);
+    private const int KeyBytes = 32;
+    private readonly byte[] key;
+
+    internal ScopedQueryCursorKey()
+    {
+        this.key = RandomNumberGenerator.GetBytes(KeyBytes);
+    }
+
+    internal ScopedQueryCursorKey(string cursorCatalog, ReadOnlySpan<byte> cursorKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(cursorCatalog);
+        if (cursorKey.Length != KeyBytes)
+        {
+            throw new ArgumentException("A scoped query cursor key must contain 32 bytes.", nameof(cursorKey));
+        }
+
+        this.Catalog = cursorCatalog;
+        this.key = cursorKey.ToArray();
+    }
+
+    internal string? Catalog { get; }
 
     internal string Protect(int offset, ReadOnlySpan<byte> scope)
     {
@@ -74,6 +94,8 @@ internal sealed class ScopedQueryCursorBinding(
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartArray();
+            writer.WriteStringValue("Strategos.Ontology.MCP.structural-cursor.v1");
+            writer.WriteStringValue(key.Catalog);
             writer.WriteStringValue(graphVersion);
             writer.WriteStringValue(grant);
             writer.WriteStringValue(scope.TenantId);

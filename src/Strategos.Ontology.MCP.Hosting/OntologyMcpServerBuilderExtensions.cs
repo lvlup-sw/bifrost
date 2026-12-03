@@ -96,7 +96,33 @@ public static class OntologyMcpServerBuilderExtensions
         this IMcpServerBuilder builder,
         OntologyGraph graph,
         IReadOnlyDictionary<string, string> requiredGrants,
-        Func<IServiceProvider, string, ActionPrincipal, IServiceProvider?> bindServices)
+        Func<IServiceProvider, string, ActionPrincipal, IServiceProvider?> bindServices) =>
+        AddScopedOntologyToolsCore(builder, graph, requiredGrants, bindServices, cursorKey: null);
+
+    /// <summary>Exposes scoped ontology tools with structural continuations shared by a named catalog.</summary>
+    /// <param name="builder">The MCP server builder.</param>
+    /// <param name="graph">The ontology graph for tool descriptors.</param>
+    /// <param name="requiredGrants">Maps each intentionally exposed tool name to its required grant.</param>
+    /// <param name="bindServices">Selects the authenticated request's Knowledge and authorization services.</param>
+    /// <param name="cursorCatalog">A stable, unique name for the catalog that issues and consumes these cursors.</param>
+    /// <param name="cursorKey">The host-owned 32-byte protection key shared by instances of that catalog.</param>
+    /// <returns>The same server builder for transport registration.</returns>
+    [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types; not safe under trimming.")]
+    [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
+    public static IMcpServerBuilder AddScopedOntologyTools(
+        this IMcpServerBuilder builder,
+        OntologyGraph graph,
+        IReadOnlyDictionary<string, string> requiredGrants,
+        Func<IServiceProvider, string, ActionPrincipal, IServiceProvider?> bindServices,
+        string cursorCatalog,
+        ReadOnlySpan<byte> cursorKey) =>
+        AddScopedOntologyToolsCore(builder, graph, requiredGrants, bindServices, new ScopedQueryCursorKey(cursorCatalog, cursorKey));
+
+    [RequiresUnreferencedCode("Ontology tool discovery reflects over result-record types; not safe under trimming.")]
+    [RequiresDynamicCode("Ontology tool discovery may require runtime code generation.")]
+    private static IMcpServerBuilder AddScopedOntologyToolsCore(
+        IMcpServerBuilder builder, OntologyGraph graph, IReadOnlyDictionary<string, string> requiredGrants,
+        Func<IServiceProvider, string, ActionPrincipal, IServiceProvider?> bindServices, ScopedQueryCursorKey? cursorKey)
     {
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(graph);
@@ -104,7 +130,7 @@ public static class OntologyMcpServerBuilderExtensions
         ArgumentNullException.ThrowIfNull(bindServices);
 
         var grants = requiredGrants.ToFrozenDictionary(StringComparer.Ordinal);
-        var cursorKey = new ScopedQueryCursorKey();
+        cursorKey ??= new ScopedQueryCursorKey();
         var tools = OntologyServerToolFactory.CreateServerTools(graph, scoped: true)
             .Where(tool => grants.ContainsKey(tool.ProtocolTool.Name))
             .ToFrozenDictionary(tool => tool.ProtocolTool.Name, StringComparer.Ordinal);

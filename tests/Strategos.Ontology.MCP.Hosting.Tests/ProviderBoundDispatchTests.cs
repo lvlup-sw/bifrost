@@ -1,6 +1,7 @@
 using System.IO.Pipelines;
 using System.Linq.Expressions;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -291,6 +292,88 @@ public sealed partial class ProviderBoundDispatchTests
                     return next(request, token);
                 }));
             return services.BuildServiceProvider();
+        }
+    }
+
+    [Test]
+    public async Task ScopedContinuationSurvivesIndependentCatalogRegistrationWithSharedKey()
+    {
+        var graph = TestOntologyGraphFactory.CreateTradingGraph();
+        var rows = new InMemoryObjectSetProvider(graph);
+        await SeedScopedRowsAsync(rows);
+        await VerifySharedCursorCatalogAsync(graph, rows);
+    }
+
+    private static async Task VerifySharedCursorCatalogAsync(OntologyGraph graph, IObjectSetProvider rows)
+    {
+        const string catalog = "fixture-knowledge";
+        var key = RandomNumberGenerator.GetBytes(32);
+        var grants = new LiveGrants();
+        var originalCaller = Principal("north", "read");
+        var caller = originalCaller;
+        var continuation = await InCatalogAsync(catalog, key, VerifyScopedContinuationAsync);
+
+        await InCatalogAsync(catalog, key, async client =>
+        {
+            var replacementPage = await client.CallToolAsync("ontology_query", continuation);
+            await Assert.That(replacementPage.StructuredContent!.Value.GetProperty("items").GetArrayLength()).IsEqualTo(5);
+            caller = ScopedPrincipal("north", "second", "read");
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+            caller = originalCaller;
+            grants.Revoked = "read";
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+            grants.Revoked = null;
+            return true;
+        });
+
+        await RejectAsync("different-knowledge", key);
+        await RejectAsync(catalog, RandomNumberGenerator.GetBytes(32));
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            InCatalogAsync(catalog, new byte[16], VerifyScopedContinuationAsync));
+
+        Task<bool> RejectAsync(string name, byte[] providedKey) => InCatalogAsync(name, providedKey, async client =>
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+            var firstPage = new Dictionary<string, object?>(continuation);
+            firstPage.Remove("cursor");
+            var response = await client.CallToolAsync("ontology_query", firstPage);
+            await Assert.That(response.StructuredContent!.Value.GetProperty("items").GetArrayLength()).IsEqualTo(100);
+            return true;
+        });
+
+        async Task<T> InCatalogAsync<T>(string name, byte[] providedKey, Func<McpClient, Task<T>> run)
+        {
+            var registeredGraph = TestOntologyGraphFactory.CreateTradingGraph();
+            await Assert.That(registeredGraph.Version).IsEqualTo(graph.Version);
+            var services = new ServiceCollection();
+            services.AddSingleton(registeredGraph);
+            services.AddSingleton<IObjectSetProvider>(rows);
+            services.AddSingleton<IScopedOntologyToolAuthorizer>(grants);
+            services.AddKnowledgeQueries<RowVisibility>();
+
+            var registrationKey = providedKey.ToArray();
+            services.AddMcpServer()
+                .AddScopedOntologyTools(registeredGraph, new Dictionary<string, string> { ["ontology_query"] = "read" },
+                    static (provider, _, _) => provider, name, registrationKey)
+                .WithMessageFilters(filters => filters.AddIncomingFilter(next => (request, token) =>
+                {
+                    request.User = caller;
+                    return next(request, token);
+                }));
+            CryptographicOperations.ZeroMemory(registrationKey);
+
+            var (client, connections, _) = await ConnectAsync(services);
+            try
+            {
+                return await run(client);
+            }
+            finally
+            {
+                foreach (var connection in connections)
+                {
+                    await connection.DisposeAsync();
+                }
+            }
         }
     }
 
