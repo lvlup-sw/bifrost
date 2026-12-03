@@ -8,16 +8,17 @@ using Microsoft.Extensions.Hosting;
 
 using Strategos.Wolverine;
 
-if (args is not (["run", _, _] or ["enqueue", _, _, _] or ["enqueue", _, _, _, "--foreground"])
+if (args is not (["run", _, _] or ["enqueue" or "approve-invoice", _, _, _] or ["enqueue" or "approve-invoice", _, _, _, "--foreground"])
     || !Uri.TryCreate(args[2].TrimEnd('/') + "/", UriKind.Absolute, out var service)
     || service.Scheme is not ("http" or "https"))
 {
     Console.Error.WriteLine("Usage: run <db-file> <service-url>");
     Console.Error.WriteLine("       enqueue <db-file> <service-url> <issued-request-file> [--foreground]");
+    Console.Error.WriteLine("       approve-invoice <db-file> <service-url> <issued-request-file> [--foreground]");
     return 2;
 }
 
-var request = args[0] == "enqueue"
+var request = args[0] != "run"
     ? WireJson.Deserialize<JobRequestV1>(await File.ReadAllBytesAsync(args[3]))
     : null;
 var connection = new SqliteConnectionStringBuilder { DataSource = args[1] }.ToString();
@@ -39,7 +40,15 @@ try
     if (request is not null)
     {
         var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
-        await SqliteOutboxProducer.EnqueueAsync(host.Services, request, stopping);
+        if (args[0] == "approve-invoice")
+        {
+            await ApprovedInvoiceProducer.EnqueueAsync(host.Services, request, stopping);
+        }
+        else
+        {
+            await SqliteOutboxProducer.EnqueueAsync(host.Services, request, stopping);
+        }
+
         Console.WriteLine($"Queued visit {request.InvocationId}");
     }
 

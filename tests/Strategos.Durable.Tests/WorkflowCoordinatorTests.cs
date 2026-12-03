@@ -366,7 +366,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false)
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute")
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -381,7 +381,7 @@ public sealed partial class WorkflowCoordinatorTests
             pool.FairnessKey("durable.conversation", number, ConversationKey);
         }
 
-        var job = definition.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
+        var job = definition.Job(jobName, 1, number, number).In(pool).Handler("durable.execute");
         var flow = definition.Workflow("flow", 1, number);
         if (fork)
         {

@@ -22,6 +22,16 @@ public static class SqliteOutboxProducer
         var settings = new DbContextOptionsBuilder<ProducerStore>().UseSqlite(connection).Options;
         await using var store = new ProducerStore(settings);
         await store.Database.EnsureCreatedAsync(ct);
+        await store.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS ApprovedInvoices (
+                InvocationId TEXT NOT NULL PRIMARY KEY,
+                Request BLOB NOT NULL,
+                WorkId TEXT NULL,
+                Revision INTEGER NOT NULL,
+                CheckNumber INTEGER NOT NULL,
+                Phase INTEGER NOT NULL
+            )
+            """, ct);
 
         return Host.CreateDefaultBuilder()
             .ConfigureLogging(logging => logging.ClearProviders())
@@ -35,16 +45,21 @@ public static class SqliteOutboxProducer
                 options.UseRuntimeCompilation();
                 options.Discovery.DisableConventionalDiscovery();
                 options.Discovery.IncludeType<ProducerDeliveryHandler>();
+                options.Discovery.IncludeType<ApprovedInvoiceHandler>();
                 options.PersistMessagesWithSqlite(connection);
                 options.UseEntityFrameworkCoreTransactions();
                 options.Policies.UseDurableLocalQueues();
                 options.Durability.Mode = DurabilityMode.Solo;
                 options.Durability.ScheduledJobPollingTime = TimeSpan.FromMilliseconds(250);
                 options.PublishMessage<DeliverIssuedJob>().ToLocalQueue("issued-jobs");
+                options.PublishMessage<DeliverApprovedInvoice>().ToLocalQueue("approved-invoices");
+                options.PublishMessage<CheckApprovedInvoice>().ToLocalQueue("approved-invoices");
+                options.LocalQueue("approved-invoices").Sequential();
                 options.OnException<BifrostSubmissionUncertainException>().ScheduleRetry(
                     TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
                 options.OnException<HttpRequestException>(error =>
-                        error.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)
+                        error.StatusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests ||
+                        (int?)error.StatusCode >= 500)
                     .ScheduleRetry(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
                 options.OnException<HttpRequestException>().MoveToErrorQueue();
             }).Build();
@@ -72,8 +87,13 @@ public sealed class ProducerStore(DbContextOptions<ProducerStore> options) : DbC
 {
     public DbSet<ProducerDocument> Documents => this.Set<ProducerDocument>();
 
-    protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+    public DbSet<ApprovedInvoice> ApprovedInvoices => this.Set<ApprovedInvoice>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
         modelBuilder.Entity<ProducerDocument>().HasKey(document => document.InvocationId);
+        modelBuilder.Entity<ApprovedInvoice>().HasKey(invoice => invoice.InvocationId);
+    }
 }
 
 public sealed class ProducerDeliveryHandler
