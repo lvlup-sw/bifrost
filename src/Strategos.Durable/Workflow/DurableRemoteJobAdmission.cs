@@ -38,13 +38,14 @@ public static class DurableRemoteJobRegistration
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>()));
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
+        services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
     }
 }
 
 internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access)
-    : IRemoteJobAdmission, IRemoteJobStatus
+    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -63,14 +64,43 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        var status = await allocator.FindStatusAsync(transaction, visit.Visit.Intent, visit.Route.Pool, cancellationToken).ConfigureAwait(false);
-        if (status is null)
+        var status = await this.ReadStatusAsync(visit, cancellationToken).ConfigureAwait(false);
+        return status is null ? null : Status(status, Receipt(request, status.Receipt));
+    }
+
+    public async ValueTask<JobStatusV1?> FindStatusByWorkIdAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(job);
+        if (workId == Guid.Empty || job.Service != activations.Current.Manifest.Service)
         {
             return null;
         }
 
+        var invocation = await this.FindInvocationAsync(principal.TenantId, workId, cancellationToken).ConfigureAwait(false);
+        if (invocation is not { } id)
+        {
+            return null;
+        }
+
+        var visit = await this.LoadVisitAsync(id, cancellationToken).ConfigureAwait(false);
+        if (visit is not { Visit: { WorkId: var linked, Intent: var intent } } || linked != workId ||
+            intent.Job.Name != job.Job || intent.Job.Version != job.Version ||
+            !await this.AllowsVisitAsync(principal, intent, submit: false, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var status = await this.ReadStatusAsync(visit, cancellationToken).ConfigureAwait(false);
+        return status?.Receipt.WorkId == workId
+            ? Status(status, new(1, job, intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey,
+                workId.ToString("N"), intent.Run.Generation, status.Receipt.AdmittedAt, intent.AdmissionDeadline))
+            : null;
+    }
+
+    private static JobStatusV1 Status(AllocationStatusSnapshot status, ReceiptV1 receipt)
+    {
         var state = status.Outcome switch
         {
             AllocationOutcomeKind.Succeeded => JobStateV1.Succeeded,
@@ -81,7 +111,7 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             null => status.HasLiveLease ? JobStateV1.Running : JobStateV1.Pending,
             _ => throw new InvalidOperationException("The allocator returned an unknown outcome."),
         };
-        return new(1, Receipt(request, status.Receipt), state, status.Revision);
+        return new(1, receipt, state, status.Revision);
     }
 
     private async ValueTask<RemoteJobAdmission> HandleAsync(
@@ -139,10 +169,32 @@ internal sealed class DurableRemoteJobAdmission(IDocumentStore documents, Npgsql
             return null;
         }
 
+        var visit = await this.LoadVisitAsync(invocationId, ct).ConfigureAwait(false);
+        return visit?.Visit.Intent is { } intent && await this.AllowsVisitAsync(principal, intent, submit, ct).ConfigureAwait(false)
+            ? visit : null;
+    }
+
+    private async ValueTask<bool> AllowsVisitAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken ct) =>
+        intent.Run.Tenant == principal.TenantId && await access.AllowsAsync(principal, intent, submit, ct).ConfigureAwait(false);
+
+    private async Task<WorkflowVisitDocument?> LoadVisitAsync(Guid invocationId, CancellationToken ct)
+    {
         await using var session = documents.QuerySession();
-        var visit = await session.LoadAsync<WorkflowVisitDocument>(invocationId, ct).ConfigureAwait(false);
-        return visit?.Visit.Intent is { } intent && intent.Run.Tenant == principal.TenantId &&
-            await access.AllowsAsync(principal, intent, submit, ct).ConfigureAwait(false) ? visit : null;
+        return await session.LoadAsync<WorkflowVisitDocument>(invocationId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<Guid?> FindInvocationAsync(string tenant, Guid workId, CancellationToken ct)
+    {
+        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+        return await PostgresAllocator.FindRetainedInvocationAsync(transaction, tenant, workId, ct).ConfigureAwait(false);
+    }
+
+    private async Task<AllocationStatusSnapshot?> ReadStatusAsync(WorkflowVisitDocument visit, CancellationToken ct)
+    {
+        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
+        return await allocator.FindStatusAsync(transaction, visit.Visit.Intent, visit.Route.Pool, ct).ConfigureAwait(false);
     }
 
     private static bool Matches(DispatchIntent intent, JobRequestV1 request) =>

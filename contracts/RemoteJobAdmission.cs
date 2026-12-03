@@ -59,3 +59,11 @@ public interface IRemoteJobStatus
     ValueTask<JobStatusV1?> FindStatusAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Reads retained work by its allocated identifier when the current actor may inspect its original visit.</summary>
+public interface IRemoteJobStatusByWorkId
+{
+    /// <summary>Returns the matching committed status or null when the work is unavailable to the caller.</summary>
+    ValueTask<JobStatusV1?> FindStatusByWorkIdAsync(
+        RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default);
+}

@@ -170,6 +170,16 @@ public sealed partial class PostgresAllocator
         return new AllocationVisitSnapshot(activeGeneration.Value, generation, workId, outcome);
     }
 
+    internal static async Task<Guid?> FindRetainedInvocationAsync(
+        NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken)
+    {
+        await using var command = Command(transaction, """
+            SELECT invocation_id FROM strategos_allocation.intent
+            WHERE tenant = $1 AND work_id = $2 AND pruned_at IS NULL
+            """, tenant, workId);
+        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as Guid?;
+    }
+
     internal async Task<AllocationStatusSnapshot?> FindStatusAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, CancellationToken cancellationToken)
     {

@@ -103,7 +103,9 @@ public sealed class TransportTests
         await using var app = await StartAsync(store);
         using var http = Http(app, "tenant-a");
         var request = Create("tenant-a", "export:status");
-        await Assert.That(await new BifrostClient(http).FindStatusAsync(request)).IsNull();
+        var client = new BifrostClient(http);
+        await Assert.That(await client.FindStatusAsync(request)).IsNull();
+        await Assert.That(await client.FindStatusByWorkIdAsync(request.Job, Guid.NewGuid())).IsNull();
         await Assert.That(store.SubmitAttempts).IsEqualTo(0);
         await Assert.That(store.LookupAttempts).IsEqualTo(0);
     }
@@ -125,6 +127,29 @@ public sealed class TransportTests
             using var handler = new StatusResponseHandler(status);
             using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
             await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(http).FindStatusAsync(request));
+        }
+    }
+
+    [Test]
+    public async Task WorkStatusClientUsesReadOnlyTransportAndRejectsAMismatchedReceipt()
+    {
+        var request = Create("tenant-a", "export:status");
+        var work = Guid.NewGuid();
+        var receipt = new ReceiptV1(1, request.Job, request.TenantId, request.InvocationId, request.OperationKey,
+            work.ToString("N"), request.Generation, Now, request.AdmissionDeadline);
+        JobStatusV1[] incompatible =
+        [
+            new(1, receipt with { WorkId = Guid.NewGuid().ToString("N") }, JobStateV1.Succeeded, 1),
+            new(1, receipt with { Job = request.Job with { Version = request.Job.Version + 1 } }, JobStateV1.Succeeded, 1),
+            new(1, receipt, JobStateV1.Running, 1),
+        ];
+        foreach (var status in incompatible)
+        {
+            using var handler = new StatusResponseHandler(status);
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+            await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(http).FindStatusByWorkIdAsync(request.Job, work));
+            await Assert.That(handler.Method).IsEqualTo(HttpMethod.Get);
+            await Assert.That(handler.HadContent).IsFalse();
         }
     }
 
@@ -475,8 +500,14 @@ public sealed class TransportTests
 
     private sealed class StatusResponseHandler(JobStatusV1 status) : HttpMessageHandler
     {
+        public HttpMethod? Method { get; private set; }
+
+        public bool HadContent { get; private set; }
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellationToken)
         {
+            this.Method = message.Method;
+            this.HadContent = message.Content is not null;
             var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(WireJson.Serialize(status)) };
             response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             return Task.FromResult(response);

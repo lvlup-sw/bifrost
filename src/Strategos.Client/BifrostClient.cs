@@ -86,13 +86,40 @@ public sealed class BifrostClient
         return this.SendAsync(request, WireJson.Serialize(request), lookup: true, cancellationToken);
     }
 
-    /// <summary>Reads the current status of the admission for the exact immutable request.</summary>
-    /// <returns>The verified status, or null when the authorized request has no retained admission.</returns>
+    /// <summary>Reads the verified status for the exact immutable request without submitting it.</summary>
     public async Task<JobStatusV1?> FindStatusAsync(JobRequestV1 request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
         using var response = await this.SendRequestAsync(JobHttpProtocol.StatusLookup, request, WireJson.Serialize(request),
             cancellationToken).ConfigureAwait(false);
+        var status = await ReadStatusResponseAsync(response, cancellationToken).ConfigureAwait(false);
+        return status is null || JobHttpProtocol.Matches(request, status)
+            ? status
+            : throw new HttpRequestException("The server returned status for a different or invalid admission.");
+    }
+
+    /// <summary>Reads retained status for a versioned job and allocated work ID using the current authenticated caller.</summary>
+    public async Task<JobStatusV1?> FindStatusByWorkIdAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        _ = WireJson.Serialize(job);
+        if (workId == Guid.Empty)
+        {
+            throw new ArgumentException("A nonempty allocated work ID is required.", nameof(workId));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkStatusPath(job, workId));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var status = await ReadStatusResponseAsync(response, cancellationToken).ConfigureAwait(false);
+        return status is null || JobHttpProtocol.Matches(job, workId, status)
+            ? status
+            : throw new HttpRequestException("The server returned status for a different or invalid admission.");
+    }
+
+    private static async Task<JobStatusV1?> ReadStatusResponseAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -104,13 +131,7 @@ public sealed class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost status response.");
         }
 
-        var status = WireJson.Deserialize<JobStatusV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
-        if (!JobHttpProtocol.Matches(request, status))
-        {
-            throw new HttpRequestException("The server returned status for a different or invalid admission.");
-        }
-
-        return status;
+        return WireJson.Deserialize<JobStatusV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
     }
 
     private static bool IsAmbiguous(Exception exception, CancellationToken cancellationToken) =>

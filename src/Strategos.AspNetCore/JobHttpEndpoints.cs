@@ -32,15 +32,26 @@ public static class JobHttpEndpoints
                 HandleAsync(context, JobHttpOperation.Status, maxBodyBytes));
         }
 
+        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobStatusByWorkId)) == true)
+        {
+            group.MapGet(JobHttpProtocol.WorkStatusPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadWorkStatusAsync(context, new(service, job, version), workId));
+        }
+
         return group;
     }
+
+    private static JobHttpPrincipal? ResolvePrincipal(HttpContext context) =>
+        context.User.Identities.Any(identity => identity.IsAuthenticated)
+            ? context.RequestServices.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(context.User)
+            : null;
 
     private static async Task HandleAsync(HttpContext context, JobHttpOperation operation, int maxBodyBytes)
     {
         var response = context.Response;
         var services = context.RequestServices;
-        if (!context.User.Identities.Any(identity => identity.IsAuthenticated)
-            || services.GetRequiredService<IJobHttpPrincipalResolver>().Resolve(context.User) is not { } principal)
+        if (ResolvePrincipal(context) is not { } principal)
         {
             response.StatusCode = StatusCodes.Status403Forbidden;
             return;
@@ -133,6 +144,41 @@ public static class JobHttpEndpoints
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted)
             .ConfigureAwait(false);
+    }
+
+    private static async Task ReadWorkStatusAsync(HttpContext context, JobKeyV1 job, Guid workId)
+    {
+        var response = context.Response;
+        response.Headers.CacheControl = "no-store";
+        if (ResolvePrincipal(context) is not { } principal)
+        {
+            response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+
+        var services = context.RequestServices;
+        var declaration = services.GetRequiredService<JobHttpCatalog>().Find(job);
+        if (workId == Guid.Empty || declaration is null || !declaration.Authorize(principal, JobHttpOperation.Status))
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var reader = services.GetRequiredService<IRemoteJobStatusByWorkId>();
+        var status = await reader.FindStatusByWorkIdAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted)
+            .ConfigureAwait(false);
+        if (status is null)
+        {
+            response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!JobHttpProtocol.Matches(job, workId, status) || status.Receipt.TenantId != principal.TenantId)
+        {
+            throw new InvalidOperationException("The job store returned status outside the requested admission scope.");
+        }
+
+        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted).ConfigureAwait(false);
     }
 
     private static async Task RespondAsync(

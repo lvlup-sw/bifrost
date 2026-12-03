@@ -107,6 +107,8 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddAuthentication("producer-fixture")
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
         builder.Services.AddSingleton(fixture.Remote);
+        builder.Services.AddSingleton(fixture.RemoteStatus);
+        builder.Services.AddSingleton(fixture.RemoteStatusByWorkId);
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
@@ -161,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             string? actor = this.Request.Headers.Authorization.ToString() switch
             {
-                "Bearer producer-fixture" => "producer",
+                "Bearer producer-fixture" or "Bearer other-tenant-fixture" => "producer",
                 "Bearer other-actor-fixture" => "different-actor",
                 _ => null,
             };
@@ -170,8 +172,9 @@ public sealed partial class WorkflowCoordinatorTests
                 return Task.FromResult(AuthenticateResult.NoResult());
             }
 
+            string tenant = this.Request.Headers.Authorization.ToString() == "Bearer other-tenant-fixture" ? "tenant-other" : "tenant-test";
             var identity = new ClaimsIdentity(
-                [new(JobHttpClaimsResolver.TenantClaim, "tenant-test"), new(ClaimTypes.NameIdentifier, actor)],
+                [new(JobHttpClaimsResolver.TenantClaim, tenant), new(ClaimTypes.NameIdentifier, actor)],
                 this.Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new(new(identity), this.Scheme.Name)));
         }

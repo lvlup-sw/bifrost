@@ -460,6 +460,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobStatus RemoteStatus => scope.ServiceProvider.GetRequiredService<IRemoteJobStatus>();
 
+        public IRemoteJobStatusByWorkId RemoteStatusByWorkId => scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -536,6 +538,9 @@ public sealed partial class WorkflowCoordinatorTests
 
         public Task<AllocationLease?> ClaimAsync(string tenant, Guid work) =>
             this.ReadAllocationAsync((owner, tx) => owner.ClaimAsync(tx, tenant, work, TimeSpan.FromMinutes(1)));
+
+        public Task<bool> PruneReceiptAsync(string tenant, Guid work) =>
+            this.ReadAllocationAsync((owner, tx) => owner.PruneReceiptAsync(tx, tenant, work));
 
         public async Task<long> CountIntentsAsync(WorkflowRunIdentity run)
         {
