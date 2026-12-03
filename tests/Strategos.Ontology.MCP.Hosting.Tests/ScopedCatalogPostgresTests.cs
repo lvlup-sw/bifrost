@@ -4,7 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
+using ModelContextProtocol;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 using Strategos.Ontology.Configuration;
 using Strategos.Ontology.Embeddings;
@@ -81,6 +83,9 @@ public sealed partial class ProviderBoundDispatchTests
             await AddAsync("P-4", await AddTargetAsync($"PAGE-{i}"), $"page-{i}", "north", "reviewer");
         }
 
+        await AddAsync("P-4", "ORDER-WRONG-ACTOR", "hidden-page-target", "north", "reviewer");
+        await AddAsync("P-4", await AddTargetAsync("PAGE-HIDDEN-EDGE"), "hidden-page-edge", "south", "reviewer");
+
         Task AddAsync(string source, string target, string note, string tenant, string actor) =>
             rows.RelateAsync("TestPosition", source, "PositionOrderEdges", "TestOrder", target, "TestPositionOrder",
                 new TestPositionOrder(note, tenant, actor, new TestPosition { Id = source }, new TestOrder { OrderId = target }, note));
@@ -96,7 +101,7 @@ public sealed partial class ProviderBoundDispatchTests
         }
     }
 
-    private static async Task VerifyAssociationReadsAsync(McpClient client)
+    private static async Task<Dictionary<string, object?>> VerifyAssociationReadsAsync(McpClient client, RowVisibility visibility)
     {
         var response = await client.CallToolAsync("ontology_traverse", AssociationArgs());
         var endpoints = response.StructuredContent!.Value.GetProperty("endpoints");
@@ -130,11 +135,46 @@ public sealed partial class ProviderBoundDispatchTests
         response = await client.CallToolAsync("ontology_traverse", AssociationArgs("P-4"));
         var firstPage = response.StructuredContent!.Value;
         await Assert.That(firstPage.GetProperty("endpoints").GetArrayLength()).IsEqualTo(100);
-        response = await client.CallToolAsync("ontology_traverse", new Dictionary<string, object?>(AssociationArgs("P-4"))
-            { ["cursor"] = firstPage.GetProperty("nextCursor").GetString() });
+        var cursor = firstPage.GetProperty("nextCursor").GetString()!;
+        await Assert.That(response.Content.OfType<ResourceLinkBlock>().Single().Uri)
+            .EndsWith(cursor);
+        var continuation = new Dictionary<string, object?>(AssociationArgs("P-4")) { ["cursor"] = cursor };
+        response = await client.CallToolAsync("ontology_traverse", continuation);
         var secondPage = response.StructuredContent!.Value.GetProperty("endpoints");
         await Assert.That(secondPage.GetArrayLength()).IsEqualTo(1);
-        await Assert.That(firstPage.GetProperty("endpoints").EnumerateArray().Select(ReadNote)).DoesNotContain(ReadNote(secondPage[0]));
+        await Assert.That(response.StructuredContent.Value.TryGetProperty("nextCursor", out _)).IsFalse();
+        var allNotes = firstPage.GetProperty("endpoints").EnumerateArray().Concat(secondPage.EnumerateArray()).Select(ReadNote);
+        await Assert.That(allNotes).IsEquivalentTo(Enumerable.Range(0, 101).Select(index => $"page-{index}"));
+
+        foreach (var change in new Dictionary<string, object?>
+        {
+            ["objectId"] = "P-1",
+            ["objectType"] = "TestOrder",
+            ["domain"] = null,
+            ["linkName"] = "PeerEdges",
+            ["direction"] = "ToSource",
+            ["depth"] = 2,
+            ["edgeFilter"] = new Dictionary<string, string> { ["Note"] = "page-0" },
+        })
+        {
+            await RejectAsync(new(continuation) { [change.Key] = change.Value });
+        }
+
+        visibility.DenyPositions = true;
+        await RejectAsync(continuation);
+        visibility.DenyPositions = false;
+        visibility.DenyPositionOrderEdges = true;
+        await RejectAsync(continuation);
+        visibility.DenyPositionOrderEdges = false;
+        visibility.DenyOrders = true;
+        await RejectAsync(continuation);
+        visibility.DenyOrders = false;
+        await Assert.That((await client.CallToolAsync("ontology_traverse", continuation)).StructuredContent!.Value
+            .GetProperty("endpoints").GetArrayLength()).IsEqualTo(1);
+        return continuation;
+
+        async Task RejectAsync(Dictionary<string, object?> args) =>
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_traverse", args).AsTask());
 
         static string ReadNote(System.Text.Json.JsonElement row) => row.GetProperty("edgeAttributes").GetProperty("Note").GetString()!;
     }

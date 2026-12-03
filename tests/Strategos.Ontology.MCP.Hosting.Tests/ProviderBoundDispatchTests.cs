@@ -560,11 +560,19 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(queryTool.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsTrue();
             if (associations)
             {
-                await VerifyAssociationReadsAsync(client);
+                var associationContinuation = await VerifyAssociationReadsAsync(client, visibility);
+                var associationCaller = current;
                 currentGrants.Revoked = "advanced";
                 await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_traverse", AssociationArgs()).AsTask());
+                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
                 currentGrants.Revoked = null;
+                current = ScopedPrincipal("north", "second", "read", "act", "advanced");
+                await Assert.ThrowsAsync<McpProtocolException>(
+                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
+                current = Principal("south", "read", "act", "advanced");
+                await Assert.ThrowsAsync<McpProtocolException>(
+                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
+                current = associationCaller;
             }
             else
             {
@@ -1007,6 +1015,8 @@ public sealed partial class ProviderBoundDispatchTests
 
         internal bool DenyOrders { get; set; }
 
+        internal bool DenyPositionOrderEdges { get; set; }
+
         public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
         {
             var tenant = scope.TenantId;
@@ -1026,7 +1036,7 @@ public sealed partial class ProviderBoundDispatchTests
             if (typeof(T) == typeof(TestPositionOrder))
             {
                 Expression<Func<TestPositionOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
-                return (Expression<Func<T, bool>>)(object)filter;
+                return this.DenyPositionOrderEdges ? null : (Expression<Func<T, bool>>)(object)filter;
             }
 
             if (typeof(T) == typeof(PageDocument))

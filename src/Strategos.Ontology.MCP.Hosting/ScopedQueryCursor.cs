@@ -84,17 +84,55 @@ internal sealed record ScopedQueryShape(
 internal sealed class ScopedQueryCursorBinding(
     ScopedQueryCursorKey key, KnowledgeScope scope, string graphVersion, string grant)
 {
-    internal string Protect(ScopedQueryShape query, int offset) => key.Protect(offset, this.WriteScope(query).WrittenSpan);
+    internal string Protect(ScopedQueryShape query, int offset) => key.Protect(offset, this.WriteQueryScope(query).WrittenSpan);
 
-    internal int Unprotect(ScopedQueryShape query, string cursor) => key.Unprotect(cursor, this.WriteScope(query).WrittenSpan);
+    internal int Unprotect(ScopedQueryShape query, string cursor) => key.Unprotect(cursor, this.WriteQueryScope(query).WrittenSpan);
 
-    private ArrayBufferWriter<byte> WriteScope(ScopedQueryShape query)
+    internal string ProtectTraversal(TraversalRequest request, int offset) =>
+        key.Protect(offset, this.WriteTraversalScope(request).WrittenSpan);
+
+    internal int UnprotectTraversal(TraversalRequest request, string cursor) =>
+        key.Unprotect(cursor, this.WriteTraversalScope(request).WrittenSpan);
+
+    private ArrayBufferWriter<byte> WriteQueryScope(ScopedQueryShape query) =>
+        this.WriteScope("Strategos.Ontology.MCP.structural-cursor.v1", writer =>
+        {
+            writer.WriteStringValue(query.ObjectType);
+            writer.WriteStringValue(query.Domain);
+            writer.WriteStringValue(query.Filter);
+            writer.WriteStringValue(query.TraverseLink);
+            writer.WriteStringValue(query.InterfaceName);
+            writer.WriteStringValue(query.Include);
+        });
+
+    private ArrayBufferWriter<byte> WriteTraversalScope(TraversalRequest request) =>
+        this.WriteScope("Strategos.Ontology.MCP.association-cursor.v1", writer =>
+        {
+            writer.WriteStringValue(request.ObjectType);
+            writer.WriteStringValue(request.Domain);
+            writer.WriteStringValue(request.ObjectId);
+            writer.WriteStringValue(request.LinkName);
+            writer.WriteNumberValue((int)request.Direction);
+            writer.WriteNumberValue(request.Depth);
+            writer.WriteStartObject();
+            if (request.EdgeFilter is { } filter)
+            {
+                foreach (var (name, value) in filter.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                {
+                    writer.WriteString(name, value);
+                }
+            }
+
+            writer.WriteEndObject();
+        });
+
+    private ArrayBufferWriter<byte> WriteScope(string purpose, Action<Utf8JsonWriter> writeArguments)
     {
         var buffer = new ArrayBufferWriter<byte>();
         using (var writer = new Utf8JsonWriter(buffer))
         {
             writer.WriteStartArray();
-            writer.WriteStringValue("Strategos.Ontology.MCP.structural-cursor.v1");
+            writer.WriteStringValue(purpose);
             writer.WriteStringValue(key.Catalog);
             writer.WriteStringValue(graphVersion);
             writer.WriteStringValue(grant);
@@ -108,12 +146,7 @@ internal sealed class ScopedQueryCursorBinding(
             }
 
             writer.WriteEndArray();
-            writer.WriteStringValue(query.ObjectType);
-            writer.WriteStringValue(query.Domain);
-            writer.WriteStringValue(query.Filter);
-            writer.WriteStringValue(query.TraverseLink);
-            writer.WriteStringValue(query.InterfaceName);
-            writer.WriteStringValue(query.Include);
+            writeArguments(writer);
             writer.WriteEndArray();
         }
 

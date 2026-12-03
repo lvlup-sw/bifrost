@@ -97,8 +97,12 @@ the ontology declares a link to the exact reified association. Knowledge applies
 the live scope to the source, every association row and every endpoint in one
 query before paging. The read uses the current valid association rows. The
 association and both endpoints need visibility rules. Repeated hops require both
-roles to use the same descriptor. A provider without scoped association reads
-keeps the tool unavailable.
+roles to use the same descriptor. Pass the issued `nextCursor` with the same
+anchor, link, direction, depth, edge filter, and authenticated scope. These
+continuations use the catalog's cursor protection and apply all three visibility
+rules again on each page. Existing scoped traversal cursors from earlier hosts
+require a fresh first page. A provider without scoped association reads keeps
+the tool unavailable.
 
 An `ontology_query` filter can match one declared, stored string property
 using single-quoted equality, such as `Symbol == 'AAPL'`. Structural reads

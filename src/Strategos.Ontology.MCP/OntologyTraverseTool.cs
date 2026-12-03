@@ -46,6 +46,8 @@ public sealed class OntologyTraverseTool
         ObjectTypeDescriptor source, ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination,
         ObjectTypeDescriptor target, TraversalRequest request, int offset, CancellationToken ct);
 
+    internal sealed record ScopedTraversal(ReadScopedAssociation Read, int Offset, Func<int, string> Protect);
+
     /// <summary>
     /// Initializes a new instance of the <see cref="OntologyTraverseTool"/> class.
     /// </summary>
@@ -71,7 +73,7 @@ public sealed class OntologyTraverseTool
     /// </returns>
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
     public Task<TraversalResult> TraverseAsync(TraversalRequest request, CancellationToken ct = default) =>
-        TraverseAsync(request, readScoped: null, ct);
+        TraverseAsync(request, scoped: null, ct);
 
     // Closed-vocabulary validation. Each failure returns a structured error
     // result (the host maps it to isError:true) rather than throwing.
@@ -93,7 +95,7 @@ public sealed class OntologyTraverseTool
     // done in `long` so a crafted near-int.MaxValue decoded offset cannot
     // overflow `int` and corrupt the Truncated / NextCursor pagination state.
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type; not safe under trimming.")]
-    internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ReadScopedAssociation? readScoped, CancellationToken ct)
+    internal async Task<TraversalResult> TraverseAsync(TraversalRequest request, ScopedTraversal? scoped, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -153,7 +155,7 @@ public sealed class OntologyTraverseTool
 
         var farDescriptor = ResolveDescriptor(association.DomainName, farRole.DescriptorName)
             ?? ResolveDescriptor(request.Domain, farRole.DescriptorName);
-        if (readScoped is not null)
+        if (scoped is not null)
         {
             if (link.TargetTypeName != association.Name || farDescriptor?.IdAccessor is null || association.AssociationEndpoints.Count != 2)
             {
@@ -166,12 +168,13 @@ public sealed class OntologyTraverseTool
                 return Error(meta, "The named association cannot be traversed from this endpoint at the requested depth.");
             }
 
-            var scopedOffset = DecodeCursorOffset(request);
-            var rows = await readScoped(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scopedOffset, ct);
+            var rows = await scoped.Read(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scoped.Offset, ct);
             var readers = ResolveEdgeAttributeReaders(association);
             var scopePage = rows.Take(RowBudget).Select(row => new TraversalEndpoint(farDescriptor.Name,
                 ToIdString(farDescriptor.IdAccessor(row.Target))) { EdgeAttributes = ReadEdgeAttributes(row.Edge, readers) }).ToList();
-            return ShapePage(meta, request, scopePage, scopedOffset, rows.Count > RowBudget);
+            var nextOffset = (long)scoped.Offset + RowBudget;
+            return ShapePage(meta, scopePage, rows.Count > RowBudget,
+                () => nextOffset <= int.MaxValue ? scoped.Protect((int)nextOffset) : null);
         }
 
         var farClrType = farDescriptor?.ClrType ?? typeof(object);
@@ -195,20 +198,21 @@ public sealed class OntologyTraverseTool
         var offset = DecodeCursorOffset(request);
 
         var paged = endpoints.Skip(offset).Take(RowBudget).ToList();
-        return ShapePage(meta, request, paged, offset, endpoints.Count > (long)offset + RowBudget);
+        var legacyNextOffset = (long)offset + RowBudget;
+        return ShapePage(meta, paged, endpoints.Count > legacyNextOffset,
+            () => EncodeCursor(request, legacyNextOffset));
     }
 
-    private static TraversalResult ShapePage(ResponseMeta meta, TraversalRequest request,
-        IReadOnlyList<TraversalEndpoint> paged, int offset, bool hasMore)
+    private static TraversalResult ShapePage(
+        ResponseMeta meta, IReadOnlyList<TraversalEndpoint> paged, bool hasMore, Func<string?> nextCursor)
     {
-        var nextOffset = (long)offset + RowBudget;
         if (hasMore)
         {
             return new TraversalResult(meta)
             {
                 Endpoints = paged,
                 Truncated = true,
-                NextCursor = EncodeCursor(request, nextOffset),
+                NextCursor = nextCursor(),
             };
         }
 

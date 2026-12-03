@@ -493,8 +493,16 @@ public static class OntologyServerToolFactory
                 // advances past the prior page rather than restarting at offset 0.
                 Cursor: cursor);
 
-            var result = await tool.TraverseAsync(request,
-                provider is ScopedInboundObjectSets scoped ? scoped.ReadAssociationAsync : null, ct);
+            OntologyTraverseTool.ScopedTraversal? scopedTraversal = null;
+            if (provider is ScopedInboundObjectSets scoped)
+            {
+                var binding = context.Services?.GetService<ScopedQueryCursorBinding>()
+                    ?? throw new McpProtocolException("Scoped traversal requires an authorized scope.", McpErrorCode.InvalidParams);
+                var offset = cursor is null ? 0 : binding.UnprotectTraversal(request, cursor);
+                scopedTraversal = new(scoped.ReadAssociationAsync, offset, next => binding.ProtectTraversal(request, next));
+            }
+
+            var result = await tool.TraverseAsync(request, scopedTraversal, ct);
             return MapTraversalResult(result);
         };
 
