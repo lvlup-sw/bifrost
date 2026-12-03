@@ -162,6 +162,7 @@ public static partial class PostgresScheduleRegistration
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
+        services.AddSingleton<IWorkflowScheduleArchive>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.TryAddSingleton<WorkflowScheduleRunner>();
         return services;
     }

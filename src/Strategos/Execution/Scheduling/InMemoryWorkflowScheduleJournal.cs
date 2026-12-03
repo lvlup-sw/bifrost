@@ -4,13 +4,15 @@ using Strategos.Services.Scheduling;
 namespace Strategos.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
-public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory
+public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
     private readonly WorkflowScheduleCadences? cadences;
+    private readonly TimeProvider archiveClock;
     private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
     private readonly Dictionary<string, Delivery> deliveries = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, WorkflowOccurrenceReceipt> archive = new(StringComparer.Ordinal);
 
     /// <summary>Creates a local journal using the default schedule capacity.</summary>
     public InMemoryWorkflowScheduleJournal()
@@ -26,11 +28,18 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
     /// <summary>Creates a local journal with the deployment's limits and calendar bindings.</summary>
     public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences)
+        : this(limits, cadences, TimeProvider.System)
+    {
+    }
+
+    /// <summary>Creates a local journal with the deployment's limits, calendar bindings and archive clock.</summary>
+    public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences, TimeProvider archiveClock)
     {
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
         this.limits = limits;
         this.cadences = cadences;
+        this.archiveClock = archiveClock ?? throw new ArgumentNullException(nameof(archiveClock));
     }
 
     /// <inheritdoc />
@@ -134,7 +143,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 {
                     Status = capacity > 0 ? WorkflowOccurrenceStatus.Pending : WorkflowOccurrenceStatus.Throttled,
                 };
-                if (this.deliveries.TryAdd(occurrence.Id, delivery))
+                if (!this.archive.ContainsKey(occurrence.Id) && this.deliveries.TryAdd(occurrence.Id, delivery))
                 {
                     --capacity;
                     ++recorded;
@@ -296,7 +305,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         var id = ScheduleOccurrenceCalculator.ManualOccurrenceId(scope, requestId);
         lock (this.gate)
         {
-            if (this.deliveries.TryGetValue(id, out var prior))
+            if (this.ReadReceipt(scope, id) is { } prior)
             {
                 return ValueTask.FromResult(prior.Occurrence.Generation == expected.Generation &&
                     prior.Occurrence.ScheduleRevision == expected.Revision
@@ -334,9 +343,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            return ValueTask.FromResult<WorkflowOccurrenceReceipt?>(
-                this.deliveries.TryGetValue(occurrenceId, out var delivery) && delivery.Occurrence.Scope == scope
-                    ? new(delivery.Occurrence, delivery.Status, delivery.WorkId) : null);
+            return ValueTask.FromResult(this.ReadReceipt(scope, occurrenceId));
         }
     }
 
@@ -348,19 +355,61 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
-            var matches = this.deliveries.Values.Where(delivery => delivery.Occurrence.Scope == scope &&
-                    (!status.HasValue || delivery.Status == status) &&
-                    (after is null || delivery.Occurrence.NominalAt > after.NominalAt ||
-                        (delivery.Occurrence.NominalAt == after.NominalAt &&
-                         string.CompareOrdinal(delivery.Occurrence.Id, after.OccurrenceId) > 0)))
-                .OrderBy(delivery => delivery.Occurrence.NominalAt)
-                .ThenBy(delivery => delivery.Occurrence.Id, StringComparer.Ordinal)
-                .Take(limit + 1)
-                .Select(delivery => new WorkflowOccurrenceReceipt(delivery.Occurrence, delivery.Status, delivery.WorkId))
-                .ToList();
+            var matches = this.deliveries.Values.Where(delivery => Matches(delivery.Occurrence, delivery.Status)).Select(Receipt)
+                .Concat(this.archive.Values.Where(receipt => Matches(receipt.Occurrence, receipt.Status)))
+                .OrderBy(receipt => receipt.Occurrence.NominalAt)
+                .ThenBy(receipt => receipt.Occurrence.Id, StringComparer.Ordinal)
+                .Take(limit + 1).ToList();
             return ValueTask.FromResult(ScheduleDeliveryRules.HistoryPage(scope, status, matches, limit));
         }
+
+        bool Matches(WorkflowOccurrence occurrence, WorkflowOccurrenceStatus actual) =>
+            occurrence.Scope == scope && (!status.HasValue || actual == status) &&
+            (after is null || occurrence.NominalAt > after.NominalAt ||
+                (occurrence.NominalAt == after.NominalAt && string.CompareOrdinal(occurrence.Id, after.OccurrenceId) > 0));
     }
+
+    /// <inheritdoc />
+    public ValueTask<IReadOnlyList<string>> ArchiveDeliveredAsync(ScheduleScope scope, IReadOnlyCollection<string> occurrenceIds,
+        DateTimeOffset admissionCutoff, bool dryRun = true, CancellationToken cancellationToken = default)
+    {
+        var ids = ScheduleDeliveryRules.ArchiveIds(scope, occurrenceIds);
+        cancellationToken.ThrowIfCancellationRequested();
+        var now = this.archiveClock.GetUtcNow();
+        var cutoff = ScheduleOccurrenceCalculator.CanonicalUtc(admissionCutoff <= now ? admissionCutoff : now);
+        lock (this.gate)
+        {
+            var archived = new List<string>(ids.Length);
+            foreach (string id in ids)
+            {
+                if (this.deliveries.GetValueOrDefault(id) is not { Status: WorkflowOccurrenceStatus.Delivered, WorkId: not null } delivery ||
+                    delivery.Occurrence.Scope != scope || delivery.Occurrence.AdmissionDeadline > cutoff)
+                {
+                    continue;
+                }
+
+                if (!dryRun)
+                {
+                    this.archive.Add(id, Receipt(delivery));
+                    this.deliveries.Remove(id);
+                }
+
+                archived.Add(id);
+            }
+
+            return ValueTask.FromResult<IReadOnlyList<string>>(archived.AsReadOnly());
+        }
+    }
+
+    private WorkflowOccurrenceReceipt? ReadReceipt(ScheduleScope scope, string occurrenceId)
+    {
+        var receipt = this.deliveries.TryGetValue(occurrenceId, out var delivery)
+            ? Receipt(delivery) : this.archive.GetValueOrDefault(occurrenceId);
+        return receipt?.Occurrence.Scope == scope ? receipt : null;
+    }
+
+    private static WorkflowOccurrenceReceipt Receipt(Delivery delivery) =>
+        new(delivery.Occurrence, delivery.Status, delivery.WorkId);
 
     private int AvailableDeliveries(ScheduleScope scope, out int manual)
     {
@@ -475,6 +524,24 @@ public static class ScheduleDeliveryRules
         }
 
         return new(matches.AsReadOnly(), next);
+    }
+
+    /// <summary>Validates and copies one bounded selection of exact occurrence IDs.</summary>
+    public static string[] ArchiveIds(ScheduleScope scope, IReadOnlyCollection<string> occurrenceIds)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(occurrenceIds);
+        var ids = occurrenceIds.Take(101).ToArray();
+        ValidateSchedulePage(scope.Service, scope.Tenant, scope.Key, ids.Length);
+
+        if (ids.Any(id => id is not { Length: 64 } || !id.All(char.IsAsciiHexDigitLower)) ||
+            ids.Distinct(StringComparer.Ordinal).Count() != ids.Length)
+        {
+            throw new ArgumentException("Select distinct canonical occurrence IDs.", nameof(occurrenceIds));
+        }
+
+        Array.Sort(ids, StringComparer.Ordinal);
+        return ids;
     }
 
     /// <summary>Requires a positive lease representable in both journals.</summary>

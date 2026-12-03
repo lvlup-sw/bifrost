@@ -274,6 +274,16 @@ public interface IWorkflowScheduleHistory
         WorkflowOccurrenceHistoryCursor? after = null, int limit = 100, CancellationToken cancellationToken = default);
 }
 
+/// <summary>Archives exact, delivered occurrence bodies while retaining their deduplication and receipts.</summary>
+/// <remarks>The host authorizes the trusted scope. Neither pending delivery nor unresolved review is eligible.</remarks>
+public interface IWorkflowScheduleArchive
+{
+    /// <summary>Previews or archives up to 100 selected occurrences past both the requested cutoff and the provider clock.</summary>
+    /// <returns>The original IDs eligible for this preview or newly archived by this write.</returns>
+    ValueTask<IReadOnlyList<string>> ArchiveDeliveredAsync(ScheduleScope scope, IReadOnlyCollection<string> occurrenceIds,
+        DateTimeOffset admissionCutoff, bool dryRun = true, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Bounds installed calendars and outstanding deliveries in the same journal.</summary>
 public sealed record WorkflowScheduleLimits
 {

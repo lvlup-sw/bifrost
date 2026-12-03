@@ -14,6 +14,13 @@ namespace Strategos.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal
 {
+    private const string ReceiptProjection = """
+        SELECT CASE WHEN live.archived THEN saved.body ELSE live.body END, live.disposition, live.work_id
+        FROM strategos_schedule.occurrence live
+        LEFT JOIN strategos_schedule.archived_occurrence saved ON saved.id = live.id
+
+        """;
+
     /// <inheritdoc />
     public async ValueTask<WorkflowScheduleState?> ReadScheduleAsync(ScheduleScope scope,
         CancellationToken cancellationToken = default)
@@ -138,12 +145,11 @@ public sealed partial class PostgresWorkflowScheduleJournal
     {
         ScheduleDeliveryRules.ValidateHistoryPage(scope, status, after, limit);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand("""
-            SELECT body, disposition, work_id FROM strategos_schedule.occurrence
-            WHERE service = $1 AND tenant = $2 AND schedule_key = $3
-              AND ($4 IS NULL OR (nominal_at, id) > ($4, $5))
-              AND ($6 IS NULL OR disposition = $6)
-            ORDER BY nominal_at, id LIMIT $7
+        await using var command = new NpgsqlCommand(ReceiptProjection + """
+            WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3
+              AND ($4 IS NULL OR (live.nominal_at, live.id) > ($4, $5))
+              AND ($6 IS NULL OR live.disposition = $6)
+            ORDER BY live.nominal_at, live.id LIMIT $7
             """, connection);
         BindScope(command, scope);
         Timestamp(command, after?.NominalAt);
@@ -189,9 +195,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
     private static async Task<WorkflowOccurrenceReceipt?> ReadOccurrenceAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
         ScheduleScope scope, string occurrenceId, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand("""
-            SELECT body, disposition, work_id FROM strategos_schedule.occurrence
-            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND id = $4
+        await using var command = new NpgsqlCommand(ReceiptProjection + """
+            WHERE live.service = $1 AND live.tenant = $2 AND live.schedule_key = $3 AND live.id = $4
             """, connection, transaction);
         BindScope(command, scope);
         command.Parameters.AddWithValue(occurrenceId);
