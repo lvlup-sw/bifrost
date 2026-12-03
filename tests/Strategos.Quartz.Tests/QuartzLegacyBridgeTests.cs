@@ -32,11 +32,7 @@ public sealed partial class QuartzWakeTests
                 """, ct);
             var unknownSchema = await bridge.ReadAsync("old-cluster", cancellationToken: ct);
             await Assert.That(unknownSchema.DrainState).IsEqualTo(LegacyQuartzDrainState.Unknown);
-            await using var resource = typeof(QuartzWakeTests).Assembly
-                .GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostQuartzBridge.sql")
-                ?? throw new InvalidOperationException("The legacy Bifrost Quartz migration fixture is missing.");
-            using var sql = new StreamReader(resource);
-            await RunFixtureSqlAsync(fixture, await sql.ReadToEndAsync(ct), ct);
+            await ApplyLegacyBridgeMigrationsAsync(fixture, ct);
             await RunFixtureSqlAsync(fixture, """
                 INSERT INTO bifrost_quartz.schedule (scheduler_name, tenant, schedule_id, generation, definition, trigger_name)
                 VALUES ('active-cluster', 'tenant-a', 'enabled', '455a32bd-9908-465e-aa6b-aa218841c201', '{}', 'enabled-trigger'),
@@ -106,6 +102,15 @@ public sealed partial class QuartzWakeTests
         {
             await RunFixtureSqlAsync(admin, $"""DROP DATABASE "{database}" """, CancellationToken.None);
         }
+    }
+
+    private static async Task ApplyLegacyBridgeMigrationsAsync(NpgsqlDataSource fixture, CancellationToken ct)
+    {
+        await using var resource = typeof(QuartzWakeTests).Assembly
+            .GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostQuartzBridge.sql")
+            ?? throw new InvalidOperationException("The legacy Bifrost Quartz migration fixture is missing.");
+        using var sql = new StreamReader(resource);
+        await RunFixtureSqlAsync(fixture, await sql.ReadToEndAsync(ct), ct);
     }
 
     private static async Task RunFixtureSqlAsync(NpgsqlDataSource source, string sql, CancellationToken ct)

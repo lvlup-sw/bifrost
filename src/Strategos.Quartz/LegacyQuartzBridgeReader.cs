@@ -1,5 +1,4 @@
 using System.Data;
-using System.Text;
 
 using Npgsql;
 
@@ -62,20 +61,6 @@ public sealed record LegacyQuartzBridgeSnapshot(
 /// <remarks>The inspector neither starts Quartz nor provisions, migrates, or settles legacy bridge rows.</remarks>
 public sealed class LegacyQuartzBridgeReader
 {
-    private const string StateExpression = """
-        CASE
-            WHEN work_id = '00000000-0000-0000-0000-000000000000'::uuid
-                OR generation = '00000000-0000-0000-0000-000000000000'::uuid THEN 0
-            WHEN reviewed_at IS NOT NULL THEN
-                CASE WHEN work_id IS NULL AND rejected AND btrim(reviewed_by) <> '' AND btrim(review_reason) <> '' THEN 4 ELSE 0 END
-            WHEN reviewed_by IS NOT NULL OR review_reason IS NOT NULL THEN 0
-            WHEN work_id IS NOT NULL AND NOT rejected THEN 3
-            WHEN work_id IS NULL AND rejected THEN 2
-            WHEN work_id IS NULL AND NOT rejected THEN 1
-            ELSE 0
-        END
-        """;
-
     private readonly NpgsqlDataSource source;
 
     /// <summary>Creates a reader for the existing legacy scheduler database.</summary>
@@ -87,12 +72,7 @@ public sealed class LegacyQuartzBridgeReader
     public async Task<LegacyQuartzBridgeSnapshot> ReadAsync(
         string schedulerName, long afterId = 0, int limit = 100, CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(schedulerName);
-        if (Encoding.UTF8.GetByteCount(schedulerName) > 120 || schedulerName.Contains('\0'))
-        {
-            throw new ArgumentException("The legacy scheduler name must have at most 120 UTF-8 bytes and no NUL.", nameof(schedulerName));
-        }
-
+        LegacyQuartzBridgeSchema.ValidateIdentity(schedulerName, 120, nameof(schedulerName));
         ArgumentOutOfRangeException.ThrowIfNegative(afterId);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 200);
@@ -102,12 +82,7 @@ public sealed class LegacyQuartzBridgeReader
         await readOnly.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await using var migrations = new NpgsqlCommand(
-                """
-                SELECT count(*) = 5 AND count(*) FILTER (WHERE name IN
-                    ('001_Schedules.sql', '002_PayloadText.sql', '003_JobType.sql', '004_DeliveryReview.sql', '005_SchedulePool.sql')) = 5
-                FROM bifrost_quartz.migration
-                """, connection, transaction);
+            await using var migrations = new NpgsqlCommand(LegacyQuartzBridgeSchema.Supported, connection, transaction);
             if (await migrations.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
             {
                 return Unknown(schedulerName);
@@ -150,7 +125,7 @@ public sealed class LegacyQuartzBridgeReader
                 SELECT count(*) AS known, count(*) FILTER (WHERE trigger_name IS NOT NULL) AS active
                 FROM bifrost_quartz.schedule WHERE scheduler_name = $1
             ), occurrences AS (
-                SELECT scheduled_at, {StateExpression} AS delivery_state
+                SELECT scheduled_at, {LegacyQuartzBridgeSchema.StateExpression} AS delivery_state
                 FROM bifrost_quartz.occurrence WHERE scheduler_name = $1
             )
             SELECT count(*) FILTER (WHERE delivery_state = 1), count(*) FILTER (WHERE delivery_state = 2),
@@ -176,7 +151,7 @@ public sealed class LegacyQuartzBridgeReader
     {
         await using var command = new NpgsqlCommand(
             $"""
-            SELECT id, tenant, schedule_id, generation, scheduled_at, pool, {StateExpression},
+            SELECT id, tenant, schedule_id, generation, scheduled_at, pool, {LegacyQuartzBridgeSchema.StateExpression},
                    work_id, delivery_attempts, next_attempt_at, last_error, reviewed_at
             FROM bifrost_quartz.occurrence WHERE scheduler_name = $1 AND id > $2 ORDER BY id LIMIT $3
             """, transaction.Connection, transaction);
