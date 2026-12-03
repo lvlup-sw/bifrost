@@ -10,6 +10,7 @@ using Strategos.Generators.Helpers;
 using Strategos.Generators.Import;
 using Strategos.Generators.Models;
 using Strategos.Generators.Proof;
+using Strategos.Generators.Services;
 
 namespace Strategos.Generators;
 
@@ -44,6 +45,8 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// <inheritdoc />
     public void Initialize(IncrementalGeneratorInitializationContext context)
     {
+        ServiceDeclarationPipeline.Register(context);
+
         // DR-12 (#100) — the JSON import front-end (ingestion half). Discover
         // workflow-definition AdditionalFiles by the *.workflow.json convention, parse each
         // through task 026's vendored WireWorkflowReader, and surface malformed input and
