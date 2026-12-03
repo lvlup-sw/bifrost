@@ -33,7 +33,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(exact.Status).IsEqualTo(AdmissionStatus.Duplicate);
         await Assert.That(exact.Receipt).IsEqualTo(accepted.Receipt);
 
-        var unkeyed = NewRequest() with { Tenant = keyed.Tenant, Pool = keyed.Pool };
+        var unkeyed = NewRequest() with { Tenant = keyed.Tenant, Pool = keyed.Pool, Scope = "other-scope" };
         await InTransactionAsync(connection, tx => this.RecordAsync(tx, unkeyed));
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             InTransactionAsync(connection, tx => this.allocator.AdmitAsync(tx, unkeyed, Limits)));
