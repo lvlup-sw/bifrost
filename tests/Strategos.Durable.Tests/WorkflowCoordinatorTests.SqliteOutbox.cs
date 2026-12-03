@@ -1,0 +1,202 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task SqliteOutboxRollsBackAndReplaysTheExactAuthenticatedRemoteReceipt()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        var ct = timeout.Token;
+        var compiled = Compile();
+        await using var fixture = await Fixture.StartAsync(service: compiled);
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(23), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var request = ToWire(intent);
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
+
+        var scratch = Directory.CreateTempSubdirectory("strategos-sqlite-outbox-");
+        string sqlite = new SqliteConnectionStringBuilder
+        {
+            DataSource = Path.Combine(scratch.FullName, "producer.sqlite"),
+            Pooling = false,
+        }.ToString();
+        try
+        {
+            using var loss = new LostProducerReplies();
+            var address = new Uri(app.Urls.Single());
+            using var http = new HttpClient(loss) { BaseAddress = address };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+            using var producer = await SqliteOutboxProducer.BuildAsync(sqlite, http, ct);
+            await producer.StartAsync(ct);
+            try
+            {
+                await ReadProducerSqliteAsync(sqlite, """
+                    CREATE TRIGGER abort_document AFTER INSERT ON Documents
+                    BEGIN
+                        SELECT RAISE(ABORT, 'controlled producer transaction abort');
+                    END;
+                    """, ct);
+                await Assert.ThrowsAsync<DbUpdateException>(() => SqliteOutboxProducer.EnqueueAsync(producer.Services, request, ct));
+                await Assert.That((long)(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents", ct))!).IsEqualTo(0L);
+                await Assert.That((long)(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_outgoing_envelopes", ct))!).IsEqualTo(0L);
+                await Assert.That((long)(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM wolverine_incoming_envelopes", ct))!).IsEqualTo(0L);
+                await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
+                await Assert.That(loss.Requests.Count).IsEqualTo(0);
+
+                await ReadProducerSqliteAsync(sqlite, "DROP TRIGGER abort_document", ct);
+                await SqliteOutboxProducer.EnqueueAsync(producer.Services, request, ct);
+                var localWork = await WaitForProducerReceiptAsync(sqlite, ct);
+                var committed = await fixture.FindReceiptAsync(intent);
+                await Assert.That(committed?.WorkId.ToString("N")).IsEqualTo(localWork);
+                await Assert.That(loss.DroppedReceipt?.WorkId).IsEqualTo(localWork);
+                await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+                var requests = loss.Requests.ToArray();
+                await Assert.That(requests.Select(sent => sent.Path).SequenceEqual(
+                    ["/bifrost/v1/jobs", "/bifrost/v1/receipts/lookup", "/bifrost/v1/jobs"])).IsTrue();
+                byte[] original = WireJson.Serialize(request);
+                await Assert.That(requests.All(sent => sent.Body.AsSpan().SequenceEqual(original))).IsTrue();
+                var client = new BifrostClient(http);
+                await Assert.That(await client.FindReceiptAsync(request, ct)).IsEqualTo(loss.DroppedReceipt);
+
+                using var denied = new HttpClient { BaseAddress = address };
+                denied.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
+                await Assert.That(await new BifrostClient(denied).FindReceiptAsync(request, ct)).IsNull();
+            }
+            finally
+            {
+                await producer.StopAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("producer-fixture")
+            .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
+        builder.Services.AddSingleton(fixture.Remote);
+        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
+            .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
+                FixtureFairnessJson.Default.Int32, (_, _) => true);
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapBifrostJobHttp();
+        try
+        {
+            await app.StartAsync(ct);
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync();
+            throw;
+        }
+    }
+
+    private static async Task<string> WaitForProducerReceiptAsync(string sqlite, CancellationToken ct)
+    {
+        while (true)
+        {
+            if (await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM Documents", ct) is string workId)
+            {
+                return workId;
+            }
+
+            await Task.Delay(50, ct);
+        }
+    }
+
+    private static async Task<object?> ReadProducerSqliteAsync(string sqlite, string sql, CancellationToken ct)
+    {
+        await using var connection = new SqliteConnection(sqlite);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return await command.ExecuteScalarAsync(ct);
+    }
+
+    private sealed class ProducerAuthentication(
+        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
+        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            string? actor = this.Request.Headers.Authorization.ToString() switch
+            {
+                "Bearer producer-fixture" => "producer",
+                "Bearer other-actor-fixture" => "different-actor",
+                _ => null,
+            };
+            if (actor is null)
+            {
+                return Task.FromResult(AuthenticateResult.NoResult());
+            }
+
+            var identity = new ClaimsIdentity(
+                [new(JobHttpClaimsResolver.TenantClaim, "tenant-test"), new(ClaimTypes.NameIdentifier, actor)],
+                this.Scheme.Name);
+            return Task.FromResult(AuthenticateResult.Success(new(new(identity), this.Scheme.Name)));
+        }
+    }
+
+    private sealed class LostProducerReplies() : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        private int calls;
+
+        internal ConcurrentQueue<(string Path, byte[] Body)> Requests { get; } = new();
+
+        internal ReceiptV1? DroppedReceipt { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            int call = Interlocked.Increment(ref this.calls);
+            this.Requests.Enqueue((request.RequestUri!.AbsolutePath, await request.Content!.ReadAsByteArrayAsync(ct)));
+            var reply = await base.SendAsync(request, ct);
+            if (call is 1 or 2)
+            {
+                using (reply)
+                {
+                    reply.EnsureSuccessStatusCode();
+                    if (call == 1)
+                    {
+                        this.DroppedReceipt = WireJson.Deserialize<ReceiptV1>(await reply.Content.ReadAsByteArrayAsync(ct));
+                    }
+                }
+
+                throw new HttpRequestException("The fixture dropped a committed receipt reply.");
+            }
+
+            return reply;
+        }
+    }
+}
