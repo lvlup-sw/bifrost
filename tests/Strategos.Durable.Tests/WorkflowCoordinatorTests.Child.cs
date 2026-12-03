@@ -170,6 +170,52 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((string?)await retained.ExecuteScalarAsync()).IsEqualTo(child.Run.Scope);
     }
 
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedChildResumeUsesTheSavedParentForItsIndependentPermit()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"child-resume-{Guid.NewGuid():N}");
+        await using var fixture = await Fixture.StartAsync(service: CompileChildWorkflow(approval: true), recovery: new(gate, epoch));
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(1), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        var parent = (await fixture.ReadRunAsync(run))!;
+        using var documents = fixture.Documents.QuerySession();
+        var call = (await documents.LoadAsync<WorkflowChildCallDocument>(parent.CursorId!.Value))!;
+        var child = (await fixture.ReadRunAsync(call.Child))!;
+        var decided = await fixture.Coordinator.DecideApprovalAsync(call.Child, child.CursorId!.Value,
+            new(Guid.NewGuid(), "operator", true, new HashSet<string> { "review.accept" }));
+        await Assert.That(decided.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
+
+        var foreign = parent.Run with { Tenant = "unrelated-tenant", Scope = "unrelated-parent" };
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(foreign, call.Id)))
+            .IsEqualTo(ContinuationDisposition.Reconcile);
+        await Assert.That(await CountPermitsAsync(foreign, false)).IsEqualTo(0L);
+        await Assert.That(await CountPermitsAsync(parent.Run, false)).IsEqualTo(0L);
+
+        await Assert.That(await fixture.Coordinator.ResumeChildAsync(new(parent.Run, call.Id)))
+            .IsEqualTo(ContinuationDisposition.Selected);
+        await Assert.That(await CountPermitsAsync(parent.Run, true)).IsEqualTo(1L);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+
+        async Task<long> CountPermitsAsync(WorkflowRunIdentity target, bool committedOnly)
+        {
+            await using var query = control.CreateCommand("""
+                SELECT count(*) FROM strategos_recovery_control.permit
+                WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4
+                  AND mutation = 2 AND workload_receipt AND (NOT $5 OR disposition = 1)
+                """);
+            query.Parameters.AddWithValue(epoch.Installation);
+            query.Parameters.AddWithValue(target.Tenant);
+            query.Parameters.AddWithValue(target.Scope);
+            query.Parameters.AddWithValue(call.Id);
+            query.Parameters.AddWithValue(committedOnly);
+            return (long)(await query.ExecuteScalarAsync())!;
+        }
+    }
+
     private static CompiledService CompileChildWorkflow(bool approval = false)
     {
         var definition = Service.Create("durable-child-proof");

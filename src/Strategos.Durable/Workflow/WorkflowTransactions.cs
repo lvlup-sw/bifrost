@@ -80,6 +80,14 @@ public sealed partial class WorkflowTransactions
         CancellationToken cancellationToken = default) =>
         this.ExecuteScopedAsync(step, invocationId, incoming, null, work, cancellationToken);
 
+    internal bool RecoveryEnabled => this.recovery is not null;
+
+    internal async ValueTask<T?> ReadDocumentAsync<T>(Guid id, CancellationToken cancellationToken) where T : class
+    {
+        await using var query = this.documents.QuerySession();
+        return await query.LoadAsync<T>(id, cancellationToken).ConfigureAwait(false);
+    }
+
     internal Task RecordExternalEffectSendAsync(WorkflowEffectCase effect, CancellationToken cancellationToken) =>
         this.recovery switch
         {

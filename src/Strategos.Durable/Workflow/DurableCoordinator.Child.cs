@@ -44,16 +44,37 @@ public sealed partial class DurableCoordinator
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(message.Parent);
         ArgumentOutOfRangeException.ThrowIfEqual(message.CallId, Guid.Empty);
-        return transactions.ExecuteScopedAsync(
-            ExecutionTransaction.Resume, message.CallId, incoming, new RecoveryScope(message.Parent.Tenant, message.Parent.Scope),
-            (context, ct) => this.ResumeChildCoreAsync(context, message, ct), cancellationToken);
+        return this.ResumeChildAuthorizedAsync(message, incoming, cancellationToken);
+    }
+
+    private async Task<ContinuationDisposition> ResumeChildAuthorizedAsync(
+        DurableChildOutcomeMessage message, Envelope? incoming, CancellationToken cancellationToken)
+    {
+        bool protectedRecovery = transactions.RecoveryEnabled;
+        var original = protectedRecovery
+            ? await transactions.ReadDocumentAsync<WorkflowChildCallDocument>(message.CallId, cancellationToken).ConfigureAwait(false)
+            : null;
+        if (original is not null && original.Parent != message.Parent)
+        {
+            return ContinuationDisposition.Reconcile;
+        }
+
+        // The independent permit is issued for the saved parent, even before the workflow transaction opens.
+        var parent = protectedRecovery ? original?.Parent : message.Parent;
+        var scope = parent is null ? null : new RecoveryScope(parent.Tenant, parent.Scope);
+        return await transactions.ExecuteScopedAsync(
+            ExecutionTransaction.Resume, message.CallId, incoming, scope,
+            (context, ct) => parent is null
+                ? Task.FromResult(ContinuationDisposition.Reconcile)
+                : this.ResumeChildCoreAsync(context, message, original, ct), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<ContinuationDisposition> ResumeChildCoreAsync(
-        WorkflowTransactionContext context, DurableChildOutcomeMessage message, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, DurableChildOutcomeMessage message, WorkflowChildCallDocument? original,
+        CancellationToken cancellationToken)
     {
         var call = await context.Documents.LoadAsync<WorkflowChildCallDocument>(message.CallId, cancellationToken).ConfigureAwait(false);
-        if (call is null || call.Parent != message.Parent)
+        if (call is null || call.Parent != message.Parent || (original is not null && original != call))
         {
             return ContinuationDisposition.Reconcile;
         }
