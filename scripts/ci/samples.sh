@@ -15,3 +15,6 @@ for project in samples/OrderExport/OrderExport.csproj samples/Strategos.PrAssura
   echo "--- Checking service definitions in $project"
   dotnet run --project "$project" --configuration Release -- --check-definition
 done
+
+echo "--- Running the scoped EF Core sample"
+dotnet run --project samples/Strategos.EntityFrameworkCore --configuration Release
