@@ -93,7 +93,8 @@ public static class OntologyServerToolFactory
                 ? descriptor with
                 {
                     Description = "Query visible objects by type and domain. The optional filter is one declared string property "
-                        + "equality such as Symbol == 'AAPL'. The only explicit include value is Properties. "
+                        + "equality such as Symbol == 'AAPL'. Use Properties for ordinary results. Use LinkedObjects with one "
+                        + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
                         + "Use traverseLink and cursor for structural reads. For a host-enabled semanticQuery, optional topK "
                         + "can lower the host's ranked result limit.",
@@ -210,6 +211,18 @@ public static class OntologyServerToolFactory
         ScopedInboundObjectSets? constrainedRead = null;
         if (context.Services?.GetService<KnowledgeScope>() is not null)
         {
+            if (string.Equals(include, nameof(ObjectSetInclusion.LinkedObjects), StringComparison.OrdinalIgnoreCase))
+            {
+                if (semanticQuery is not null || cursor is not null || interfaceName is not null || topK is not null ||
+                    string.IsNullOrWhiteSpace(traverseLink) ||
+                    context.Services.GetService<IObjectSetProvider>() is not ScopedInboundObjectSets scopedLink)
+                {
+                    throw new McpProtocolException("LinkedObjects requires a structural source and one direct link.", McpErrorCode.InvalidParams);
+                }
+
+                return await scopedLink.IncludeLinkedAsync(objectType, domain, filter, traverseLink, ct);
+            }
+
             if ((interfaceName is not null && traverseLink is not null) ||
                 (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
                 (semanticQuery is not null && (traverseLink is not null || cursor is not null)) ||

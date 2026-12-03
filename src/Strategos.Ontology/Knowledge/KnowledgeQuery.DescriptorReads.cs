@@ -46,9 +46,7 @@ public sealed partial class KnowledgeQuery
 
         if (objectId is not null)
         {
-            var key = descriptor.IdPredicateFactory?.Invoke(objectId) as Expression<Func<T, bool>>
-                ?? throw new NotSupportedException("The target has no translatable object identifier.");
-            root = root.Where(key);
+            root = root.Where(RequireIdPredicate<T>(descriptor, objectId));
         }
 
         if (predicate is not null)
@@ -94,6 +92,11 @@ public sealed partial class KnowledgeQuery
 
     private static ObjectSetResult<object> ToUntyped<T>(ObjectSetResult<T> result) where T : class =>
         new(result.Items, result.TotalCount, result.Inclusion);
+
+    private static Expression<Func<T, bool>> RequireIdPredicate<T>(ObjectTypeDescriptor descriptor, string objectId)
+        where T : class =>
+        descriptor.IdPredicateFactory?.Invoke(objectId) as Expression<Func<T, bool>>
+            ?? throw new NotSupportedException("The object has no translatable identifier.");
 
     private static Type RequireClrType(ObjectTypeDescriptor descriptor) =>
         descriptor.ClrType is { IsClass: true, ContainsGenericParameters: false } type

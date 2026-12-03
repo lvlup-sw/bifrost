@@ -15,6 +15,10 @@ public record QueryResult(
     public string? InterfaceName { get; init; }
     public string? Include { get; init; }
 
+    /// <summary>One bounded direct link from the single selected source, when requested.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public LinkedObjectPage? LinkedObjects { get; init; }
+
     /// <summary>
     /// <c>true</c> when the query matched more items than one page
     /// (<see cref="OntologyQueryTool.MaxPageSize"/>) holds.

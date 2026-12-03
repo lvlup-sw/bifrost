@@ -96,7 +96,13 @@ interface name to narrow the requested object type. The scoped query returns
 the same object shape for an implementor, or an empty result when the type
 does not implement the registered interface. This option applies to structural
 and semantic root queries. It cannot be combined with link traversal.
-Other inclusion facets and validation remain unavailable through this catalog.
+For one authorized source object, use `include: "LinkedObjects"`, a
+`traverseLink` to one declared direct link, and equality on the source's
+string key, such as `Id == 'position-42'`. The response carries the source in
+`items` and up to ten visible target objects in `linkedObjects.items`.
+`linkedObjects.truncated` marks additional visible targets. The inclusion
+does not support reified associations, interface narrowing, or semantic
+search. Other inclusion facets and validation remain unavailable.
 
 A scoped server can register one `AddScopedOntologySearch<T>` binding per
 domain-qualified descriptor. The binding pins the retrieval profile, ranking

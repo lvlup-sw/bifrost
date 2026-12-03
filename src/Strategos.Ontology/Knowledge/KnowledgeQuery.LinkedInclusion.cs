@@ -1,0 +1,67 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Reflection;
+
+using Strategos.Ontology.Descriptors;
+
+namespace Strategos.Ontology.Knowledge;
+
+internal sealed record ScopedLinkedObjectPage(
+    IReadOnlyList<object> SourceItems, ObjectTypeDescriptor Target, IReadOnlyList<object> Items, bool Truncated);
+
+public sealed partial class KnowledgeQuery
+{
+    private delegate Task<ScopedLinkedObjectPage> LinkedInclusion(
+        KnowledgeScope scope, ObjectTypeDescriptor source, string objectId, string link, int limit, CancellationToken ct);
+
+    private delegate Task<ScopedLinkedObjectPage> LinkedInclusionTarget(
+        object root, ObjectTypeDescriptor target, string link, int limit, CancellationToken ct);
+
+    [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    internal Task<ScopedLinkedObjectPage> ReadLinkedInclusionAsync(
+        KnowledgeScope scope, ObjectTypeDescriptor source, string objectId, string link, int limit, CancellationToken ct)
+    {
+        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionRootAsync), BindingFlags.Instance | BindingFlags.NonPublic)!
+            .MakeGenericMethod(RequireClrType(source)).CreateDelegate<LinkedInclusion>(this);
+        return read(scope, source, objectId, link, limit, ct);
+    }
+
+    [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]
+    private Task<ScopedLinkedObjectPage> ReadLinkedInclusionRootAsync<T>(
+        KnowledgeScope scope, ObjectTypeDescriptor source, string objectId, string link, int limit, CancellationToken ct) where T : class
+    {
+        var root = this.For<T>(scope, new ActionSubject(source.DomainName, source.Name))
+            .Where(RequireIdPredicate<T>(source, objectId));
+        if (source.Kind == ObjectKind.Association || !source.Links.Any(candidate => candidate.Name == link))
+        {
+            throw new NotSupportedException("Linked inclusion requires one declared direct link.");
+        }
+
+        var target = root.ResolveTraversalTarget(link);
+        if (target.Kind == ObjectKind.Association)
+        {
+            throw new NotSupportedException("Linked inclusion requires a direct object target.");
+        }
+
+        var read = typeof(KnowledgeQuery).GetMethod(nameof(ReadLinkedInclusionTargetAsync), BindingFlags.Static | BindingFlags.NonPublic)!
+            .MakeGenericMethod(typeof(T), RequireClrType(target)).CreateDelegate<LinkedInclusionTarget>();
+        return read(root, target, link, limit, ct);
+    }
+
+    private static async Task<ScopedLinkedObjectPage> ReadLinkedInclusionTargetAsync<TSource, TTarget>(
+        object root, ObjectTypeDescriptor target, string link, int limit, CancellationToken ct)
+        where TSource : class where TTarget : class
+    {
+        var source = (KnowledgeObjectSet<TSource>)root;
+        var linked = source.TraverseLink<TTarget>(link, target.Name);
+        var roots = await source.ReadAsync(2, ct: ct);
+        if (roots.Items.Count != 1)
+        {
+            return new([], target, [], false);
+        }
+
+        var endpoints = await linked.ReadAsync(limit + 1, ct: ct);
+        return new(roots.Items, target, endpoints.Items.Take(limit).ToArray(), endpoints.Items.Count > limit);
+    }
+}

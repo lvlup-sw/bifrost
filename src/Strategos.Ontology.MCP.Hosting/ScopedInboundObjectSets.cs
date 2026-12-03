@@ -82,6 +82,38 @@ internal sealed class ScopedInboundObjectSets(
 
     [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
     [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
+    internal async Task<QueryResult> IncludeLinkedAsync(
+        string objectType, string? domain, string? filter, string link, CancellationToken ct)
+    {
+        var descriptors = graph.ObjectTypes.Where(type => type.Name == objectType && (domain is null || type.DomainName == domain))
+            .Take(2).ToArray();
+        if (descriptors is not [var source])
+        {
+            throw new McpProtocolException("Scoped linked inclusion is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
+
+        try
+        {
+            const int linkedLimit = 10;
+            var anchor = ScopedOntologyFilter.RequireSourceId(source, filter);
+            var result = await knowledge.ReadLinkedInclusionAsync(scope, source, anchor, link, linkedLimit, ct);
+            return new QueryResult(source.Name, result.SourceItems, ResponseMeta.ForGraph(graph))
+            {
+                Filter = filter,
+                TraverseLink = link,
+                Include = nameof(ObjectSetInclusion.LinkedObjects),
+                LinkedObjects = result.SourceItems.Count == 0 ? null :
+                    new LinkedObjectPage(result.Target.DomainName, result.Target.Name, result.Items, result.Truncated),
+            };
+        }
+        catch (Exception error) when (error is UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new McpProtocolException("Scoped linked inclusion is unavailable for this query.", McpErrorCode.InvalidParams);
+        }
+    }
+
+    [UnconditionalSuppressMessage("AOT", "IL3050", Justification = "The registered MCP tools require dynamic code.")]
+    [UnconditionalSuppressMessage("Trimming", "IL2026", Justification = "The registered MCP tools require untrimmed descriptors.")]
     internal async Task<SemanticQueryResult> SearchAsync(
         string objectType, string? domain, string query, string? filter, string? requiredInterface, string? include, int? topK, CancellationToken ct)
     {

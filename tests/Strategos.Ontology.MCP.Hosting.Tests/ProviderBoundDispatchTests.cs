@@ -241,6 +241,16 @@ public sealed partial class ProviderBoundDispatchTests
         await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-ACTOR");
         await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-ALLOWED");
         await rows.RelateAsync("TestPosition", "P-3", "Orders", "TestOrder", "ORDER-WRONG-ROOT");
+
+        await rows.StoreAsync("TestOrder", new TestOrder
+            { OrderId = "ORDER-WRONG-TENANT", Tenant = "south", Owner = "reviewer" });
+        await rows.RelateAsync("TestPosition", "P-1", "Orders", "TestOrder", "ORDER-WRONG-TENANT");
+        for (int index = 0; index < 11; index++)
+        {
+            var id = $"ORDER-LINKED-{index:D2}";
+            await rows.StoreAsync("TestOrder", new TestOrder { OrderId = id, Tenant = "north", Owner = "reviewer" });
+            await rows.RelateAsync("TestPosition", "P-4", "Orders", "TestOrder", id);
+        }
     }
 
     private static async Task VerifyScopedCatalogAsync(
@@ -320,6 +330,7 @@ public sealed partial class ProviderBoundDispatchTests
 
             await VerifyScopedQueryOptionsAsync(client, args);
             await VerifyScopedInterfaceAsync(client, args, visibility);
+            await VerifyScopedLinkedInclusionAsync(client, args, visibility, currentGrants);
             await VerifyScopedTopKAsync(client, args, searchMode);
 
             var search = await client.CallToolAsync("ontology_query",
@@ -466,6 +477,64 @@ public sealed partial class ProviderBoundDispatchTests
         finally
         {
             visibility.DenyPositions = false;
+        }
+    }
+
+    private static async Task VerifyScopedLinkedInclusionAsync(
+        McpClient client, Dictionary<string, object?> args, RowVisibility visibility, LiveGrants grants)
+    {
+        var query = new Dictionary<string, object?>(args)
+            { ["domain"] = "trading", ["filter"] = "Id == 'P-1'", ["include"] = "LinkedObjects", ["traverseLink"] = "Orders" };
+        var visible = (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value;
+        await Assert.That(visible.GetProperty("resultKind").GetString()).IsEqualTo("filter");
+        await Assert.That(visible.GetProperty("include").GetString()).IsEqualTo("LinkedObjects");
+        await Assert.That(visible.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(visible.GetProperty("items")[0].GetRawText()).Contains("NORTH-REVIEWER");
+        var linked = visible.GetProperty("linkedObjects");
+        await Assert.That(linked.GetProperty("domain").GetString()).IsEqualTo("trading");
+        await Assert.That(linked.GetProperty("objectType").GetString()).IsEqualTo("TestOrder");
+        await Assert.That(linked.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(linked.GetProperty("items")[0].GetRawText()).Contains("ORDER-ALLOWED");
+        await Assert.That(linked.GetProperty("truncated").GetBoolean()).IsFalse();
+
+        foreach (string hidden in new[] { "P-2", "P-3" })
+        {
+            var denied = (await client.CallToolAsync("ontology_query",
+                new Dictionary<string, object?>(query) { ["filter"] = $"Id == '{hidden}'" })).StructuredContent!.Value;
+            await Assert.That(denied.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+            await Assert.That(denied.TryGetProperty("linkedObjects", out _)).IsFalse();
+        }
+
+        var truncated = (await client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(query) { ["filter"] = "Id == 'P-4'" })).StructuredContent!.Value.GetProperty("linkedObjects");
+        await Assert.That(truncated.GetProperty("items").GetArrayLength()).IsEqualTo(10);
+        await Assert.That(truncated.GetProperty("truncated").GetBoolean()).IsTrue();
+
+        await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(query) { ["filter"] = "Symbol == 'NORTH-REVIEWER'" }).AsTask());
+        await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(query) { ["traverseLink"] = "PositionOrderEdges" }).AsTask());
+        await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
+            new Dictionary<string, object?>(query) { ["semanticQuery"] = "reviewer" }).AsTask());
+
+        visibility.DenyOrders = true;
+        try
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", query).AsTask());
+        }
+        finally
+        {
+            visibility.DenyOrders = false;
+        }
+
+        grants.Revoked = "read";
+        try
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", query).AsTask());
+        }
+        finally
+        {
+            grants.Revoked = null;
         }
     }
 
@@ -632,6 +701,8 @@ public sealed partial class ProviderBoundDispatchTests
     {
         internal bool DenyPositions { get; set; }
 
+        internal bool DenyOrders { get; set; }
+
         public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
         {
             var tenant = scope.TenantId;
@@ -645,7 +716,7 @@ public sealed partial class ProviderBoundDispatchTests
             if (typeof(T) == typeof(TestOrder))
             {
                 Expression<Func<TestOrder, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
-                return (Expression<Func<T, bool>>)(object)filter;
+                return this.DenyOrders ? null : (Expression<Func<T, bool>>)(object)filter;
             }
 
             if (typeof(T) == typeof(TestPositionOrder))
