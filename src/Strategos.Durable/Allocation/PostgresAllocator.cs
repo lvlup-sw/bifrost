@@ -31,17 +31,26 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             CREATE TABLE IF NOT EXISTS strategos_allocation.migration (version integer PRIMARY KEY);
             """);
         await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var claim = Command(transaction, """
-            INSERT INTO strategos_allocation.migration (version) VALUES (2)
-            ON CONFLICT DO NOTHING RETURNING version
-            """);
-        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not 2)
+        if (await ClaimMigrationAsync(transaction, 2, cancellationToken).ConfigureAwait(false))
         {
-            return;
+            await ApplyMigrationAsync(transaction, "001_Allocation", cancellationToken).ConfigureAwait(false);
+            await ApplyMigrationAsync(transaction, "002_RetentionAndSupersession", cancellationToken).ConfigureAwait(false);
         }
 
-        await ApplyMigrationAsync(transaction, "001_Allocation", cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(transaction, "002_RetentionAndSupersession", cancellationToken).ConfigureAwait(false);
+        if (await ClaimMigrationAsync(transaction, 3, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "003_WorkflowPending", cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task<bool> ClaimMigrationAsync(
+        NpgsqlTransaction transaction, int version, CancellationToken cancellationToken)
+    {
+        await using var claim = Command(transaction, """
+            INSERT INTO strategos_allocation.migration (version) VALUES ($1)
+            ON CONFLICT DO NOTHING RETURNING version
+            """, version);
+        return await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int;
     }
 
     private static async Task<bool> HasCurrentSchemaAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
@@ -52,7 +61,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             return false;
         }
 
-        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = 2)");
+        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = 3)");
         return await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
     }
 
@@ -144,6 +153,16 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await this.ObserveWriteAsync(ExecutionTransaction.Request, checkpoint, "superseded-outcomes", cancellationToken).ConfigureAwait(false);
         }
 
+        await using (var release = Command(transaction, """
+            DELETE FROM strategos_allocation.workflow_pending AS p
+            USING strategos_allocation.intent AS i
+            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+                AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
+            """, tenant, scope, generation))
+        {
+            await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         return new(true, retired.AsReadOnly());
     }
 
@@ -196,9 +215,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     /// <param name="limits">The current limits for the dispatch pool.</param>
     /// <param name="cancellationToken">Cancellation for the admission attempt.</param>
     /// <returns>An admission disposition and any receipt.</returns>
-    public async Task<AdmissionResult> AdmitAsync(
+    public Task<AdmissionResult> AdmitAsync(
         NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        this.AdmitCoreAsync(transaction, request, limits, workflow: false, cancellationToken);
+
+    internal Task<AdmissionResult> AdmitWorkflowAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, CancellationToken cancellationToken) =>
+        this.AdmitCoreAsync(transaction, request, limits, workflow: true, cancellationToken);
+
+    private async Task<AdmissionResult> AdmitCoreAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, AllocationLimits limits, bool workflow, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limits.PerTenant);
@@ -246,18 +273,28 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             """,
             request.Pool, request.Tenant, limits.Pool, limits.PerTenant, request.Deadline.ToUniversalTime());
+        bool expired;
+        bool available;
         await using (var reader = await capacity.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
             await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            if (reader.GetBoolean(1))
+            expired = reader.GetBoolean(1);
+            available = reader.GetBoolean(0);
+        }
+
+        if (expired)
+        {
+            if (workflow)
             {
-                return new(AdmissionStatus.Expired);
+                await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!reader.GetBoolean(0))
-            {
-                return new(AdmissionStatus.Full);
-            }
+            return new(AdmissionStatus.Expired);
+        }
+
+        if (!available || (workflow && !await IsNextWorkflowAsync(transaction, request, limits.PerTenant, cancellationToken).ConfigureAwait(false)))
+        {
+            return new(AdmissionStatus.Full);
         }
 
         var workId = Guid.NewGuid();
@@ -274,7 +311,17 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             request.Tenant, request.InvocationId, workId, limits.ReceiptRetention ?? TimeSpan.Zero);
         if (await allocate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not DateTime admittedAt)
         {
+            if (workflow)
+            {
+                await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
+            }
+
             return new(AdmissionStatus.Expired);
+        }
+
+        if (workflow)
+        {
+            await ReleaseWorkflowPendingAsync(transaction, request, true, cancellationToken).ConfigureAwait(false);
         }
 
         await this.ObserveWriteAsync(ExecutionTransaction.Admit, request.InvocationId.ToString("N"), "receipt", cancellationToken)
@@ -313,7 +360,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     private static AllocationReceipt ReadReceipt(NpgsqlDataReader reader) =>
         new(reader.GetGuid(0), reader.GetGuid(1), AsUtc(reader.GetDateTime(2)));
 
-    private static async Task<long?> LockGenerationAsync(
+    internal static async Task<long?> LockGenerationAsync(
         NpgsqlTransaction transaction, string tenant, string scope, CancellationToken cancellationToken)
     {
         await using var command = Command(

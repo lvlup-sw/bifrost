@@ -25,6 +25,11 @@ public sealed class DurableDispatcher(
             cancellationToken);
     }
 
+    internal Task ReleasePendingInTransactionAsync(
+        WorkflowTransactionContext context, WorkflowVisitDocument document, CancellationToken cancellationToken) =>
+        allocator.CloseWorkflowPendingAsync(context.Transaction,
+            DurableDispatchRoutes.Request(document.Visit.Intent, document.Route), cancellationToken);
+
     private async Task<AdmissionResult> AdmitCoreAsync(
         WorkflowTransactionContext context, DurableAdmissionMessage message, CancellationToken cancellationToken)
     {
@@ -32,17 +37,52 @@ public sealed class DurableDispatcher(
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
             cancellationToken).ConfigureAwait(false);
         var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken).ConfigureAwait(false);
-        if (document?.Visit.Intent.Address != address || observed?.VisitGeneration != address.Generation)
+        if (document?.Visit.Intent.Address != address)
         {
             return new(AdmissionStatus.UnknownInvocation);
         }
 
-        if (document.Visit.Phase == DispatchPhase.AwaitingAdmission && document.WakeAt != message.WakeAt)
+        if (document.Visit is { Phase: DispatchPhase.Completed, WorkId: null })
+        {
+            return new(AdmissionStatus.UnknownInvocation);
+        }
+
+        if (document.PendingOverloaded)
+        {
+            return new(AdmissionStatus.PendingOverloaded);
+        }
+
+        if (observed?.VisitGeneration != address.Generation)
+        {
+            return new(AdmissionStatus.UnknownInvocation);
+        }
+
+        if (document.Visit.Phase == DispatchPhase.AwaitingAdmission &&
+            (document.WakeAt != message.WakeAt || document.WakeToken != message.WakeToken))
         {
             return new(AdmissionStatus.Full);
         }
 
-        var result = await allocator.AdmitAsync(context.Transaction, DurableDispatchRoutes.Request(document.Visit.Intent, document.Route),
+        var request = DurableDispatchRoutes.Request(document.Visit.Intent, document.Route);
+        if (document.Visit.Phase == DispatchPhase.AwaitingAdmission && !document.PendingReserved &&
+            document.Visit.WorkId is null && observed.ActiveGeneration == address.Generation)
+        {
+            var adoption = await allocator.RecordWorkflowIntentAsync(context.Transaction, request, document.Route.Pending,
+                document.Route.Priority, cancellationToken, adoptExisting: true).ConfigureAwait(false);
+            if (adoption == IntentStatus.PendingOverloaded)
+            {
+                await this.DeferAsync(context, document, message, cancellationToken).ConfigureAwait(false);
+                return new(AdmissionStatus.Full);
+            }
+
+            if (adoption is IntentStatus.Recorded or IntentStatus.Duplicate)
+            {
+                document = document with { PendingReserved = true };
+                context.Documents.Store(document);
+            }
+        }
+
+        var result = await allocator.AdmitWorkflowAsync(context.Transaction, request,
             document.Route.Limits, cancellationToken).ConfigureAwait(false);
         if (result.Receipt is { } receipt)
         {
@@ -57,6 +97,7 @@ public sealed class DurableDispatcher(
                 {
                     Visit = document.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
                     WakeAt = null,
+                    WakeToken = null,
                 });
                 await context.ObserveWriteAsync("workflow-link", cancellationToken).ConfigureAwait(false);
             }
@@ -71,11 +112,7 @@ public sealed class DurableDispatcher(
 
         if (result.Status == AdmissionStatus.Full)
         {
-            DateTimeOffset retry = this.clock.GetUtcNow().Add(Deferral);
-            DateTimeOffset due = retry < document.Visit.Intent.AdmissionDeadline ? retry : document.Visit.Intent.AdmissionDeadline;
-            context.Documents.Store(document with { WakeAt = due });
-            await context.Outbox.ScheduleAsync(message with { WakeAt = due }, due).ConfigureAwait(false);
-            await context.ObserveWriteAsync("admission-retry", cancellationToken).ConfigureAwait(false);
+            await this.DeferAsync(context, document, message, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -93,5 +130,16 @@ public sealed class DurableDispatcher(
         }
 
         return result;
+    }
+
+    private async Task DeferAsync(
+        WorkflowTransactionContext context, WorkflowVisitDocument document, DurableAdmissionMessage message, CancellationToken cancellationToken)
+    {
+        DateTimeOffset retry = this.clock.GetUtcNow().Add(Deferral);
+        DateTimeOffset due = retry < document.Visit.Intent.AdmissionDeadline ? retry : document.Visit.Intent.AdmissionDeadline;
+        var token = Guid.NewGuid();
+        context.Documents.Store(document with { WakeAt = due, WakeToken = token });
+        await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due).ConfigureAwait(false);
+        await context.ObserveWriteAsync("admission-retry", cancellationToken).ConfigureAwait(false);
     }
 }

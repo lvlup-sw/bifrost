@@ -7,6 +7,7 @@ using System.Text.Json;
 using Marten;
 
 using Strategos.Execution.Continuation;
+using Strategos.Services;
 
 namespace Strategos.Durable.Workflow;
 
@@ -25,6 +26,12 @@ public sealed record WorkflowRunDocument(
     Guid? CursorId,
     ImmutableDictionary<string, int> LoopIterations)
 {
+    /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
+    public EdgeKind? TerminalOutcome { get; init; }
+
+    /// <summary>The last dispatch whose committed outcome ended this workflow.</summary>
+    public Guid? LastTerminalInvocation { get; init; }
+
     internal static Guid Key(WorkflowRunIdentity run)
     {
         var key = FormattableString.Invariant(
@@ -38,7 +45,11 @@ public sealed record WorkflowVisitDocument(
     Guid Id,
     DispatchVisit Visit,
     DurableJobRoute Route,
-    DateTimeOffset? WakeAt = null);
+    DateTimeOffset? WakeAt = null,
+    WorkflowForkArmAddress? ForkArm = null,
+    Guid? WakeToken = null,
+    bool PendingReserved = false,
+    bool PendingOverloaded = false);
 
 /// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
 public sealed record WorkflowResultDocument(
@@ -76,6 +87,10 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();
         options.Schema.For<WorkflowReconciliationDocument>();
+        options.Schema.For<WorkflowForkDocument>();
+        options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowCompensationDocument>();
+        options.Schema.For<WorkflowCompensationDecisionDocument>();
     }
 
     internal static async Task OpenCaseAsync(

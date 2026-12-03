@@ -5,7 +5,7 @@ using Wolverine;
 namespace Strategos.Durable.Workflow;
 
 /// <summary>A persisted wake for an existing immutable admission intent.</summary>
-public sealed record DurableAdmissionMessage(DispatchAddress Address, DateTimeOffset? WakeAt = null);
+public sealed record DurableAdmissionMessage(DispatchAddress Address, DateTimeOffset? WakeAt = null, Guid? WakeToken = null);
 
 /// <summary>Identifies a committed outcome revision for the coordinator.</summary>
 public sealed record DurableOutcomeMessage(OutcomeNotification Notification);

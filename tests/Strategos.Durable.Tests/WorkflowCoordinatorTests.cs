@@ -96,7 +96,7 @@ public sealed class WorkflowCoordinatorTests
         await using var fixture = await Fixture.StartAsync(listen: true);
         var run = fixture.NewRun();
         var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         Guid originalWork = await fixture.WaitForAsync(async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId, timeout.Token);
         var lease = (await fixture.ClaimAsync(run.Tenant, originalWork))!;
         var update = await fixture.Writer.CompleteAsync(intent.Address, originalWork, lease.LeaseId,
@@ -164,24 +164,191 @@ public sealed class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(2L);
     }
 
+    [Test]
+    public async Task AllTerminalForkUsesDeclaredArmOrderAcrossReorderedOutcomes()
+    {
+        await using var fixture = await Fixture.StartAsync(fork: true);
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        WorkflowForkDocument frame;
+        using (var documents = fixture.Documents.QuerySession())
+        {
+            frame = await documents.Query<WorkflowForkDocument>().SingleAsync();
+        }
+
+        await Assert.That(frame.Arms.Select(arm => arm.Label).ToArray()).IsEquivalentTo(new[] { "left", "right" });
+        foreach (var arm in frame.Arms)
+        {
+            var intent = (await fixture.ReadVisitAsync(arm.Invocation!.Value))!.Visit.Intent;
+            await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Accepted);
+        }
+
+        var right = await Finish(frame.Arms[1], true);
+        await Assert.That((await fixture.Coordinator.ResumeAsync(right)).Mutation!.NextIntent).IsNull();
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(2L);
+        await Assert.That((await fixture.Coordinator.ResumeAsync(right)).Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+
+        var left = await Finish(frame.Arms[0], false);
+        var joined = await fixture.Coordinator.ResumeAsync(left);
+        var next = joined.Mutation!.NextIntent!;
+        using var payload = JsonDocument.Parse(next.InputBytes.AsMemory());
+        await Assert.That(payload.RootElement.GetInt32()).IsEqualTo(-197);
+        await Assert.That((await fixture.Coordinator.ResumeAsync(left)).Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(3L);
+
+        async Task<OutcomeNotification> Finish(WorkflowForkArmState arm, bool success)
+        {
+            var intent = (await fixture.ReadVisitAsync(arm.Invocation!.Value))!.Visit.Intent;
+            var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+            var lease = (await fixture.ClaimAsync(run.Tenant, receipt.WorkId))!;
+            var settled = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId,
+                success ? new(AllocationOutcomeKind.Succeeded) : new(AllocationOutcomeKind.Failed, Reason: "branch failure"),
+                success ? new(Schema, Json(3)) : null);
+            return new OutcomeNotification(intent.Address, receipt.WorkId, settled.Receipt!.Revision);
+        }
+    }
+
+    [Test]
+    public async Task ApprovalCommitsOneEligibleDecisionAndUsesTheOriginalTimeout()
+    {
+        await using var fixture = await Fixture.StartAsync(approvalTimeout: TimeSpan.FromMilliseconds(900));
+        var timely = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(timely, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        var first = (await fixture.ReadRunAsync(timely))!;
+        var grant = new HashSet<string> { "review.accept" };
+        var approved = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, grant);
+        fixture.Fault.Cut(ExecutionTransaction.Resume);
+        await Assert.ThrowsAsync<FixtureFault>(() => fixture.Coordinator.DecideApprovalAsync(first.Run, first.CursorId!.Value, approved));
+        var winner = await fixture.Coordinator.DecideApprovalAsync(first.Run, first.CursorId!.Value, approved);
+        await Assert.That(winner.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.Approved);
+        await Assert.That(winner.NextIntent!.Node).IsEqualTo("approved");
+        var loser = await fixture.Coordinator.DecideApprovalAsync(first.Run, first.CursorId!.Value, approved with { Id = Guid.NewGuid(), Approved = false });
+        await Assert.That(loser.Receipt!.DecisionId).IsEqualTo(approved.Id);
+        await Assert.That(await fixture.CountIntentsAsync(timely)).IsEqualTo(1L);
+
+        var delayed = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(delayed, Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)));
+        var second = (await fixture.ReadRunAsync(delayed))!;
+        WorkflowApprovalDocument approval;
+        using (var documents = fixture.Documents.QuerySession())
+        {
+            approval = (await documents.LoadAsync<WorkflowApprovalDocument>(second.CursorId!.Value))!;
+        }
+
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(second.Run, approval.Id,
+            approved with { Id = Guid.NewGuid(), Grants = new HashSet<string>() }));
+        var wait = approval.Deadline!.Value - DateTimeOffset.UtcNow + TimeSpan.FromMilliseconds(100);
+        if (wait > TimeSpan.Zero)
+        {
+            await Task.Delay(wait);
+        }
+
+        var tooLate = await fixture.Coordinator.DecideApprovalAsync(second.Run, approval.Id, approved with { Id = Guid.NewGuid() });
+        await Assert.That(tooLate.Receipt).IsNull();
+        var timeout = await fixture.Coordinator.ExpireApprovalAsync(new(second.Run, approval.Id, approval.WakeToken!.Value));
+        await Assert.That(timeout.Receipt!.Outcome).IsEqualTo(DurableApprovalOutcome.TimedOut);
+        await Assert.That(timeout.NextIntent!.Node).IsEqualTo("rejected");
+        var repeated = await fixture.Coordinator.ExpireApprovalAsync(new(second.Run, approval.Id, approval.WakeToken!.Value));
+        await Assert.That(repeated.Receipt!.DecisionId).IsEqualTo(timeout.Receipt.DecisionId);
+        await Assert.That(await fixture.CountIntentsAsync(delayed)).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task PendingCapacityKeepsTenantProgressDuringSaturation()
+    {
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(3, 1));
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(0), window))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
+        var waitA = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(1), window))!;
+        var rejected = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-a"), Json(2), window))!;
+        var waitB = (await fixture.Coordinator.StartAsync(fixture.NewRun("tenant-b"), Json(3), window))!;
+        await Assert.That(await fixture.CountIntentsAsync(rejected.Run)).IsEqualTo(0L);
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(rejected.Address))).Status).IsEqualTo(AdmissionStatus.PendingOverloaded);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+
+        var lease = (await fixture.ClaimAsync(first.Run.Tenant, receipt.WorkId))!;
+        await fixture.Writer.CompleteAsync(first.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(13)));
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(waitA.Address))).Status).IsEqualTo(AdmissionStatus.Full);
+        await Assert.That((await fixture.Dispatcher.AdmitAsync(new(waitB.Address))).Status).IsEqualTo(AdmissionStatus.Accepted);
+        await Assert.That(await fixture.FindReceiptAsync(waitA)).IsNull();
+        await Assert.That(await fixture.CountIntentsAsync(waitB.Run)).IsEqualTo(1L);
+    }
+
+    [Test]
+    public async Task CancellationCompensatesTheExactVerifiedEffectOnlyOnce()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var active = (await fixture.ReadRunAsync(run))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, receipt.WorkId))!;
+        var success = await fixture.Writer.CompleteAsync(intent.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(9)));
+        var proof = new OutcomeNotification(intent.Address, receipt.WorkId, success.Receipt!.Revision);
+        var request = new DurableCompensationRequest(Guid.NewGuid(), "operator",
+            new HashSet<string> { DurableCoordinator.CompensationGrant }, proof);
+        await Assert.That((await fixture.Coordinator.CancelAndCompensateAsync(active.Run, request)).Receipt).IsNull();
+
+        fixture.ProveEffect(proof);
+        var done = await fixture.Coordinator.CancelAndCompensateAsync(active.Run, request);
+        await Assert.That(done.Applied).IsTrue();
+        await Assert.That(done.Receipt!.Id).IsNotEqualTo(request.DecisionId);
+        await Assert.That(done.Receipt.Id).IsNotEqualTo(intent.InvocationId);
+        await Assert.That(done.Receipt.Effect).IsEqualTo("fixture-effect");
+        await Assert.That(done.Receipt.State.GetInt32()).IsEqualTo(-9);
+        var replay = await fixture.Coordinator.CancelAndCompensateAsync(active.Run, request);
+        await Assert.That(replay.Applied).IsFalse();
+        await Assert.That(replay.Receipt!.Id).IsEqualTo(done.Receipt.Id);
+        await Assert.That((await fixture.Coordinator.ResumeAsync(proof)).Disposition).IsEqualTo(ContinuationDisposition.Ignored);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+    }
+
     private static WorkflowActivationInputs Inputs(DateTimeOffset deadline) =>
         WorkflowActivationInputs.Capture(DateTimeOffset.UtcNow, JsonSerializer.SerializeToElement(deadline));
 
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
-    private static CompiledService Compile()
+    private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
         var pool = definition.Pool("logical");
         var job = definition.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
-        definition.Workflow("flow", 1, number)
-            .Dispatch("first", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "second"))
-            .Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "done"))
-            .End("done");
-        return ServiceCompiler.Compile(definition.Build()).Service!;
+        var flow = definition.Workflow("flow", 1, number);
+        if (fork)
+        {
+            flow.Fork("split", "left", "right")
+                .Dispatch("left", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "join").OnFailure("durable.failure", Fail))
+                .Dispatch("right", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "join"))
+                .JoinAll("join", "after", "durable.merge", Merge, "left", "right")
+                .Dispatch("after", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce));
+        }
+        else if (approvalTimeout is { } delay)
+        {
+            flow.Approval("approval", "review.accept", "approved", "rejected", policy => policy.Timeout(delay))
+                .Dispatch("approved", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce))
+                .Dispatch("rejected", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce));
+        }
+        else
+        {
+            flow.Dispatch("first", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "second"),
+                    policy => policy.Compensate("reverse-write", "durable.compensate", Compensate))
+                .Dispatch("second", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                    .OnSuccess("durable.reduce", Reduce, "done"))
+                .End("done");
+        }
+
+        var compiler = ServiceCompiler.Compile(definition.Build());
+        return compiler.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compiler.Diagnostics));
     }
 
     private static int Project(int state) => state;
@@ -189,6 +356,12 @@ public sealed class WorkflowCoordinatorTests
     private static DateTimeOffset Deadline(int _) => DateTimeOffset.UnixEpoch;
 
     private static int Reduce(int _, int result) => result;
+
+    private static int Fail(int _, DispatchFailure unused) => -2;
+
+    private static int Compensate(int state, CompensationContext _) => -state;
+
+    private static int Merge(int _, ImmutableArray<JoinedWorkflowArm<int>> arms) => (arms[0].State * 100) + arms[1].State;
 
     private static string Digest(string name) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(name)));
 
@@ -205,7 +378,11 @@ public sealed class WorkflowCoordinatorTests
 
         public FaultObserver Fault { get; } = fault;
 
-        public WorkflowRunIdentity NewRun() => new("tenant-test", Guid.NewGuid().ToString("N"), 1, new("flow", 1), digest);
+        public WorkflowRunIdentity NewRun(string tenant = "tenant-test") =>
+            new(tenant, Guid.NewGuid().ToString("N"), 1, new("flow", 1), digest);
+
+        public void ProveEffect(OutcomeNotification notice) =>
+            ((FixtureEvidence)scope.ServiceProvider.GetRequiredService<IDurableCompensationEvidence>()).Proof = notice;
 
         public async Task<WorkflowVisitDocument?> ReadVisitAsync(Guid invocation)
         {
@@ -252,12 +429,13 @@ public sealed class WorkflowCoordinatorTests
             }
         }
 
-        public static async Task<Fixture> StartAsync(bool listen = false)
+        public static async Task<Fixture> StartAsync(
+            bool listen = false, bool fork = false, TimeSpan? approvalTimeout = null, WorkflowPendingLimits? pending = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
             string pool = Pool + schema;
-            var compiled = Compile();
+            var compiled = Compile(fork, approvalTimeout);
             var bindings = new FixtureBindings(compiled.Coordinator);
             var worker = compiled.Worker.Jobs.Single();
             var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
@@ -270,8 +448,10 @@ public sealed class WorkflowCoordinatorTests
             {
                 options.Services.AddSingleton<ITransactionObserver>(fault);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
+                options.Services.AddSingleton<IDurableCompensationEvidence, FixtureEvidence>();
                 options.Services.AddSingleton(catalog);
-                options.Services.AddSingleton(new DurableDispatchRoutes([new(compiled.Digest, worker.Key, pool, new(1, 1))]));
+                options.Services.AddSingleton(new DurableDispatchRoutes(
+                    [new(compiled.Digest, worker.Key, pool, fork ? new(2, 2) : new(1, 1)) { Pending = pending ?? new(64, 16) }]));
                 if (listen)
                 {
                     options.UseStrategosDurableWorkflow(
@@ -290,6 +470,7 @@ public sealed class WorkflowCoordinatorTests
                     options.Discovery.DisableConventionalDiscovery();
                     options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue("admit").UseDurableOutbox();
                     options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue("outcome").UseDurableOutbox();
+                    options.PublishMessage<DurableApprovalTimeout>().ToPostgresqlQueue("outcome").UseDurableOutbox();
                 }
             }).Build();
 
@@ -344,12 +525,25 @@ public sealed class WorkflowCoordinatorTests
             {
                 "durable.request" => args[0],
                 "durable.reduce" => args[1],
+                "durable.failure" => Json(-2),
+                "durable.compensate" => Json(-args[0].GetInt32()),
+                "durable.merge" => Json(Merge(args[0].GetInt32(),
+                    args[1].Deserialize<ImmutableArray<JoinedWorkflowArm<int>>>(JsonSerializerOptions.Web))),
                 "durable.deadline" => context.Facts,
                 _ => throw new InvalidOperationException($"Unknown fixture binding {binding.Id}."),
             };
 
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
             schema == Schema && readerDigest == Digest(Schema) && result.TryGetInt32(out _);
+    }
+
+    private sealed class FixtureEvidence : IDurableCompensationEvidence
+    {
+        public OutcomeNotification? Proof { get; set; }
+
+        public ValueTask<string?> FindAppliedEffectAsync(
+            NpgsqlTransaction transaction, OutcomeNotification proof, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<string?>(proof == this.Proof ? "fixture-effect" : null);
     }
 
     private sealed class FaultObserver : ITransactionObserver

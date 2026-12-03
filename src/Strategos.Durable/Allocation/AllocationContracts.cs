@@ -39,6 +39,9 @@ public enum IntentStatus
 
     /// <summary>The transaction recorded the intent.</summary>
     Recorded,
+
+    /// <summary>The pending capacity budget refused the workflow intent.</summary>
+    PendingOverloaded,
 }
 
 /// <summary>How the admission attempt was resolved.</summary>
@@ -67,6 +70,9 @@ public enum AdmissionStatus
 
     /// <summary>The original receipt was pruned. Its operation identity still prevents another allocation.</summary>
     Pruned,
+
+    /// <summary>The workflow's pending admission budget refused this intent.</summary>
+    PendingOverloaded,
 }
 
 /// <summary>An immutable, retained reference to an allocation.</summary>

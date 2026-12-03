@@ -8,7 +8,14 @@ using Strategos.Services;
 namespace Strategos.Durable.Workflow;
 
 /// <summary>One deployment's allocation route for a compiled versioned job.</summary>
-public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits);
+public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits)
+{
+    /// <summary>The separately bounded pending backlog in this physical pool.</summary>
+    public WorkflowPendingLimits Pending { get; init; } = new(64, 16);
+
+    /// <summary>Priority within a tenant when the tenant's turn arrives.</summary>
+    public int Priority { get; init; }
+}
 
 /// <summary>Resolves allocation routes without loading any worker executable or dispatcher binding.</summary>
 public sealed class DurableDispatchRoutes
@@ -31,6 +38,8 @@ public sealed class DurableDispatchRoutes
             _ = new OperationKey(route.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
             return (route.GraphDigest, route.Job);
         });
     }
