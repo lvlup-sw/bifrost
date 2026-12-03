@@ -55,6 +55,10 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(result.WorkflowRevision).IsEqualTo(stored.Revision + 1);
             await Assert.That(result.WorkRevision).IsNull();
             await Assert.That(await journal.CloseBeforeAdmissionAsync(intent.Address, effect.Id, decision, closure)).IsEqualTo(result);
+            var audit = await journal.FindDecisionAuditAsync(intent.Address, effect.Id, decision.DecisionId);
+            await Assert.That(audit!.Receipt).IsEqualTo(result);
+            await Assert.That(audit.Observation).IsEqualTo(decision.Observation);
+            await Assert.That(audit.RecordedAt >= effect.CreatedAt).IsTrue();
             await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.Phase).IsEqualTo(DispatchPhase.Completed);
             await Assert.That((await fixture.ReadRunAsync(run))?.CurrentInvocation).IsNull();
             await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();

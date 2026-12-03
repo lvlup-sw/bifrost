@@ -10,6 +10,8 @@ Use `AdvanceGenerationAsync` for dispatch generation changes when the host must 
 
 For deterministic fault injection, supply an `ITransactionObserver` from Strategos Testing. The allocator observes named DML statements after their writes have completed, while the caller can still roll back. The host owns the begin/commit checkpoints and the notifications written in the same transaction.
 
+The operator from a host registered with `AddStrategosWorkflowEffects` can read a committed decision with `WorkflowEffectJournal.FindDecisionAuditAsync`. Authorize the operator for the exact visit before calling it. The audit returns the evidence captured at the decision revision and the original receipt.
+
 ## Host registration
 
 Call `UseStrategosDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddStrategosHostProfile`.

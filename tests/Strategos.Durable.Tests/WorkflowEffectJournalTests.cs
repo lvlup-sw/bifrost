@@ -131,8 +131,16 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Effects.DecideAsync(intent.Address, one.Id, firstDecision, complete)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
         await Assert.That((await fixture.Effects.FindAsync(intent.Address, one.Id))!.Revision).IsEqualTo(one.Revision);
-        await Assert.That((await fixture.Effects.DecideAsync(intent.Address, one.Id, firstDecision)).Disposition)
+        var uncertainty = Decision(one, new WorkflowEffectObservation.Unknown("waiting for destination evidence"));
+        var firstReceipt = await fixture.Effects.DecideAsync(intent.Address, one.Id, uncertainty);
+        await Assert.That(firstReceipt.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
+        await Assert.That((await fixture.Effects.DecideAsync(intent.Address, one.Id,
+            firstDecision with { ExpectedRevision = firstReceipt.CaseRevision!.Value })).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Recorded);
+
+        var priorAudit = await fixture.Effects.FindDecisionAuditAsync(intent.Address, one.Id, uncertainty.DecisionId);
+        await Assert.That(priorAudit!.Observation).IsEqualTo(uncertainty.Observation);
+        await Assert.That(priorAudit.Receipt).IsEqualTo(firstReceipt);
         await Assert.That((await fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete with { Result = null })).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Conflict);
         await Assert.That(await fixture.FindOutcomeAsync(intent.Run.Tenant, claim.WorkId, 2)).IsNull();
@@ -140,6 +148,7 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Outcome);
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete));
         await Assert.That(await fixture.FindOutcomeAsync(intent.Run.Tenant, claim.WorkId, 2)).IsNull();
+        await Assert.That(await fixture.Effects.FindDecisionAuditAsync(intent.Address, two.Id, secondDecision.DecisionId)).IsNull();
         await Assert.That((await fixture.Effects.FindAsync(intent.Address, two.Id))!.Revision).IsEqualTo(two.Revision);
         var competing = secondDecision with { DecisionId = Guid.NewGuid(), Actor = "other" };
         var results = await Task.WhenAll(fixture.Effects.DecideAsync(intent.Address, two.Id, secondDecision, complete),
@@ -149,6 +158,29 @@ public sealed partial class WorkflowCoordinatorTests
         var durable = results.Single(item => item.Disposition == WorkflowEffectDisposition.Recorded);
         await Assert.That(durable.WorkRevision).IsEqualTo(2);
         await Assert.That(await fixture.Effects.DecideAsync(intent.Address, two.Id, winner, complete)).IsEqualTo(durable);
+        var audit = await fixture.Effects.FindDecisionAuditAsync(intent.Address, two.Id, winner.DecisionId);
+        await Assert.That(audit!.DecisionId).IsEqualTo(winner.DecisionId);
+        await Assert.That(audit.CaseId).IsEqualTo(two.Id);
+        await Assert.That(audit.Actor).IsEqualTo(winner.Actor);
+        await Assert.That(audit.Reason).IsEqualTo(winner.Reason);
+        await Assert.That(audit.Observation).IsEqualTo(winner.Observation);
+        await Assert.That(audit.Receipt).IsEqualTo(durable);
+        var loser = winner == secondDecision ? competing : secondDecision;
+        await Assert.That(await fixture.Effects.FindDecisionAuditAsync(intent.Address, two.Id, loser.DecisionId)).IsNull();
+        await Assert.That(await fixture.Effects.FindDecisionAuditAsync(intent.Address, one.Id, winner.DecisionId)).IsNull();
+
+        var address = intent.Address;
+        foreach (var other in new[]
+        {
+            address with { Tenant = "other" },
+            address with { Scope = "other" },
+            address with { Generation = address.Generation + 1 },
+            address with { InvocationId = Guid.NewGuid() },
+        })
+        {
+            await Assert.That(await fixture.Effects.FindDecisionAuditAsync(other, two.Id, winner.DecisionId)).IsNull();
+        }
+
         await Assert.That((await fixture.Effects.FindAsync(intent.Address, two.Id))!.Owner).IsEqualTo("review-owner");
         var next = await fixture.Coordinator.ResumeAsync(new(intent.Address, claim.WorkId, durable.WorkRevision!.Value));
         await Assert.That(next.Mutation?.NextIntent).IsNotNull();

@@ -85,6 +85,41 @@ public sealed partial class WorkflowEffectJournal
         return this.DecideCoreAsync(address, caseId, decision, null, closure, cancellationToken);
     }
 
+    /// <summary>Reads the original evidence and receipt for a committed decision in one visit.</summary>
+    /// <remarks>The host must independently authorize the operator to read audit evidence for this exact address.</remarks>
+    public async Task<WorkflowEffectDecisionAudit?> FindDecisionAuditAsync(
+        DispatchAddress address, Guid caseId, Guid decisionId, CancellationToken cancellationToken = default)
+    {
+        Validate(address);
+        ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);
+
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("""
+            SELECT d.case_revision, d.work_revision, d.workflow_revision,
+                   d.actor, d.reason, e.recorded_at, e.observation, e.evidence, e.proof_revision
+            FROM strategos_effects.decision d
+            JOIN strategos_effects.event e
+              ON (e.tenant, e.case_id, e.revision) = (d.tenant, d.case_id, d.case_revision)
+            JOIN strategos_effects.review_case c
+              ON (c.tenant, c.case_id) = (d.tenant, d.case_id)
+            WHERE c.tenant = $1 AND c.scope = $2 AND c.generation = $3
+              AND c.invocation_id = $4 AND c.case_id = $5 AND d.decision_id = $6
+            """, connection);
+        Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, caseId, decisionId);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        long? proofRevision = await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetInt64(8);
+        var observation = Decode(reader.GetInt16(6), reader.GetString(7), proofRevision);
+        var recordedAt = await reader.GetFieldValueAsync<DateTimeOffset>(5, cancellationToken).ConfigureAwait(false);
+        var receipt = await ReadDecisionReceiptAsync(reader, 0, cancellationToken).ConfigureAwait(false);
+        return new(decisionId, caseId, reader.GetString(3), reader.GetString(4), observation, recordedAt, receipt);
+    }
+
     private Task<WorkflowEffectDecisionReceipt> DecideCoreAsync(
         DispatchAddress address, Guid caseId, WorkflowEffectDecision decision, WorkflowEffectCompletion? completion,
         WorkflowPreAdmissionClosure? closure, CancellationToken cancellationToken)
@@ -306,9 +341,15 @@ public sealed partial class WorkflowEffectJournal
             return new(WorkflowEffectDisposition.Conflict);
         }
 
-        long? revision = await reader.IsDBNullAsync(3, ct).ConfigureAwait(false) ? null : reader.GetInt64(3);
-        long? workflow = await reader.IsDBNullAsync(4, ct).ConfigureAwait(false) ? null : reader.GetInt64(4);
-        return new(WorkflowEffectDisposition.Recorded, reader.GetInt64(2), revision) { WorkflowRevision = workflow };
+        return await ReadDecisionReceiptAsync(reader, 2, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<WorkflowEffectDecisionReceipt> ReadDecisionReceiptAsync(
+        NpgsqlDataReader reader, int start, CancellationToken ct)
+    {
+        long? work = await reader.IsDBNullAsync(start + 1, ct).ConfigureAwait(false) ? null : reader.GetInt64(start + 1);
+        long? workflow = await reader.IsDBNullAsync(start + 2, ct).ConfigureAwait(false) ? null : reader.GetInt64(start + 2);
+        return new(WorkflowEffectDisposition.Recorded, reader.GetInt64(start), work) { WorkflowRevision = workflow };
     }
 
     private static async Task<bool> StoreDecisionAsync(

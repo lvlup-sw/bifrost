@@ -92,6 +92,11 @@ public sealed record WorkflowEffectDecisionReceipt(
     public long? WorkflowRevision { get; init; }
 }
 
+/// <summary>The actor, evidence and original receipt for a committed effect decision.</summary>
+public sealed record WorkflowEffectDecisionAudit(
+    Guid DecisionId, Guid CaseId, string Actor, string Reason, WorkflowEffectObservation Observation, DateTimeOffset RecordedAt,
+    WorkflowEffectDecisionReceipt Receipt);
+
 /// <summary>The exact suspended workflow revision and cursor to close without creating work.</summary>
 public sealed record WorkflowPreAdmissionClosure(long ExpectedWorkflowRevision, Guid CursorId, string Node);
 
