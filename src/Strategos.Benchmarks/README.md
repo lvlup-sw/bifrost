@@ -75,6 +75,20 @@ dotnet run -c Release --project src/Strategos.Benchmarks -- --artifacts ./my-res
 
 Results are written to `BenchmarkDotNet.Artifacts/` by default.
 
+## Local scheduling overhead
+
+Run the bounded probe separately from BenchmarkDotNet. It writes one JSON report with each measured repeat.
+
+```bash
+dotnet run -c Release --project src/Strategos.Benchmarks -- --schedule-overhead > scheduling-overhead.json
+```
+
+- **Uncontended replay** measures a warmed, synchronous registration replay on the local journal. The report gives elapsed nanoseconds and managed bytes per replay on the measuring thread.
+- **Concurrent replay** reports wall time per batch and nearest-rank p50 and p99 latency per registration replay. The hot case sends 64 actors to one schedule. The independent case uses 64 schedule names in the same tenant and service. Every actor submits ten exact replays. Each replay must return the existing registration.
+- **Calendar catch-up** measures scoped cron and fixed-interval coalescing over backlogs of 1, 100, 1,000 and 1,000,000 minute occurrences. The probe invokes the same host-registered local delivery method as the polling service, with a fixed clock and explicit polling to exclude timer delays. The measured span includes wake passes, journal cursor reads, admission and the in-process worker callback. Each case verifies one delivery receipt and checks that the worker used the latest nominal occurrence identity.
+
+The old Bifrost TickEngine harness compared 64 stripe locks with per-job mutation gates under simulated persistence and timed its reverse Cronos lookup in isolation. This probe measures the compiled in-memory journal and scheduler. Its results have no storage latency, production throughput, or legacy crossover threshold attached to them.
+
 ## Interpreting Results
 
 ### Key Metrics

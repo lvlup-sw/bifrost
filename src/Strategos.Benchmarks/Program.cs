@@ -6,6 +6,8 @@
 
 using BenchmarkDotNet.Running;
 
+using Strategos.Benchmarks.Subsystems.Scheduling;
+
 namespace Strategos.Benchmarks;
 
 /// <summary>
@@ -14,11 +16,18 @@ namespace Strategos.Benchmarks;
 public static class Program
 {
     /// <summary>
-    /// Main entry point that launches the BenchmarkSwitcher.
+    /// Runs the benchmark switcher or the opt-in local scheduling probe.
     /// </summary>
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
-    public static void Main(string[] args)
+    public static async Task Main(string[] args)
     {
+        if (args is ["--schedule-overhead"])
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
+            await SchedulingOverheadProbe.WriteAsync(Console.Out, timeout.Token).ConfigureAwait(false);
+            return;
+        }
+
         BenchmarkSwitcher
             .FromAssembly(typeof(Program).Assembly)
             .Run(args, new BenchmarkConfig());
