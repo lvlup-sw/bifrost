@@ -121,25 +121,17 @@ jobs:
           user: ${{ vars.NUGET_USER }}
 
       - name: Push to NuGet
+        # The CLI submits a sibling .snupkg with its .nupkg. A registry
+        # conflict must stop the release before GitHub attaches these bytes.
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
         run: |
+          set -euo pipefail
           for package in ./packages/*.nupkg; do
             echo "Pushing $package..."
             dotnet nuget push "$package" \
-              --api-key ${{ steps.login.outputs.NUGET_API_KEY }} \
-              --source https://api.nuget.org/v3/index.json \
-              --skip-duplicate
-          done
-
-      - name: Push symbols
-        run: |
-          for package in ./packages/*.snupkg; do
-            if [ -f "$package" ]; then
-              echo "Pushing symbols $package..."
-              dotnet nuget push "$package" \
-                --api-key ${{ steps.login.outputs.NUGET_API_KEY }} \
-                --source https://api.nuget.org/v3/index.json \
-                --skip-duplicate
-            fi
+              --api-key "$NUGET_API_KEY" \
+              --source https://api.nuget.org/v3/index.json
           done
 
       - name: Generate changelog
