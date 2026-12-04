@@ -47,6 +47,8 @@ public sealed class DmlOnlySchemaHostTests
                     """, setup);
                 await grant.ExecuteNonQueryAsync(ct.Token);
             }
+            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", setup);
+            await historyProtection.ExecuteNonQueryAsync(ct.Token);
         }
 
         using var runtime = Build(restricted);
@@ -90,7 +92,7 @@ public sealed class DmlOnlySchemaHostTests
             documents => documents.Schema.For<WorkflowTransactionVisit>());
     }).Build();
 
-    private sealed class InstalledSchemaFixtureAttribute() : SkipAttribute("Run scripts/ci/schema-migrations.sh to provision the isolated schema fixture.")
+    internal sealed class InstalledSchemaFixtureAttribute() : SkipAttribute("Run scripts/ci/schema-migrations.sh to provision the isolated schema fixture.")
     {
         public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
             Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCHEMA_TEST_RUNTIME_CONN")));
