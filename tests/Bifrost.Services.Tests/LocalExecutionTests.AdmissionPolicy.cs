@@ -102,6 +102,51 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task CancellationStopsRetryBeforeLinkedCallbacksReachTheHandler()
+    {
+        var (graph, handle, typed) = PipelineGraph();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution()
+            .BindPipeline(handle, async (_, input, _, _) =>
+            {
+                if (Interlocked.Increment(ref calls) == 1)
+                {
+                    entered.SetResult();
+                    await release.Task.WaitAsync(Timeout);
+                    throw new IOException("Failure after caller cancellation.");
+                }
+
+                return input;
+            }, [], new(2, TimeSpan.FromMinutes(1), TimeSpan.Zero, _ => true));
+        using var host = builder.Build();
+        await host.StartAsync();
+        using var caller = new CancellationTokenSource();
+        var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        var ticket = dispatcher.TryDispatch(typed, Request("tenant", "work", TimeProvider.System), caller.Token).Ticket!;
+        await entered.Task.WaitAsync(Timeout);
+
+        // The last registered callback runs before the attempt's linked callback.
+        using var resumeCallbacks = new ManualResetEventSlim();
+        using var registration = caller.Token.Register(() => resumeCallbacks.Wait(Timeout));
+        Task cancellation = caller.CancelAsync();
+        try
+        {
+            release.SetResult();
+            await Assert.That(async () => await ticket.Completion.WaitAsync(Timeout)).Throws<OperationCanceledException>();
+            await Assert.That(calls).IsEqualTo(1);
+        }
+        finally
+        {
+            resumeCallbacks.Set();
+            await cancellation.WaitAsync(Timeout);
+        }
+    }
+
+    [Test]
     [Arguments("graceful", 2)]
     [Arguments("deadline", 1)]
     [Arguments("abort", 1)]

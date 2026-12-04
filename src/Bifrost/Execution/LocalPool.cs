@@ -926,7 +926,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 using var signal = timeout is not null
                     ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort, timeout.Token)
                     : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort) : null;
-                var result = await this.ExecuteAsync(context, signal?.Token ?? abort).ConfigureAwait(false);
+                var result = await this.ExecuteAsync(context, signal?.Token ?? abort, abort, timeout?.Token ?? default).ConfigureAwait(false);
                 abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
@@ -958,13 +958,17 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
         }
 
-        private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal)
+        private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal,
+            CancellationToken abort, CancellationToken budget)
         {
             var retry = request.HandlerRetry;
             var delay = retry?.Delay ?? TimeSpan.Zero;
             while (true)
             {
-                signal.ThrowIfCancellationRequested();
+                // Linked-token callbacks may still be queued when an already-canceled source races a retry.
+                abort.ThrowIfCancellationRequested();
+                cancellationToken.ThrowIfCancellationRequested();
+                budget.ThrowIfCancellationRequested();
                 ++this.AttemptCount;
                 if (this.AttemptCount > 1)
                 {
@@ -993,7 +997,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                     }
                 }
                 catch (Exception error) when (retry is not null && this.AttemptCount < retry.MaximumAttempts &&
-                    !signal.IsCancellationRequested && error is not OperationCanceledException && retry.ShouldRetry(error))
+                    !abort.IsCancellationRequested && !cancellationToken.IsCancellationRequested && !budget.IsCancellationRequested &&
+                    error is not OperationCanceledException && retry.ShouldRetry(error))
                 {
                     if (delay > TimeSpan.Zero)
                     {
