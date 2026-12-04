@@ -75,6 +75,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     private readonly Lock gate = new();
     private readonly Dictionary<(string Tenant, JobKeyV1 Job, string Delivery), Entry> entries = [];
     private readonly Dictionary<Guid, Entry> byWork = [];
+    private readonly Dictionary<(string Tenant, JobKeyV1 Job, string Delivery), TaskCompletionSource> starting = [];
     private readonly HashSet<(string Tenant, JobKeyV1 Job, string Delivery)> expired = [];
     private readonly PriorityQueue<(string Tenant, JobKeyV1 Job, string Delivery), DateTimeOffset> expirations = new();
 
@@ -82,7 +83,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
     internal bool HasJob(JobKeyV1 job) => bindings.ContainsKey(job);
 
-    internal JobStartResult Start(RemoteJobPrincipal caller, JobStartV1 start, JobStartResult? replayDenied, CancellationToken cancellationToken)
+    internal async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, JobStartResult? replayDenied, CancellationToken cancellationToken)
     {
         if (!bindings.TryGetValue(start.Job, out var binding))
         {
@@ -90,37 +91,57 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
         }
 
         var key = (caller.TenantId, start.Job, start.DeliveryKey);
-        lock (this.gate)
+        TaskCompletionSource owner;
+        while (true)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var now = clock.GetUtcNow();
-            this.Expire(now);
-            if (this.expired.Contains(key))
+            Task pending;
+            lock (this.gate)
             {
-                return replayDenied ?? Reject(JobStartFailure.Expired);
-            }
-
-            if (this.entries.TryGetValue(key, out var existing))
-            {
-                if (replayDenied is not null)
+                cancellationToken.ThrowIfCancellationRequested();
+                this.Expire(clock.GetUtcNow());
+                if (this.expired.Contains(key))
                 {
-                    return replayDenied;
+                    return replayDenied ?? Reject(JobStartFailure.Expired);
                 }
 
-                return existing.Schema == start.InputSchema && JsonElement.DeepEquals(existing.Input, start.Input)
-                    ? new JobStartResult.Accepted(existing.Receipt, true) : Reject(JobStartFailure.Conflict);
+                if (this.entries.TryGetValue(key, out var existing))
+                {
+                    if (replayDenied is not null)
+                    {
+                        return replayDenied;
+                    }
+
+                    return existing.Schema == start.InputSchema && JsonElement.DeepEquals(existing.Input, start.Input)
+                        ? new JobStartResult.Accepted(existing.Receipt, true) : Reject(JobStartFailure.Conflict);
+                }
+
+                if (start.InputSchema != binding.Schema)
+                {
+                    return Reject(JobStartFailure.InvalidRequest);
+                }
+
+                if (!this.starting.TryGetValue(key, out var current))
+                {
+                    if (this.entries.Count + this.expired.Count + this.starting.Count >= options.KeyCapacity)
+                    {
+                        return Reject(JobStartFailure.Full);
+                    }
+
+                    owner = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    this.starting.Add(key, owner);
+                    break;
+                }
+
+                pending = current.Task;
             }
 
-            if (start.InputSchema != binding.Schema)
-            {
-                return Reject(JobStartFailure.InvalidRequest);
-            }
+            await pending.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
 
-            if (this.entries.Count + this.expired.Count >= options.KeyCapacity)
-            {
-                return Reject(JobStartFailure.Full);
-            }
-
+        try
+        {
+            // Run application validation and serialization outside the shared ledger lock.
+            var now = clock.GetUtcNow();
             var deadline = now.Add(options.Lifetime);
             var invocation = Guid.NewGuid();
             var ticket = binding.Submit(dispatcher, start.Input, caller.TenantId, invocation, start.DeliveryKey, deadline);
@@ -137,12 +158,25 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
             var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
                 1, now, deadline);
             var entry = new Entry(receipt, start.InputSchema, start.Input.Clone(), binding.Pool, ticket.Completion!);
-            this.entries.Add(key, entry);
-            this.byWork.Add(ticket.WorkId, entry);
-            this.expirations.Enqueue(key, deadline);
+            lock (this.gate)
+            {
+                this.entries.Add(key, entry);
+                this.byWork.Add(ticket.WorkId, entry);
+                this.expirations.Enqueue(key, deadline);
+            }
+
             _ = ticket.Completion!.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             return new JobStartResult.Accepted(receipt, false);
+        }
+        finally
+        {
+            lock (this.gate)
+            {
+                this.starting.Remove(key);
+            }
+
+            owner.TrySetResult();
         }
     }
 
@@ -240,7 +274,7 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
         }
 
         var replayDenied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Read, ct).ConfigureAwait(false);
-        return ledger.Start(caller, start, replayDenied, ct);
+        return await ledger.StartAsync(caller, start, replayDenied, ct).ConfigureAwait(false);
     }
 
     public async ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal caller, JobStartKeyV1 key, CancellationToken ct)
@@ -267,15 +301,7 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
     }
 }
 
-internal sealed class ScopedLocalProducer(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobStartTransport, IJobResultTransport, IJobCapabilities
+internal sealed class ScopedLocalCapabilities(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobCapabilities
 {
-    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken ct) => jobs.StartAsync(caller, start, ct);
-
-    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken ct) => jobs.RecoverAsync(caller, key, ct);
-
-    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken ct) => jobs.GetStatusAsync(caller, job, id, ct);
-
-    public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken ct) => jobs.GetResultAsync(caller, job, id, ct);
-
     public ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken ct) => jobs.CapabilitiesAsync(caller, job, ct);
 }

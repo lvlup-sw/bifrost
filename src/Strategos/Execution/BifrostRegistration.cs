@@ -13,6 +13,16 @@ namespace Strategos.Execution;
 /// <summary>Composes the declared job catalog with application-owned typed handlers and authorization.</summary>
 public static class BifrostRegistration
 {
+    /// <summary>Registers a producer for an installed store. The application supplies its authenticated scoped principal.</summary>
+    public static IServiceCollection AddBifrostJobClient(this IServiceCollection services, JsonSerializerOptions serializers)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(serializers);
+        services.TryAddScoped<IJobStartTransport, ScopedJobTransport>();
+        services.TryAddScoped<IJobClient>(provider => new JobClient(provider.GetRequiredService<IJobStartTransport>(), serializers));
+        return services;
+    }
+
     /// <summary>Uses the same compiled service graph and application JSON metadata for all producer bindings.</summary>
     public static BifrostServiceBuilder AddBifrost(this IServiceCollection services, CompiledService compiled, JsonSerializerOptions serializers)
     {
@@ -85,10 +95,8 @@ public sealed class BifrostServiceBuilder
         this.Services.AddScoped<LocalStandaloneJobs>();
         this.Services.AddScoped<IStandaloneJobResults>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
-        this.Services.AddScoped<IJobStartTransport>(p => p.GetRequiredService<ScopedLocalProducer>());
-        this.Services.AddScoped<IJobClient>(p => new JobClient(p.GetRequiredService<IJobStartTransport>(), this.serializers));
-        this.Services.AddScoped<IJobCapabilities>(p => p.GetRequiredService<ScopedLocalProducer>());
-        this.Services.AddScoped<ScopedLocalProducer>();
+        this.Services.AddBifrostJobClient(this.serializers);
+        this.Services.AddScoped<IJobCapabilities, ScopedLocalCapabilities>();
         return this;
     }
 
@@ -126,4 +134,18 @@ public sealed class BifrostServiceBuilder
             return this.frozen ??= this.bindings.ToDictionary();
         }
     }
+}
+
+internal sealed class ScopedJobTransport(RemoteJobPrincipal caller, IStandaloneJobStore store, IServiceProvider services)
+    : IJobStartTransport, IJobResultTransport
+{
+    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken ct) => store.StartAsync(caller, start, ct);
+
+    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken ct) => store.RecoverAsync(caller, key, ct);
+
+    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken ct) => store.GetStatusAsync(caller, job, id, ct);
+
+    public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken ct) =>
+        (services.GetService<IStandaloneJobResults>() ?? throw new NotSupportedException("This store does not expose job results."))
+            .GetResultAsync(caller, job, id, ct);
 }
