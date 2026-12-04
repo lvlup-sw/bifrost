@@ -29,6 +29,21 @@ PostgreSQL fixture to exercise PR Assurance and Order Export. The optional `--ao
 must match the current machine to execute the resulting scheduling binary.
 
 To verify a historical NativeAOT release locally, run `dotnet run --project eng/Bifrost.PackageConsumers -c Release -- historical-aot RESTORED_SOURCE LOCAL_ARCHIVES VERSION HOST_RID DEPENDENCY_SOURCE`. The stable train requires its fourteen versioned NuGet archives. The revision-two train uses its candidate manifest and project-owner catalog. Both run the original three sample binaries after restoring the candidate packages into an empty cache.
+
+For local diagnosis of the original Bifrost release authority, run
+`dotnet run --project eng/Bifrost.PackageConsumers -c Release -- historical-handoff verify CAPTURE EMPTY_OUTPUT`.
+The capture contains the original validated dispatch fields in `dispatch.json`, the final Buildkite response in
+`build.json`, the artifact lists keyed by job UUID in `artifacts.json`, and response bytes in
+`bytes/JOB_UUID/ARTIFACT_UUID`. Keep these inputs independent of the candidate output. The dispatch's
+`contracts_version` and enrolled `control_revision` select the revision-two contract. The older
+14-package train uses its original fixed roster and manifest schema.
+
+Use `roster` to recheck a local output directory, or `summary` to generate the original Markdown summary.
+For a captured public registry response, `nuget-replay` reads `nuget/LOWERCASE_PACKAGE_ID/index.json`
+and `published.nupkg` in that directory. `npm-replay` compares `published.tgz` in the capture with the
+verified Contracts archive and prints `present` or `missing`. `confirm-replay CAPTURE ARCHIVE_NAME` reads ordered
+responses in the package's `conflict/` directory. A `.missing` file represents a poll before the package
+became visible. A `.nupkg` response must carry the certified repository, identity and commit.
 ## Migrating a portable calendar
 
 The legacy portable definition coalesces missed occurrences by default. Set
