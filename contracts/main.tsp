@@ -225,6 +225,22 @@ model JobPoolSearchPageV1 {
   cursor?: WorkSearchCursor;
 }
 
+@doc("A tenant's shared admission backlog and retained allocation states in one authorized physical pool.")
+model JobTenantCountsV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  physicalPool: Identifier;
+  reservedPending: NonnegativeInteger;
+  admittedPending: NonnegativeInteger;
+  running: NonnegativeInteger;
+  reviewRequired: NonnegativeInteger;
+  succeeded: NonnegativeInteger;
+  failed: NonnegativeInteger;
+  cancelled: NonnegativeInteger;
+  superseded: NonnegativeInteger;
+}
+
 @doc("One committed operator decision for an authorized retained job admission.")
 model JobActionAuditV1 {
   schemaVersion: 1;

@@ -16,6 +16,7 @@ if [[ ${2:-} == --pilots ]]; then
 fi
 runtime_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-native-smoke/Program.cs")
 client_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-client-smoke/Program.cs")
+admission_probe=$(realpath -- "$(dirname "$0")/../tests/bifrost-durable-admission-smoke/Program.cs")
 dependency_versions=$(realpath -- "$(dirname "$0")/../Directory.Packages.props")
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
@@ -24,15 +25,15 @@ if [[ -n $pilot_commit ]]; then
   git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Strategos.PrAssurance | tar -x -C "$probe"
 fi
 
-python3 - "$archives" "$probe" "$runtime_probe" "$client_probe" "$dependency_versions" "$pilot_commit" <<'PY'
+python3 - "$archives" "$probe" "$runtime_probe" "$client_probe" "$admission_probe" "$dependency_versions" "$pilot_commit" <<'PY'
 import os
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile
 
-archives, probe, runtime_probe, client_probe, dependency_versions = map(Path, sys.argv[1:6])
-pilot_commit = sys.argv[6]
+archives, probe, runtime_probe, client_probe, admission_probe, dependency_versions = map(Path, sys.argv[1:7])
+pilot_commit = sys.argv[7]
 dependency_tree = ET.parse(dependency_versions)
 container = 'Microsoft.Extensions.DependencyInjection'
 container_version = dependency_tree.find(f".//PackageVersion[@Include='{container}']").attrib['Version']
@@ -50,7 +51,7 @@ for path in sorted(archives.glob('*.nupkg')):
         if repository is not None:
             commits[package] = repository.get('commit')
 
-roles = {'Bifrost': runtime_probe.read_text(), 'Bifrost.Client': client_probe.read_text(),
+roles = {'Bifrost': runtime_probe.read_text(), 'Bifrost.Client': client_probe.read_text(), 'Bifrost.Durable': admission_probe.read_text(),
          'Bifrost.Agents': '_ = typeof(Strategos.Agents.Workers.AgentAuthority);'}
 for role, source in roles.items():
     folder = probe / role
@@ -58,7 +59,7 @@ for role, source in roles.items():
     package = 'LevelUp.' + role
     version = packages[package]
     (folder / 'Program.cs').write_text(source)
-    container_reference = f'\n    <PackageReference Include="{container}" Version="[{container_version}]" />' if role == 'Bifrost' else ''
+    container_reference = f'\n    <PackageReference Include="{container}" Version="[{container_version}]" />' if role in ('Bifrost', 'Bifrost.Durable') else ''
     (folder / 'Consumer.csproj').write_text(f'''<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -122,7 +123,7 @@ if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
   "$probe/native/Consumer"
 fi
 
-for role in Bifrost Bifrost.Client Bifrost.Agents; do
+for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents; do
   dotnet restore "$probe/$role/Consumer.csproj" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
   dotnet run --project "$probe/$role/Consumer.csproj" -c Release --no-restore
 done
@@ -141,7 +142,7 @@ from pathlib import Path
 import sys
 
 archives, probe = map(Path, sys.argv[1:3])
-roles = {role: probe / role for role in ('Bifrost', 'Bifrost.Client', 'Bifrost.Agents')}
+roles = {role: probe / role for role in ('Bifrost', 'Bifrost.Client', 'Bifrost.Durable', 'Bifrost.Agents')}
 pilots = ('OrderExport', 'Strategos.PrAssurance') if sys.argv[3] else ()
 roles.update((pilot, probe / 'samples' / pilot) for pilot in pilots)
 for role, path in roles.items():
@@ -165,6 +166,10 @@ for role, path in roles.items():
         required = {'LevelUp.Bifrost', 'LevelUp.Bifrost.Durable', 'LevelUp.Bifrost.Contracts', 'LevelUp.Strategos.Generators'}
         if not required <= closure:
             raise ValueError(f'{role} omitted required packaged roles: {sorted(required - closure)}')
+    elif role == 'Bifrost.Durable':
+        if 'LevelUp.Bifrost.AspNetCore' in closure or any('Microsoft.AspNetCore.App' in target.get('frameworkReferences', [])
+                for graph in assets['targets'].values() for target in graph.values()):
+            raise ValueError('Worker-only durable admission requires the ASP.NET Core role or framework')
     elif any(package.startswith(forbidden) for package in closure):
         raise ValueError(f'{role} restores an unrelated role: {sorted(closure)}')
     print(f'{role}: {len(closure)} verified package identities')

@@ -89,6 +89,12 @@ public static partial class JobHttpEndpoints
             }
         }
 
+        if (registered?.IsService(typeof(IRemoteTenantCounts)) == true)
+        {
+            group.MapGet(JobHttpProtocol.TenantCountsPattern, (HttpContext context, string service, string job, long version, string physicalPool) =>
+                ReadTenantCountsAsync(context, new(service, job, version), physicalPool));
+        }
+
         return group;
     }
 
@@ -159,6 +165,14 @@ public static partial class JobHttpEndpoints
 
         if (!job.Input.Accepts(request))
         {
+            if (operation is JobHttpOperation.Lookup or JobHttpOperation.Submit && job.Authorize(principal, JobHttpOperation.Lookup) &&
+                services.GetRequiredService<IJobAdmissionStore>() is RemoteJobHttpStore remote)
+            {
+                var retained = await remote.RecoverValidatedReceiptAsync(principal, request, context.RequestAborted).ConfigureAwait(false);
+                await RespondAsync(response, operation, request, retained, context.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+
             response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }

@@ -249,6 +249,22 @@ public sealed class BifrostClient
             : throw new HttpRequestException("The server returned invalid pool work search results.");
     }
 
+    /// <summary>Reads the authorized tenant's shared backlog and retained allocation counts in one physical pool.</summary>
+    public async Task<JobTenantCountsV1?> ReadTenantCountsAsync(JobKeyV1 job, string tenant, string physicalPool,
+        CancellationToken cancellationToken = default)
+    {
+        _ = WireJson.Serialize(job);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
+        string path = FormattableString.Invariant($"bifrost/v1/jobs/tenant-counts/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{Uri.EscapeDataString(physicalPool)}");
+        using var request = new HttpRequestMessage(HttpMethod.Get, path);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var counts = await ReadJobResponseAsync<JobTenantCountsV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        return counts is null || (counts.TenantId == tenant && counts.Job == job && counts.PhysicalPool == physicalPool)
+            ? counts : throw new HttpRequestException("The server returned counts outside the requested tenant, pool or job scope.");
+    }
+
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)
     {
         ArgumentNullException.ThrowIfNull(job);

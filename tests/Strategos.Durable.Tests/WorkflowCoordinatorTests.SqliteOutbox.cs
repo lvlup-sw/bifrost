@@ -145,6 +145,11 @@ public sealed partial class WorkflowCoordinatorTests
             builder.Services.AddBifrostHttpJob(registeredInput, (_, _) => true);
         }
 
+        if (fixture.TenantCounts is { } counts)
+        {
+            builder.Services.AddSingleton(counts);
+        }
+
         var scopeSearch = fixture.RemoteWorkSearch;
         var poolSearch = fixture.RemotePoolWorkSearch;
         if (scopeSearch is not null || (poolSearch is not null && enablePoolSearch))

@@ -11,6 +11,7 @@ internal static class JobHttpProtocol
     internal const string Prefix = "/bifrost/v1";
     internal const string Jobs = "/jobs";
     internal const string ReceiptLookup = "/receipts/lookup";
+    internal const string TenantCountsPattern = "/jobs/tenant-counts/{service}/{job}/{version:long:min(1)}/{physicalPool}";
     internal const string StatusLookup = "/jobs/status";
     internal const string ScopeSearch = "/jobs/search";
     internal const string PoolSearch = "/jobs/search/pool";

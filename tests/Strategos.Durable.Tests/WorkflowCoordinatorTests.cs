@@ -3,6 +3,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Contracts;
+
 using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -459,6 +461,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAdmission Remote => scope.ServiceProvider.GetRequiredService<IRemoteJobAdmission>();
 
+        public IRemoteJobAdmission TypedAdmission(JobKeyV1 job) => scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);
+
         public IRemoteJobStatus RemoteStatus => scope.ServiceProvider.GetRequiredService<IRemoteJobStatus>();
 
         public IRemoteJobStatusByWorkId RemoteStatusByWorkId => scope.ServiceProvider.GetRequiredService<IRemoteJobStatusByWorkId>();
@@ -468,6 +472,8 @@ public sealed partial class WorkflowCoordinatorTests
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
         public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
+
+        public IRemoteTenantCounts? TenantCounts => scope.ServiceProvider.GetService<IRemoteTenantCounts>();
 
         public IRemoteWorkflowWorkSearch? RemoteWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowWorkSearch>();
 
@@ -625,7 +631,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
-            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null)
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -680,6 +686,17 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddSingleton(searchAccess);
                     options.Services.AddStrategosDurableWorkSearch<FixtureWorkAccess>();
+                }
+
+                if (typedInput is not null)
+                {
+                    options.Services.AddStrategosTypedJobAdmission(typedInput);
+                }
+
+                if (countAccess is not null)
+                {
+                    options.Services.AddSingleton(countAccess);
+                    options.Services.AddStrategosDurableTenantCounts<FixtureCountAccess>();
                 }
 
                 if (poolSearchAccess is not null)

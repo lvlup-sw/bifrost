@@ -188,6 +188,21 @@ export interface JobStatusV1 {
   readonly revision: NonnegativeInteger;
 }
 
+export interface JobTenantCountsV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly physicalPool: Identifier;
+  readonly reservedPending: NonnegativeInteger;
+  readonly admittedPending: NonnegativeInteger;
+  readonly running: NonnegativeInteger;
+  readonly reviewRequired: NonnegativeInteger;
+  readonly succeeded: NonnegativeInteger;
+  readonly failed: NonnegativeInteger;
+  readonly cancelled: NonnegativeInteger;
+  readonly superseded: NonnegativeInteger;
+}
+
 export interface JobWorkerLaunchHistoryV1 {
   readonly schemaVersion: 1;
   readonly receipt: ReceiptV1;
@@ -321,6 +336,7 @@ export interface WireTypes {
   readonly JobScopeSearchV1: JobScopeSearchV1;
   readonly JobStateV1: JobStateV1;
   readonly JobStatusV1: JobStatusV1;
+  readonly JobTenantCountsV1: JobTenantCountsV1;
   readonly JobWorkerLaunchHistoryV1: JobWorkerLaunchHistoryV1;
   readonly JobWorkerLaunchStateV1: JobWorkerLaunchStateV1;
   readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
@@ -363,6 +379,7 @@ export const schemaIds = {
   JobScopeSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
   JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
+  JobTenantCountsV1: "https://schemas.lvlup.software/bifrost/v1/JobTenantCountsV1.json",
   JobWorkerLaunchHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
   JobWorkerLaunchStateV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
   JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
@@ -1154,6 +1171,66 @@ export const schemaDocuments = {
       "revision"
     ],
     "description": "The current state of an exact retained admission. Revision is zero until an outcome commits.",
+    "additionalProperties": false
+  },
+  "JobTenantCountsV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobTenantCountsV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "physicalPool": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "reservedPending": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "admittedPending": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "running": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "reviewRequired": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "succeeded": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "failed": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "cancelled": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "superseded": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "physicalPool",
+      "reservedPending",
+      "admittedPending",
+      "running",
+      "reviewRequired",
+      "succeeded",
+      "failed",
+      "cancelled",
+      "superseded"
+    ],
+    "description": "A tenant's shared admission backlog and retained allocation states in one authorized physical pool.",
     "additionalProperties": false
   },
   "JobWorkerLaunchHistoryV1": {

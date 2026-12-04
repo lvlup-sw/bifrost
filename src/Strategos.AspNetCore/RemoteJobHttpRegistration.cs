@@ -56,6 +56,11 @@ internal sealed class RemoteJobHttpStore(IRemoteJobAdmission admission) : IJobAd
         Map(await admission.FindReceiptAsync(new(principal.TenantId, principal.ActorId), request, cancellationToken)
             .ConfigureAwait(false));
 
+    internal async ValueTask<JobHttpAdmission> RecoverValidatedReceiptAsync(JobHttpPrincipal principal, JobRequestV1 request,
+        CancellationToken cancellationToken) =>
+        Map(await RemoteJobInput.RecoverValidatedReceiptAsync(admission, new(principal.TenantId, principal.ActorId), request, cancellationToken)
+            .ConfigureAwait(false));
+
     private static JobHttpAdmission Map(RemoteJobAdmission decision) => new(decision.Disposition switch
     {
         RemoteJobAdmissionDisposition.Admitted => JobHttpAdmissionDisposition.Admitted,

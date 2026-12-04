@@ -27,7 +27,7 @@ const declaredSchemaNames = [
   'ArtifactLocation', 'ArtifactRefV1', 'DashedUuid', 'DispatchConflictV2', 'HostRoleV1', 'Identifier', 'JobActionAuditV1', 'JobAttemptEventKindV1', 'JobAttemptEventKindV2', 'JobAttemptEventV1', 'JobAttemptEventV2',
   'JobAttemptHistoryV1', 'JobAttemptHistoryV2', 'JobEffectFreeRerunReceiptWireV1', 'JobEffectFreeRerunRequestWireV1', 'JobKeyV1',
   'JobOutcomeHistoryEntryV1', 'JobOutcomeHistoryV1', 'JobPoolSearchPageV1', 'JobPoolSearchV1', 'JobRequestV1', 'JobRerunLineageWireV1', 'JobResultV1', 'JobScopeSearchPageV1', 'JobScopeSearchV1', 'JobStateV1',
-  'JobStatusV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'LegacyWorkRerunAction',
+  'JobStatusV1', 'JobTenantCountsV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'LegacyWorkRerunAction',
   'LegacyWorkRerunAudit', 'LegacyWorkRerunReceipt', 'LegacyWorkState', 'LegacyWorkStatusV2', 'LegacyWorkStopAction',
   'LegacyWorkStopAudit', 'LegacyWorkStopReceipt', 'LegacyWorkStopState', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',

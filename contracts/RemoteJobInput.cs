@@ -53,7 +53,7 @@ public sealed class RemoteJobInput
 
     /// <summary>Submits the issued request after verifying its trusted tenant, job and payload.</summary>
     /// <remarks>The admission port applies its current visit grant and commits or replays the receipt.</remarks>
-    public ValueTask<RemoteJobAdmission> SubmitAsync(IRemoteJobAdmission admission, RemoteJobPrincipal principal, JobRequestV1 request,
+    public async ValueTask<RemoteJobAdmission> SubmitAsync(IRemoteJobAdmission admission, RemoteJobPrincipal principal, JobRequestV1 request,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(admission);
@@ -61,11 +61,22 @@ public sealed class RemoteJobInput
         ArgumentNullException.ThrowIfNull(request);
         if (principal.TenantId != request.TenantId || request.Job != this.Job)
         {
-            return ValueTask.FromResult(new RemoteJobAdmission(RemoteJobAdmissionDisposition.NotFound));
+            return new(RemoteJobAdmissionDisposition.NotFound);
         }
 
-        return this.Accepts(request)
-            ? admission.SubmitAsync(principal, request, cancellationToken)
-            : ValueTask.FromResult(new RemoteJobAdmission(RemoteJobAdmissionDisposition.InvalidPayload));
+        if (this.Accepts(request))
+        {
+            return await admission.SubmitAsync(principal, request, cancellationToken).ConfigureAwait(false);
+        }
+
+        return await RecoverValidatedReceiptAsync(admission, principal, request, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async ValueTask<RemoteJobAdmission> RecoverValidatedReceiptAsync(IRemoteJobAdmission admission, RemoteJobPrincipal principal,
+        JobRequestV1 request, CancellationToken cancellationToken)
+    {
+        var existing = await admission.FindReceiptAsync(principal, request, cancellationToken).ConfigureAwait(false);
+        return existing.Disposition == RemoteJobAdmissionDisposition.Existing && existing.Receipt is not null
+            ? existing : new(RemoteJobAdmissionDisposition.InvalidPayload);
     }
 }

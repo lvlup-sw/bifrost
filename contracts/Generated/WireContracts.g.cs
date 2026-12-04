@@ -244,6 +244,21 @@ public sealed record JobStatusV1(
     JobStateV1 State,
     long Revision);
 
+/// <summary>A tenant's shared admission backlog and retained allocation states in one authorized physical pool.</summary>
+public sealed record JobTenantCountsV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string TenantId,
+    string PhysicalPool,
+    long ReservedPending,
+    long AdmittedPending,
+    long Running,
+    long ReviewRequired,
+    long Succeeded,
+    long Failed,
+    long Cancelled,
+    long Superseded);
+
 /// <summary>A bounded page of supervisor launches for one retained admission, ordered by launch number.</summary>
 public sealed record JobWorkerLaunchHistoryV1(
     long SchemaVersion,
@@ -434,6 +449,7 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobScopeSearchV1))]
 [JsonSerializable(typeof(JobStateV1))]
 [JsonSerializable(typeof(JobStatusV1))]
+[JsonSerializable(typeof(JobTenantCountsV1))]
 [JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchStateV1))]
 [JsonSerializable(typeof(JobWorkerLaunchV1))]

@@ -682,5 +682,17 @@
     "contract": "LegacyWorkRerunAudit",
     "valid": false,
     "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1,\"evidence\":\"private\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "tenant admission counts span reservations and retained work",
+    "contract": "JobTenantCountsV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
+  },
+  {
+    "name": "tenant admission counts reject a negative reservation",
+    "contract": "JobTenantCountsV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":-1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
   }
 ]
