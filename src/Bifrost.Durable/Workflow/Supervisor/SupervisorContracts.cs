@@ -84,6 +84,12 @@ public sealed record IsolatedWorkerRequest(
     /// <summary>The independent epoch the runner must verify at actual container or effect acceptance.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
 
+    /// <summary>The immutable admitted work item. Older provider requests can omit it.</summary>
+    public Guid WorkId { get; init; }
+
+    /// <summary>The original admitted operation. Older provider requests can omit it.</summary>
+    public string? OperationKey { get; init; }
+
     /// <summary>The original authenticated ingress actor, without publishing credentials.</summary>
     public string? IngressActor { get; init; }
 }

@@ -70,12 +70,19 @@ public sealed record ActiveLocalWork(Guid WorkId, Guid InvocationId, VersionedKe
 public sealed record LocalWorkerSnapshot(DateTimeOffset At, int Target, bool Accepting,
     IReadOnlyList<ActiveLocalWork> Active, int DeadLetters, int HandlerFailures, int DeadLetterCapacity, long EvictedDeadLetters)
 {
+    /// <summary>Logical local worker slots that have executed work. Unused capacity is counted by Idle.</summary>
+    public IReadOnlyList<LocalWorkerRegistration> Workers { get; init; } = [];
+
     /// <summary>Slots available for another eligible item.</summary>
     public int Idle => Accepting ? Math.Max(0, Target - Active.Count) : 0;
 
     /// <summary>Active slots that must drain before replacements can start.</summary>
     public int Draining => Accepting ? Math.Max(0, Active.Count - Target) : Active.Count;
 }
+
+/// <summary>A stable slot identity, its active work and cumulative measurements across consecutive assignments.</summary>
+public sealed record LocalWorkerRegistration(Guid WorkerId, Guid? WorkId, bool Retiring, long Completed, long Failed,
+    long Attempts, TimeSpan ProcessingTime);
 
 /// <summary>Reports a target change. Active attempts above the new target drain normally.</summary>
 public sealed record LocalScalingNotification(DateTimeOffset At, int PreviousTarget, int Target,
@@ -164,16 +171,20 @@ public sealed class LocalPoolObserver
     private readonly List<LocalPoolSubscription> subscriptions = [];
     private readonly Queue<(long Order, LocalWorkNotification Notice)> failures = [];
     private readonly Queue<(long Order, LocalWorkNotification Notice)> rejections = [];
+    private readonly Dictionary<Guid, LocalWorkerRegistration> workers = [];
+    private readonly Dictionary<Guid, Guid> assigned = [];
+    private int workerTarget;
     private long captureSequence;
     private bool completed;
     private long evicted;
 
-    internal LocalPoolObserver(LocalPoolObservationOptions options)
+    internal LocalPoolObserver(LocalPoolObservationOptions options, int workerTarget)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.SubscriberLimit);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.BufferPerSubscriber);
         ArgumentOutOfRangeException.ThrowIfNegative(options.DeadLetterCapacity);
         this.options = options;
+        this.workerTarget = workerTarget;
     }
 
     /// <summary>Gets the count evicted from the pool's dead-letter buffer since startup.</summary>
@@ -222,7 +233,7 @@ public sealed class LocalPoolObserver
         lock (this.gate)
         {
             return new(at, target, accepting, this.active.Values.ToArray(), this.failures.Count + this.rejections.Count, this.failures.Count,
-                this.options.DeadLetterCapacity, this.evicted);
+                this.options.DeadLetterCapacity, this.evicted) { Workers = this.workers.Values.ToArray() };
         }
     }
 
@@ -235,15 +246,41 @@ public sealed class LocalPoolObserver
                 return;
             }
 
+            if (entry is LocalScalingNotification scale)
+            {
+                this.ResizeWorkers(scale.Target);
+            }
+
             if (entry is LocalWorkNotification { WorkId: { } workId, State: { } state } transition)
             {
                 if (state == LocalWorkState.Running)
                 {
+                    var slot = this.workers.Values.FirstOrDefault(worker => worker.WorkId is null && !worker.Retiring)
+                        ?? new LocalWorkerRegistration(Guid.NewGuid(), null, this.workerTarget == 0, 0, 0, 0, TimeSpan.Zero);
+                    this.workers[slot.WorkerId] = slot with { WorkId = workId };
+                    this.assigned.Add(workId, slot.WorkerId);
                     this.active[workId] = new(workId, transition.InvocationId, transition.Job, transition.At);
                 }
                 else if (state != LocalWorkState.Pending)
                 {
                     this.active.Remove(workId);
+                    if (this.assigned.Remove(workId, out var workerId))
+                    {
+                        var worker = this.workers[workerId];
+                        if (worker.Retiring)
+                        {
+                            this.workers.Remove(workerId);
+                        }
+                        else
+                        {
+                            this.workers[workerId] = worker with
+                            {
+                                WorkId = null, Completed = worker.Completed + 1, Failed = worker.Failed + (state == LocalWorkState.Failed ? 1 : 0),
+                                Attempts = worker.Attempts + transition.AttemptCount,
+                                ProcessingTime = worker.ProcessingTime + (transition.Duration ?? TimeSpan.Zero),
+                            };
+                        }
+                    }
                 }
             }
 
@@ -257,6 +294,15 @@ public sealed class LocalPoolObserver
                     buffer.Dequeue();
                     Interlocked.Increment(ref this.evicted);
                     ExecutionTelemetry.EvictDeadLetter();
+                }
+                else
+                {
+                    ExecutionTelemetry.ChangeDeadLetterDepth(1);
+                }
+
+                if (work.PayloadCaptureFailed)
+                {
+                    ExecutionTelemetry.DeadLetterCaptureFailed();
                 }
 
                 var retained = work with { Captured = true, Capture = work.PayloadCaptureFailed
@@ -278,6 +324,31 @@ public sealed class LocalPoolObserver
         }
     }
 
+    private void ResizeWorkers(int target)
+    {
+        this.workerTarget = target;
+        int excess = this.workers.Count - target;
+        foreach (var slot in this.workers.Values.OrderBy(worker => worker.WorkId.HasValue).ToArray())
+        {
+            if (excess > 0)
+            {
+                --excess;
+                if (slot.WorkId is null)
+                {
+                    this.workers.Remove(slot.WorkerId);
+                }
+                else
+                {
+                    this.workers[slot.WorkerId] = slot with { Retiring = true };
+                }
+            }
+            else if (slot.Retiring)
+            {
+                this.workers[slot.WorkerId] = slot with { Retiring = false };
+            }
+        }
+    }
+
     internal void Remove(LocalPoolSubscription subscriber)
     {
         lock (this.gate)
@@ -291,7 +362,14 @@ public sealed class LocalPoolObserver
     {
         lock (this.gate)
         {
+            if (this.completed)
+            {
+                return;
+            }
+
             this.completed = true;
+            this.workers.Clear();
+            ExecutionTelemetry.ChangeDeadLetterDepth(-this.failures.Count - this.rejections.Count);
             foreach (var subscription in this.subscriptions)
             {
                 subscription.Complete();

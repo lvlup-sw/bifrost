@@ -25,7 +25,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private long? lastTargetChange;
     private bool stopped;
 
-    internal LocalPoolObserver? Observer { get; } = limits.Observation is { } options ? new(options) : null;
+    internal LocalPoolObserver? Observer { get; } = limits.Observation is { } options ? new(options, limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency) : null;
 
     internal bool HasHistory => this.history is not null;
 

@@ -56,6 +56,7 @@ public static class SupervisorRegistration
             cancellationToken.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
             var services = scope.ServiceProvider;
+            services.GetRequiredService<DurableDispatchRoutes>().RequireSupervisorBudget(services.GetRequiredService<SupervisorLimits>().Budget);
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken).ConfigureAwait(false);
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&

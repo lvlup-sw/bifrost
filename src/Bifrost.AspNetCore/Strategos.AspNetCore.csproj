@@ -14,6 +14,8 @@
     <Compile Include="../Shared/BifrostTransport/RerunLineageHttpProtocol.cs" Link="RerunLineageHttpProtocol.cs" />
     <Compile Include="../Shared/BifrostTransport/WorkActionAuditHttpProtocol.cs" Link="WorkActionAuditHttpProtocol.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <InternalsVisibleTo Include="Strategos.Bifrost.Transport.Tests" />
     <ProjectReference Include="../Bifrost/Strategos.csproj" />
   </ItemGroup>
 </Project>

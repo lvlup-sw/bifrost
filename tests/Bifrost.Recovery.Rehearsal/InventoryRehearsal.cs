@@ -43,6 +43,13 @@ internal static class InventoryRehearsal
                     .Replace("@RETAIN@", registered.AddMinutes(30).ToString("O", CultureInfo.InvariantCulture), StringComparison.Ordinal);
             }
 
+            const string catalogConnection = "BIFROST_SCHEMA_CONNECTION=Host=/tmp;Port=5563;Database=postgres;Username=postgres";
+            string workloadIdentity = $"BIFROST_SCHEMA_WORKLOAD_SYSTEM={system}";
+            const string schemaTool = "/opt/bifrost/bifrost-schema";
+            using var plan = JsonDocument.Parse(Run("env", catalogConnection, workloadIdentity, schemaTool, "plan", "catalog"));
+            var targetMigration = plan.RootElement.GetProperty("Plan").GetProperty("Target").GetString()
+                ?? throw new InvalidOperationException("The installed catalog has no migration target.");
+            Run("env", catalogConnection, workloadIdentity, schemaTool, "apply", "catalog", targetMigration);
             Query(5563, Seed("catalog"));
             Query(5561, Seed("primary"));
             var target = Query(5561, "SELECT pg_create_restore_point('inventory_fixture_point')");

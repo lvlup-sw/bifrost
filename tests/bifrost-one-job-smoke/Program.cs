@@ -2,6 +2,8 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
 
 await CheckCatalogAsync();
 
@@ -18,7 +20,12 @@ await host.StartAsync();
 
 await using var scope = host.Services.CreateAsyncScope();
 var jobs = scope.ServiceProvider.GetRequiredService<IJobClient>();
-var exact = Echo.Jobs.EchoV1;
+var portable = ServiceCompiler.CompileJson(Echo.CompiledService.PortableJson).Service!.JobsFor(ServiceRole.Worker);
+var exact = portable.ResolveJob(new("echo", 1), new Schema<EchoRequest>("echo.input.v1"), new Schema<string>("echo.output.v1"));
+if (exact != Echo.Jobs.EchoV1)
+{
+    throw new InvalidOperationException("Portable and generated job handles diverged.");
+}
 var starts = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
     jobs.StartJobAsync(exact, new EchoRequest("hello"), "delivery-1").AsTask()));
 var first = starts.OfType<JobStartResult.Accepted>().Single(result => !result.Replayed).Receipt;

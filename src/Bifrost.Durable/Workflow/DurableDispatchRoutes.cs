@@ -12,6 +12,9 @@ namespace Strategos.Durable.Workflow;
 /// <summary>One deployment's allocation route for a compiled versioned job.</summary>
 public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits)
 {
+    /// <summary>The logical dependency whose provider permits the supervisor reserves for work on this route.</summary>
+    public string? Dependency { get; init; }
+
     /// <summary>The separately bounded pending backlog in this physical pool.</summary>
     public WorkflowPendingLimits Pending { get; init; } = new(64, 16);
 
@@ -128,7 +131,7 @@ public sealed class DurableDispatchRoutes
             }
 
             return (route.GraphDigest, route.Job);
-        });
+        }, route => route with { Dependency = jobs[route.GraphDigest].Jobs[route.Job].Dependency });
 
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
@@ -155,6 +158,14 @@ public sealed class DurableDispatchRoutes
         var route = this.routes.Values.FirstOrDefault(route => route.Pool == physicalPool)
             ?? throw new ArgumentException("The dispatcher has no registered route in this physical pool.", nameof(physicalPool));
         return route.Limits.RelaxedPriority?.Bind();
+    }
+
+    internal void RequireSupervisorBudget(string budget)
+    {
+        if (this.routes.Values.Any(route => route.Dependency is { } dependency && dependency != budget))
+        {
+            throw new InvalidOperationException("The isolated supervisor budget must match the declared dependency of every route it serves.");
+        }
     }
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
