@@ -23,6 +23,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private long? lastTargetChange;
     private bool stopped;
 
+    internal LocalPoolObserver? Observer { get; } = limits.Observation is { } options ? new(options) : null;
+
     internal bool HasHistory => this.history is not null;
 
     internal RelaxedDispatchTopology? Topology => topology;
@@ -40,23 +42,23 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         {
             if (this.stopped)
             {
-                return new(LocalAdmissionOutcome.Stopped);
+                return Reject(LocalAdmissionOutcome.Stopped);
             }
 
             if (cancellationToken.IsCancellationRequested)
             {
-                return new(LocalAdmissionOutcome.Cancelled);
+                return Reject(LocalAdmissionOutcome.Cancelled);
             }
 
             var now = clock.GetUtcNow();
             if (now >= request.Deadline)
             {
-                return new(LocalAdmissionOutcome.DeadlineElapsed);
+                return Reject(LocalAdmissionOutcome.DeadlineElapsed);
             }
 
             if (this.pending >= limits.Pending)
             {
-                return new(LocalAdmissionOutcome.PoolFull);
+                return Reject(LocalAdmissionOutcome.PoolFull);
             }
 
             int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
@@ -67,7 +69,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
             else if (tenant.Pending >= ceiling)
             {
-                return new(LocalAdmissionOutcome.TenantFull);
+                return Reject(LocalAdmissionOutcome.TenantFull);
             }
 
             if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
@@ -77,7 +79,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
             else if (limits.FairnessKey is { } keyLimit && key.Pending.Count >= keyLimit.Pending)
             {
-                return new(LocalAdmissionOutcome.FairnessKeyFull);
+                return Reject(LocalAdmissionOutcome.FairnessKeyFull);
             }
 
             var timestamp = clock.GetTimestamp();
@@ -98,6 +100,13 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 });
             }
 
+            if (this.Observer is { } observer)
+            {
+                attempt.Notice = new(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
+                    LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, observer.IncludePayload ? request.Input : null);
+                observer.Record(attempt.Notice);
+            }
+
             this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
             key.Pending.Add(attempt);
             ++tenant.Pending;
@@ -109,6 +118,17 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             attempt.Watch(cancel, cancellationToken);
             this.SelectWork();
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
+        }
+
+        LocalAdmission<TResult> Reject(LocalAdmissionOutcome outcome)
+        {
+            if (this.Observer is { } observer)
+            {
+                observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
+                    null, outcome, null, observer.IncludePayload ? request.Input : null));
+            }
+
+            return new(outcome);
         }
     }
 
@@ -273,7 +293,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 throw new InvalidOperationException("The local pool has stopped accepting concurrency changes.");
             }
 
-            this.ChangeTarget(target, clock.GetTimestamp());
+            this.ChangeTarget(target, clock.GetTimestamp(), automatic: false);
         }
     }
 
@@ -304,14 +324,15 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 target -= Math.Min(policy.ScaleDownStep, target - policy.MinimumConcurrency);
             }
 
-            this.ChangeTarget(target, now);
+            this.ChangeTarget(target, now, automatic: true);
         }
     }
 
-    private void ChangeTarget(int target, long now)
+    private void ChangeTarget(int target, long now, bool automatic)
     {
         if (target != this.concurrencyTarget)
         {
+            this.Observer?.Record(new LocalScalingNotification(clock.GetUtcNow(), this.concurrencyTarget, target, this.active, automatic));
             this.concurrencyTarget = target;
             this.lastTargetChange = now;
             this.SelectWork();
@@ -360,7 +381,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
             ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled);
-            this.history?.Transition(attempt.WorkId, LocalWorkState.Cancelled, clock.GetUtcNow());
+            this.Transition(attempt, LocalWorkState.Cancelled);
             attempt.Cancel();
             this.SignalDrained();
         }
@@ -390,7 +411,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
 
-            this.history?.Transition(attempt.WorkId, LocalWorkState.Running, clock.GetUtcNow());
+            this.Transition(attempt, LocalWorkState.Running);
             _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
     }
@@ -399,11 +420,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         try
         {
-            await attempt.RunAsync(this.history is null ? null : state =>
+            await attempt.RunAsync(this.history is null && this.Observer is null ? null : state =>
             {
                 lock (this.gate)
                 {
-                    this.history.Transition(attempt.WorkId, state, clock.GetUtcNow());
+                    this.Transition(attempt, state);
                 }
             }).ConfigureAwait(false);
         }
@@ -468,6 +489,21 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         return null;
     }
 
+    private void Transition(QueuedAttempt attempt, LocalWorkState state)
+    {
+        if (this.history is null && attempt.Notice is null)
+        {
+            return;
+        }
+
+        var now = clock.GetUtcNow();
+        this.history?.Transition(attempt.WorkId, state, now);
+        if (attempt.Notice is { } notice)
+        {
+            this.Observer!.Record(notice with { At = now, State = state });
+        }
+    }
+
     private void SignalDrained()
     {
         if (this.active == 0 && this.pending == 0)
@@ -476,6 +512,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             this.idle = null;
             if (this.stopped)
             {
+                this.Observer?.Complete();
                 this.drained.TrySetResult();
             }
         }
@@ -583,6 +620,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         private CancellationTokenRegistration cancellation;
         private bool queued = true;
+
+        internal LocalWorkNotification? Notice { get; set; }
 
         internal Guid WorkId { get; } = Guid.NewGuid();
 

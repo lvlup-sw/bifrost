@@ -187,6 +187,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
     public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this.RequirePool(pool).Topology;
 
+    /// <summary>Gets the trusted in-process observer when configured for this pool.</summary>
+    public LocalPoolObserver? GetPoolObserver(string pool) => this.RequirePool(pool).Observer;
+
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
 

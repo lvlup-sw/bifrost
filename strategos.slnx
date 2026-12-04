@@ -28,7 +28,7 @@
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj" />
-  <Project Path="tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj" />
+    <Project Path="tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj" />
   </Folder>
   <Project Path="contracts/Bifrost.Contracts.csproj" />
   <Project Path="src/Strategos.Agents.Mcp/Strategos.Agents.Mcp.csproj" />

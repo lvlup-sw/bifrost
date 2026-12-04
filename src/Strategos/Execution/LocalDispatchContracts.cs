@@ -10,6 +10,9 @@ namespace Strategos.Execution;
 /// <param name="InteractiveBoost">How far to advance an interactive admission within its tenant's ranking.</param>
 public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost)
 {
+    /// <summary>Opt-in settings for bounded local event delivery and dead-letter capture.</summary>
+    public LocalPoolObservationOptions? Observation { get; init; }
+
     /// <summary>Enables local operator history and bounds retained completed work per pool. Zero disables tracking.</summary>
     public int TerminalHistoryCapacity { get; init; }
 
