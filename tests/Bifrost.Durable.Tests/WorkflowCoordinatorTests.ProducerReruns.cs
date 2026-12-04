@@ -101,6 +101,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await approvals.ApproveSafeToRepeatAsync(caller, review, ct)).IsNull();
         await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor with { TenantId = "foreign" }, review, ct)).IsNull();
         await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor, review with { ExpectedRevision = 2 }, ct)).IsNull();
+        await Assert.ThrowsAsync<ArgumentException>(() => approvals.ApproveSafeToRepeatAsync(actor, review with { Reason = " " }, ct));
         var approved = (await approvals.ApproveSafeToRepeatAsync(actor, review, ct))!;
         await Assert.That(approved.Revision).IsEqualTo(2L);
         operatorAccess.Allowed = false;
@@ -112,9 +113,15 @@ public sealed partial class WorkflowCoordinatorTests
         plan.AllowEffectFree = false;
         await Assert.That((await issuer.IssueAsync(actor, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
         plan.AllowEffectFree = true;
+        await Assert.ThrowsAsync<ArgumentException>(() => issuer.IssueAsync(actor, action with { Reason = " " }, ct));
+        var absentRoutes = new DurableDispatchRoutes([], []);
+        var retiredCoordinator = ActivatorUtilities.CreateInstance<DurableCoordinator>(firstScope.ServiceProvider, absentRoutes);
+        var retired = ActivatorUtilities.CreateInstance<DurableWorkReruns>(firstScope.ServiceProvider, retiredCoordinator);
+        await Assert.That((await retired.IssueAsync(actor, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
         var first = await issuer.IssueAsync(actor, action, ct);
         await Assert.That(first.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
         var child = first.Receipt!;
+        await Assert.That((await retired.IssueAsync(actor, action, ct)).Receipt).IsEqualTo(child);
         await using var nextScope = fixture.OpenEffectScope();
         var next = nextScope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
         plan.AllowEffectFree = false;
