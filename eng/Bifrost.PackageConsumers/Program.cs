@@ -9,7 +9,7 @@ namespace Bifrost.PackageConsumers;
 
 internal static class Program
 {
-    private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents"];
+    private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents", "Bifrost.Knowledge", "Bifrost.Mcp"];
     private static readonly string[] Pilots = ["OrderExport", "Bifrost.PrAssurance"];
     private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts", "LevelUp.Strategos.Generators"];
     private static readonly string[] Forbidden =
@@ -52,20 +52,34 @@ internal static class Program
         {
             var folder = Directory.CreateDirectory(Path.Combine(probe, role)).FullName;
             var package = "LevelUp." + role;
-            var source = role switch
+            string[] sources = role switch
             {
-                "Bifrost" => "bifrost-native-smoke",
-                "Bifrost.Client" => "bifrost-client-smoke",
-                "Bifrost.Durable" => "bifrost-durable-admission-smoke",
-                _ => null,
+                "Bifrost" => ["bifrost-native-smoke/Program.cs"],
+                "Bifrost.Client" => ["bifrost-client-smoke/Program.cs"],
+                "Bifrost.Durable" => ["bifrost-durable-admission-smoke/Program.cs"],
+                "Bifrost.Agents" => ["Bifrost.Agents.Tests/Workers/InferenceWorkerTests.cs"],
+                "Bifrost.Knowledge" => ["Bifrost.Ontology.Tests/Knowledge/ScopedKnowledgeTests.cs"],
+                "Bifrost.Mcp" => ["Bifrost.Ontology.MCP.Hosting.Tests/TestOntologyGraphFactory.cs",
+                    "Bifrost.Ontology.MCP.Hosting.Tests/AddOntologyToolsTests.cs", "Bifrost.Agents.Mcp.Tests/ScopedMcpToolSourceTests.cs"],
+                _ => throw new InvalidDataException($"Unknown package role {role}."),
             };
-            File.WriteAllText(Path.Combine(folder, "Program.cs"), source == null ? "_ = typeof(Strategos.Agents.Workers.AgentAuthority);" :
-                File.ReadAllText(Path.Combine(repository, "tests", source, "Program.cs")));
+            foreach (var source in sources)
+            {
+                File.Copy(Path.Combine(repository, "tests", source), Path.Combine(folder, Path.GetFileName(source)));
+            }
+
+            bool runTests = role is "Bifrost.Agents" or "Bifrost.Knowledge" or "Bifrost.Mcp";
             var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("OutputType", "Exe"),
-                    new XElement("StrategosServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true)),
+                    new XElement("StrategosServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true),
+                    runTests ? new XElement("IsTestProject", true) : null,
+                    runTests ? new XElement("ImplicitUsings", "enable") : null,
+                    runTests ? new XElement("Nullable", "enable") : null),
                 new XElement("ItemGroup", Reference(package, packages[package].Version),
-                    role is "Bifrost" or "Bifrost.Durable" ? Reference(container, Version(container)) : null,
+                    role != "Bifrost.Client" ? Reference(container, Version(container)) : null,
+                    runTests ? Reference("TUnit", Version("TUnit")) : null,
+                    role == "Bifrost.Knowledge" ? Reference("NSubstitute", Version("NSubstitute")) : null,
+                    role == "Bifrost.Knowledge" ? new XElement("Using", new XAttribute("Include", "NSubstitute")) : null,
                     new XElement("CompilerVisibleProperty", new XAttribute("Include", "StrategosServiceRole"))));
             project.Save(Path.Combine(folder, "Consumer.csproj"));
         }
@@ -152,6 +166,17 @@ internal static class Program
             var frameworks = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
                 .Where(t => t.Value.TryGetProperty("frameworkReferences", out _)).SelectMany(t => t.Value.GetProperty("frameworkReferences").EnumerateArray());
             Require(!closure.Contains("LevelUp.Bifrost.AspNetCore") && frameworks.All(f => f.GetString() != "Microsoft.AspNetCore.App"), "Worker-only package depends on ASP.NET Core.");
+        }
+        else if (role is "Bifrost.Knowledge" or "Bifrost.Mcp")
+        {
+            Require(!closure.Any(p => p.StartsWith("Npgsql", StringComparison.OrdinalIgnoreCase) ||
+                p.StartsWith("Wolverine", StringComparison.OrdinalIgnoreCase) || p == "LevelUp.Bifrost.Durable"),
+                $"{role} unexpectedly requires a persistence or execution provider.");
+            if (role == "Bifrost.Knowledge")
+            {
+                Require(!closure.Any(p => p.StartsWith("ModelContextProtocol", StringComparison.OrdinalIgnoreCase)),
+                    "Knowledge-only queries unexpectedly require an MCP transport.");
+            }
         }
         else
         {

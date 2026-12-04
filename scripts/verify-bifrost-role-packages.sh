@@ -34,7 +34,7 @@ if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
   "$probe/native/Consumer"
 fi
 
-for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents; do
+for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents Bifrost.Knowledge Bifrost.Mcp; do
   dotnet restore "$probe/$role/Consumer.csproj" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
   dotnet run --project "$probe/$role/Consumer.csproj" -c Release --no-restore
 done
