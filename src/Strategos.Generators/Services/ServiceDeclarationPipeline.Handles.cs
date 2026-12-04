@@ -6,9 +6,10 @@ namespace Strategos.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
-    private static void EmitTypedHandles(SourceProductionContext output, INamedTypeSymbol type, CompiledService service,
+    private static void EmitTypedHandles(SourceProductionContext output, IMethodSymbol declarationMethod, CompiledService service,
         Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types)
     {
+        var type = declarationMethod.ContainingType;
         if (!type.IsStatic || type.ContainingType is not null || type.Arity != 0 ||
             !type.DeclaringSyntaxReferences.Any(reference => reference.GetSyntax() is ClassDeclarationSyntax declaration &&
                 declaration.Modifiers.Any(SyntaxKind.PartialKeyword)))
@@ -23,6 +24,12 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         source.Append("static partial class @").Append(type.Name).Append("\n{\n");
+        // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
+        source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
+            .Append("__bifrostCompiled = new(() => global::Strategos.Services.Compilation.ServiceCompiler.CompileJson(")
+            .Append(Quoted(service.PortableJson)).Append(").Service ?? throw new global::System.InvalidOperationException(")
+            .Append(Quoted("The generated service graph failed to compile.")).Append("));\n")
+            .Append("    public static global::Strategos.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
         foreach (var group in types.GroupBy(entry => entry.Key.Kind).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
             source.Append("    public static class ").Append(group.Key == "Job" ? "Jobs" : "Workflows").Append("\n    {\n");

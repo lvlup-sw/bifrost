@@ -92,7 +92,7 @@ internal static partial class ServiceDeclarationPipeline
                 if (!emitted.ContainsKey(service.Graph.ServiceKey) &&
                     compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
                 {
-                    EmitTypedHandles(output, methods[0].ContainingType, service, handleTypes);
+                    EmitTypedHandles(output, methods[0], service, handleTypes);
                 }
 
                 EmitCompiled(output, emitted, service, role, location);
