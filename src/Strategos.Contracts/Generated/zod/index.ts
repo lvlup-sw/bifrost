@@ -243,3 +243,4 @@ export * from "./WorkflowCatalog.js";
 export * from "./WorkflowCatalogEntry.js";
 export * from "./WorkflowDefinitionV1.js";
 export * from "./WorkflowRef.js";
+export * from "./DesignUnitLifecycle.js";

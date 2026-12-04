@@ -1,0 +1,22 @@
+{
+  "states": [
+    { "state": "approved", "initial": true, "terminal": false },
+    { "state": "settled", "initial": false, "terminal": false },
+    { "state": "unresolved", "initial": false, "terminal": false },
+    { "state": "revised", "initial": false, "terminal": true },
+    { "state": "superseded", "initial": false, "terminal": true }
+  ],
+  "transitions": [
+    { "to": "approved", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "approved", "to": "settled", "trigger": { "eventType": "execution.settled" } },
+    { "from": "unresolved", "to": "settled", "trigger": { "eventType": "execution.settled" } },
+    { "from": "approved", "to": "unresolved", "trigger": { "eventType": "execution.settled" } },
+    { "from": "settled", "to": "unresolved", "trigger": { "eventType": "execution.settled" } },
+    { "from": "approved", "to": "revised", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "settled", "to": "revised", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "unresolved", "to": "revised", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "approved", "to": "superseded", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "settled", "to": "superseded", "trigger": { "eventType": "workflow.prepared" } },
+    { "from": "unresolved", "to": "superseded", "trigger": { "eventType": "workflow.prepared" } }
+  ]
+}
