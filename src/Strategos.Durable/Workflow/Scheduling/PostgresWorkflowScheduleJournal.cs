@@ -167,7 +167,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 7)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 8)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -199,6 +199,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 PRIMARY KEY (service, tenant, schedule_key, request_id),
                 FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.portable_handover (service, tenant, schedule_key)
             )
+            """, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 8, """
+            CREATE FUNCTION strategos_schedule.retain_transferred_schedule() RETURNS trigger
+            LANGUAGE plpgsql AS $body$
+            BEGIN
+                RAISE EXCEPTION 'The transferred schedule is read-only' USING ERRCODE = '23514';
+            END;
+            $body$
             """, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }

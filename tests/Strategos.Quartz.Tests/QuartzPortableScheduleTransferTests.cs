@@ -96,6 +96,14 @@ public sealed partial class QuartzWakeTests
             var error = await Assert.ThrowsAsync<PostgresException>(() => RunFixtureSqlAsync(database,
                 $"SET ROLE {writerRole}; UPDATE bifrost_v3_handover_fixture.schedule SET lifecycle = 0 WHERE schedule_id = 'plain'", ct));
             await Assert.That(error!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
+            foreach (string mutation in new[] { "DELETE FROM", "UPDATE" })
+            {
+                string assignment = mutation == "UPDATE" ? " SET schedule_id = 'different'" : string.Empty;
+                var blocked = await Assert.ThrowsAsync<PostgresException>(() => RunFixtureSqlAsync(database,
+                    $"SET ROLE {writerRole}; {mutation} bifrost_v3_handover_fixture.schedule_revision{assignment} WHERE schedule_id = 'plain'", ct));
+                await Assert.That(blocked!.SqlState).IsEqualTo(PostgresErrorCodes.CheckViolation);
+            }
+
             await RunFixtureSqlAsync(database, """
                 UPDATE bifrost_v3_handover_fixture.schedule SET lifecycle = 1 WHERE schedule_id = 'report';
                 """, ct);

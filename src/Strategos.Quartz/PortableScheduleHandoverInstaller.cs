@@ -131,15 +131,28 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         }
 
         await using var format = new NpgsqlCommand("""
-            SELECT format('CHECK (tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L) NOT VALID', $1::text, $2::text)
+            SELECT format('CHECK (tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L) NOT VALID', $1::text, $2::text),
+                format('OLD.tenant COLLATE pg_catalog."C" = %L AND OLD.schedule_id COLLATE pg_catalog."C" = %L', $1::text, $2::text)
             """, tx.Connection, tx);
         format.Parameters.AddWithValue(source.Tenant);
         format.Parameters.AddWithValue(source.ScheduleId);
-        var check = (string)(await format.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+        string check, originalScope;
+        await using (var predicates = await format.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            await predicates.ReadAsync(ct).ConfigureAwait(false);
+            check = predicates.GetString(0);
+            originalScope = predicates.GetString(1);
+        }
+
         var name = "transferred_" + sourceKey[..48];
         foreach (var table in new[] { "schedule", "schedule_revision", "occurrence", "schedule_manual_receipt" })
         {
-            await using var fence = new NpgsqlCommand($"""ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT "{name}" {check}""", tx.Connection, tx);
+            await using var fence = new NpgsqlCommand($"""
+                ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT "{name}" {check};
+                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
+                    FOR EACH ROW WHEN ({originalScope}) EXECUTE FUNCTION strategos_schedule.retain_transferred_schedule();
+                ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
+                """, tx.Connection, tx);
             await fence.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
