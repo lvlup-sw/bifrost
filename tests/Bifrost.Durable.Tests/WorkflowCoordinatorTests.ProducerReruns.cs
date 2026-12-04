@@ -1,0 +1,142 @@
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Strategos.Builders;
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Durable.Workflow.Scheduling;
+using Strategos.Services.Scheduling;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ReviewedProducerChildRetainsItsOriginAndReplaysOnlyTheGrantedDecision(bool scheduled)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        var ct = timeout.Token;
+        var service = Service.Create("one-job-" + Guid.NewGuid().ToString("N"));
+        var schema = new Schema<int>(Schema);
+        var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
+        service.Schedule("invoice", 1, declaration, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("daily.input", ProjectInvoice);
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var job = compiled.Worker.Jobs.Single();
+        var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
+        var pool = "rerun-" + Guid.NewGuid().ToString("N");
+        var route = new DurableJobRoute(compiled.Digest, job.Key, pool, new(4, 4)) { Pending = new(64, 16) };
+        var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
+            [ScheduleProjection.Create("daily.input", schema, FixtureFairnessJson.Default.Int32, ProjectInvoice)], [route]);
+        var operatorAccess = new ProducerRepeatAccess();
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var plan = new FixtureRerunEffectPlan();
+        await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await new PostgresWorkflowScheduleJournal(db).InitializeAsync(ct);
+        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, allocationLimits: new(4, 4),
+            effects: true, effectPlan: plan, rerunAccess: new FixtureRerunAccess(), supervisedRunner: runner,
+            supervisedLimits: NewSupervisorLimits(), configureProducer: services =>
+            {
+                services.AddSingleton<IProducerRepeatReviewAccess>(operatorAccess);
+                services.AddDurableProducerRepeatReviews<ProducerRepeatAccess>();
+                services.AddStrategosPostgresSchedules();
+                services.AddStrategosPostgresScheduleDelivery(new(key.Service) { PollInterval = TimeSpan.FromHours(1) }, [bindings]);
+                services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
+                services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
+                services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
+            });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        await using var firstScope = fixture.OpenEffectScope();
+        var store = firstScope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
+        var caller = new RemoteJobPrincipal("rerun-" + Guid.NewGuid().ToString("N"), "author");
+        var request = new JobStartV1(1, key, "invoice", job.InputSchema, Json(2));
+        var journal = firstScope.ServiceProvider.GetRequiredService<PostgresWorkflowScheduleJournal>();
+        await journal.InitializeAsync(ct);
+        Guid invocation, work;
+        string? occurrence = null;
+        var schedule = new ScheduleScope(key.Service, caller.TenantId, "invoice");
+        if (scheduled)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var registration = new WorkflowSchedule(schedule, compiled.Dispatcher.Schedules.Single(), compiled.Digest, now,
+                TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+            await journal.RegisterAsync(registration, ct);
+            var trigger = await journal.TriggerAsync(schedule, new(1, 0), "invoice", now, ct);
+            occurrence = trigger.OccurrenceId;
+            var delivery = (await journal.ClaimCompatibleAsync(key.Service, [compiled.Digest], DateTimeOffset.UtcNow, TimeSpan.FromMinutes(1), ct))!;
+            var admitted = (await bindings.DeliverAsync(journal, delivery, DateTimeOffset.UtcNow, TimeSpan.FromSeconds(1), ct))!.Value.Receipt!;
+            (invocation, work) = (admitted.InvocationId, admitted.WorkId);
+        }
+        else
+        {
+            var submitted = ((JobStartResult.Accepted)await store.StartAsync(caller, request, ct)).Receipt;
+            (invocation, work) = (Guid.Parse(submitted.InvocationId), Guid.Parse(submitted.WorkId));
+        }
+
+        var parent = (await fixture.ReadVisitAsync(invocation))!;
+        var claim = (await supervisor.ClaimAsync(parent.Visit.Intent.Address, work, ct))!;
+        var launch = await supervisor.AdvanceAsync(claim, ct);
+        runner.Succeed(launch.LaunchId!.Value, 13);
+        await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Verified no send.");
+        var issuer = firstScope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+        var actor = caller with { ActorId = "operator" };
+        await Assert.That((await issuer.IssueAsync(caller, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.NotFound);
+        await Assert.That((await issuer.IssueAsync(actor with { TenantId = "foreign" }, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.NotFound);
+        await Assert.That((await issuer.IssueAsync(actor, action with { ExpectedWorkRevision = 9 }, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Conflict);
+        await Assert.That((await issuer.IssueAsync(actor, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+        var approvals = firstScope.ServiceProvider.GetRequiredService<DurableProducerRepeatReviews>();
+        var review = new ProducerRepeatDecision(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Provider checked", "review-1");
+        await Assert.That(await approvals.ApproveSafeToRepeatAsync(caller, review, ct)).IsNull();
+        await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor with { TenantId = "foreign" }, review, ct)).IsNull();
+        await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor, review with { ExpectedRevision = 2 }, ct)).IsNull();
+        var approved = (await approvals.ApproveSafeToRepeatAsync(actor, review, ct))!;
+        await Assert.That(approved.Revision).IsEqualTo(2L);
+        operatorAccess.Allowed = false;
+        await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor, review, ct)).IsNull();
+        operatorAccess.Allowed = true;
+        await Assert.That(await approvals.ApproveSafeToRepeatAsync(actor, review, ct)).IsEqualTo(approved);
+        await Assert.That((await issuer.IssueAsync(actor, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Conflict);
+        action = action with { ExpectedWorkRevision = approved.Revision };
+        plan.AllowEffectFree = false;
+        await Assert.That((await issuer.IssueAsync(actor, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+        plan.AllowEffectFree = true;
+        var first = await issuer.IssueAsync(actor, action, ct);
+        await Assert.That(first.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+        var child = first.Receipt!;
+        await using var nextScope = fixture.OpenEffectScope();
+        var next = nextScope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+        plan.AllowEffectFree = false;
+        await Assert.That((await next.IssueAsync(actor, action, ct)).Receipt).IsEqualTo(child);
+        await Assert.That((await next.IssueAsync(actor, action with { DecisionId = Guid.NewGuid() }, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Conflict);
+        await Assert.That((await fixture.ReadVisitAsync(child.Child.InvocationId))!.Origin).IsEqualTo(parent.Origin);
+        await Assert.That(child.Lineage).IsEqualTo(new WorkflowWorkLineage(claim.WorkId, claim.WorkId));
+        await Assert.That(await fixture.CountIntentsAsync(parent.Visit.Intent.Run)).IsEqualTo(2L);
+        if (scheduled)
+        {
+            await Assert.That((await journal.TriggerAsync(schedule, new(1, 0), "invoice", DateTimeOffset.UtcNow, ct)).OccurrenceId).IsEqualTo(occurrence);
+            await Assert.That((await journal.ReadOccurrenceAsync(schedule, occurrence!, ct))!.WorkId).IsEqualTo(work);
+        }
+        else
+        {
+            await Assert.That(Guid.Parse(((JobStartResult.Accepted)await store.StartAsync(caller, request, ct)).Receipt.WorkId)).IsEqualTo(work);
+        }
+    }
+
+    private sealed class ProducerRepeatAccess : IProducerRepeatReviewAccess
+    {
+        public bool Allowed { get; set; } = true;
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, Strategos.Execution.Continuation.DispatchIntent intent,
+            ProducerRepeatDecision decision, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(this.Allowed && principal.TenantId == intent.Run.Tenant && principal.ActorId == "operator");
+    }
+
+    private static int ProjectInvoice(ScheduleOccurrence _) => 2;
+}

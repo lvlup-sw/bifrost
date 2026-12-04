@@ -7,6 +7,7 @@ using Bifrost.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
@@ -31,6 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
             await create.ExecuteNonQueryAsync();
         }
 
+        var keys = Directory.CreateTempSubdirectory("bifrost-archive-keys-");
         try
         {
             settings.Database = database;
@@ -40,33 +42,29 @@ public sealed partial class WorkflowCoordinatorTests
             await SeedArchiveAsync(source, work, actionId, portable);
             settings.Options = "-c default_transaction_read_only=on";
             await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
-            var builder = WebApplication.CreateSlimBuilder();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-            builder.Services.AddAuthentication("fixture")
-                .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
-            builder.Services.AddBifrostJobHttp();
-            AddNativeInvoice(builder.Services);
-            builder.Services.AddStrategosRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
-            await using var app = builder.Build();
-            app.UseAuthentication();
-            app.UseAuthorization();
-            app.MapBifrostArchivedWork();
-            app.MapBifrostJobHttp();
-            app.MapBifrostWorkStop();
-            app.MapBifrostEffectFreeReruns();
+            var access = new ArchiveFixtureAccess();
+            await using var app = CreateArchiveHost(readOnly, schema, keys, access);
             await app.StartAsync();
-            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
-            var client = new BifrostClient(http);
+            using var firstHttp = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            firstHttp.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+            var firstClient = new BifrostClient(firstHttp);
             app.Services.GetRequiredService<LocalDispatcher>().SetPoolConcurrencyTarget("invoices", 0);
-            await CheckNativeAndArchiveAsync(http, client, work);
+            await CheckNativeAndArchiveAsync(firstHttp, firstClient, work);
             var begin = DateTimeOffset.UtcNow.AddHours(-1);
             var query = new ArchivedWorkSearchV1(1, schema, "tenant-test", work.Pool, begin, begin.AddHours(2), 1, JobType: "invoice");
-            var page = (await client.SearchArchivedWorkAsync(query))!;
+            var page = (await firstClient.SearchArchivedWorkAsync(query))!;
             await Assert.That(page.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
             await Assert.That(page.Cursor).IsNotNull();
             var nextQuery = query with { Cursor = page.Cursor };
+            await app.StopAsync();
+            await using var restart = CreateArchiveHost(readOnly, schema, keys, access);
+            await restart.StartAsync();
+            using var http = new HttpClient { BaseAddress = new Uri(restart.Urls.Single()) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+            var client = new BifrostClient(http);
+            access.Discovery = false;
+            await Assert.That(await client.SearchArchivedWorkAsync(nextQuery)).IsNull();
+            access.Discovery = true;
             var nextPage = (await client.SearchArchivedWorkAsync(nextQuery))!;
             await Assert.That(nextPage.Items.Single().WorkId).IsNotEqualTo(work.WorkId.ToString("D"));
             await Assert.That(nextPage.Cursor).IsNull();
@@ -128,13 +126,38 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var drop = admin.CreateCommand($"""DROP DATABASE "{database}" WITH (FORCE) """);
             await drop.ExecuteNonQueryAsync();
+            keys.Delete(recursive: true);
         }
+    }
+
+    private static WebApplication CreateArchiveHost(NpgsqlDataSource readOnly, string schema, DirectoryInfo keys, ArchiveFixtureAccess access)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("fixture")
+            .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
+        builder.Services.AddDataProtection().PersistKeysToFileSystem(keys).SetApplicationName("archive-fixture");
+        builder.Services.AddBifrostJobHttp();
+        AddNativeInvoice(builder.Services);
+        builder.Services.AddStrategosRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
+        builder.Services.AddSingleton(access);
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapBifrostArchivedWork();
+        app.MapBifrostJobHttp();
+        app.MapBifrostWorkStop();
+        app.MapBifrostEffectFreeReruns();
+        return app;
     }
 
     private sealed class ArchiveFixtureAccess : IRetainedBifrostJournalAccess
     {
+        public bool Discovery { get; set; } = true;
+
         public ValueTask<bool> AllowsDiscoveryAsync(RemoteJobPrincipal principal, ArchivedWorkSearchV1 filter, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(principal.ActorId == "producer");
+            ValueTask.FromResult(this.Discovery && principal.ActorId == "producer");
 
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool actionAudit,
             CancellationToken cancellationToken) => ValueTask.FromResult(!actionAudit || principal.ActorId == "producer");

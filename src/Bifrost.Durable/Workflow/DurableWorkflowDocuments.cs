@@ -97,6 +97,9 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The immutable producer delivery that issued this standalone visit.</summary>
     public StandaloneOrigin? Origin { get; init; }
 
+    /// <summary>The recorded operator review, bound to this producer work and its exact failed revision.</summary>
+    public ProducerRepeatApproval? RepeatApproval { get; init; }
+
     /// <summary>The worker effect identity inherited from the reviewed parent launch.</summary>
     public Guid? InheritedEffectId { get; init; }
 
