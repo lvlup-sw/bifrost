@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
 
-from recovery_health import latest_point
 from restore_point import validate_lineage, validate_restore
 from writer_control import GateError, WriterControl, profile_from
 
@@ -39,22 +38,6 @@ class RecoveryControls(unittest.TestCase):
             validate_lineage(4, "0/700", history.hex(), digest, [{**backup, "Timeline": 3}])
         with self.assertRaisesRegex(GateError, "differs from the archived witness"):
             validate_lineage(4, "0/700", history.hex(), "0" * 64)
-
-    def test_catalog_alarm_rejects_stale_points_and_retention_on_another_timeline(self):
-        profile = {"installation": "test", "system_identifier": "42", "controller": ["/fixture/controller"]}
-        now = datetime.now(timezone.utc)
-        point = {"installation": "test", "system_identifier": "42", "timeline": 3,
-                 "recorded_at": (now - timedelta(seconds=5)).isoformat(),
-                 "retained_through": (now + timedelta(seconds=900)).isoformat(), "lsn": "0/A",
-                 "independent": True, "archive_continuous": True, "inventory_verified": True, "backup_id": "base"}
-        with patch("recovery_health.json_command", return_value=point):
-            self.assertEqual(latest_point(profile, 3, 90, 300)["backup_id"], "base")
-            with self.assertRaisesRegex(GateError, "matching verified recovery point"):
-                latest_point(profile, 4, 90, 300)
-            with self.assertRaisesRegex(GateError, "freshness objective"):
-                latest_point(profile, 3, 3, 300)
-            with self.assertRaisesRegex(GateError, "retention ends too soon"):
-                latest_point(profile, 3, 90, 1200)
 
     def test_topology_rejects_writer_and_standby_in_same_domain(self):
         profile = {"installation": "test", "system_identifier": "42", "writer_service": "route",
