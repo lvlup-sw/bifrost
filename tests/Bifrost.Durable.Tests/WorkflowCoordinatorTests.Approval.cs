@@ -1,3 +1,5 @@
+using Npgsql;
+
 using Strategos.Durable.Workflow;
 using Strategos.Execution;
 using Strategos.Testing;
@@ -6,6 +8,56 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    [Test]
+    public async Task BlockedApprovalReadsPostgresTimeAfterTheGenerationLock()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        await using var fixture = await Fixture.StartAsync(listen: true, approvalTimeout: TimeSpan.FromSeconds(5));
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(4), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        var open = (await fixture.ReadRunAsync(run))!;
+        var approval = (await ReadApprovalAsync(fixture, open.CursorId!.Value))!;
+        var deadline = approval.Deadline!.Value;
+        await using var database = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await connection.BeginTransactionAsync(ct);
+        await using var gate = new NpgsqlCommand(
+            "SELECT generation FROM strategos_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE", connection, transaction);
+        gate.Parameters.AddWithValue(run.Tenant);
+        gate.Parameters.AddWithValue(run.Scope);
+        await Assert.That(await gate.ExecuteScalarAsync(ct)).IsEqualTo((object)run.Generation);
+
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
+        var actor = fixture.Coordinator.DecideApprovalAsync(open.Run, approval.Id, decision, ct);
+        await using var waiting = database.CreateCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))");
+        waiting.Parameters.AddWithValue(connection.ProcessID);
+        while (await waiting.ExecuteScalarAsync(ct) is not true)
+        {
+            await Task.Delay(20, ct);
+        }
+
+        await using var before = database.CreateCommand("SELECT clock_timestamp() < $1");
+        before.Parameters.AddWithValue(deadline);
+        await Assert.That(await before.ExecuteScalarAsync(ct)).IsEqualTo((object)true);
+        await using var cross = database.CreateCommand(
+            "SELECT pg_sleep(greatest(0, extract(epoch from ($1 - clock_timestamp()))) + 0.05)");
+        cross.Parameters.AddWithValue(deadline);
+        await cross.ExecuteNonQueryAsync(ct);
+        await transaction.RollbackAsync(ct);
+        await Assert.That((await actor).Receipt?.DecisionId).IsNotEqualTo(decision.Id);
+        var successor = await fixture.WaitForAsync("timed-out successor", async () =>
+            (await ReadApprovalAsync(fixture, approval.Id))?.SuccessorInvocation);
+        var terminal = (await ReadApprovalAsync(fixture, approval.Id))!;
+        await Assert.That(terminal.Outcome).IsEqualTo(DurableApprovalOutcome.TimedOut);
+        await Assert.That(terminal.DecidedAt!.Value).IsGreaterThanOrEqualTo(deadline);
+        await Assert.That((await fixture.ReadVisitAsync(successor))!.Visit.Intent.Node).IsEqualTo("rejected");
+        var repeat = await fixture.Coordinator.ExpireApprovalAsync(new(open.Run, approval.Id, approval.WakeToken!.Value), cancellationToken: ct);
+        await Assert.That(repeat.Receipt!.DecisionId).IsEqualTo(terminal.DecisionId);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+    }
+
     [Test]
     public async Task UnboundedApprovalWithoutWindowRollsBackAndDrainsThroughTheNormalRoute()
     {
