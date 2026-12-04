@@ -9,6 +9,7 @@ using Bifrost.Contracts;
 using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
@@ -534,8 +535,11 @@ public sealed partial class WorkflowCoordinatorTests
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
         var epoch = await gate.InitializeAsync($"no-registrar-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
+        var listener = new StartupListener();
         var error = await Assert.ThrowsAsync<RecoveryGateException>(() => Fixture.StartAsync(
+            configureProducer: services => services.AddSingleton<IHostedService>(listener),
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), recovery: new(gate, epoch)));
+        await Assert.That(listener.Started).IsFalse();
         await Assert.That(error!.Message.Contains("independent worker artifact registrar", StringComparison.Ordinal)).IsTrue();
     }
 
@@ -549,13 +553,65 @@ public sealed partial class WorkflowCoordinatorTests
         var epoch = await gate.InitializeAsync($"overridden-supervisor-{Guid.NewGuid():N}");
         var runner = new SupervisorRunner { ExpectedRecoveryEpoch = epoch };
         var limits = NewSupervisorLimits();
+        var listener = new StartupListener();
         var error = await Assert.ThrowsAsync<RecoveryGateException>(() => Fixture.StartAsync(
+            configureProducer: services => services.AddSingleton<IHostedService>(listener),
             supervisedRunner: runner, supervisedLimits: limits, recovery: new(gate, epoch),
             supervisorOverride: services => new AttemptSupervisor(
                 services.GetRequiredService<WorkflowTransactions>(), services.GetRequiredService<PostgresAllocator>(),
                 services.GetRequiredService<IDocumentStore>(), services.GetRequiredService<DurableOutcomeWriter>(),
                 runner, runner, services.GetRequiredService<IDurableResultReader>(), runner, limits)));
+        await Assert.That(listener.Started).IsFalse();
         await Assert.That(error!.Message).Contains("host's issued recovery epoch");
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    [Arguments("ready", null)]
+    [Arguments("launcher", "The isolated runner must enforce the independent recovery epoch")]
+    [Arguments("catalog", "The catalog shares the protected PostgreSQL system identifier.")]
+    public async Task ProtectedSupervisorChecksTheRunnerAndCatalogBeforeListeners(string scenario, string? failure)
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"listener-{Guid.NewGuid():N}");
+        var authority = new SupervisorArtifactAuthority(keyAvailable: true);
+        var catalog = new PostgresRecoveryCatalog(scenario == "catalog" ? workload : control, new(authority));
+        if (scenario != "catalog")
+        {
+            await using var query = workload.CreateCommand("SELECT (pg_control_system()).system_identifier::text");
+            await catalog.InitializeAsync(new RecoveryPosition((string)(await query.ExecuteScalarAsync())!, 1, "0/0"));
+        }
+
+        var runner = new SupervisorRunner { ExpectedRecoveryEpoch = scenario == "launcher" ? null : epoch };
+        var listener = new StartupListener();
+        Task<Fixture> StartAsync() => Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            recovery: new(gate, epoch), recoveryCatalog: catalog, recoveryArtifacts: authority,
+            configureProducer: services => services.AddSingleton<IHostedService>(listener));
+        if (failure is null)
+        {
+            await using var ready = await StartAsync();
+            await Assert.That(listener.Started).IsTrue();
+            return;
+        }
+
+        var error = await Assert.ThrowsAsync<RecoveryGateException>(StartAsync);
+        await Assert.That(error!.Message).Contains(failure);
+        await Assert.That(listener.Started).IsFalse();
+    }
+
+    private sealed class StartupListener : IHostedService
+    {
+        public bool Started { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            this.Started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 
     private sealed class SupervisorArtifactAuthority(bool keyAvailable) : IWorkerRecoveryArtifactSource, IRecoveryArtifactReader
