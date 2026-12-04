@@ -820,5 +820,29 @@
     "contract": "JobStartKeyV1",
     "valid": true,
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\"}"
+  },
+  {
+    "name": "read local receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"00:00:06\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "read maximum durable receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":true,\"receiptRetention\":\"10675199.02:48:05.4775807\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "reject negative receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"-00:00:06\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "reject clock overflow",
+    "contract": "JobCapabilitiesV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"00:99:00\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
   }
 ]

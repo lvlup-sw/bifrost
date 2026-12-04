@@ -49,6 +49,7 @@ public sealed class WireConformanceTests
                     nameof(JobAttemptHistoryV1) => RoundTrip<JobAttemptHistoryV1>(bytes),
                     nameof(JobAttemptHistoryV2) => RoundTrip<JobAttemptHistoryV2>(bytes),
                     nameof(JobOutcomeHistoryV1) => RoundTrip<JobOutcomeHistoryV1>(bytes),
+                    nameof(JobCapabilitiesV1) => RoundTrip<JobCapabilitiesV1>(bytes),
                     nameof(JobStartKeyV1) => RoundTrip<JobStartKeyV1>(bytes),
                     nameof(JobStartV1) => RoundTrip<JobStartV1>(bytes),
                     nameof(JobRequestV1) => RoundTrip<JobRequestV1>(bytes),

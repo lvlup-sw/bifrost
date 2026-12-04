@@ -262,9 +262,9 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion, LocalResultSnapshot Snapshot);
 }
 
-internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults
+internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults, IStandaloneJobCapabilities
 {
-    internal async ValueTask<JobCarrierCapabilities?> CapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
+    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
         await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) == JobStartAccess.Allowed && ledger.HasJob(job)
             ? new(false, ledger.Lifetime, false, false,
                 services.IsService(typeof(Strategos.Services.Scheduling.IWorkflowScheduleOperations)),
@@ -316,9 +316,4 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
             _ => new JobStartResult.Rejected(JobStartFailure.NotFound),
         };
     }
-}
-
-internal sealed class ScopedLocalCapabilities(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobCapabilities
-{
-    public ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken ct) => jobs.CapabilitiesAsync(caller, job, ct);
 }

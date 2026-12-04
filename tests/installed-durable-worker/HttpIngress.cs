@@ -22,7 +22,11 @@ internal static class HttpIngress
     {
         await using var app = await OpenAsync(services, role, key, principal, ct);
         using var http = Connect(app, new HttpClientHandler(), "fixture");
-        var client = new JobClient(new BifrostClient(http), WorkerJson.Default.Options);
+        var transport = new BifrostClient(http);
+        var advertised = await transport.GetCapabilitiesAsync(job.Key, ct);
+        Require(advertised is { Durable: true } && advertised == await services.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct),
+            "HTTP and DI advertise the same durable guarantees");
+        var client = new JobClient(transport, WorkerJson.Default.Options);
         Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult.Accepted(first, true), "HTTP recovers DI receipt");
         var invalid = new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         Require(await client.StartJobAsync(job, -1, "invalid", ct) == invalid && await direct.StartJobAsync(job, -1, "invalid", ct) == invalid,
@@ -71,6 +75,7 @@ internal static class HttpIngress
         builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, Authentication>("fixture", _ => { });
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobStore>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobResults>());
+        builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobCapabilities>());
         builder.Services.AddBifrostJobHttp().AddBifrostHttpJob(role, key, WorkerJson.Default.Int32,
             (caller, _) => caller.ActorId == "producer", input => input >= 0);
         var app = builder.Build();

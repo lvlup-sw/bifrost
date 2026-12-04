@@ -6,7 +6,7 @@ using Bifrost.Transport;
 namespace Bifrost.Client;
 
 /// <inheritdoc/>
-public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransport
+public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransport, IJobCapabilities
 {
     /// <inheritdoc/>
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default) =>
@@ -38,6 +38,28 @@ public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransp
         var result = await ReadJobResponseAsync<JobResultV1>(response, 1_048_576, cancellationToken).ConfigureAwait(false);
         return result is null || (result.Job == job && result.WorkId == workId.ToString("N")) ? result :
             throw new HttpRequestException("The server returned another standalone job's result.");
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken cancellationToken = default)
+    {
+        _ = WireJson.Serialize(job);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneCapabilitiesPath(job));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        var wire = await ReadJobResponseAsync<JobCapabilitiesV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        if (wire is null)
+        {
+            return null;
+        }
+
+        if (wire.Job != job || !TimeSpan.TryParseExact(wire.ReceiptRetention, "c", System.Globalization.CultureInfo.InvariantCulture, out var retention)
+            || retention < TimeSpan.Zero)
+        {
+            throw new HttpRequestException("The capabilities do not match the job or contain an invalid retention interval.");
+        }
+
+        return new(wire.Durable, retention, wire.DependencyLimits, wire.ExternalWait, wire.Scheduling, wire.Management);
     }
 
     private async ValueTask<JobStartResult> SendStartAsync(JobKeyV1 job, string deliveryKey, byte[] body, bool lookup,

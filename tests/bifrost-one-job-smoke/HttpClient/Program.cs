@@ -13,6 +13,13 @@ using var anonymous = Connect(null);
 var jobs = Jobs(owner);
 var other = Jobs(foreign);
 var job = EchoContract.Jobs.EchoV1;
+var capabilities = await new BifrostClient(owner).GetCapabilitiesAsync(job.Key, ct);
+if (capabilities is not { Durable: false, ExternalWait: false } || capabilities.ReceiptRetention <= TimeSpan.Zero ||
+    await new BifrostClient(owner).GetCapabilitiesAsync(job.Key with { Version = 2 }, ct) is not null)
+{
+    throw new InvalidOperationException("The HTTP-only producer could not discover this local job’s retention and capabilities.");
+}
+
 const string delivery = "lost-response";
 try
 {

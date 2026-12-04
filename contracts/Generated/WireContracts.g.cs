@@ -254,6 +254,17 @@ public sealed record JobAttemptHistoryV2(
     JobAttemptEventV2[] Entries,
     long? NextAfter = null);
 
+/// <summary>Capabilities visible for one registered job and authenticated caller.</summary>
+public sealed record JobCapabilitiesV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    bool Durable,
+    string ReceiptRetention,
+    bool DependencyLimits,
+    bool ExternalWait,
+    bool Scheduling,
+    bool Management);
+
 /// <summary>The recorded result of a committed replacement decision.</summary>
 public sealed record JobEffectFreeRerunReceiptWireV1(
     long SchemaVersion,
@@ -646,6 +657,7 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobAttemptEventV2))]
 [JsonSerializable(typeof(JobAttemptHistoryV1))]
 [JsonSerializable(typeof(JobAttemptHistoryV2))]
+[JsonSerializable(typeof(JobCapabilitiesV1))]
 [JsonSerializable(typeof(JobEffectFreeRerunReceiptWireV1))]
 [JsonSerializable(typeof(JobEffectFreeRerunRequestWireV1))]
 [JsonSerializable(typeof(JobExternalWaitHistoryV1))]

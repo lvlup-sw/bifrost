@@ -35,7 +35,8 @@ public static class DurableProducerRegistration
             sp.GetRequiredService<DurableDispatcher>(), window));
         services.TryAddScoped<IStandaloneJobStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         services.TryAddScoped<IStandaloneJobResults>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
-        services.TryAddScoped<IJobCapabilities, DurableJobCapabilities>();
+        services.TryAddScoped<IStandaloneJobCapabilities, DurableJobCapabilities>();
+        services.TryAddScoped<IJobCapabilities, ScopedJobCapabilities>();
         return services;
     }
 

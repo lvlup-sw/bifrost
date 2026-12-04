@@ -72,6 +72,29 @@ public static partial class JobHttpEndpoints
         await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
     }
 
+    private static async Task ReadCapabilitiesAsync(HttpContext context, JobKeyV1 job)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (ResolvePrincipal(context) is not { } identity)
+        {
+            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            return;
+        }
+
+        var ct = context.RequestAborted;
+        var store = context.RequestServices.GetRequiredService<IStandaloneJobCapabilities>();
+        var caps = await store.GetCapabilitiesAsync(new(identity.TenantId, identity.ActorId), job, ct).ConfigureAwait(false);
+        if (caps is null)
+        {
+            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            return;
+        }
+
+        var wire = new JobCapabilitiesV1(1, job, caps.Durable, caps.ReceiptRetention.ToString("c", CultureInfo.InvariantCulture),
+            caps.DependencyLimits, caps.ExternalWait, caps.Scheduling, caps.Management);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(wire), ct).ConfigureAwait(false);
+    }
+
     private static async Task ReadStandaloneStatusAsync(HttpContext context, JobKeyV1 job, Guid workId)
     {
         if (ResolvePrincipal(context) is not { } identity)
