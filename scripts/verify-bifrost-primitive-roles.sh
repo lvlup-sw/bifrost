@@ -18,14 +18,16 @@ version=${version%.nupkg}
 probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 mkdir "$probe/consumer"
-cp "$root"/tests/bifrost-primitive-roles/Consumer.csproj "$probe/consumer/"
+cp "$root"/tests/bifrost-primitive-roles/{Consumer.csproj,NuGet.Config} "$probe/consumer/"
+export BIFROST_PRIMITIVE_FEED="$archives"
+export BIFROST_PRIMITIVE_DEPENDENCIES="${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
 cp "$root/Directory.Packages.props" "$probe/consumer/"
 cp "$root"/tests/Strategos.Services.Tests/{DispatchSelectionVectors,LocalExecutionTests*,LocalScheduleRestartTests,LocalScheduleRetentionTests,LocalSchedulerHarnessTests,ScheduleExecutionTests}.cs "$probe/consumer/"
 cp "$root"/tests/Strategos.Quartz.Tests/*.cs "$probe/consumer/"
 cp -r "$root/tests/Strategos.Quartz.Tests/Fixtures" "$probe/consumer/"
 cd "$probe/consumer"
 dotnet restore --packages "$probe/packages" -p:PrimitiveVersion="$version" \
-  --source "$archives" --source "${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
+  --configfile NuGet.Config
 
 # Fixed-version contracts can also reside in another package feed. Compare the
 # restored bytes for each transitive product archive with the candidate feed.
