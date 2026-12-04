@@ -89,21 +89,59 @@ public sealed class LocalDispatcher : IAsyncDisposable
                 throw new InvalidOperationException("The dispatcher job route or worker input schema does not match.");
             }
 
-            if (job.Dependency is not null || job.ReceiptRetention is { } required && (receiptLifetime is null || required > receiptLifetime))
+            if (job.ReceiptRetention is { } required && (receiptLifetime is null || required > receiptLifetime))
             {
-                throw new NotSupportedException("Local dispatch requires supported dependency and receipt retention policies.");
+                throw new NotSupportedException("Local dispatch requires a sufficient receipt retention policy.");
             }
         }
 
         this.worker = worker;
         var actualClock = clock ?? TimeProvider.System;
+        var dependencyGate = new Lock();
+        var dependencies = new Dictionary<string, (int Limit, LocalDependency Permit)>(StringComparer.Ordinal);
         this.pools = manifest.Pools.ToImmutableDictionary(pool => pool.Key, pool =>
         {
             var configured = this.CheckLimits(pool, limits);
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
                 ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
                 : null;
-            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering);
+            var required = this.jobs.Values.Where(job => job.Pool == pool.Key && job.Dependency is not null).ToArray();
+            var declared = configured.DependencyLimits;
+            if (required.Select(job => job.Dependency!).Distinct(StringComparer.Ordinal).Count() != (declared?.Count ?? 0))
+            {
+                throw new ArgumentException($"Pool '{pool.Key}' must configure each compiled dependency.", nameof(limits));
+            }
+
+            var permits = new Dictionary<VersionedKey, LocalDependency>();
+            foreach (var job in required)
+            {
+                var name = job.Dependency!;
+                if (declared is null || !declared.TryGetValue(name, out int limit) || limit <= 0)
+                {
+                    throw new ArgumentException($"Pool '{pool.Key}' needs a positive limit for dependency '{name}'.", nameof(limits));
+                }
+
+                if (!dependencies.TryGetValue(name, out var shared))
+                {
+                    shared = (limit, new LocalDependency(limit));
+                    dependencies.Add(name, shared);
+                }
+                else if (shared.Limit != limit)
+                {
+                    throw new ArgumentException($"Pools disagree on the service limit for dependency '{name}'.", nameof(limits));
+                }
+
+                permits.Add(job.Key, shared.Permit);
+            }
+
+            var local = new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering,
+                permits.Count == 0 ? new Lock() : dependencyGate, permits);
+            foreach (var permit in permits.Values.Distinct())
+            {
+                permit.Register(local);
+            }
+
+            return local;
         }, StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {

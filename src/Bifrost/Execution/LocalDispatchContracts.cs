@@ -25,6 +25,10 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
     /// <summary>The deployment's limits for an individual fairness key within a tenant.</summary>
     public LocalFairnessKeyLimits? FairnessKey { get; init; }
 
+    /// <summary>Positive concurrent handler limits for compiled named dependencies used by this pool.
+    /// Pools sharing a dependency within the dispatcher must declare the same limit.</summary>
+    public IReadOnlyDictionary<string, int>? DependencyLimits { get; init; }
+
     /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
     public int? RelaxedStripeCount { get; init; }
 

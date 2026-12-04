@@ -1,0 +1,131 @@
+using Microsoft.Extensions.Time.Testing;
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Services.Tests;
+
+public sealed partial class LocalExecutionTests
+{
+    [Test]
+    [Arguments(PoolOrdering.FirstInFirstOut)]
+    [Arguments(PoolOrdering.PoolWidePriority)]
+    [Arguments(PoolOrdering.TenantRotation)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
+    public async Task NamedDependencySkipsBlockedWorkAndWakesTheNextPoolOnHandlerExit(PoolOrdering ordering)
+    {
+        var service = Service.Create("dependencies");
+        var a = service.Pool("a").OrderBy(ordering);
+        var b = service.Pool("b").OrderBy(ordering);
+        var first = service.Job("first", 1, ValueSchema, ValueSchema).In(a).Handler("first").RequiresDependency("renderer");
+        var second = service.Job("second", 1, ValueSchema, ValueSchema).In(b).Handler("second").RequiresDependency("renderer");
+        var plain = service.Job("plain", 1, ValueSchema, ValueSchema).In(b).Handler("plain");
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var firstJob = TypedJob<string, string>.From(first);
+        var secondJob = TypedJob<string, string>.From(second);
+        var plainJob = TypedJob<string, string>.From(plain);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var clock = new FakeTimeProvider(Start);
+        using var deadline = new CancellationTokenSource(Timeout);
+        using var cancellation = new CancellationTokenSource();
+        var worker = new WorkerBindings(graph.Worker, graph.Digest)
+            .Bind(firstJob, "first", async (_, value, _) =>
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(deadline.Token);
+                throw new InvalidOperationException(value);
+            })
+            .Bind(secondJob, "second", (_, value, _) => ValueTask.FromResult(value))
+            .Bind(plainJob, "plain", (_, value, _) => ValueTask.FromResult(value)).Build();
+        var limits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
+        {
+            DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 },
+        };
+        var both = new Dictionary<string, LocalPoolLimits> { ["a"] = limits, ["b"] = limits };
+        LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock);
+        both["b"] = limits with { DependencyLimits = null };
+        Assert.Throws<ArgumentException>(() => Open());
+        both["b"] = limits with { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } };
+        Assert.Throws<ArgumentException>(() => Open());
+        both["b"] = limits;
+        await using var host = Open();
+        await using var isolated = Open();
+        var holding = host.TryDispatch(firstJob, Request("tenant", "holding", clock)).Ticket!;
+        try
+        {
+            await entered.Task.WaitAsync(deadline.Token);
+            var canceled = host.TryDispatch(secondJob, Request("tenant", "canceled", clock), cancellation.Token).Ticket!;
+            var blocked = host.TryDispatch(secondJob, Request("tenant", "blocked", clock)).Ticket!;
+            cancellation.Cancel();
+            await Assert.That(canceled.Completion.IsCanceled).IsTrue();
+            var free = host.TryDispatch(plainJob, Request("tenant", "plain", clock)).Ticket!;
+            await Assert.That(await free.Completion.WaitAsync(deadline.Token)).IsEqualTo("plain");
+            var independent = isolated.TryDispatch(secondJob, Request("tenant", "isolated", clock)).Ticket!;
+            await Assert.That(await independent.Completion.WaitAsync(deadline.Token)).IsEqualTo("isolated");
+            await Assert.That(blocked.Completion.IsCompleted).IsFalse();
+            release.TrySetResult();
+            await Assert.That(await blocked.Completion.WaitAsync(deadline.Token)).IsEqualTo("blocked");
+            await Assert.That(holding.Completion.IsFaulted).IsTrue();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    [Test]
+    public async Task SharedDependencyHonorsCapacityUntilCanceledHandlersActuallyExit()
+    {
+        var service = Service.Create("dependency-capacity");
+        var pool = service.Pool("work").PerTenantConcurrency(4);
+        var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var job = TypedJob<string, string>.From(def);
+        var twoEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int active = 0;
+        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "render", async (_, input, _) =>
+        {
+            var count = Interlocked.Increment(ref active);
+            if (count > 2) throw new InvalidOperationException("Dependency limit exceeded.");
+            if (count == 2) twoEntered.TrySetResult();
+            try
+            {
+                await release.Task.WaitAsync(Timeout);
+                return input;
+            }
+            finally
+            {
+                Interlocked.Decrement(ref active);
+            }
+        }).Build();
+        using var cancel = new CancellationTokenSource();
+        var clock = new FakeTimeProvider(Start);
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["work"] = new(4, 4, 4, TimeSpan.Zero) { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } },
+        };
+        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock);
+        var first = host.TryDispatch(job, Request("a", "first", clock), cancel.Token).Ticket!;
+        var second = host.TryDispatch(job, Request("b", "second", clock)).Ticket!;
+        try
+        {
+            await twoEntered.Task.WaitAsync(Timeout);
+            cancel.Cancel();
+            var third = host.TryDispatch(job, Request("c", "third", clock)).Ticket!;
+            var health = host.FindPoolHealth("work")!.Value;
+            await Assert.That(health.Pending).IsEqualTo(1);
+            await Assert.That(health.Concurrency.Active).IsEqualTo(2);
+            release.TrySetResult();
+            await Assert.That(await third.Completion.WaitAsync(Timeout)).IsEqualTo("third");
+            await Assert.That(await second.Completion.WaitAsync(Timeout)).IsEqualTo("second");
+            await Assert.That(async () => await first.Completion.WaitAsync(Timeout)).Throws<OperationCanceledException>();
+            await Assert.That(first.Completion.IsCanceled).IsTrue();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+}
