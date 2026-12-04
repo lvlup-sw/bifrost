@@ -217,6 +217,29 @@ public sealed class BifrostClient
             : throw new HttpRequestException("The server returned invalid scoped work search results.");
     }
 
+    /// <summary>Finds authorized retained work from one native physical allocation pool.</summary>
+    /// <remarks>Use the returned cursor with the same query and credentials to read the next page.</remarks>
+    public async Task<JobPoolSearchPageV1?> SearchPoolAsync(JobPoolSearchV1 query, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        if (!JobHttpProtocol.IsValid(query))
+        {
+            throw new ArgumentException("Pool search requires a bounded admission window of at most one day.", nameof(query));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.PoolSearch)
+        {
+            Content = new ByteArrayContent(WireJson.Serialize(query)),
+        };
+        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+            .ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobPoolSearchPageV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(query, page)
+            ? page
+            : throw new HttpRequestException("The server returned invalid pool work search results.");
+    }
+
     private static void ValidateWorkId(JobKeyV1 job, Guid workId)
     {
         ArgumentNullException.ThrowIfNull(job);

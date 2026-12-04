@@ -131,6 +131,46 @@ public sealed class TransportTests
     }
 
     [Test]
+    public async Task PoolSearchClientValidatesThePhysicalPoolAndNewestFirstVisibleReceipts()
+    {
+        var query = new JobPoolSearchV1(1, Job, "tenant-a", "native-export", Now.AddMinutes(-2), Now.AddMinutes(1), 2);
+        var recent = new JobStatusV1(1, new ReceiptV1(1, Job, query.TenantId, "recent", "op-recent",
+            Guid.NewGuid().ToString("N"), 1, Now, Now.AddMinutes(5)), JobStateV1.Pending, 0);
+        var old = recent with
+        {
+            Receipt = recent.Receipt with
+            {
+                InvocationId = "old", OperationKey = "op-old", WorkId = Guid.NewGuid().ToString("N"), AcceptedAt = Now.AddMinutes(-1),
+            },
+        };
+        var valid = new JobPoolSearchPageV1(1, query.PhysicalPool, [recent, old], "protected-token");
+        using (var handler = new PoolSearchResponseHandler(valid))
+        using (var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") })
+        {
+            var page = (await new BifrostClient(http).SearchPoolAsync(query))!;
+            await Assert.That(page.Items.Select(item => item.Receipt.WorkId)).IsEquivalentTo(
+                valid.Items.Select(item => item.Receipt.WorkId));
+            await Assert.That(handler.Path).IsEqualTo("/bifrost/v1/jobs/search/pool");
+            await Assert.That(handler.Method).IsEqualTo(HttpMethod.Post);
+            await Assert.That(handler.Query).IsEqualTo(query);
+        }
+
+        JobPoolSearchPageV1[] incompatible =
+        [
+            valid with { PhysicalPool = "another-pool" },
+            valid with { Items = [old, recent] },
+            valid with { Items = [recent, recent] },
+            valid with { Items = [recent, old with { Receipt = old.Receipt with { TenantId = "another-tenant" } }] },
+        ];
+        foreach (var page in incompatible)
+        {
+            using var handler = new PoolSearchResponseHandler(page);
+            using var http = new HttpClient(handler) { BaseAddress = new Uri("http://localhost/") };
+            await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(http).SearchPoolAsync(query));
+        }
+    }
+
+    [Test]
     public async Task WorkStatusClientUsesReadOnlyTransportAndRejectsAMismatchedReceipt()
     {
         var request = Create("tenant-a", "export:status");
@@ -522,6 +562,26 @@ public sealed class TransportTests
             var response = new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new ByteArrayContent(body) };
             response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             return Task.FromResult(response);
+        }
+    }
+
+    private sealed class PoolSearchResponseHandler(JobPoolSearchPageV1 page) : HttpMessageHandler
+    {
+        internal string? Path { get; private set; }
+
+        internal HttpMethod? Method { get; private set; }
+
+        internal JobPoolSearchV1? Query { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            this.Path = request.RequestUri?.AbsolutePath;
+            this.Method = request.Method;
+            this.Query = WireJson.Deserialize<JobPoolSearchV1>(
+                await request.Content!.ReadAsByteArrayAsync(cancellationToken));
+            var content = new ByteArrayContent(WireJson.Serialize(page));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
         }
     }
 

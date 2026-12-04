@@ -123,6 +123,25 @@ public sealed record JobOutcomeHistoryV1(
     JobOutcomeHistoryEntryV1[] Entries,
     long? NextAfter = null);
 
+/// <summary>A newest-first page of currently visible work for the requested physical allocation pool.</summary>
+public sealed record JobPoolSearchPageV1(
+    long SchemaVersion,
+    string PhysicalPool,
+    JobStatusV1[] Items,
+    string? Cursor = null);
+
+/// <summary>Find retained workflow work within one authorized physical allocation pool.</summary>
+public sealed record JobPoolSearchV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string TenantId,
+    string PhysicalPool,
+    DateTimeOffset AdmittedFrom,
+    DateTimeOffset AdmittedBefore,
+    long Limit,
+    JobStateV1? State = null,
+    string? Cursor = null);
+
 /// <summary>A portable job submission. Input is validated by the declared application schema.</summary>
 public sealed record JobRequestV1(
     long SchemaVersion,
@@ -296,6 +315,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]
+[JsonSerializable(typeof(JobPoolSearchPageV1))]
+[JsonSerializable(typeof(JobPoolSearchV1))]
 [JsonSerializable(typeof(JobRequestV1))]
 [JsonSerializable(typeof(JobResultV1))]
 [JsonSerializable(typeof(JobScopeSearchPageV1))]

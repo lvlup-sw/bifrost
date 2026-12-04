@@ -99,7 +99,7 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct,
-        Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null)
+        Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null, bool enablePoolSearch = true)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -115,12 +115,27 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
-        if (fixture.RemoteWorkSearch is { } workSearch)
+        var scopeSearch = fixture.RemoteWorkSearch;
+        var poolSearch = fixture.RemotePoolWorkSearch;
+        if (scopeSearch is not null || (poolSearch is not null && enablePoolSearch))
         {
-            builder.Services.AddSingleton(workSearch);
             builder.Services.AddSingleton<Microsoft.AspNetCore.DataProtection.IDataProtectionProvider>(
                 new Microsoft.AspNetCore.DataProtection.EphemeralDataProtectionProvider());
+        }
+
+        if (scopeSearch is not null)
+        {
+            builder.Services.AddSingleton(scopeSearch);
             builder.Services.UseBifrostScopedWorkSearch();
+        }
+
+        if (poolSearch is not null)
+        {
+            builder.Services.AddSingleton(poolSearch);
+            if (enablePoolSearch)
+            {
+                builder.Services.UseBifrostPoolWorkSearch();
+            }
         }
 
         var app = builder.Build();

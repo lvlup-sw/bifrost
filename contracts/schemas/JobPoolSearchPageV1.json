@@ -1,0 +1,167 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchPageV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "physicalPool": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/JobStatusV1"
+      },
+      "maxItems": 100
+    },
+    "cursor": {
+      "$ref": "#/$defs/WorkSearchCursor"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "physicalPool",
+    "items"
+  ],
+  "description": "A newest-first page of currently visible work for the requested physical allocation pool.",
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "JobStateV1": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "succeeded",
+        "failed",
+        "cancelled",
+        "superseded",
+        "reviewRequired"
+      ]
+    },
+    "JobStatusV1": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "receipt": {
+          "$ref": "#/$defs/ReceiptV1"
+        },
+        "state": {
+          "$ref": "#/$defs/JobStateV1"
+        },
+        "revision": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "receipt",
+        "state",
+        "revision"
+      ],
+      "description": "The current state of an exact retained admission. Revision is zero until an outcome commits.",
+      "additionalProperties": false
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "ReceiptV1": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "type": "number",
+          "const": 1
+        },
+        "job": {
+          "$ref": "#/$defs/JobKeyV1"
+        },
+        "tenantId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "invocationId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "operationKey": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "workId": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "generation": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "acceptedAt": {
+          "$ref": "#/$defs/UtcInstant"
+        },
+        "admissionDeadline": {
+          "$ref": "#/$defs/UtcInstant"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "job",
+        "tenantId",
+        "invocationId",
+        "operationKey",
+        "workId",
+        "generation",
+        "acceptedAt",
+        "admissionDeadline"
+      ],
+      "description": "Retained record of the decision that admitted a job.",
+      "additionalProperties": false
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    },
+    "UtcInstant": {
+      "type": "string",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+      "format": "date-time",
+      "description": "An absolute UTC instant with zero to seven fractional-second digits."
+    },
+    "WorkSearchCursor": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+      "description": "An opaque continuation protected by the current host."
+    }
+  }
+}

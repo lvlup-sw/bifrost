@@ -414,6 +414,48 @@
     "json": "{\"schemaVersion\":1,\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
   },
   {
+    "name": "physical pool search",
+    "contract": "JobPoolSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "pool search requires a physical pool",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "pool search rejects target tenant override",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\",\"targetTenantId\":\"tenant-2\"}"
+  },
+  {
+    "name": "pool search rejects invalid continuation",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AA==\"}"
+  },
+  {
+    "name": "pool search rejects oversized limits",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":101,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "empty physical pool results",
+    "contract": "JobPoolSearchPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"physicalPool\":\"producer-v2\",\"items\":[]}"
+  },
+  {
+    "name": "pool search page excludes raw work anchors",
+    "contract": "JobPoolSearchPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"physicalPool\":\"producer-v2\",\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
+  },
+  {
     "name": "attempt completion correlates its committed outcome",
     "contract": "JobAttemptHistoryV2",
     "valid": true,

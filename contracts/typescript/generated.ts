@@ -89,6 +89,25 @@ export interface JobOutcomeHistoryV1 {
   readonly nextAfter?: SequenceNumber;
 }
 
+export interface JobPoolSearchPageV1 {
+  readonly schemaVersion: 1;
+  readonly physicalPool: Identifier;
+  readonly items: ReadonlyArray<JobStatusV1>;
+  readonly cursor?: WorkSearchCursor;
+}
+
+export interface JobPoolSearchV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly tenantId: Identifier;
+  readonly physicalPool: Identifier;
+  readonly admittedFrom: UtcInstant;
+  readonly admittedBefore: UtcInstant;
+  readonly limit: number;
+  readonly state?: JobStateV1;
+  readonly cursor?: WorkSearchCursor;
+}
+
 export interface JobRequestV1 {
   readonly schemaVersion: 1;
   readonly job: JobKeyV1;
@@ -213,6 +232,8 @@ export interface WireTypes {
   readonly JobKeyV1: JobKeyV1;
   readonly JobOutcomeHistoryEntryV1: JobOutcomeHistoryEntryV1;
   readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
+  readonly JobPoolSearchPageV1: JobPoolSearchPageV1;
+  readonly JobPoolSearchV1: JobPoolSearchV1;
   readonly JobRequestV1: JobRequestV1;
   readonly JobResultV1: JobResultV1;
   readonly JobScopeSearchPageV1: JobScopeSearchPageV1;
@@ -241,6 +262,8 @@ export const schemaIds = {
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
   JobOutcomeHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
   JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
+  JobPoolSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchPageV1.json",
+  JobPoolSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchV1.json",
   JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
   JobScopeSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchPageV1.json",
@@ -618,6 +641,85 @@ export const schemaDocuments = {
       "entries"
     ],
     "description": "A bounded page of committed outcome revisions for one retained admission.",
+    "additionalProperties": false
+  },
+  "JobPoolSearchPageV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchPageV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "physicalPool": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json"
+        },
+        "maxItems": 100
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "physicalPool",
+      "items"
+    ],
+    "description": "A newest-first page of currently visible work for the requested physical allocation pool.",
+    "additionalProperties": false
+  },
+  "JobPoolSearchV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "tenantId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "physicalPool": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "admittedFrom": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "admittedBefore": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json"
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "tenantId",
+      "physicalPool",
+      "admittedFrom",
+      "admittedBefore",
+      "limit"
+    ],
+    "description": "Find retained workflow work within one authorized physical allocation pool.",
     "additionalProperties": false
   },
   "JobRequestV1": {

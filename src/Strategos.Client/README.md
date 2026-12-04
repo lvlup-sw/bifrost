@@ -12,6 +12,8 @@ Use `FindAttemptHistoryByWorkIdAsync(job, workId, after, limit)` to read tracked
 
 Use `SearchScopeAsync(query)` to discover retained work in one exact workflow scope and generation on an opted-in host. Pass the same versioned job, tenant, scope, generation, admission window, limit and optional state for the next page, along with the returned cursor. Use the same authenticated actor on each request. A host uses its current scope and visit policies on every page.
 
+Use `SearchPoolAsync(query)` on a host that opted into physical pool discovery. Supply the exact job, authenticated tenant, native physical pool, UTC admission window and optional state. Keep the original query and actor when passing the returned cursor. The client verifies the pool and newest-first visible results. Narrow the admission window if the server returns 422.
+
 Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.
 
 Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply the job key, allocated work ID and original decision ID. Hosts must opt in to the audit route.

@@ -77,6 +77,13 @@ public static partial class JobHttpEndpoints
                 (HttpContext context) => SearchScopeAsync(context, Math.Min(maxBodyBytes, 4096)));
         }
 
+        if (registered?.IsService(typeof(PoolSearchHttpRegistration)) == true &&
+            registered.IsService(typeof(IRemoteWorkflowPoolWorkSearch)))
+        {
+            group.MapPost(JobHttpProtocol.PoolSearch,
+                (HttpContext context) => SearchPoolAsync(context, Math.Min(maxBodyBytes, 4096)));
+        }
+
         return group;
     }
 

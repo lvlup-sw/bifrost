@@ -28,9 +28,21 @@ public static class RemoteJobHttpRegistration
         services.TryAddSingleton(new ScopeSearchHttpRegistration());
         return services;
     }
+
+    /// <summary>Opts into physical allocation pool search when a separate application discovery port is registered.</summary>
+    /// <remarks>Hosts spanning processes should configure a shared ASP.NET Data Protection key ring and application discriminator.</remarks>
+    public static IServiceCollection UseBifrostPoolWorkSearch(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddDataProtection();
+        services.TryAddSingleton(new PoolSearchHttpRegistration());
+        return services;
+    }
 }
 
 internal sealed class ScopeSearchHttpRegistration;
+
+internal sealed class PoolSearchHttpRegistration;
 
 internal sealed class RemoteJobHttpStore(IRemoteJobAdmission admission) : IJobAdmissionStore
 {

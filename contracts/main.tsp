@@ -120,6 +120,30 @@ model JobScopeSearchPageV1 {
   cursor?: WorkSearchCursor;
 }
 
+@doc("Find retained workflow work within one authorized physical allocation pool.")
+model JobPoolSearchV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  tenantId: Identifier;
+  physicalPool: Identifier;
+  admittedFrom: UtcInstant;
+  admittedBefore: UtcInstant;
+  @minValue(1)
+  @maxValue(100)
+  limit: integer;
+  state?: JobStateV1;
+  cursor?: WorkSearchCursor;
+}
+
+@doc("A newest-first page of currently visible work for the requested physical allocation pool.")
+model JobPoolSearchPageV1 {
+  schemaVersion: 1;
+  physicalPool: Identifier;
+  @maxItems(100)
+  items: JobStatusV1[];
+  cursor?: WorkSearchCursor;
+}
+
 @doc("One committed operator decision for an authorized retained job admission.")
 model JobActionAuditV1 {
   schemaVersion: 1;

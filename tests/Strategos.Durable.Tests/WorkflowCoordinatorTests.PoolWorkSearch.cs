@@ -57,7 +57,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(foreignPage.Next).IsNull();
         await Assert.That((await search.SearchAsync(principal, query with { State = JobStateV1.Succeeded }))!.Next).IsNull();
 
-        await Assert.That(await search.SearchAsync(principal with { ActorId = "other-actor" }, next)).IsNull();
+        await Assert.That(await search.SearchAsync(principal with { ActorId = "different-actor" }, next)).IsNull();
         await Assert.That(await search.SearchAsync(principal with { TenantId = "foreign-tenant" }, next)).IsNull();
         await Assert.That(await search.SearchAsync(principal, next with { Limit = 2 })).IsNull();
         await Assert.That(await search.SearchAsync(principal, next with { State = JobStateV1.Succeeded })).IsNull();
@@ -81,17 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await search.SearchAsync(principal, query))!.Items.Single().Receipt.WorkId)
             .IsEqualTo(first.Receipt.WorkId.ToString("N"));
 
-        var seeded = await fixture.ExecuteEffectFixtureSqlAsync("""
-            WITH retained AS (
-                INSERT INTO strategos_allocation.intent (tenant, invocation_id, scope, generation, pool, operation_key,
-                    request_fingerprint, payload, deadline, work_id, admitted_at)
-                SELECT $1, gen_random_uuid(), $2, $3, $4, 'pool-search-fixture-' || index,
-                    decode(repeat('00', 32), 'hex'), '0', $5 + interval '10 minutes', gen_random_uuid(), $5
-                FROM generate_series(1, 513) AS index
-                RETURNING work_id
-            )
-            SELECT count(*) FROM retained
-            """, firstRun.Tenant, firstRun.Scope, firstRun.Generation, pool, from.AddSeconds(1));
+        var seeded = await SeedUnlinkedPoolSearchReceiptsAsync(fixture, firstRun, pool, from.AddSeconds(1));
         await Assert.That(seeded).IsEqualTo(513L);
         var bounded = (await search.SearchAsync(principal, query))!;
         await Assert.That(bounded.WindowTooBroad).IsTrue();
@@ -110,6 +100,20 @@ public sealed partial class WorkflowCoordinatorTests
         }
     }
 
+    private static Task<object?> SeedUnlinkedPoolSearchReceiptsAsync(
+        Fixture fixture, WorkflowRunIdentity run, string pool, DateTimeOffset at) =>
+        fixture.ExecuteEffectFixtureSqlAsync("""
+            WITH retained AS (
+                INSERT INTO strategos_allocation.intent (tenant, invocation_id, scope, generation, pool, operation_key,
+                    request_fingerprint, payload, deadline, work_id, admitted_at)
+                SELECT $1, gen_random_uuid(), $2, $3, $4, 'pool-search-fixture-' || index,
+                    decode(repeat('00', 32), 'hex'), '0', $5 + interval '10 minutes', gen_random_uuid(), $5
+                FROM generate_series(1, 513) AS index
+                RETURNING work_id
+            )
+            SELECT count(*) FROM retained
+            """, run.Tenant, run.Scope, run.Generation, pool, at);
+
     private sealed class FixturePoolSearchAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowPoolSearchAccess
     {
         public string PhysicalPool { get; set; } = string.Empty;
@@ -126,6 +130,6 @@ public sealed partial class WorkflowCoordinatorTests
             ValueTask.FromResult(intent.Run.Tenant == principal.TenantId && AllowedActor(principal.ActorId) &&
                 (submit || intent.InvocationId != this.Hidden));
 
-        private static bool AllowedActor(string actor) => actor is "producer" or "other-actor";
+        private static bool AllowedActor(string actor) => actor is "producer" or "different-actor";
     }
 }

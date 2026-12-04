@@ -1,6 +1,6 @@
 # Bifrost wire contracts
 
-`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped work search, artifact and role binding. Both packages use the same source and package version. From the Strategos repository root, run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Strategos.Bifrost.Contracts.Tests` to check the shared fixtures.
+`main.tsp` defines the version 1 job key, request, result, receipt, job status, scoped and physical pool work search, artifact and role binding. Both packages use the same source and package version. From the Strategos repository root, run `npm --prefix contracts ci` to restore the pinned tools. Run `npm --prefix contracts run generate` to update the C# records, JSON Schema documents, and TypeScript types. Run `npm --prefix contracts test` and `dotnet run --project tests/Strategos.Bifrost.Contracts.Tests` to check the shared fixtures.
 
 ## Read and write contracts
 

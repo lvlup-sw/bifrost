@@ -12,6 +12,7 @@ internal static class JobHttpProtocol
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string StatusLookup = "/jobs/status";
     internal const string ScopeSearch = "/jobs/search";
+    internal const string PoolSearch = "/jobs/search/pool";
     private const string WorkResource = "/jobs/by-work";
     private const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
     internal const string WorkStatusPattern = WorkPattern + "/status";
@@ -173,6 +174,39 @@ internal static class JobHttpProtocol
                 receipt.AcceptedAt >= query.AdmittedBefore || (query.State is { } state && item.State != state) ||
                 !seen.Add(receipt.WorkId) || (previous is not null && (receipt.AcceptedAt < previous.AcceptedAt ||
                     (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) <= 0))))
+            {
+                return false;
+            }
+
+            previous = receipt;
+        }
+
+        return true;
+    }
+
+    internal static bool IsValid(JobPoolSearchV1 query) =>
+        query.Limit is >= 1 and <= 100 && query.AdmittedFrom.Offset == TimeSpan.Zero &&
+        query.AdmittedBefore.Offset == TimeSpan.Zero && query.AdmittedFrom < query.AdmittedBefore &&
+        query.AdmittedBefore - query.AdmittedFrom <= TimeSpan.FromDays(1);
+
+    internal static bool Matches(JobPoolSearchV1 query, JobPoolSearchPageV1 page)
+    {
+        if (page.PhysicalPool != query.PhysicalPool || page.Items is null || page.Items.Length > query.Limit ||
+            (page.Cursor is not null && page.Items.Length != query.Limit))
+        {
+            return false;
+        }
+
+        ReceiptV1? previous = null;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in page.Items)
+        {
+            if (item?.Receipt is not { } receipt || !Guid.TryParseExact(receipt.WorkId, "N", out Guid workId) ||
+                workId == Guid.Empty || !Matches(query.Job, workId, item) || receipt.TenantId != query.TenantId ||
+                receipt.AcceptedAt < query.AdmittedFrom || receipt.AcceptedAt >= query.AdmittedBefore ||
+                (query.State is { } state && item.State != state) || !seen.Add(receipt.WorkId) ||
+                (previous is not null && (receipt.AcceptedAt > previous.AcceptedAt ||
+                    (receipt.AcceptedAt == previous.AcceptedAt && string.CompareOrdinal(receipt.WorkId, previous.WorkId) >= 0))))
             {
                 return false;
             }
