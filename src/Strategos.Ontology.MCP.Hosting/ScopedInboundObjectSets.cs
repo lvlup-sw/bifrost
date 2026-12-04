@@ -15,10 +15,10 @@ namespace Strategos.Ontology.MCP.Hosting;
 // services translate only the approved shape into the typed Knowledge path.
 internal sealed class ScopedInboundObjectSets(
     OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services,
-    string? interfaceName = null, string? targetFilter = null, string? thenLink = null) : IObjectSetProvider
+    string? interfaceName = null, string? targetFilter = null, ReadOnlyMemory<string> remainingLinks = default) : IObjectSetProvider
 {
-    internal ScopedInboundObjectSets WithQueryOptions(string? requiredInterface, string? linkTargetFilter, string? secondLink) =>
-        new(graph, knowledge, scope, services, requiredInterface, linkTargetFilter, secondLink);
+    internal ScopedInboundObjectSets WithQueryOptions(string? requiredInterface, string? linkTargetFilter, ReadOnlyMemory<string> remaining) =>
+        new(graph, knowledge, scope, services, requiredInterface, linkTargetFilter, remaining);
 
     internal bool SupportsAssociationReads => knowledge.SupportsAssociationReads;
 
@@ -74,15 +74,15 @@ internal sealed class ScopedInboundObjectSets(
         {
             var bounded = await knowledge.ReadByDescriptorAsync(
                 scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct,
-                targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter), thenLink);
+                targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter), remainingLinks);
             return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
         }
-        catch (Exception error) when ((interfaceName is not null || targetFilter is not null || thenLink is not null)
+        catch (Exception error) when ((interfaceName is not null || targetFilter is not null || !remainingLinks.IsEmpty)
             && error is (UnauthorizedAccessException or NotSupportedException))
         {
-            var message = (thenLink, targetFilter) switch
+            var message = (remainingLinks.IsEmpty, targetFilter) switch
             {
-                (not null, _) => "The scoped two-link path is unavailable for this query.",
+                (false, _) => "The scoped link path is unavailable for this query.",
                 (_, not null) => "Scoped target filtering is unavailable for this query.",
                 _ => "Scoped interface narrowing is unavailable for this query.",
             };

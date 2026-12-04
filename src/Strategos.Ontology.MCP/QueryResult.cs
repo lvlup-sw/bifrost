@@ -15,6 +15,10 @@ public record QueryResult(
     public string? InterfaceName { get; init; }
     public string? Include { get; init; }
 
+    /// <summary>The ordered exact direct links requested for a scoped structural query.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? LinkPath { get; init; }
+
     /// <summary>The optional second named direct link used by the scoped structural query.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ThenTraverseLink { get; init; }

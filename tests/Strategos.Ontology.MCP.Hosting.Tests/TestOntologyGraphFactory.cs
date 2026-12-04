@@ -31,6 +31,8 @@ public sealed record TestOrder : Strategos.Ontology.ObjectSets.ISearchable
 
 public sealed record PageDocument(string Id, string Tenant, string Owner, string? Category);
 
+public sealed record PageNote(string Id, string Tenant, string Owner, string Topic);
+
 public sealed record TestPositionOrder(string Id, string Tenant, string Owner, TestPosition Position, TestOrder Order, string Note);
 
 public sealed record TestPositionPeer(string Id, string Tenant, string Owner, TestPosition From, TestPosition To, string Note);
@@ -129,6 +131,13 @@ public sealed class TestTradingDomainOntology : DomainOntology
         {
             obj.Key(row => row.Id);
             obj.Property(row => row.Category!);
+            obj.HasMany<PageNote>("Notes");
+        });
+
+        builder.Object<PageNote>(obj =>
+        {
+            obj.Key(row => row.Id);
+            obj.Property(row => row.Topic);
         });
 
         builder.Association<TestPositionOrder>("TestPositionOrder", association =>

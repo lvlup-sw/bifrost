@@ -22,3 +22,5 @@ Strategos.Ontology.MCP.QueryResult.TargetFilter.get -> string?
 Strategos.Ontology.MCP.QueryResult.TargetFilter.init -> void
 Strategos.Ontology.MCP.QueryResult.ThenTraverseLink.get -> string?
 Strategos.Ontology.MCP.QueryResult.ThenTraverseLink.init -> void
+Strategos.Ontology.MCP.QueryResult.LinkPath.get -> System.Collections.Generic.IReadOnlyList<string!>?
+Strategos.Ontology.MCP.QueryResult.LinkPath.init -> void

@@ -79,7 +79,8 @@ internal sealed class ScopedQueryCursorKey
 }
 
 internal sealed record ScopedQueryShape(
-    string ObjectType, string? Domain, string? Filter, string? TraverseLink, string? InterfaceName, string? Include, string? TargetFilter, string? ThenTraverseLink);
+    string ObjectType, string? Domain, string? Filter, string? TraverseLink, string? InterfaceName, string? Include, string? TargetFilter, string? ThenTraverseLink,
+    IReadOnlyList<string>? LinkPath);
 
 internal sealed class ScopedQueryCursorBinding(
     ScopedQueryCursorKey key, KnowledgeScope scope, string graphVersion, string grant)
@@ -96,10 +97,11 @@ internal sealed class ScopedQueryCursorBinding(
 
     private ArrayBufferWriter<byte> WriteQueryScope(ScopedQueryShape query)
     {
-        string purpose = (query.ThenTraverseLink, query.TargetFilter) switch
+        string purpose = (query.LinkPath, query.ThenTraverseLink, query.TargetFilter) switch
         {
-            (not null, _) => "Strategos.Ontology.MCP.structural-two-link-cursor.v1",
-            (_, not null) => "Strategos.Ontology.MCP.structural-target-filter-cursor.v1",
+            (not null, _, _) => "Strategos.Ontology.MCP.structural-link-path-cursor.v1",
+            (_, not null, _) => "Strategos.Ontology.MCP.structural-two-link-cursor.v1",
+            (_, _, not null) => "Strategos.Ontology.MCP.structural-target-filter-cursor.v1",
             _ => "Strategos.Ontology.MCP.structural-cursor.v1",
         };
         return this.WriteScope(purpose, writer =>
@@ -110,7 +112,18 @@ internal sealed class ScopedQueryCursorBinding(
             writer.WriteStringValue(query.TraverseLink);
             writer.WriteStringValue(query.InterfaceName);
             writer.WriteStringValue(query.Include);
-            if (query.ThenTraverseLink is not null)
+            if (query.LinkPath is not null)
+            {
+                writer.WriteStartArray();
+                foreach (string link in query.LinkPath)
+                {
+                    writer.WriteStringValue(link);
+                }
+
+                writer.WriteEndArray();
+                writer.WriteStringValue(query.TargetFilter);
+            }
+            else if (query.ThenTraverseLink is not null)
             {
                 writer.WriteStringValue(query.ThenTraverseLink);
                 writer.WriteStringValue(query.TargetFilter);
