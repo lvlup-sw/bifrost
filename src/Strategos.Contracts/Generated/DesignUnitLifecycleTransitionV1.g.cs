@@ -40,6 +40,21 @@ public sealed record DesignUnitLifecycleTransitionV1 : IJsonOnDeserialized, IJso
     [JsonRequired]
     public DesignUnitLifecycleTriggerV1 Trigger { get; init; } = default!;
 
+    /// <summary>
+    /// The condition over the facts of the unit at the trigger row that the
+    /// transition needs, in the closed action-predicate language. The bare
+    /// predicate, with no `expression` text. A guard uses only `all` and
+    /// `property-comparison`. Each comparison compares one fact of `facts` with
+    /// a boolean or an integer literal, and its `property` names the fact with
+    /// the declared `scalarKind`, `isNullable` false and no `enumTypeName`. A
+    /// guard with one comparison is that `property-comparison` itself, not an
+    /// `all` of one, as the runtime model normalizes a conjunction of one
+    /// operand. A guard with more comparisons is one `all` of them.
+    /// </summary>
+    [JsonPropertyName("guard")]
+    [JsonRequired]
+    public ActionPredicateV1 Guard { get; init; } = default!;
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 
@@ -49,5 +64,6 @@ public sealed record DesignUnitLifecycleTransitionV1 : IJsonOnDeserialized, IJso
     private void ValidateRequiredReferences()
     {
         global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(Trigger, "DesignUnitLifecycleTransitionV1.trigger");
+        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(Guard, "DesignUnitLifecycleTransitionV1.guard");
     }
 }

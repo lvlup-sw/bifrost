@@ -6,6 +6,7 @@
 
 import { z } from "zod";
 
+import { ActionPredicateV1Schema } from "./ActionPredicateV1.js";
 import { DesignUnitLifecycleStateV1Schema } from "./DesignUnitLifecycleStateV1.js";
 import { DesignUnitLifecycleTriggerV1Schema } from "./DesignUnitLifecycleTriggerV1.js";
 
@@ -13,6 +14,7 @@ export const DesignUnitLifecycleTransitionV1Schema = z.strictObject({
     "from": DesignUnitLifecycleStateV1Schema.optional(),
     "to": DesignUnitLifecycleStateV1Schema,
     "trigger": DesignUnitLifecycleTriggerV1Schema,
+    "guard": ActionPredicateV1Schema,
   });
 
 export type DesignUnitLifecycleTransitionV1 = z.infer<typeof DesignUnitLifecycleTransitionV1Schema>;

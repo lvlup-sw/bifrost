@@ -6,11 +6,13 @@
 
 import { z } from "zod";
 
+import { DesignUnitLifecycleFactV1Schema } from "./DesignUnitLifecycleFactV1.js";
 import { DesignUnitLifecycleStateEntryV1Schema } from "./DesignUnitLifecycleStateEntryV1.js";
 import { DesignUnitLifecycleTransitionV1Schema } from "./DesignUnitLifecycleTransitionV1.js";
 
 export const DesignUnitLifecycleV1Schema = z.strictObject({
     "states": z.array(DesignUnitLifecycleStateEntryV1Schema).min(1),
+    "facts": z.array(DesignUnitLifecycleFactV1Schema).min(1),
     "transitions": z.array(DesignUnitLifecycleTransitionV1Schema).min(1),
   });
 

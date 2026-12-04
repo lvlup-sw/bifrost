@@ -141,6 +141,7 @@ export * from "./DesignTestCheckV1.js";
 export * from "./DesignTestgenCaseV1.js";
 export * from "./DesignTestgenCheckV1.js";
 export * from "./DesignTouchesLinkV1.js";
+export * from "./DesignUnitLifecycleFactV1.js";
 export * from "./DesignUnitLifecycleStateEntryV1.js";
 export * from "./DesignUnitLifecycleStateV1.js";
 export * from "./DesignUnitLifecycleTransitionV1.js";

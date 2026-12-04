@@ -1,5 +1,6 @@
 import "@typespec/json-schema";
 import "./DesignUnit.tsp";
+import "../Ontology/ActionPredicates.tsp";
 
 using JsonSchema;
 
@@ -57,6 +58,25 @@ model DesignUnitLifecycleTriggerV1 {
 }
 
 /**
+ * One fact of a design unit at one ledger row, as a guard of the lifecycle
+ * table reads it. The guards compare facts by `name`, and `scalarKind` is the
+ * kind that each comparison of the fact declares.
+ */
+@extension("additionalProperties", false)
+model DesignUnitLifecycleFactV1 {
+  /** The name of the fact, for example `unit.pinned` or `tasks.count`. */
+  @minLength(1)
+  @pattern("\\S")
+  name: string;
+
+  /**
+   * The scalar kind of the fact. The table uses only `boolean` and `integer`:
+   * a guard compares a fact with a boolean or an integer literal.
+   */
+  scalarKind: ActionPredicateScalarKindV1;
+}
+
+/**
  * One transition of the design unit lifecycle table, as in an ontology
  * lifecycle transition descriptor. Each transition names one trigger event
  * type, so two event types that cause the same change are two transitions
@@ -72,15 +92,40 @@ model DesignUnitLifecycleTransitionV1 {
 
   /** The type of the ledger row that triggers the transition. */
   trigger: DesignUnitLifecycleTriggerV1;
+
+  /**
+   * The condition over the facts of the unit at the trigger row that the
+   * transition needs, in the closed action-predicate language. The bare
+   * predicate, with no `expression` text. A guard uses only `all` and
+   * `property-comparison`. Each comparison compares one fact of `facts` with
+   * a boolean or an integer literal, and its `property` names the fact with
+   * the declared `scalarKind`, `isNullable` false and no `enumTypeName`. A
+   * guard with one comparison is that `property-comparison` itself, not an
+   * `all` of one, as the runtime model normalizes a conjunction of one
+   * operand. A guard with more comparisons is one `all` of them.
+   */
+  guard: ActionPredicateV1;
 }
 
 /**
- * The lifecycle of a design unit as a table: each state, and each transition
- * with the state before, the state after and the event type of the ledger row
- * that triggers it. The names follow the ontology lifecycle descriptors. The
- * package publishes the table itself as the `DESIGN_UNIT_LIFECYCLE` constant
- * and as `design-units/lifecycle.json`. A transition that the table does not
- * hold does not occur.
+ * The lifecycle of a design unit as a table: each state, the facts of a unit
+ * that the guards read, and each transition with the state before, the state
+ * after, the event type of the ledger row that triggers it and its guard. The
+ * names follow the ontology lifecycle descriptors. The package publishes the
+ * table itself as the `DESIGN_UNIT_LIFECYCLE` constant and as
+ * `design-units/lifecycle.json`.
+ *
+ * The table picks each state. A transition occurs when the unit is in `from`
+ * (has no state, for a transition with no `from`), a ledger row of the trigger
+ * event type commits, and the guard holds over the facts of the unit at that
+ * row. `facts` defines each fact. A fact that is absent admits no transition:
+ * a comparison of an absent fact does not hold, and so neither does a guard
+ * that reads it. For one state, one trigger and one set of facts, at most one
+ * guard holds. When no transition occurs, the state of the unit does not
+ * change. A transition that the table does not hold does not occur. When one
+ * prepared row changes the text of a unit and also names it in `supersedes`,
+ * the unit is `superseded`, because the author named it: the guard of
+ * `revised` requires `unit.namedInSupersedes` to be false.
  *
  * Where the design ("Design units in Remit") allows two readings, the table
  * holds one:
@@ -107,6 +152,25 @@ model DesignUnitLifecycleV1 {
   /** Each state of the lifecycle, one entry per state. */
   @minItems(1)
   states: DesignUnitLifecycleStateEntryV1[];
+
+  /**
+   * Each fact of a unit at one ledger row that a guard reads, one entry per
+   * fact. The consumer derives the facts from the ledger and the units:
+   *
+   * - `unit.pinned`: The prepared row is the first row that pins this unit.
+   * - `unit.textChanged`: The prepared row pins a later design version of the same workflow with other text for this unit.
+   * - `unit.namedInSupersedes`: A unit of the prepared row names this unit in `supersedes`.
+   * - `batch.reachedTasks`: The tasks of the unit that the batch accepts or leaves unresolved.
+   * - `tasks.count`: The tasks of the unit.
+   * - `tasks.unresolved`: The tasks of the unit that are unresolved after the row.
+   * - `tasks.notSettled`: The tasks of the unit that are not settled after the row.
+   *
+   * The tasks of a task are the task itself. The tasks of a requirement are
+   * the tasks that implement it. The tasks of a decision are the tasks that it
+   * applies to, directly or through a requirement.
+   */
+  @minItems(1)
+  facts: DesignUnitLifecycleFactV1[];
 
   /** Each transition of the lifecycle, one entry per trigger event type. */
   @minItems(1)

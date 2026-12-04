@@ -51,11 +51,54 @@ const data: DesignUnitLifecycleV1 = {
       "terminal": true
     }
   ],
+  "facts": [
+    {
+      "name": "unit.pinned",
+      "scalarKind": "boolean"
+    },
+    {
+      "name": "unit.textChanged",
+      "scalarKind": "boolean"
+    },
+    {
+      "name": "unit.namedInSupersedes",
+      "scalarKind": "boolean"
+    },
+    {
+      "name": "batch.reachedTasks",
+      "scalarKind": "integer"
+    },
+    {
+      "name": "tasks.count",
+      "scalarKind": "integer"
+    },
+    {
+      "name": "tasks.unresolved",
+      "scalarKind": "integer"
+    },
+    {
+      "name": "tasks.notSettled",
+      "scalarKind": "integer"
+    }
+  ],
   "transitions": [
     {
       "to": "approved",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "property-comparison",
+        "property": {
+          "name": "unit.pinned",
+          "scalarKind": "boolean",
+          "isNullable": false
+        },
+        "operator": "equal",
+        "value": {
+          "kind": "boolean",
+          "value": true
+        }
       }
     },
     {
@@ -63,6 +106,63 @@ const data: DesignUnitLifecycleV1 = {
       "to": "settled",
       "trigger": {
         "eventType": "execution.settled"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "batch.reachedTasks",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.count",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.notSettled",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "integer",
+              "value": "0"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.unresolved",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "integer",
+              "value": "0"
+            }
+          }
+        ]
       }
     },
     {
@@ -70,6 +170,63 @@ const data: DesignUnitLifecycleV1 = {
       "to": "settled",
       "trigger": {
         "eventType": "execution.settled"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "batch.reachedTasks",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.count",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.notSettled",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "integer",
+              "value": "0"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.unresolved",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "integer",
+              "value": "0"
+            }
+          }
+        ]
       }
     },
     {
@@ -77,6 +234,37 @@ const data: DesignUnitLifecycleV1 = {
       "to": "unresolved",
       "trigger": {
         "eventType": "execution.settled"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "batch.reachedTasks",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.unresolved",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          }
+        ]
       }
     },
     {
@@ -84,6 +272,37 @@ const data: DesignUnitLifecycleV1 = {
       "to": "unresolved",
       "trigger": {
         "eventType": "execution.settled"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "batch.reachedTasks",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "tasks.unresolved",
+              "scalarKind": "integer",
+              "isNullable": false
+            },
+            "operator": "greater-than-or-equal",
+            "value": {
+              "kind": "integer",
+              "value": "1"
+            }
+          }
+        ]
       }
     },
     {
@@ -91,6 +310,37 @@ const data: DesignUnitLifecycleV1 = {
       "to": "revised",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.textChanged",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": true
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.namedInSupersedes",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": false
+            }
+          }
+        ]
       }
     },
     {
@@ -98,6 +348,37 @@ const data: DesignUnitLifecycleV1 = {
       "to": "revised",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.textChanged",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": true
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.namedInSupersedes",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": false
+            }
+          }
+        ]
       }
     },
     {
@@ -105,6 +386,37 @@ const data: DesignUnitLifecycleV1 = {
       "to": "revised",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "all",
+        "predicates": [
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.textChanged",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": true
+            }
+          },
+          {
+            "kind": "property-comparison",
+            "property": {
+              "name": "unit.namedInSupersedes",
+              "scalarKind": "boolean",
+              "isNullable": false
+            },
+            "operator": "equal",
+            "value": {
+              "kind": "boolean",
+              "value": false
+            }
+          }
+        ]
       }
     },
     {
@@ -112,6 +424,19 @@ const data: DesignUnitLifecycleV1 = {
       "to": "superseded",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "property-comparison",
+        "property": {
+          "name": "unit.namedInSupersedes",
+          "scalarKind": "boolean",
+          "isNullable": false
+        },
+        "operator": "equal",
+        "value": {
+          "kind": "boolean",
+          "value": true
+        }
       }
     },
     {
@@ -119,6 +444,19 @@ const data: DesignUnitLifecycleV1 = {
       "to": "superseded",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "property-comparison",
+        "property": {
+          "name": "unit.namedInSupersedes",
+          "scalarKind": "boolean",
+          "isNullable": false
+        },
+        "operator": "equal",
+        "value": {
+          "kind": "boolean",
+          "value": true
+        }
       }
     },
     {
@@ -126,6 +464,19 @@ const data: DesignUnitLifecycleV1 = {
       "to": "superseded",
       "trigger": {
         "eventType": "workflow.prepared"
+      },
+      "guard": {
+        "kind": "property-comparison",
+        "property": {
+          "name": "unit.namedInSupersedes",
+          "scalarKind": "boolean",
+          "isNullable": false
+        },
+        "operator": "equal",
+        "value": {
+          "kind": "boolean",
+          "value": true
+        }
       }
     }
   ]
