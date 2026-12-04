@@ -47,6 +47,8 @@ public sealed record TypedJob<TRequest, TResult>
 public sealed record JobAttemptContext(
     string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
 {
+    internal LocalResultSnapshot? ResultSnapshot { get; init; }
+
     /// <summary>The allocation identity, when the dispatcher or worker host supplies it.</summary>
     public Guid WorkId { get; init; }
 

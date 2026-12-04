@@ -801,6 +801,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                     WorkId = this.WorkId,
                     ActivationId = request.ActivationId,
                     Executable = request.Executable,
+                    ResultSnapshot = request.ResultSnapshot,
                 };
                 started = clock.GetTimestamp();
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));

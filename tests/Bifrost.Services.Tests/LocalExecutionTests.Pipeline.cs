@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -13,6 +15,33 @@ namespace Strategos.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
+    [Test]
+    public async Task ProducerReadsTheFrozenResultAfterTheHandlerScopeIsDisposed()
+    {
+        var definition = Service.Create("snapshot");
+        definition.Job("copy", 1, new Schema<int>("int"), new Schema<JsonElement>("json"))
+            .In(definition.Pool("shared")).Handler("copy");
+        var graph = ServiceCompiler.Compile(definition.Build()).Service!;
+        var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("copy", 1), new Schema<int>("int"), new Schema<JsonElement>("json"));
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => JsonDocument.Parse("42"));
+        builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
+            .UseLocalExecution().Bind(handle, (services, _, _, _) => ValueTask.FromResult(services.GetRequiredService<JsonDocument>().RootElement));
+        using var host = builder.Build();
+        await host.StartAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, 1, "scope");
+        await host.StopAsync();
+        var id = Guid.Parse(accepted.Receipt.WorkId);
+        var first = await client.GetResultAsync(handle, id);
+        var replay = await client.GetResultAsync(handle, id);
+        await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
+        await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
+    }
+
     [Test]
     public async Task StandaloneRetryReentersBothDecoratorsWithFreshScopesAndOneReceipt()
     {
