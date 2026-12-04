@@ -31,8 +31,12 @@ internal static class BifrostOperatorParity
         await Assert.That(forbidden!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
         var stop = new BifrostWorkStopClient(authorized);
-        var result = await stop.RequestStopAsync(job, first, cancelId, "queued cancellation");
+        await Assert.That((await stop.RequestStopAsync(job, first, cancelId, 4, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
+        var result = await stop.RequestStopAsync(job, first, cancelId, status.Revision, "queued cancellation");
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
+        await Assert.That(result.Audit!.ExpectedRevision).IsEqualTo(status.Revision);
+        await Assert.That(await stop.RequestStopAsync(job, first, cancelId, status.Revision, "queued cancellation")).IsEqualTo(result);
+        await Assert.That((await stop.RequestStopAsync(job, first, cancelId, status.Revision + 1, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That(await stop.RequestStopAsync(job, first, cancelId, "queued cancellation")).IsEqualTo(result);
         await Assert.That((await stop.RequestStopAsync(job, first, cancelId, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         var audit = await new BifrostWorkActionAuditClient(authorized).GetActionAuditAsync(job, first, cancelId);

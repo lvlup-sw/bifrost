@@ -8,12 +8,21 @@ internal sealed partial class LocalWorkManagement
 {
     /// <remarks>A queued item's first local revision is admission. Its wire outcome revision is still zero.</remarks>
     public ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId,
-        string reason, CancellationToken cancellationToken = default)
+        string reason, CancellationToken cancellationToken = default) =>
+        this.RequestStopAsync(principal, job, workId, decisionId, 0, reason, cancellationToken);
+
+    public ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId,
+        long expectedRevision, string reason, CancellationToken cancellationToken = default)
     {
         var hit = this.Find(principal, job, workId, LocalManagementOperation.Stop, cancellationToken);
         if (hit is not { } found)
         {
             return ValueTask.FromResult(new RemoteJobWorkStop(RemoteJobWorkStopStatus.NotFound));
+        }
+
+        if (expectedRevision != 0)
+        {
+            return ValueTask.FromResult(new RemoteJobWorkStop(RemoteJobWorkStopStatus.Conflict));
         }
 
         var decision = new LocalWorkDecision(decisionId, 1, principal.ActorId, reason);

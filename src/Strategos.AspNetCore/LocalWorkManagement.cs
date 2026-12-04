@@ -50,7 +50,8 @@ public static class LocalWorkManagementRegistration
         services.TryAddScoped<IRemoteWorkflowPoolWorkSearch>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteWorkflowWorkSearch>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteTenantCounts>(p => p.GetRequiredService<LocalWorkManagement>());
-        services.TryAddScoped<IRemoteJobWorkStop>(p => p.GetRequiredService<LocalWorkManagement>());
+        services.TryAddScoped<IRemoteRevisionCheckedJobWorkStop>(p => p.GetRequiredService<LocalWorkManagement>());
+        services.TryAddScoped<IRemoteJobWorkStop>(p => p.GetRequiredService<IRemoteRevisionCheckedJobWorkStop>());
         services.TryAddScoped<IRemoteJobActionAudit>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteJobEffectFreeRerun>(p => p.GetRequiredService<LocalWorkManagement>());
         services.TryAddScoped<IRemoteJobRerunLineage>(p => p.GetRequiredService<LocalWorkManagement>());
@@ -60,7 +61,7 @@ public static class LocalWorkManagementRegistration
 
 internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, ILocalWorkManagementAccess access) :
     IRemoteJobStatusByWorkId, IRemoteJobOutcomeHistory, IRemoteJobAttemptHistoryV2, IRemoteJobAttemptHistory,
-    IRemoteWorkflowPoolWorkSearch, IRemoteWorkflowWorkSearch, IRemoteTenantCounts, IRemoteJobWorkStop, IRemoteJobActionAudit,
+    IRemoteWorkflowPoolWorkSearch, IRemoteWorkflowWorkSearch, IRemoteTenantCounts, IRemoteRevisionCheckedJobWorkStop, IRemoteJobActionAudit,
     IRemoteJobEffectFreeRerun, IRemoteJobRerunLineage
 {
     public ValueTask<JobStatusV1?> FindStatusByWorkIdAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)

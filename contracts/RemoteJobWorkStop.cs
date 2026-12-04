@@ -25,3 +25,11 @@ public interface IRemoteJobWorkStop
     ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId,
         string reason, CancellationToken cancellationToken = default);
 }
+
+/// <summary>Stops retained work only at the outcome revision observed by the operator.</summary>
+public interface IRemoteRevisionCheckedJobWorkStop : IRemoteJobWorkStop
+{
+    /// <summary>Atomically checks the wire revision before recording the stop, or replays its exact committed receipt.</summary>
+    ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId,
+        long expectedRevision, string reason, CancellationToken cancellationToken = default);
+}

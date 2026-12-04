@@ -24,13 +24,16 @@ public static partial class JobHttpEndpoints
         {
             group.MapPost(WorkActionAuditHttpProtocol.StopRoute,
                 (HttpContext context, string service, string job, long version, Guid workId, Guid decisionId) =>
-                    RequestStopAsync(context, new(service, job, version), workId, decisionId));
+                    RequestStopAsync(context, new(service, job, version), workId, decisionId, null));
+            group.MapPost(WorkActionAuditHttpProtocol.Route + "/revisions/{expectedRevision:long}/stop",
+                (HttpContext context, string service, string job, long version, Guid workId, Guid decisionId, long expectedRevision) =>
+                    RequestStopAsync(context, new(service, job, version), workId, decisionId, expectedRevision));
         }
 
         return group;
     }
 
-    private static async Task RequestStopAsync(HttpContext context, JobKeyV1 job, Guid workId, Guid decisionId)
+    private static async Task RequestStopAsync(HttpContext context, JobKeyV1 job, Guid workId, Guid decisionId, long? expectedRevision)
     {
         if (AuthorizeWorkRead(context, job, workId) is not { } principal)
         {
@@ -67,15 +70,23 @@ public static partial class JobHttpEndpoints
             reason = null;
         }
 
-        if (decisionId == Guid.Empty || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
+        if (decisionId == Guid.Empty || expectedRevision is < 0 or >= 9_007_199_254_740_991 || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
 
         var stop = context.RequestServices.GetRequiredService<IRemoteJobWorkStop>();
-        var result = await stop.RequestStopAsync(new(principal.TenantId, principal.ActorId), job, workId, decisionId, reason!,
-            context.RequestAborted).ConfigureAwait(false);
+        if (expectedRevision.HasValue && stop is not IRemoteRevisionCheckedJobWorkStop)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var result = expectedRevision is { } revision
+            ? await ((IRemoteRevisionCheckedJobWorkStop)stop).RequestStopAsync(actor, job, workId, decisionId, revision, reason!, context.RequestAborted).ConfigureAwait(false)
+            : await stop.RequestStopAsync(actor, job, workId, decisionId, reason!, context.RequestAborted).ConfigureAwait(false);
         if (result.Status != RemoteJobWorkStopStatus.Recorded)
         {
             context.Response.StatusCode = result.Status == RemoteJobWorkStopStatus.Conflict
@@ -86,6 +97,7 @@ public static partial class JobHttpEndpoints
         var audit = result.Audit;
         if (audit is null || !WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit) ||
             audit.Receipt.TenantId != principal.TenantId || audit.Actor != principal.ActorId || audit.DecisionReason != reason ||
+            (expectedRevision.HasValue && expectedRevision != audit.ExpectedRevision) ||
             audit.Outcome is not (OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired))
         {
             throw new InvalidOperationException("The job store returned a stop receipt outside the requested admission scope.");

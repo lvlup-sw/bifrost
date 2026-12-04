@@ -19,8 +19,21 @@ public sealed class BifrostWorkStopClient
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     /// <summary>Records a stop or retrieves its original receipt after a retry.</summary>
-    public async Task<RemoteJobWorkStop> RequestStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, string reason,
+    public Task<RemoteJobWorkStop> RequestStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, string reason,
+        CancellationToken cancellationToken = default) =>
+        this.SendStopAsync(job, workId, decisionId, null, reason, cancellationToken);
+
+    /// <summary>Stops work at the specified wire outcome revision or reports a conflict.</summary>
+    public Task<RemoteJobWorkStop> RequestStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, long expectedRevision, string reason,
         CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(expectedRevision);
+        ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(expectedRevision, 9_007_199_254_740_991L);
+        return this.SendStopAsync(job, workId, decisionId, expectedRevision, reason, cancellationToken);
+    }
+
+    private async Task<RemoteJobWorkStop> SendStopAsync(JobKeyV1 job, Guid workId, Guid decisionId, long? expectedRevision, string reason,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
@@ -38,7 +51,8 @@ public sealed class BifrostWorkStopClient
         }
 
         using var request = new HttpRequestMessage(HttpMethod.Post,
-            JobHttpProtocol.Prefix.TrimStart('/') + WorkActionAuditHttpProtocol.Path(job, workId, decisionId) + "/stop")
+            JobHttpProtocol.Prefix.TrimStart('/') + WorkActionAuditHttpProtocol.Path(job, workId, decisionId) +
+            (expectedRevision is { } revision ? FormattableString.Invariant($"/revisions/{revision}/stop") : "/stop"))
         {
             Content = new ByteArrayContent(body.ToArray()),
         };
@@ -60,6 +74,7 @@ public sealed class BifrostWorkStopClient
         await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
         var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
         if (!WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit) || audit.DecisionReason != reason ||
+            (expectedRevision.HasValue && expectedRevision != audit.ExpectedRevision) ||
             audit.Outcome is not (OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired))
         {
             throw new HttpRequestException("The server returned a stop receipt for a different or invalid admission.");

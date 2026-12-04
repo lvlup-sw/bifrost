@@ -29,24 +29,29 @@ public static class DurableWorkStopRegistration
         ArgumentNullException.ThrowIfNull(services);
         services.AddStrategosDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowWorkStopAccess, TAccess>();
-        services.TryAddScoped<IRemoteJobWorkStop, DurableWorkStop>();
+        services.TryAddScoped<IRemoteRevisionCheckedJobWorkStop, DurableWorkStop>();
+        services.TryAddScoped<IRemoteJobWorkStop>(p => p.GetRequiredService<IRemoteRevisionCheckedJobWorkStop>());
         return services;
     }
 }
 
 internal sealed class DurableWorkStop(
-    DurableRemoteJobAdmission admissions, WorkflowTransactions transactions, IRemoteWorkflowWorkStopAccess access) : IRemoteJobWorkStop
+    DurableRemoteJobAdmission admissions, WorkflowTransactions transactions, IRemoteWorkflowWorkStopAccess access) : IRemoteRevisionCheckedJobWorkStop
 {
     public ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
         Guid decisionId, string reason, CancellationToken cancellationToken = default) =>
-        admissions.RequestWorkStopAsync(transactions, access, principal, job, workId, decisionId, reason, cancellationToken);
+        this.RequestStopAsync(principal, job, workId, decisionId, 0, reason, cancellationToken);
+
+    public ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
+        Guid decisionId, long expectedRevision, string reason, CancellationToken cancellationToken = default) =>
+        admissions.RequestWorkStopAsync(transactions, access, principal, job, workId, decisionId, expectedRevision, reason, cancellationToken);
 }
 
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<RemoteJobWorkStop> RequestWorkStopAsync(
         WorkflowTransactions transactions, IRemoteWorkflowWorkStopAccess stopAccess, RemoteJobPrincipal principal,
-        JobKeyV1 job, Guid workId, Guid decisionId, string reason, CancellationToken ct)
+        JobKeyV1 job, Guid workId, Guid decisionId, long expectedRevision, string reason, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
@@ -66,13 +71,13 @@ internal sealed partial class DurableRemoteJobAdmission
         var address = target.Visit.Intent.Address;
         return await transactions.ExecuteScopedAsync(ExecutionTransaction.Outcome, address.InvocationId, null,
             new RecoveryScope(address.Tenant, address.Scope),
-            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, reason, token), ct)
+            (context, token) => this.StageWorkStopAsync(context, stopAccess, principal, job, address, workId, decisionId, expectedRevision, reason, token), ct)
             .ConfigureAwait(false);
     }
 
     private async Task<RemoteJobWorkStop> StageWorkStopAsync(
         WorkflowTransactionContext context, IRemoteWorkflowWorkStopAccess stopAccess, RemoteJobPrincipal principal,
-        JobKeyV1 job, DispatchAddress address, Guid workId, Guid decisionId, string reason, CancellationToken ct)
+        JobKeyV1 job, DispatchAddress address, Guid workId, Guid decisionId, long expectedRevision, string reason, CancellationToken ct)
     {
         var tx = context.Transaction;
         var observed = await allocator.ObserveVisitAsync(tx, address.Tenant, address.Scope, address.InvocationId, ct).ConfigureAwait(false);
@@ -98,13 +103,13 @@ internal sealed partial class DurableRemoteJobAdmission
             var prior = original == decisionId
                 ? await PostgresAllocator.FindActionAuditAsync(tx, intent, visit.Route.Pool, workId, decisionId, ct).ConfigureAwait(false)
                 : null;
-            return prior?.Actor == principal.ActorId && prior.DecisionReason == reason
+            return prior?.Actor == principal.ActorId && prior.DecisionReason == reason && prior.ExpectedRevision == expectedRevision
                 ? new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, prior.Receipt), decisionId.ToString("N"),
                     prior.Actor, prior.ExpectedRevision, prior.CommittedRevision, ToWireOutcome(prior.Outcome), prior.RecordedAt, prior.DecisionReason))
                 : new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        if (observed.ActiveGeneration != address.Generation || observed.CurrentOutcome is not null ||
+        if (expectedRevision != 0 || observed.ActiveGeneration != address.Generation || observed.CurrentOutcome is not null ||
             visit.Visit.Phase != DispatchPhase.AwaitingOutcome || visit.Visit.CancellationRequested)
         {
             return new(RemoteJobWorkStopStatus.Conflict);
