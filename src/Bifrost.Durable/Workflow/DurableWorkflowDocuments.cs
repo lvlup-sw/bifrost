@@ -156,6 +156,7 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowCompensationDecisionDocument>();
         options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
         options.Schema.For<WorkflowSupervisorBudget>();
+        options.Schema.For<WorkflowDependencyBucket>();
     }
 
     internal static async Task OpenCaseAsync(

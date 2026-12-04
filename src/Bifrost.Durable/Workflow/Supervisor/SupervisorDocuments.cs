@@ -22,8 +22,25 @@ internal sealed record WorkflowSupervisorLaunch(
     bool EffectFreePlan = false, WorkflowEffectIntent? PinnedExternalEffect = null, string? WaitReason = null,
     DateTimeOffset? RecheckAt = null, long WaitCount = 0, DateTimeOffset? InheritedWaitUntil = null)
 {
+    public string? DependencyKey { get; init; }
+
+    public bool ReleaseDependencyWhileParked { get; init; }
+
+    public bool DependencyHeld { get; init; }
+
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
 }
 
 internal sealed record WorkflowSupervisorBudget(
     string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);
+
+internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuota Quota, decimal Tokens, DateTimeOffset RefilledAt)
+{
+    internal void RequireQuota(DurableDependencyQuota configured)
+    {
+        if (Quota != configured)
+        {
+            throw new InvalidOperationException("The shared dependency already has different pinned limits.");
+        }
+    }
+}

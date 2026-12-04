@@ -1,3 +1,5 @@
+using Marten;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
@@ -56,9 +58,17 @@ public static class SupervisorRegistration
             cancellationToken.ThrowIfCancellationRequested();
             await using var scope = scopes.CreateAsyncScope();
             var services = scope.ServiceProvider;
-            services.GetRequiredService<DurableDispatchRoutes>().RequireSupervisorBudget(services.GetRequiredService<SupervisorLimits>().Budget);
+            var routes = services.GetRequiredService<DurableDispatchRoutes>();
+            routes.RequireSupervisorBudget(services.GetRequiredService<SupervisorLimits>().Budget);
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken).ConfigureAwait(false);
+            await using var read = services.GetRequiredService<IDocumentStore>().QuerySession();
+            foreach (var route in routes.NamedDependencies)
+            {
+                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(route.Dependency!, cancellationToken).ConfigureAwait(false);
+                bucket?.RequireQuota(route.DependencyQuota!);
+            }
+
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
                 polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)
             {

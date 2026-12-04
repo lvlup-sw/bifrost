@@ -4,7 +4,7 @@ using Bifrost.Contracts;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Supervisor;
 
-internal sealed class TestProvider(DurableWorkerHandlers handlers) : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
+internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? recheck = null) : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {
     public bool EnforcesLaunchAuthority => true;
 
@@ -65,9 +65,9 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers) : IIsolatedWo
         return (await StartAsync(old.Request, old.Claim, ct)).State == IsolatedWorkerState.Unknown;
     }
 
-    private static IsolatedWorkerObservation Observe(Launch launch)
+    private IsolatedWorkerObservation Observe(Launch launch)
     {
-        if (!launch.Output.IsCompleted) return new(IsolatedWorkerState.ExternalWait) { WaitReason = "test provider is parked" };
+        if (!launch.Output.IsCompleted) return new(IsolatedWorkerState.ExternalWait) { WaitReason = "test provider is parked", RecheckAt = recheck is { } delay ? DateTimeOffset.UtcNow + delay : null };
         if (!launch.Output.IsCompletedSuccessfully) return new(IsolatedWorkerState.Failed);
         var output = launch.Output.Result;
         return new(IsolatedWorkerState.Succeeded, 1, CreateArtifact(launch.Request, output), output, launch.Request.ActivationId,
