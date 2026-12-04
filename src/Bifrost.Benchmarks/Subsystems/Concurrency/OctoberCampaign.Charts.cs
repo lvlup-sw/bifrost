@@ -98,24 +98,30 @@ internal sealed partial class OctoberCampaign
         int left = offsetX + 78, right = offsetX + 515, top = offsetY + 100, bottom = offsetY + 302;
         bool logY = chart == "speedup", bar = chart == "doubling";
         var points = panel.Traces.SelectMany(t => t.Points).ToArray();
-        double max = Math.Max(points.Max(p => p.Max), panel.References.Select(r => r.Y).DefaultIfEmpty(0).Max()) * 1.1;
-        double min = logY ? Math.Min(0.5, points.Min(p => p.Min) * 0.8) : 0;
-        int minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
-        double X(int x)
-        {
-            double fraction = Math.Log2((double)x / minX) / Math.Log2((double)maxX / minX);
-            return bar ? left + 20 + ((right - left - 40) * fraction) : left + ((right - left) * fraction);
-        }
-
-        double Y(double y) => bottom - ((bottom - top) * (logY ? Math.Log2(y / min) / Math.Log2(max / min) : y / max));
-        var group = new XElement(Svg + "g", A("data-panel", panel.Name), A("data-xscale", bar ? "category" : "log"), A("data-yscale", logY ? "log" : "linear"));
+        var (min, max) = VerticalLimits(points, panel, chart);
+        double minX = points.Min(p => p.X), maxX = points.Max(p => p.X);
+        double leftBound = bar ? -0.575 : Math.Log2(minX) - (0.05 * Math.Log2(maxX / minX));
+        double rightBound = bar ? 6.575 : Math.Log2(maxX) + (0.05 * Math.Log2(maxX / minX));
+        double X(int x) => left + ((right - left) * ((bar ? Math.Log2(x) - 1 : Math.Log2(x)) - leftBound) / (rightBound - leftBound));
+        double Y(double y) => bottom - ((bottom - top) * (logY ? Math.Log2(y / min) / Math.Log2(max / min) : (y - min) / (max - min)));
+        var group = new XElement(Svg + "g", A("data-panel", panel.Name), A("data-xscale", bar ? "category" : "log"), A("data-yscale", logY ? "log" : "linear"),
+            A("data-xmin", bar ? leftBound : Math.Pow(2, leftBound)), A("data-xmax", bar ? rightBound : Math.Pow(2, rightBound)), A("data-ymin", min), A("data-ymax", max));
         root.Add(group);
         group.Add(TextAt(left, top - 34, panel.Name, 14, "start"));
         if (chart is "scaling" or "speedup" or "buffering") group.Add(Rect(X(64), top, X(128) - X(64), bottom - top, "#e7e6e1"));
-        var ticks = logY ? Enumerable.Range(-3, 12).Select(i => Math.Pow(2, i)).Where(v => v >= min && v <= max) : Enumerable.Range(0, 5).Select(i => max * i / 4);
+        int divisions = chart is "doubling" or "pair-latency" or "buffered-latency" ? 9 : 8;
+        double rawStep = (max - min) / divisions;
+        double magnitude = Math.Pow(10, Math.Floor(Math.Log10(rawStep)));
+        double step = new[] { 1d, 2, 2.5, 5, 10 }.Select(v => v * magnitude).First(v => v >= rawStep);
+        int precision = 0;
+        while (precision < 12 && Math.Abs(Math.Round(step * Math.Pow(10, precision)) - (step * Math.Pow(10, precision))) > 1e-8) precision++;
+        var ticks = logY ? Enumerable.Range(-3, 12).Select(i => Math.Pow(2, i)).Where(v => v >= min && v <= max)
+            : Enumerable.Range((int)Math.Ceiling(min / step), (int)Math.Floor(max / step) - (int)Math.Ceiling(min / step) + 1).Select(i => i * step);
         foreach (double v in ticks)
         {
-            group.Add(Line(left, Y(v), right, Y(v), "#deddd8"), TextAt(left - 6, Y(v) + 3, v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + (logY ? "×" : ""), 9, "end"));
+            var label = TextAt(left - 6, Y(v) + 3, CampaignSvg.Number(v, logY ? "G" : $"F{precision}") + (logY ? "×" : ""), 9, "end");
+            label.Add(A("data-ytick", v));
+            group.Add(Line(left, Y(v), right, Y(v), "#deddd8"), label);
         }
 
         string xLabel = chart switch { "doubling" => "Thread-count increase", "stickiness" => "Stickiness", "pair-latency" or "buffered-latency" => "Fixed queue population", _ => "Threads" };
@@ -127,18 +133,30 @@ internal sealed partial class OctoberCampaign
         foreach (int x in points.Select(p => p.X).Distinct().Order())
         {
             string tick = bar ? $"{x / 2} → {x}" : x switch { 1000 => "1k", 100000 => "100k", 1000000 => "1M", _ => x.ToString(System.Globalization.CultureInfo.InvariantCulture) };
-            group.Add(TextAt(X(x), bottom + 16, tick, 9));
+            var label = TextAt(X(x), bottom + 16, tick, 9);
+            label.Add(A("data-xtick", bar ? Math.Log2(x) - 1 : x));
+            group.Add(label);
         }
 
-        int legendX = left;
+        if (offsetX == 0 && offsetY == 0 && chart != "speedup")
+        {
+            int legendX = left;
+            var legends = panel.References.Select(r => (r.Name, Color: chart == "stickiness" ? Palette[1] : "#52514e"))
+                .Concat(panel.Traces.Where(_ => !bar).Select(t => (t.Name, t.Color)));
+            foreach (var (name, color) in legends)
+            {
+                var label = TextAt(legendX, top - 12, name, 9, "start");
+                label.SetAttributeValue("fill", color);
+                label.Add(A("data-legend", name));
+                group.Add(label);
+                legendX += (name.Length * 5) + 18;
+            }
+        }
+
         foreach (var trace in panel.Traces)
         {
             var series = new XElement(Svg + "g", A("data-series", trace.Name));
             group.Add(series);
-            var legend = TextAt(legendX, top - 12, trace.Name, 9, "start");
-            legend.SetAttributeValue("fill", trace.Color);
-            group.Add(legend);
-            legendX += (trace.Name.Length * 5) + 18;
             if (!bar)
             {
                 var path = new XElement(Svg + "polyline", A("fill", "none"), A("stroke", trace.Color), A("points", string.Join(' ', trace.Points.Select(p => Invariant($"{X(p.X):F3},{Y(p.Mean):F3}")))));
@@ -174,8 +192,35 @@ internal sealed partial class OctoberCampaign
             if (chart == "stickiness") line.SetAttributeValue("stroke", Palette[1]);
             referenceIndex++;
             line.Add(A("data-reference", name), A("data-value", value));
-            group.Add(line, TextAt(right, Y(value) - 4, name, 9, "end"));
+            group.Add(line);
         }
+    }
+
+    private static (double Min, double Max) VerticalLimits(Point[] points, Panel panel, string chart)
+    {
+        double low = points.Min(p => p.Min), high = points.Max(p => p.Max);
+        double margin = (high - low) * 0.05;
+        if (margin == 0) margin = high * 0.05;
+        double min = low - margin, max = high + margin;
+        foreach (var (_, value) in panel.References)
+        {
+            low = Math.Min(low, value);
+            high = Math.Max(high, value);
+            if (value < min || value > max)
+            {
+                margin = (high - low) * 0.05;
+                min = low - margin;
+                max = high + margin;
+            }
+        }
+
+        return chart switch
+        {
+            "pair-latency" => (min, max),
+            "doubling" => (0, Math.Max(2.2, points.Max(p => p.Max) * 1.15)),
+            "speedup" => (Math.Min(0.5, points.Min(p => p.Min) * 0.8), max),
+            _ => (0, max),
+        };
     }
 
     private static XAttribute A(string key, object value) => new(key, value);
