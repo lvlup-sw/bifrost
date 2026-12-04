@@ -16,7 +16,7 @@ quartz="$scratch/Strategos.Quartz.Tests"
 durable="$scratch/Strategos.Durable.Tests"
 cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$quartz/"
 cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$quartz/"
-cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Archive{,Support}.cs "$durable/"
+cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.Archive{,Support,Native}.cs "$durable/"
 cp "$root/tests/Bifrost.Durable.Tests/Fixtures/ArchivedPortableJournal.sql" "$quartz/Fixtures/BifrostInboxRetention.sql" "$durable/"
 # Use fixed source names in the config and pass source locations as environment substitutions.
 export BIFROST_ARCHIVE_FEED="$feed"

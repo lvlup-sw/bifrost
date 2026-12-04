@@ -16,6 +16,9 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
     /// <summary>Enables local operator history and bounds retained completed work per pool. Zero disables tracking.</summary>
     public int TerminalHistoryCapacity { get; init; }
 
+    /// <summary>Delays the virtual rank of batch work in a priority pool. Zero preserves admission-time ranking.</summary>
+    public TimeSpan BatchPenalty { get; init; }
+
     /// <summary>Optional lower ceiling on total queued work for a tenant when admitting batch work.</summary>
     public int? BatchPendingPerTenant { get; init; }
 
@@ -87,6 +90,8 @@ public sealed record LocalDispatchRequest<TRequest>(
     string Tenant, Guid InvocationId, OperationKey Operation, DateTimeOffset Deadline,
     TRequest Input, PoolWorkClass Class = PoolWorkClass.Batch, Guid? EffectId = null)
 {
+    internal LocalHandlerRetry? HandlerRetry { get; init; }
+
     /// <summary>An optional cooperative limit that starts when the local handler begins.</summary>
     public TimeSpan? AttemptTimeout { get; init; }
 

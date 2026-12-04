@@ -75,6 +75,8 @@ internal static class ExecutionTelemetry
     internal static void ChangeActive(int delta) => Interlocked.Add(ref active, delta);
 
     // Keep the selected handler attempt even if a listener fails.
+    internal static void RetryHandler() => Interlocked.Increment(ref attempts);
+
     internal static void StartHandler(PoolWorkClass workClass, TimeSpan wait)
     {
         Interlocked.Increment(ref attempts);

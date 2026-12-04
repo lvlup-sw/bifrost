@@ -150,7 +150,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
         Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
     {
         var route = this.Prepare(job, request);
-        var admission = route.Pool.Admit(job.Key, request, route.Key, route.Handler, cancellationToken, restore, null);
+        request = this.worker.ApplyBudget(job.Key, request);
+        var admission = route.Pool.Admit(job.Key, request, route.Key, route.Handler, cancellationToken, restore, null,
+            route.Pool.Observer?.CapturePayload(request.Input) ?? default);
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
     }
@@ -162,7 +164,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
         var route = this.Prepare(job, request);
-        var admission = await route.Pool.AdmitAsync(job.Key, request, route.Key, route.Handler, cancellationToken).ConfigureAwait(false);
+        request = this.worker.ApplyBudget(job.Key, request);
+        var admission = await route.Pool.AdmitAsync(job.Key, request, route.Key, route.Handler, cancellationToken,
+            route.Pool.Observer?.CapturePayload(request.Input) ?? default).ConfigureAwait(false);
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
     }
@@ -175,7 +179,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
-            request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive) || request.Generation is < 1 or > 9007199254740991 ||
+            request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default) || request.Generation is < 1 or > 9007199254740991 ||
             request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512 ||
             (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || Encoding.UTF8.GetByteCount(scope) > 512)))
         {
@@ -294,6 +298,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
             configured.Pending > pool.MaximumCapacity || configured.Pending <= 0 || configured.PendingPerTenant <= 0 ||
             configured.TerminalHistoryCapacity < 0 || configured.BatchPendingPerTenant is <= 0 || configured.BatchPendingPerTenant > configured.PendingPerTenant ||
             configured.PendingPerTenant > configured.Pending || configured.Concurrency <= 0 || pool.PerTenantConcurrency <= 0 ||
+            configured.BatchPenalty < TimeSpan.Zero || configured.BatchPenalty > TimeSpan.FromDays(365) ||
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {
             throw new ArgumentException($"Pool '{pool.Key}' is missing valid deployment limits.", nameof(limits));

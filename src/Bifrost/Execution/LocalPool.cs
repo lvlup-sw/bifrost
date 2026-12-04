@@ -32,7 +32,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     internal RelaxedDispatchTopology? Topology => topology;
 
     internal async ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
-        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
+        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
+        LocalObservedPayload payload)
     {
         bool waiting = false;
         try
@@ -44,7 +45,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 lock (this.gate)
                 {
                     bool canWait = waiting || this.waitingProducers < limits.Pending;
-                    var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, canWait);
+                    var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, payload, canWait);
                     if (!canWait || !IsFull(admission.Outcome))
                     {
                         return admission;
@@ -106,7 +107,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
-        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage, bool waitOnFull = false)
+        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage, LocalObservedPayload payload, bool waitOnFull = false)
     {
         if (restore is not null)
         {
@@ -161,16 +162,16 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             long sequence = checked(++this.admissionSequence);
-            var rank = fifo ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost);
+            var rank = fifo ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
             if (restore is not null)
             {
                 this.RequireHistory().KeepCommand(attempt.WorkId, () =>
                 {
-                    var replacement = restore();
+                    var replacement = restore() with { HandlerRetry = request.HandlerRetry, AttemptTimeout = request.AttemptTimeout };
                     return ancestry =>
                     {
-                        var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry);
+                        var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry, payload);
                         return (admitted.Outcome, admitted.Ticket?.WorkId);
                     };
                 });
@@ -179,7 +180,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             if (this.Observer is { } observer)
             {
                 attempt.Notice = new(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
-                    LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, observer.IncludePayload ? request.Input : null);
+                    LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, payload.Value)
+                {
+                    PayloadCaptureFailed = payload.Failed,
+                };
                 observer.Record(attempt.Notice);
             }
 
@@ -201,7 +205,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             if ((!waitOnFull || !IsFull(outcome)) && this.Observer is { } observer)
             {
                 observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
-                    null, outcome, null, observer.IncludePayload ? request.Input : null));
+                    null, outcome, null, payload.Value)
+                {
+                    PayloadCaptureFailed = payload.Failed,
+                });
             }
 
             return new(outcome);
@@ -607,7 +614,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         this.history?.Transition(attempt.WorkId, state, now);
         if (attempt.Notice is { } notice)
         {
-            this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.HandlerStarted ? 1 : 0 });
+            this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.AttemptCount,
+                Duration = attempt.Duration, FailureType = attempt.FailureType });
         }
     }
 
@@ -758,7 +766,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             this.cancellation.Unregister();
         }
 
-        internal bool HandlerStarted { get; private protected set; }
+        internal TimeSpan? Duration { get; private protected set; }
+
+        internal string? FailureType { get; private protected set; }
+
+        internal int AttemptCount { get; private protected set; }
 
         internal abstract void Cancel();
 
@@ -795,25 +807,26 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
                 using var signal = timeout is not null
                     ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token) : null;
-                this.HandlerStarted = true;
-                var result = await handler(context, request.Input, signal?.Token ?? cancellationToken).ConfigureAwait(false);
+                var result = await this.ExecuteAsync(context, signal?.Token ?? cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started.Value));
+                this.Duration = clock.GetElapsedTime(started.Value);
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Duration);
                 finish?.Invoke(LocalWorkState.Succeeded);
                 this.completion.TrySetResult(result);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled,
-                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                this.Duration = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, this.Duration);
                 finish?.Invoke(LocalWorkState.Cancelled);
                 this.Cancel();
             }
             catch (Exception failure)
             {
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed,
-                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                this.Duration = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
+                this.FailureType = timeout?.IsCancellationRequested == true ? typeof(TimeoutException).FullName : failure.GetType().FullName;
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed, this.Duration);
                 finish?.Invoke(LocalWorkState.Failed);
                 this.completion.TrySetException(timeout?.IsCancellationRequested == true
                     ? new TimeoutException("The local handler reached its attempt timeout.", failure) : failure);
@@ -821,6 +834,55 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             finally
             {
                 timeout?.Dispose();
+            }
+        }
+
+        private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal)
+        {
+            var retry = request.HandlerRetry;
+            var delay = retry?.Delay ?? TimeSpan.Zero;
+            while (true)
+            {
+                signal.ThrowIfCancellationRequested();
+                ++this.AttemptCount;
+                if (this.AttemptCount > 1)
+                {
+                    ExecutionTelemetry.RetryHandler();
+                    context = context with { AttemptId = Guid.NewGuid() };
+                }
+
+                try
+                {
+                    if (retry?.PerAttemptTimeout is not { } duration)
+                    {
+                        return await handler(context, request.Input, signal).ConfigureAwait(false);
+                    }
+
+                    using var timeout = new CancellationTokenSource(duration, clock);
+                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(signal, timeout.Token);
+                    try
+                    {
+                        var result = await handler(context, request.Input, attempt.Token).ConfigureAwait(false);
+                        attempt.Token.ThrowIfCancellationRequested();
+                        return result;
+                    }
+                    catch (Exception error) when (timeout.IsCancellationRequested && !signal.IsCancellationRequested)
+                    {
+                        throw new TimeoutException("The local handler reached its per-attempt timeout.", error);
+                    }
+                }
+                catch (Exception error) when (retry is not null && this.AttemptCount < retry.MaximumAttempts &&
+                    !signal.IsCancellationRequested && error is not OperationCanceledException && retry.ShouldRetry(error))
+                {
+                    if (delay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(delay, clock, signal).ConfigureAwait(false);
+                        if (retry.ExponentialBackoff)
+                        {
+                            delay = TimeSpan.FromTicks(Math.Min(retry.Budget.Ticks, delay.Ticks * 2));
+                        }
+                    }
+                }
             }
         }
     }

@@ -103,6 +103,28 @@ public sealed class BifrostServiceBuilder
     /// <summary>Resolves dependencies in a fresh scope for each handler invocation.</summary>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
+        => this.BindCore(job, handler, validate, null);
+
+    /// <summary>Wraps a typed handler in application decorators, with an optional single retry budget.</summary>
+    public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job,
+        LocalJobHandler<TRequest, TResult> handler, IReadOnlyList<LocalJobDecorator<TRequest, TResult>> decorators,
+        LocalHandlerRetry? retry = null, Func<TRequest, bool>? validate = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        ArgumentNullException.ThrowIfNull(decorators);
+        retry?.Validate();
+        for (int index = decorators.Count - 1; index >= 0; --index)
+        {
+            ArgumentNullException.ThrowIfNull(decorators[index]);
+            handler = decorators[index](handler) ?? throw new ArgumentException("A decorator returned no handler.", nameof(decorators));
+        }
+
+        return this.BindCore(job, handler.Invoke, validate, retry);
+    }
+
+    private BifrostServiceBuilder BindCore<TRequest, TResult>(JobHandle<TRequest, TResult> job,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
+        Func<TRequest, bool>? validate, LocalHandlerRetry? retry)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
@@ -113,9 +135,14 @@ public sealed class BifrostServiceBuilder
         }
 
         var route = this.Service.Dispatcher.Jobs.Single(item => item.Key == declaration.Key);
+        if (retry is { MaximumAttempts: > 1 } && route.Recovery != JobRecovery.Idempotent)
+        {
+            throw new ArgumentException("Multiple local attempts require an explicitly idempotent job.", nameof(retry));
+        }
+
         var binding = new LocalStartBinding<TRequest, TResult>(new(declaration.Key, new(job.InputSchema), new(job.ResultSchema)),
             route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest)),
-            (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult)), handler, validate);
+            (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry);
         lock (this.gate)
         {
             if (this.frozen is not null || !this.bindings.TryAdd(job.Key, binding))

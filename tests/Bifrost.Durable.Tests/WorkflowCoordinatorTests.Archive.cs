@@ -46,15 +46,20 @@ public sealed partial class WorkflowCoordinatorTests
             builder.Services.AddAuthentication("fixture")
                 .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
             builder.Services.AddBifrostJobHttp();
+            AddNativeInvoice(builder.Services);
             builder.Services.AddStrategosRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
             await using var app = builder.Build();
             app.UseAuthentication();
             app.UseAuthorization();
             app.MapBifrostArchivedWork();
+            app.MapBifrostJobHttp();
+            app.MapBifrostWorkStop();
             await app.StartAsync();
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
             var client = new BifrostClient(http);
+            app.Services.GetRequiredService<LocalDispatcher>().SetPoolConcurrencyTarget("invoices", 0);
+            await CheckNativeAndArchiveAsync(http, client, work);
             var begin = DateTimeOffset.UtcNow.AddHours(-1);
             var query = new ArchivedWorkSearchV1(1, schema, "tenant-test", work.Pool, begin, begin.AddHours(2), 1, JobType: "invoice");
             var page = (await client.SearchArchivedWorkAsync(query))!;
