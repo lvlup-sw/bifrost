@@ -24,6 +24,11 @@ using Wolverine;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.Sqlite;
 
+if (args is ["verify-replay", .. var replayArgs])
+{
+    return await ReplayVerification.RunAsync(replayArgs);
+}
+
 if (args is not [("agent" or "wolverine") and var runtime, ("worker" or "submit" or "status" or "history") and var command,
         var database, var operationId, ..])
 {
