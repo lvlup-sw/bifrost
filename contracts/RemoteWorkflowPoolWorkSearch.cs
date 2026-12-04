@@ -11,6 +11,9 @@ public enum WorkflowWorkClass
 
     /// <summary>Interactive work.</summary>
     Interactive,
+
+    /// <summary>Normal work without interactive credit or batch penalty.</summary>
+    Default,
 }
 
 /// <summary>An authorized in-process read of current retained workflow work across scopes in one native pool.</summary>

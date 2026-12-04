@@ -112,6 +112,22 @@ public sealed class DurableDispatchRoutesTests
         await Assert.That(schedule.GraphDigest).IsEqualTo(compiled.Digest);
     }
 
+    [Test]
+    public async Task GlobalVirtualPriorityMustBeExplicitInBothManifestAndAllocator()
+    {
+        var global = Compile(TimeSpan.FromSeconds(1), PoolOrdering.PoolWidePriority);
+        var fair = Compile(TimeSpan.FromSeconds(1));
+        var globalRoute = Route(global, TimeSpan.FromSeconds(1));
+        var fairRoute = Route(fair, TimeSpan.FromSeconds(1));
+        var configured = globalRoute with { Limits = globalRoute.Limits with { VirtualPriority = new(TimeSpan.FromSeconds(1), TimeSpan.Zero, true) } };
+
+        await Assert.That(new DurableDispatchRoutes([global.Dispatcher], [configured])).IsNotNull();
+        await Assert.That(Scheduled(global, configured).GraphDigest).IsEqualTo(global.Digest);
+        Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([global.Dispatcher], [globalRoute]));
+        Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([global.Dispatcher], [configured with { Priority = 1 }]));
+        Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([fair.Dispatcher], [fairRoute with { Limits = configured.Limits }]));
+    }
+
     private static CompiledService Compile(TimeSpan minimum, PoolOrdering ordering = PoolOrdering.TenantRotation)
     {
         var service = Service.Create("retention-test");

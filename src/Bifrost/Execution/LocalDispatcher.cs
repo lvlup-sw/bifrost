@@ -103,7 +103,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
                 ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
                 : null;
-            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering == PoolOrdering.FirstInFirstOut);
+            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering);
         }, StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {
@@ -289,7 +289,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
     {
-        if (pool.Ordering is not (PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority) || pool.Tenant is not null)
+        if (pool.Ordering is not (PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority or PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority) || pool.Tenant is not null)
         {
             throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and a supported ordering policy.");
         }

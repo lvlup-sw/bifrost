@@ -218,12 +218,12 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
         await CheckFairnessPolicyAsync(transaction, request, limits.FairnessKey, cancellationToken).ConfigureAwait(false);
         var topology = limits.RelaxedPriority?.Bind();
-        if (!workflow && topology is not null)
+        if (!workflow && (topology is not null || limits.VirtualPriority is not null))
         {
-            throw new ArgumentException("Relaxed priority requires a recorded workflow reservation.", nameof(limits));
+            throw new ArgumentException("Configured queue ordering requires a recorded workflow reservation.", nameof(limits));
         }
 
-        long lastPosition = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, cancellationToken)
+        long lastPosition = await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.VirtualPriority, cancellationToken)
             .ConfigureAwait(false);
         await using var capacity = Command(
             transaction,

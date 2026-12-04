@@ -280,6 +280,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.RelaxedSizingInput).HasColumnName("relaxed_sizing_input");
             entity.Property(e => e.RelaxedStripes).HasColumnName("relaxed_stripes");
             entity.Property(e => e.RelaxedVersion).HasColumnName("relaxed_version");
+            entity.Property(e => e.VirtualPolicy).HasColumnName("virtual_policy");
             entity.Property(e => e.WorkflowCapacity).HasColumnName("workflow_capacity");
             entity.Property(e => e.WorkflowTenantCapacity).HasColumnName("workflow_tenant_capacity");
         });
@@ -305,6 +306,7 @@ internal partial class AllocatorContext : DbContext
                 .ValueGeneratedOnAdd()
                 .UseIdentityAlwaysColumn()
                 .HasColumnName("position");
+            entity.Property(e => e.VirtualTime).HasColumnName("virtual_time");
             entity.Property(e => e.Priority).HasColumnName("priority");
 
             entity.HasOne(d => d.PoolNavigation).WithMany(p => p.WorkflowPendings)

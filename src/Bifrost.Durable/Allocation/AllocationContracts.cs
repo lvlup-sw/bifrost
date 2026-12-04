@@ -15,6 +15,9 @@ public sealed record AllocationRequest(
     string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
     string Payload, DateTimeOffset Deadline)
 {
+    /// <summary>The recorded route class for virtual-time pending selection.</summary>
+    public PoolWorkClass WorkClass { get; init; } = PoolWorkClass.Default;
+
     /// <summary>The trusted, immutable fairness key projected from the compiled job input.</summary>
     public string? FairnessKey { get; init; }
 }
@@ -24,6 +27,9 @@ public sealed record AllocationRequest(
 /// <param name="PerTenant">Active allocations per tenant in the pool.</param>
 public readonly record struct AllocationLimits(int Pool, int PerTenant)
 {
+    /// <summary>Opt-in virtual time at reservation. Omit to retain the deployed absolute integer priorities.</summary>
+    public DurableVirtualPriority? VirtualPriority { get; init; }
+
     /// <summary>Gets the receipt and payload replay period after admission. Omit to retain them indefinitely.</summary>
     public TimeSpan? ReceiptRetention { get; init; }
 
@@ -32,6 +38,14 @@ public readonly record struct AllocationLimits(int Pool, int PerTenant)
 
     /// <summary>The deployment-wide topology for a compiled relaxed priority pool.</summary>
     public DurableRelaxedPriority? RelaxedPriority { get; init; }
+}
+
+/// <summary>Offsets applied to the PostgreSQL reservation clock. Pool-wide order requires the matching compiled policy.</summary>
+public sealed record DurableVirtualPriority(TimeSpan InteractiveBoost, TimeSpan BatchPenalty, bool PoolWide = false)
+{
+    internal long Offset(PoolWorkClass workClass) => DispatchRank.Create(0, 0, workClass, InteractiveBoost, BatchPenalty).VirtualTime;
+
+    internal string Identity => FormattableString.Invariant($"v1:{InteractiveBoost.Ticks}:{BatchPenalty.Ticks}:{(PoolWide ? 1 : 0)}");
 }
 
 /// <summary>Stable sizing inputs shared by all PostgreSQL dispatchers of one physical pool.</summary>

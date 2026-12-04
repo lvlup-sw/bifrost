@@ -35,6 +35,7 @@ internal sealed partial class LocalWorkManagement
         PoolWorkClass? workClass = query.WorkClass switch
         {
             null => null,
+            WorkflowWorkClass.Default => PoolWorkClass.Default,
             WorkflowWorkClass.Batch => PoolWorkClass.Batch,
             WorkflowWorkClass.Interactive => PoolWorkClass.Interactive,
             _ => throw new ArgumentOutOfRangeException(nameof(query)),

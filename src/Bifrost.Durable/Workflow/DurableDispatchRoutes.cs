@@ -20,6 +20,13 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
 
     /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
     public WorkflowWorkClass? WorkClass { get; init; }
+
+    internal PoolWorkClass AllocationClass => WorkClass switch
+    {
+        WorkflowWorkClass.Batch => PoolWorkClass.Batch,
+        WorkflowWorkClass.Interactive => PoolWorkClass.Interactive,
+        _ => PoolWorkClass.Default,
+    };
     /// <summary>Priority within a tenant when the tenant's turn arrives.</summary>
     public int Priority { get; init; }
 }
@@ -84,6 +91,13 @@ public sealed class DurableDispatchRoutes
                 throw new NotSupportedException("The durable PostgreSQL allocator requires tenant rotation. FIFO is unsupported.");
             }
 
+            var rank = route.Limits.VirtualPriority;
+            if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
+            {
+                throw new ArgumentException("Match the compiled priority scope and choose either absolute or virtual ranking.", nameof(routes));
+            }
+
+            _ = rank?.Offset(PoolWorkClass.Default);
             bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
             if (relaxed != (route.Limits.RelaxedPriority is not null))
             {
@@ -136,7 +150,7 @@ public sealed class DurableDispatchRoutes
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
             var policies = physical.Select(route =>
-                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())
             {
                 throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));
@@ -175,6 +189,11 @@ public sealed class DurableDispatchRoutes
     {
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
             ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
+        if (route.Limits.VirtualPriority is not null && route.WorkClass is null)
+        {
+            route = route with { WorkClass = WorkflowWorkClass.Default };
+        }
+
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
         return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm)
         {
@@ -194,6 +213,7 @@ public sealed class DurableDispatchRoutes
             intent.OperationKey, Encoding.UTF8.GetString(intent.InputBytes.AsSpan()), intent.AdmissionDeadline)
         {
             FairnessKey = document.FairnessKey,
+            WorkClass = document.Route.AllocationClass,
         };
     }
 }

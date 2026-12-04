@@ -169,14 +169,16 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
-    public async Task ClassesRespectBoostDefaultAndBatchPenaltyWithStableSaturation()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClassesRespectBoostDefaultAndBatchPenaltyWithStableSaturation(bool poolWide)
     {
         var credit = TimeSpan.FromTicks(100);
         var penalty = TimeSpan.FromTicks(300);
         await Assert.That(DispatchRank.Create(long.MaxValue - 1, 1, PoolWorkClass.Batch, credit, penalty)).IsEqualTo(new DispatchRank(long.MaxValue, 1));
         await Assert.That(DispatchRank.Create(long.MinValue + 1, 3, PoolWorkClass.Interactive, credit, penalty)).IsEqualTo(new DispatchRank(long.MinValue, 3));
         await Assert.That(DispatchRank.Create(10, 5, PoolWorkClass.Default, credit, penalty)).IsEqualTo(new DispatchRank(10, 5));
-        var fixture = Compile();
+        var fixture = Compile(poolWide ? PoolOrdering.PoolWidePriority : PoolOrdering.TenantRotation);
         var clock = new FakeTimeProvider(Start);
         var limits = Limits(8, 8, 1, credit);
         limits["shared"] = limits["shared"] with { BatchPenalty = penalty };
@@ -190,7 +192,7 @@ public sealed partial class LocalExecutionTests
         dispatcher.SetPoolConcurrencyTarget("shared", 0);
         foreach (var (label, kind) in new[] { ("b1", PoolWorkClass.Batch), ("b2", PoolWorkClass.Batch), ("d", PoolWorkClass.Default), ("i", PoolWorkClass.Interactive) })
         {
-            dispatcher.TryDispatch(fixture.First, Request("tenant", label, clock) with { Class = kind });
+            dispatcher.TryDispatch(fixture.First, Request(poolWide ? label : "tenant", label, clock) with { Class = kind });
         }
 
         await dispatcher.DisposeAsync();
