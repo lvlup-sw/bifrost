@@ -80,6 +80,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
     {
         cancellationToken.ThrowIfCancellationRequested();
         var proposed = this.cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
+        this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
         lock (this.gate)
         {

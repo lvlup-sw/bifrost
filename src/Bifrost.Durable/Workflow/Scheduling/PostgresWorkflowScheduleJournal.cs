@@ -94,6 +94,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         CancellationToken cancellationToken, ScheduleImport? import = null, bool createOnly = false)
     {
         var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
+        this.limits.ValidateInterval(proposed.Schedule.Definition.Cadence);
         var scope = proposed.Schedule.Scope;
         long generation = proposed.Schedule.Definition.Generation;
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);

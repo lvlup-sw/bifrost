@@ -28,10 +28,18 @@ public sealed record ScheduleScope(string Service, string Tenant, string Key);
 /// <param name="Anchor">The installation instant from which recurring occurrences are calculated.</param>
 /// <param name="MissedAfter">The time after a nominal occurrence at which it is missed.</param>
 /// <param name="AdmissionWindow">The time after journaling in which admission may occur.</param>
+[method: JsonConstructor]
 public sealed record WorkflowSchedule(
     ScheduleScope Scope, ScheduleDefinition Definition, string GraphDigest, DateTimeOffset Anchor,
     TimeSpan MissedAfter, TimeSpan AdmissionWindow)
 {
+    /// <summary>Uses the portable scheduler's inclusive sixty-second late threshold and five-minute admission window.</summary>
+    public WorkflowSchedule(ScheduleScope scope, ScheduleDefinition definition, string graphDigest, DateTimeOffset anchor)
+        : this(scope, definition, graphDigest, anchor,
+            TimeSpan.FromSeconds(60) - TimeSpan.FromTicks(PortablePlatform.TicksPerMicrosecond), TimeSpan.FromMinutes(5))
+    {
+    }
+
     /// <summary>The original portable scheduler seed when adopting its interval clock.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Guid? PortableIntervalSeed { get; init; }
@@ -307,6 +315,20 @@ public interface IWorkflowScheduleArchive
 /// <summary>Bounds installed calendars and outstanding deliveries in the same journal.</summary>
 public sealed record WorkflowScheduleLimits
 {
+    /// <summary>The minimum interval a host accepts at registration. The native default retains microsecond resolution.</summary>
+    public TimeSpan MinimumInterval { get; init; } = TimeSpan.FromTicks(PortablePlatform.TicksPerMicrosecond);
+
+    /// <summary>Checks both the period and the minimum spacing promised by a jittered interval.</summary>
+    public void ValidateInterval(CadenceDefinition cadence)
+    {
+        PortablePlatform.ThrowIfNull(cadence, nameof(cadence));
+        if (cadence.Kind == CadenceKind.Interval && cadence.Interval is { } period &&
+            (period < MinimumInterval || cadence.Jitter is { Fraction: > 0 } jitter && jitter.MinimumSpacing < MinimumInterval))
+        {
+            throw new ArgumentOutOfRangeException(nameof(cadence), "The interval must meet the configured minimum spacing.");
+        }
+    }
+
     /// <summary>The maximum number of calendars installed for one tenant.</summary>
     public int SchedulesPerTenant { get; init; } = 8;
 
@@ -325,6 +347,8 @@ public sealed record WorkflowScheduleLimits
     /// <summary>Validates the configured positive limits.</summary>
     public void Validate()
     {
+        if (MinimumInterval.Ticks < PortablePlatform.TicksPerMicrosecond || MinimumInterval.Ticks % PortablePlatform.TicksPerMicrosecond != 0)
+            throw new ArgumentOutOfRangeException(nameof(MinimumInterval));
         PortablePlatform.ThrowIfLessThan(this.SchedulesPerTenant, 1, nameof(this.SchedulesPerTenant));
         PortablePlatform.ThrowIfLessThan(this.SchedulesPerService, 1, nameof(this.SchedulesPerService));
         PortablePlatform.ThrowIfLessThan(this.PendingPerTenant, 1, nameof(this.PendingPerTenant));
