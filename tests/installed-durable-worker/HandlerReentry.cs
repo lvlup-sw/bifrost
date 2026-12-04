@@ -27,18 +27,24 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
         IsolatedWorkerRequest previous,WorkerResultArtifact artifact,CancellationToken ct)
     {
         if(previous.Input.GetInt32()==8001) return false;
-        await using var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM public.reentry_provider WHERE work=$1 AND effect=$2 AND last_launch=$3)",context.Transaction.Connection,context.Transaction);
+        await using var check=new NpgsqlCommand("SELECT EXISTS(SELECT FROM public.reentry_provider WHERE work=$1 AND effect=$2 AND last_launch=$3 AND allowed)",context.Transaction.Connection,context.Transaction);
         check.Parameters.AddWithValue(claim.WorkId);check.Parameters.AddWithValue(previous.EffectId);check.Parameters.AddWithValue(previous.LaunchId);
         return await check.ExecuteScalarAsync(ct) is true;
+    }
+    internal async Task RevokeAtAcceptanceAsync(SupervisedClaim claim, Guid launch, CancellationToken ct)
+    {
+        await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
+        await using var revoke=new NpgsqlCommand("UPDATE public.reentry_provider SET allowed=false, revoked_once=true WHERE work=$1 AND launch<>$2 AND input=8002 AND NOT revoked_once",conn);
+        revoke.Parameters.AddWithValue(claim.WorkId);revoke.Parameters.AddWithValue(launch);await revoke.ExecuteNonQueryAsync(ct);
     }
     private async ValueTask<int> First(IServiceProvider _,int input,JobAttemptContext attempt,CancellationToken ct)
     {
         if(attempt.PreviousYield.HasValue || attempt.DurableProgress is not {Attempt:1,FailureCount:0,WaitCount:0,ExternalDeadline:not null})
             throw new InvalidOperationException("Invalid original handler context.");
         await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
-        await using var issue=new NpgsqlCommand("INSERT INTO public.reentry_provider(work,effect,launch,last_launch,horizon) VALUES($1,$2,$3,$3,$4)",conn);
+        await using var issue=new NpgsqlCommand("INSERT INTO public.reentry_provider(work,effect,launch,last_launch,horizon,input) VALUES($1,$2,$3,$3,$4,$5)",conn);
         issue.Parameters.AddWithValue(attempt.WorkId);issue.Parameters.AddWithValue(attempt.EffectId);issue.Parameters.AddWithValue(attempt.AttemptId);
-        issue.Parameters.AddWithValue(attempt.DurableProgress.ExternalDeadline.Value);await issue.ExecuteNonQueryAsync(ct);
+        issue.Parameters.AddWithValue(attempt.DurableProgress.ExternalDeadline.Value);issue.Parameters.AddWithValue(input);await issue.ExecuteNonQueryAsync(ct);
         entered.TrySetResult();
         await release.Task.WaitAsync(ct);
         return -input;
@@ -53,12 +59,12 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
         observe.Parameters.AddWithValue(attempt.DurableProgress.ExternalDeadline.Value);
         observe.Parameters.AddWithValue(attempt.AttemptId);observe.Parameters.AddWithValue((int)progress.WaitCount-1);
         if(await observe.ExecuteNonQueryAsync(ct)!=1)throw new InvalidOperationException("An effect query lost its original identity or ran twice.");
-        return progress.WaitCount<3 ? -input : input;
+        return input==8000 && progress.WaitCount<3 ? -input : input;
     }
     internal static async Task VerifyAsync(string database,JobHandle<int,int> job,string activation,Hosts hosts,CancellationToken ct)
     {
         await using var conn=new NpgsqlConnection(database);await conn.OpenAsync(ct);
-        await using(var setup=new NpgsqlCommand("CREATE TABLE public.reentry_provider(work uuid primary key,effect uuid unique not null,launch uuid unique not null,last_launch uuid unique not null,horizon timestamptz not null,polls int not null default 0)",conn))
+        await using(var setup=new NpgsqlCommand("CREATE TABLE public.reentry_provider(work uuid primary key,effect uuid unique not null,launch uuid unique not null,last_launch uuid unique not null,horizon timestamptz not null,polls int not null default 0,input int not null,allowed boolean not null default true,revoked_once boolean not null default false)",conn))
             await setup.ExecuteNonQueryAsync(ct);
         var origin=new HandlerReentry(database,activation);
         var original=hosts(origin,origin.First,origin.Resume);
@@ -69,7 +75,7 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
             await original.Worker.StartAsync(ct);await original.Dispatcher.Services.MigrateStrategosWorkflowStorageAsync(ct);await original.Dispatcher.StartAsync(ct);
             await using var actor=original.Dispatcher.Services.CreateAsyncScope();
             var client=actor.ServiceProvider.GetRequiredService<IJobClient>();var supervisor=actor.ServiceProvider.GetRequiredService<AttemptSupervisor>();
-            foreach(var input in new[]{8000,8001})
+            foreach(var input in new[]{8000,8001,8002})
             {
                 var receipt=((JobStartResult.Accepted)await client.StartJobAsync(job,input,"yield-"+input,ct)).Receipt;
                 var invocation=Guid.Parse(receipt.InvocationId);var work=Guid.Parse(receipt.WorkId);
@@ -98,6 +104,7 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
             await next.Worker.StartAsync(ct);await next.Dispatcher.StartAsync(ct);
             await using var actor=next.Dispatcher.Services.CreateAsyncScope();
             var supervisor=actor.ServiceProvider.GetRequiredService<AttemptSupervisor>();var client=actor.ServiceProvider.GetRequiredService<IJobClient>();
+            bool observedDeniedAcceptance=false;
             foreach(var (old,input) in yielded)
             {
                 var predecessor=old;
@@ -109,18 +116,31 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
                 var owner=grants.Where(g=>g!=null).Single()!;
                 if(owner.LeaseId==predecessor.LeaseId || (await supervisor.AdvanceAsync(predecessor,ct)).Disposition!=SupervisorDisposition.LeaseLost)
                     throw new InvalidOperationException("A stale competitor could advance a resumed handler.");
-                do {result=await supervisor.AdvanceAsync(owner,ct);if(result.Disposition==SupervisorDisposition.Waiting) await Task.Delay(15,ct);}
+                do
+                {
+                    result=await supervisor.AdvanceAsync(owner,ct);
+                    if(result.Disposition==SupervisorDisposition.Waiting)
+                    {
+                        if(input==8002)
+                        {
+                            await using var grant=new NpgsqlCommand("UPDATE public.reentry_provider SET allowed=true WHERE input=8002 AND revoked_once AND NOT allowed AND polls=0",conn);
+                            if(await grant.ExecuteNonQueryAsync(ct)==1) observedDeniedAcceptance=true;
+                        }
+                        await Task.Delay(15,ct);
+                    }
+                }
                 while(result.Disposition==SupervisorDisposition.Waiting);
                 predecessor=owner;
                 } while(result.Disposition==SupervisorDisposition.ScheduledRecheck);
                 var status=await client.GetStatusAsync(job,old.WorkId,ct);
-                if(result.Disposition!=SupervisorDisposition.Committed || status?.State!=(input==8000?JobStateV1.Succeeded:JobStateV1.ReviewRequired))
+                if(result.Disposition!=SupervisorDisposition.Committed || status?.State!=(input!=8001?JobStateV1.Succeeded:JobStateV1.ReviewRequired))
                     throw new InvalidOperationException($"Yield recovery {input} ended in {result.Disposition}/{status?.State}.");
             }
+            if(!observedDeniedAcceptance)throw new InvalidOperationException("Revocation between reservation and actual acceptance did not prevent the callback.");
             await next.Dispatcher.StopAsync(ct);await next.Worker.StopAsync(ct);
         }
-        await using var count=new NpgsqlCommand("SELECT count(*)=2 AND sum(polls)=3 FROM public.reentry_provider",conn);
+        await using var count=new NpgsqlCommand("SELECT count(*)=3 AND sum(polls)=4 FROM public.reentry_provider",conn);
         if(await count.ExecuteScalarAsync(ct) is not true)throw new InvalidOperationException("Wrong number of initial sends or authorized observations.");
-        Console.WriteLine("PASS explicit typed yield and separately authorized resume after worker and dispatcher restart, original work/effect and (1,0,0) through (4,0,3) contexts, stale competitor refused, ambiguous in-flight provider never reinvoked, denied resume sent no effect.");
+        Console.WriteLine("PASS explicit typed yield and separately authorized resume after worker and dispatcher restart, original work/effect and (1,0,0) through (4,0,3) contexts, stale competitor refused, ambiguous in-flight provider never reinvoked, denied resume sent no effect, and revocation at actual acceptance blocked execution until a new grant.");
     }
 }

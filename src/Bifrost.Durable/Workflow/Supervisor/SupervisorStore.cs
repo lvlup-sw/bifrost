@@ -168,13 +168,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     var prior = last!;
                     if (prior.YieldedLease == claim.LeaseId || prior.RecheckAt > now)
                         return new(SupervisorDisposition.LeaseLost, prior);
-                    bool allowed = now < prior.ExternalDeadline && prior.Request.RecoveryEpoch == recoveryEpoch &&
-                        prior.Request.HandlerReentryPolicy == visit.Route.HandlerReentryPolicy &&
-                        prior.Artifact is { } artifact && effectPlan is IWorkerHandlerReentryPlan policy && policy.Supports(prior.Request) &&
-                        (recoveryEpoch is null || (prior.ArtifactRegistration is { } reg && reg.RetainUntil > now &&
-                            RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, reg.Reference) &&
-                            await recoveryArtifacts!.IsRegistrationCurrentAsync(reg, false, ct).ConfigureAwait(false))) &&
-                        await policy.CanResumeAsync(context, claim, prior.Request, artifact, ct).ConfigureAwait(false);
+                    bool allowed = await CanResumeAsync(context, claim, prior, visit.Route.HandlerReentryPolicy, now!.Value, ct).ConfigureAwait(false);
                     now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
                     if (now is null) return new(SupervisorDisposition.LeaseLost, null);
                     if (!allowed || now >= prior.ExternalDeadline)
@@ -260,7 +254,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var single = declared is { Count: 1 } ? declared.Single() : null;
                 if (request.HandlerReentryPolicy is not null &&
                     (declared is null || declared.Count > 1 || (single is not null && single.Key.OccurrenceId != effect) ||
-                    (resume && (last!.EffectFreePlan != (declared.Count == 0) || last.PinnedExternalEffect != single))))
+                    (last is not null && (last.EffectFreePlan != (declared.Count == 0) || last.PinnedExternalEffect != single))))
                     throw new InvalidOperationException("The resumable handler must retain its exact original effect or effect-free declaration.");
                 if (resume)
                 {
@@ -348,11 +342,31 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
-            return now is not null && launch?.Request.Address == claim.Address && launch.WorkId == claim.WorkId &&
-                launch.Phase != SupervisorLaunchPhase.Closed &&
-                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline) &&
-                    launch.Request.RecoveryEpoch == recoveryEpoch));
+            if (now is null || launch?.Request.Address != claim.Address || launch.WorkId != claim.WorkId ||
+                launch.Phase == SupervisorLaunchPhase.Closed) return false;
+            if (!starting) return true;
+            if (launch.Phase != SupervisorLaunchPhase.Reserved || now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline ||
+                launch.Request.RecoveryEpoch != recoveryEpoch) return false;
+            if (launch.Request.PreviousYield is not { } id) return true;
+            var previous = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(id, ct).ConfigureAwait(false);
+            if (previous is not { Phase: SupervisorLaunchPhase.Closed, Outcome: AllocationOutcomeKind.Succeeded } ||
+                previous.Request.EffectId != launch.Request.EffectId || previous.Request.Executable != launch.Request.Executable ||
+                previous.Request.ActivationId != launch.Request.ActivationId ||
+                !await CanResumeAsync(context, claim, previous, launch.Request.HandlerReentryPolicy, now.Value, ct).ConfigureAwait(false)) return false;
+            now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+            return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
+
+    private async ValueTask<bool> CanResumeAsync(WorkflowTransactionContext context, SupervisedClaim claim, WorkflowSupervisorLaunch prior,
+        string? binding, DateTimeOffset now, CancellationToken ct) =>
+        prior.WorkId == claim.WorkId && prior.Request.Address == claim.Address && prior.YieldedLease.HasValue &&
+        prior.YieldedLease != claim.LeaseId && prior.Request.HandlerReentryPolicy == binding && binding is not null &&
+        now < prior.ExternalDeadline && prior.Request.RecoveryEpoch == recoveryEpoch && prior.Artifact is { } artifact &&
+        effectPlan is IWorkerHandlerReentryPlan policy && policy.Supports(prior.Request) &&
+        (recoveryEpoch is null || (prior.ArtifactRegistration is { } registration && registration.RetainUntil > now &&
+            RecoveryWorkerArtifactRegistrar.Matches(claim.Address, artifact, registration.Reference) &&
+            await recoveryArtifacts!.IsRegistrationCurrentAsync(registration, false, ct).ConfigureAwait(false))) &&
+        await policy.CanResumeAsync(context, claim, prior.Request, artifact, ct).ConfigureAwait(false);
 
     internal async Task<IReadOnlyList<WorkflowSupervisorLaunch>> ReadActiveAsync(CancellationToken cancellationToken)
     {

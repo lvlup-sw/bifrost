@@ -127,6 +127,7 @@ internal static class NamedDependencies
             provider.Verify = async (claim, launch, token) =>
             {
                 await using var scope = host.Services.CreateAsyncScope();
+                if (effects is HandlerReentry plan) await plan.RevokeAtAcceptanceAsync(claim, launch, token);
                 return await scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().VerifyLaunchAuthorityAsync(claim, launch, token);
             };
             return host;
@@ -394,7 +395,7 @@ internal static class NamedDependencies
             StartedAsync, input => heldByInput[input].TrySetResult(), ct);
         partition = "y" + Guid.NewGuid().ToString("N");
         var reentries = routes.Select(route => route with { Pool = partition,
-            DependencyQuota = route.Job.Name is "retained" or "shared" ? new(2, 32, 32) : route.DependencyQuota,
+            DependencyQuota = route.Job.Name is "retained" or "shared" ? new(3, 32, 32) : route.DependencyQuota,
             HandlerReentryPolicy = route.Job.Name == "retained" ? HandlerReentry.Policy : null }).ToArray();
         var horizon = DurableExternalWorkBinding.Create(compiled.Digest, retained, WorkerJson.Default.Int32,
             _ => new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromMinutes(2), true));
