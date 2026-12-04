@@ -225,6 +225,12 @@ public sealed class AttemptSupervisor
         }
 
         var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+        if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
+            seen.RecoveryEpoch != current.Epoch)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
         if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
         {
             if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))

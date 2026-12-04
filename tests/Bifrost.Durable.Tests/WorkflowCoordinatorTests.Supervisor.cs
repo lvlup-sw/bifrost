@@ -410,6 +410,39 @@ public sealed partial class WorkflowCoordinatorTests
 
     [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
+    public async Task ProtectedLaunchParksOnlyOnAnObservationFromItsIssuedEpoch()
+    {
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        var gate = new PostgresRecoveryRuntimeGate(control, workload, new SupervisorRevocationAuthority());
+        var epoch = await gate.InitializeAsync($"observation-{Guid.NewGuid():N}");
+        var artifacts = new SupervisorArtifactAuthority(keyAvailable: true);
+        var catalog = new PostgresRecoveryCatalog(control, new(artifacts));
+        await using var system = workload.CreateCommand("SELECT system_identifier::text FROM pg_control_system()");
+        await catalog.InitializeAsync(new RecoveryPosition((string)(await system.ExecuteScalarAsync())!, 1, "0/0"));
+        var runner = new SupervisorRunner { LoseResponse = false, ExpectedRecoveryEpoch = epoch };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            recovery: new(gate, epoch), recoveryCatalog: catalog, recoveryArtifacts: artifacts);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var started = await fixture.Supervisor.AdvanceAsync(claim);
+        var id = started.LaunchId!.Value;
+        var initialPhase = (await fixture.ReadSupervisorLaunchAsync(id)).GetProperty("Phase").GetRawText();
+        var nextCheck = DateTimeOffset.UtcNow.AddSeconds(1);
+        foreach (var other in new RecoveryEpoch?[] { null, epoch with { Value = epoch.Value + 1 } })
+        {
+            runner.Wait(id, nextCheck, other);
+            await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+            await Assert.That((await fixture.ReadSupervisorLaunchAsync(id)).GetProperty("Phase").GetRawText()).IsEqualTo(initialPhase);
+        }
+
+        runner.Wait(id, nextCheck, epoch);
+        await Assert.That((await fixture.Supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That((await fixture.ReadSupervisorLaunchAsync(id)).GetProperty("Phase").GetRawText()).IsNotEqualTo(initialPhase);
+    }
+
+    [Test]
+    [RecoveryRuntimeTests.IndependentRecoveryRequired]
     [NotInParallel]
     [Arguments(true)]
     [Arguments(false)]
@@ -736,8 +769,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 
-        public void Wait(Guid launchId, DateTimeOffset? recheckAt = null) =>
-            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.ExternalWait) { RecheckAt = recheckAt, WaitReason = "renderer busy" });
+        public void Wait(Guid launchId, DateTimeOffset? recheckAt = null, RecoveryEpoch? reportedEpoch = null) =>
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.ExternalWait) { RecheckAt = recheckAt, WaitReason = "renderer busy", RecoveryEpoch = reportedEpoch });
 
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
 
