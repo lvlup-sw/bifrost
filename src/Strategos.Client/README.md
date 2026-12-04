@@ -49,7 +49,8 @@ case ID, decision ID, expected case revision and typed observation. Supply the e
 revision when also committing a terminal outcome. An exact replay returns the original receipt.
 Use `ReadEffectReviewAuditAsync` for the recorded actor, reason and evidence with audit credentials.
 
-Use `FindExternalWaitHistoryAsync(tenant, job, workId)` for the operator-visible
+On a host that opted into `AddStrategosDurableWorkerLaunchHistory()`, use
+`FindExternalWaitHistoryAsync(tenant, job, workId)` for the operator-visible
 wait reason, next check, original external deadline, and number of polls observed
 under the same launch. The page carries the retained work receipt. Use its
 `NextAfter` launch number for continuation. Repeated polls in one launch

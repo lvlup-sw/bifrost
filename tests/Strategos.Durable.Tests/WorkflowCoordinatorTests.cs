@@ -483,7 +483,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteWorkflowPoolWorkSearch? RemotePoolWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowPoolWorkSearch>();
 
-        public IRemoteExternalWaitHistory RemoteWaitHistory => scope.ServiceProvider.GetRequiredService<IRemoteExternalWaitHistory>();
+        public IRemoteExternalWaitHistory? RemoteWaitHistory => scope.ServiceProvider.GetService<IRemoteExternalWaitHistory>();
 
         public IDurableExternalWaitHistory ExternalWaitHistory => scope.ServiceProvider.GetRequiredService<IDurableExternalWaitHistory>();
 
