@@ -39,7 +39,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
             var pending = calendar.Where(f => !f.IsManual && f.Status != WorkflowOccurrenceStatus.Delivered).Select(f => Due(f.Occurrence)).Min();
             var last = calendar.Where(f => f.Status == WorkflowOccurrenceStatus.Delivered)
                 .Select(f => Due(f.Occurrence)).Where(t => blocked is null || t < blocked).Max();
-            projections.Add(WorkflowScheduleDescriptor.Create(state, last, pending));
+            projections.Add(WorkflowScheduleDescriptor.Create(state, last, pending, this.cadences));
         }
 
         return projections;

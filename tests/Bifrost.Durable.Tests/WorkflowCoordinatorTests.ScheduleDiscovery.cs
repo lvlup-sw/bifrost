@@ -29,7 +29,8 @@ public sealed partial class WorkflowCoordinatorTests
                 new("project", [PlatformSchemas.Occurrence], "job-input")), new string('a', 64), now, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(5));
         await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var registrations = new ServiceCollection();
-        registrations.AddStrategosScheduleCadence(_ => new DiscoveryCadence());
+        var callback = new DiscoveryCadence();
+        registrations.AddStrategosScheduleCadence(_ => callback);
         using var services = registrations.BuildServiceProvider();
         var cadences = services.GetRequiredService<WorkflowScheduleCadences>();
         var limits = new WorkflowScheduleLimits { SchedulesPerService = 100, SchedulesPerTenant = 99 };
@@ -126,17 +127,48 @@ public sealed partial class WorkflowCoordinatorTests
         var registered = (await client.DiscoverSchedulesAsync(query with { Name = "custom" }, ct))!.Items.Single();
         await Assert.That(registered.Cadence).IsEqualTo(new ScheduleCadenceV1("Custom", "UTC", MinimumSpacing: "00:05:00",
             RegistrationId: "office", RegistrationVersion: 2, PayloadJson: payload));
+        var customDue = registered.NextFireAt!.Value;
+        var wakeForCustom = (await worker.ReadDueAsync(service, customDue, 100, ct)).Single(w => w.Scope == custom.Scope);
+        callback.Failing = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => worker.ReconcileAsync(wakeForCustom, customDue, ct).AsTask());
+        var faulted = (await client.GetScheduleAsync(service, tenant, "custom", ct))!;
+        await Assert.That(faulted.State).IsEqualTo("Faulted");
+        await Assert.That(faulted.IsRunning).IsFalse();
+        await Assert.That(faulted.NextFireAt).IsEqualTo(customDue);
+        await Assert.That((await client.GetScheduleAsync(service, tenant, "alpha", ct))!.IsRunning).IsTrue();
+        if (durable)
+        {
+            var healthyBindings = new ServiceCollection();
+            healthyBindings.AddStrategosScheduleCadence(_ => new DiscoveryCadence());
+            using var peerServices = healthyBindings.BuildServiceProvider();
+            var peer = new PostgresWorkflowScheduleJournal(db, null, null, null, limits,
+                peerServices.GetRequiredService<WorkflowScheduleCadences>());
+            await using var peerHost = await StartCalendar(peer, access, ct);
+            using var peerHttp = ConnectCalendar(peerHost, "operator-fixture");
+            var peerClient = new BifrostClient(peerHttp);
+            await Assert.That((await peerClient.GetScheduleAsync(service, tenant, "custom", ct))!.IsRunning).IsTrue();
+            await peer.ReconcileAsync(wakeForCustom, customDue, ct);
+        }
+        else
+        {
+            callback.Failing = false;
+            await worker.ReconcileAsync(wakeForCustom, customDue, ct);
+        }
+
+        await Assert.That((await client.GetScheduleAsync(service, tenant, "custom", ct))!.IsRunning).IsTrue();
     }
 
     private sealed class DiscoveryCadence : IWorkflowScheduleCadence
     {
         public VersionedKey Key { get; } = new("office", 2);
 
+        public bool Failing { get; set; }
+
         public void Validate(System.Text.Json.JsonElement payload, TimeSpan minimumSpacing) =>
             ArgumentOutOfRangeException.ThrowIfLessThan(TimeSpan.FromMinutes(payload.GetProperty("minutes").GetInt32()), minimumSpacing);
 
         public DateTimeOffset? Next(System.Text.Json.JsonElement payload, DateTimeOffset exclusiveAfter) =>
-            exclusiveAfter.AddMinutes(payload.GetProperty("minutes").GetInt32());
+            this.Failing ? throw new InvalidOperationException("Calendar callback failed.") : exclusiveAfter.AddMinutes(payload.GetProperty("minutes").GetInt32());
     }
 
     private sealed class DiscoveryAccess(string service) : IScheduleOperatorAccess

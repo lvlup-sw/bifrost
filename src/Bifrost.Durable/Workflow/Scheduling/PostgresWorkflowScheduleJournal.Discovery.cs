@@ -16,10 +16,10 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
         if (name is not null) ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken).ConfigureAwait(false);
+        return await this.DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken).ConfigureAwait(false);
     }
 
-    private static async ValueTask<IReadOnlyList<ScheduleDescriptorV1>> DiscoverCoreAsync(NpgsqlConnection connection,
+    private async ValueTask<IReadOnlyList<ScheduleDescriptorV1>> DiscoverCoreAsync(NpgsqlConnection connection,
         NpgsqlTransaction? transaction, string service, string tenant, string? name, string? afterKey, int limit, CancellationToken cancellationToken)
     {
         // One statement snapshots both registration and checkpoints, including receipts moved to the archive.
@@ -57,7 +57,7 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
             var state = JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowScheduleState)!;
-            results.Add(WorkflowScheduleDescriptor.Create(state, ReadOptionalUtc(row, 1), ReadOptionalUtc(row, 2)));
+            results.Add(WorkflowScheduleDescriptor.Create(state, ReadOptionalUtc(row, 1), ReadOptionalUtc(row, 2), cadences));
         }
 
         return results;

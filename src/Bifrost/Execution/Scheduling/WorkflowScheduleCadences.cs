@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -24,6 +25,24 @@ public interface IWorkflowScheduleCadence
 /// <summary>Resolves versioned calendars within an independent dependency scope per calculation.</summary>
 public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
 {
+    // Like the portable registry, a callback failure belongs to this host and this exact wake.
+    // A peer with a working binding must be able to advance the same durable calendar.
+    private readonly ConcurrentDictionary<ScheduleScope, ScheduleWake> failedWakes = new();
+
+    /// <summary>Indicates whether this host observed a calendar calculation failure at the state's current wake.</summary>
+    public bool IsFaulted(WorkflowScheduleState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        var scope = state.Schedule.Scope;
+        if (!this.failedWakes.TryGetValue(scope, out var failed)) return false;
+        if (failed == state.Wake) return true;
+        if (state.Schedule.Definition.Generation > failed.Generation ||
+            (state.Schedule.Definition.Generation == failed.Generation && (state.Revision > failed.Revision ||
+                (state.Revision == failed.Revision && (state.NextAt is null || state.NextAt > failed.DueAt)))))
+            this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(scope, failed));
+        return false;
+    }
+
     /// <summary>Checks the exact application calendars required by the compiled manifest.</summary>
     public void Validate(IEnumerable<ScheduleDefinition> schedules)
     {
@@ -47,9 +66,24 @@ public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
     public WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(state);
-        return state.Wake is { DueAt: var due } && due <= now && state.Schedule.Definition.Cadence.Registration is { } registration
-            ? this.Use(registration, next => ScheduleOccurrenceCalculator.Reconcile(state, now, next))
-            : ScheduleOccurrenceCalculator.Reconcile(state, now);
+        if (state.Wake is not { } wake || wake.DueAt > now || state.Schedule.Definition.Cadence.Registration is not { } registration)
+            return ScheduleOccurrenceCalculator.Reconcile(state, now);
+
+        return this.Use(registration, next =>
+        {
+            try
+            {
+                var plan = ScheduleOccurrenceCalculator.Reconcile(state, now, next);
+                this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(wake.Scope, wake));
+                return plan;
+            }
+            catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
+            {
+                this.failedWakes.AddOrUpdate(wake.Scope, wake, (_, prior) =>
+                    (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) > 0 ? prior : wake);
+                throw;
+            }
+        });
     }
 
     private static IWorkflowScheduleCadence Resolve(IServiceProvider provider, VersionedKey key)

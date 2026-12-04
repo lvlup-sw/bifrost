@@ -16,11 +16,18 @@ public interface IWorkflowScheduleDiscovery
 public static class WorkflowScheduleDescriptor
 {
     /// <summary>Builds a detached descriptor, retaining the first unacknowledged automatic fire as the next fire.</summary>
-    public static ScheduleDescriptorV1 Create(WorkflowScheduleState state, DateTimeOffset? acknowledged, DateTimeOffset? pending)
+    public static ScheduleDescriptorV1 Create(WorkflowScheduleState state, DateTimeOffset? acknowledged, DateTimeOffset? pending) =>
+        Create(state, acknowledged, pending, null);
+
+    /// <summary>Includes a callback fault observed by this host for the exact current wake.</summary>
+    public static ScheduleDescriptorV1 Create(WorkflowScheduleState state, DateTimeOffset? acknowledged, DateTimeOffset? pending,
+        WorkflowScheduleCadences? cadences)
     {
         var definition = state.Schedule.Definition;
         var cadence = definition.Cadence;
-        var running = state.Lifecycle == ScheduleLifecycle.Active;
+        bool faulted = cadences?.IsFaulted(state) == true;
+        var running = !faulted && state.Lifecycle == ScheduleLifecycle.Active;
+        string status = faulted ? "Faulted" : running ? "Running" : state.Lifecycle.ToString();
         var details = new ScheduleCadenceV1(cadence.Kind.ToString(), definition.TimeZone, cadence.Cron,
             cadence.Interval?.ToString("c", CultureInfo.InvariantCulture), cadence.At,
             cadence.Jitter?.Fraction.ToString("R", CultureInfo.InvariantCulture),
@@ -28,7 +35,7 @@ public static class WorkflowScheduleDescriptor
             cadence.Registration?.Key.Name, cadence.Registration?.Key.Version, cadence.Registration?.PayloadJson);
         var next = pending is not null && (state.NextAt is null || pending < state.NextAt) ? pending : state.NextAt;
         if (state.PreviousGenerationCheckpoint is { } prior && (acknowledged is null || acknowledged < prior)) acknowledged = prior;
-        return new(state.Schedule.Scope.Key, running ? "Running" : state.Lifecycle.ToString(), details, running,
+        return new(state.Schedule.Scope.Key, status, details, running,
             definition.Generation, state.Revision, acknowledged, next);
     }
 }

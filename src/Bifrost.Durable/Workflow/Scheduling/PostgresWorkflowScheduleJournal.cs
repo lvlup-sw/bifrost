@@ -161,7 +161,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
                 return rejection;
             }
 
-            var prior = await DiscoverCoreAsync(connection, transaction, scope.Service, scope.Tenant, scope.Key, null, 1,
+            var prior = await this.DiscoverCoreAsync(connection, transaction, scope.Service, scope.Tenant, scope.Key, null, 1,
                 cancellationToken).ConfigureAwait(false);
             proposed = proposed with { Lifecycle = current!.Lifecycle, PreviousGenerationCheckpoint = prior.Single().LastFiredAt };
         }

@@ -80,6 +80,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
         await UpdateScheduleStateAsync(connection, transaction, result.State!, cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+        if (result.State is { } committed) _ = cadences?.IsFaulted(committed);
         return result;
     }
 

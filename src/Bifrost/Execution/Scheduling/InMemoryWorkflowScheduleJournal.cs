@@ -355,6 +355,7 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJ
             if (result.Outcome == ScheduleControlOutcome.Updated)
             {
                 this.schedules[scope] = (result.State!, current.Fingerprint);
+                _ = this.cadences?.IsFaulted(result.State!);
                 var change = control switch
                 {
                     ScheduleControl.Pause => LocalScheduleChange.Paused,
