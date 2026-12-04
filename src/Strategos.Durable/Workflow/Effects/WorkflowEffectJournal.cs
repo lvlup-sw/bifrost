@@ -42,6 +42,7 @@ public sealed partial class WorkflowEffectJournal(
         await EnsureMigrationAsync(transaction, 1, "001_Effects.sql", initialized, cancellationToken).ConfigureAwait(false);
         await EnsureMigrationAsync(transaction, 2, "002_OutcomeEffect.sql", true, cancellationToken).ConfigureAwait(false);
         await EnsureMigrationAsync(transaction, 3, "003_Publication.sql", true, cancellationToken).ConfigureAwait(false);
+        await EnsureMigrationAsync(transaction, 4, "004_WorkerOccurrence.sql", true, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task EnsureMigrationAsync(
@@ -275,6 +276,12 @@ public sealed partial class WorkflowEffectJournal(
     {
         var id = Identity(address, intent.Key);
         var transaction = context.Transaction;
+        if (kind is External or Transactional &&
+            await HasCompetingWorkerOwnerAsync(transaction, address.Tenant, intent.Key, id, ct).ConfigureAwait(false))
+        {
+            return new(WorkflowEffectDisposition.Conflict);
+        }
+
         var existing = await ReadAsync(transaction.Connection!, transaction, address, id, true, ct).ConfigureAwait(false);
         if (existing is not null)
         {

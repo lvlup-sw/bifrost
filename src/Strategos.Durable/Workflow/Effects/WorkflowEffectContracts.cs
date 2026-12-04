@@ -3,6 +3,7 @@ using Strategos.Execution.Continuation;
 namespace Strategos.Durable.Workflow.Effects;
 
 /// <summary>One stable occurrence and item in the original dispatch visit.</summary>
+/// <remarks>Worker effects retain one original case owner per tenant for each distinct occurrence and item.</remarks>
 public sealed record WorkflowEffectKey(Guid OccurrenceId, string ItemKey);
 
 /// <summary>The exact destination, account and immutable adapter version for a send.</summary>
