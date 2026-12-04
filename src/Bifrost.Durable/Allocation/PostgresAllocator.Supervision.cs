@@ -53,6 +53,14 @@ public sealed partial class PostgresAllocator
             return null;
         }
 
+        return await RenewLockedSupervisedLeaseAsync(transaction, address, workId, leaseId, duration, cancellationToken).ConfigureAwait(false);
+    }
+
+    // The caller holds LockGenerationAsync for the matching address generation.
+    internal static async Task<DateTimeOffset?> RenewLockedSupervisedLeaseAsync(
+        NpgsqlTransaction transaction, DispatchAddress address, Guid workId, Guid leaseId,
+        TimeSpan? duration, CancellationToken cancellationToken)
+    {
         await using var command = Command(transaction, """
             WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
             UPDATE strategos_allocation.intent AS i

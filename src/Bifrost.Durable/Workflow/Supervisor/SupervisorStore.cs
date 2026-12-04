@@ -71,6 +71,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
             {
+                var address = claim.Address;
+                var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct).ConfigureAwait(false);
+                if (generation != address.Generation) return new(SupervisorDisposition.LeaseLost, null);
                 var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct).ConfigureAwait(false);
                 if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
@@ -82,12 +85,14 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     !await DurableDependencyAdministration.TryLockAsync(context.Transaction, resource, ct).ConfigureAwait(false))
                 {
                     // A zero-duration fence checks current ownership without extending the lease behind a busy quota.
-                    var current = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
+                    var current = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+                        claim.WorkId, claim.LeaseId, null, ct).ConfigureAwait(false);
                     return current is null ? new(SupervisorDisposition.LeaseLost, null) :
                         new(SupervisorDisposition.Waiting, null) { BusyDependency = resource };
                 }
 
-                var now = await RenewAsync(context, claim, limits.HeartbeatLease, ct).ConfigureAwait(false);
+                var now = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+                    claim.WorkId, claim.LeaseId, limits.HeartbeatLease, ct).ConfigureAwait(false);
                 if (now is null) return new(SupervisorDisposition.LeaseLost, null);
 
                 if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
