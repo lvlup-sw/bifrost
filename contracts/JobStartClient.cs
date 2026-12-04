@@ -27,6 +27,9 @@ public enum JobStartFailure
     /// <summary>The resource is absent or concealed.</summary>
     NotFound,
 
+    /// <summary>The original delivery key outlived its receipt guarantee.</summary>
+    Expired,
+
     /// <summary>The installed carrier lacks the operation.</summary>
     Unsupported,
 }

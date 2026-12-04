@@ -69,6 +69,9 @@ public static partial class JobHttpEndpoints
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
         if (registered?.IsService(typeof(IStandaloneJobStore)) == true)
         {
+            group.MapGet(JobHttpProtocol.StandaloneStatusPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadStandaloneStatusAsync(context, new(service, job, version), workId));
             group.MapPost(JobHttpProtocol.StandaloneStart, (HttpContext context) => HandleStandaloneAsync(context, maxBodyBytes, false));
             group.MapPost(JobHttpProtocol.StandaloneReceipt, (HttpContext context) => HandleStandaloneAsync(context, 4096, true));
         }

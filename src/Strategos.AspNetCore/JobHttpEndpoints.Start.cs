@@ -68,8 +68,33 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The standalone store returned an inconsistent receipt.");
         }
 
-        context.Response.Headers.Location = context.Request.PathBase + JobHttpProtocol.Prefix + JobHttpProtocol.WorkStatusPath(key.Job, workId);
+        context.Response.Headers.Location = context.Request.PathBase + JobHttpProtocol.Prefix + JobHttpProtocol.StandaloneStatusPath(key.Job, workId);
         await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
+    }
+
+    private static async Task ReadStandaloneStatusAsync(HttpContext context, JobKeyV1 job, Guid workId)
+    {
+        if (ResolvePrincipal(context) is not { } identity)
+        {
+            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            return;
+        }
+
+        var ct = context.RequestAborted;
+        var store = context.RequestServices.GetRequiredService<IStandaloneJobStore>();
+        var status = await store.GetStatusAsync(new(identity.TenantId, identity.ActorId), job, workId, ct).ConfigureAwait(false);
+        if (status is null)
+        {
+            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            return;
+        }
+
+        if (status.Receipt.TenantId != identity.TenantId || !JobHttpProtocol.Matches(job, workId, status))
+        {
+            throw new InvalidOperationException("The standalone store returned status outside the requested scope.");
+        }
+
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(status), ct).ConfigureAwait(false);
     }
 
     private static Task RejectStartAsync(HttpContext context, JobStartFailure reason)
@@ -80,6 +105,7 @@ public static partial class JobHttpEndpoints
             JobStartFailure.Unauthenticated => (401, "unauthenticated"),
             JobStartFailure.Forbidden => (403, "forbidden"),
             JobStartFailure.NotFound => (404, "not_found"),
+            JobStartFailure.Expired => (410, "receipt_expired"),
             JobStartFailure.Conflict => (409, "delivery_conflict"),
             JobStartFailure.Full => (429, "capacity_exceeded"),
             JobStartFailure.Unsupported => (501, "unsupported_operation"),

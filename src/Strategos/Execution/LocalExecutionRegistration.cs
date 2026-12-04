@@ -55,9 +55,17 @@ public static partial class LocalExecutionRegistration
         IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
         LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line)
     {
+        ArgumentNullException.ThrowIfNull(worker);
+        return AddLocalExecution(services, compiled, worker.Manifest, _ => worker, limits, capabilities, schedules, fairnessBindings, file, line);
+    }
+
+    internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
+        Func<IServiceProvider, BoundWorker> createWorker,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line)
+    {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
-        ArgumentNullException.ThrowIfNull(worker);
         ArgumentNullException.ThrowIfNull(limits);
         if (services.Any(service => service.ServiceType == typeof(LocalDispatcher)))
         {
@@ -68,7 +76,7 @@ public static partial class LocalExecutionRegistration
         var configuredLimits = limits.ToDictionary(StringComparer.Ordinal);
         var registeredCapabilities = new HashSet<string>(capabilities ?? Enumerable.Empty<string>(), StringComparer.Ordinal);
         var workerRequirements = RoleArtifacts.Requirements(compiled.Worker);
-        var workerRegistration = RoleArtifacts.Requirements(worker.Manifest);
+        var workerRegistration = RoleArtifacts.Requirements(manifest);
         services.AddStrategosHostPreflight(new(workerRequirements,
             new(HostExecutionMode.Local, workerRegistration.Bindings, workerRegistration.SchemaIds, [.. registeredCapabilities], []),
             ServiceRole.Worker, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
@@ -90,8 +98,8 @@ public static partial class LocalExecutionRegistration
             new(HostExecutionMode.Local, [.. projections], [.. schemas], [.. registeredCapabilities], [.. resources]),
             ServiceRole.Dispatcher, compiled.Digest, source, RequiredMode: HostExecutionMode.Local));
 
-        services.AddSingleton(worker);
-        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, worker, compiled.Digest,
+        services.AddSingleton(createWorker);
+        services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Digest,
             configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings));
         services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
         var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)

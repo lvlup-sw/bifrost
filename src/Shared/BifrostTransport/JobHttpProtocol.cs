@@ -12,6 +12,7 @@ internal static class JobHttpProtocol
     internal const string Prefix = "/bifrost/v1";
     internal const string Jobs = "/jobs";
     internal const string StandaloneStart = "/jobs/start";
+    internal const string StandaloneStatusPattern = "/jobs/start/by-work/{service}/{job}/{version:long:min(1)}/{workId:guid}/status";
     internal const string StandaloneReceipt = "/jobs/start/receipt";
     internal const string ReceiptLookup = "/receipts/lookup";
     internal const string TenantCountsPattern = "/jobs/tenant-counts/{service}/{job}/{version:long:min(1)}/{physicalPool}";
@@ -111,6 +112,9 @@ internal static class JobHttpProtocol
     internal static bool Matches(string tenant, EffectReviewTarget target, EffectReviewCommandV1 command, EffectReviewReceiptV1 receipt) =>
         Matches(tenant, target, receipt) && receipt.CaseRevision == command.ExpectedCaseRevision + 1 &&
         receipt.WorkRevision == command.Completion?.ExpectedWorkRevision + 1;
+
+    internal static string StandaloneStatusPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
+        $"{StandaloneStart}/by-work/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:D}/status");
 
     internal static string WorkStatusPath(JobKeyV1 job, Guid workId) => WorkPath(job, workId) + "/status";
 

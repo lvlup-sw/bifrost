@@ -17,8 +17,16 @@ public sealed partial class BifrostClient : IJobStartTransport
         this.SendStartAsync(key.Job, key.DeliveryKey, WireJson.Serialize(key), true, cancellationToken);
 
     /// <inheritdoc/>
-    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default) =>
-        new(this.FindStatusByWorkIdAsync(job, workId, cancellationToken));
+    public async ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ValidateWorkId(job, workId);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneStatusPath(job, workId));
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        return status is null || JobHttpProtocol.Matches(job, workId, status) ? status :
+            throw new HttpRequestException("The server returned another standalone admission.");
+    }
 
     private async ValueTask<JobStartResult> SendStartAsync(JobKeyV1 job, string deliveryKey, byte[] body, bool lookup,
         CancellationToken cancellationToken)
@@ -54,6 +62,7 @@ public sealed partial class BifrostClient : IJobStartTransport
             HttpStatusCode.Unauthorized => JobStartFailure.Unauthenticated,
             HttpStatusCode.Forbidden => JobStartFailure.Forbidden,
             HttpStatusCode.NotFound => JobStartFailure.NotFound,
+            HttpStatusCode.Gone => JobStartFailure.Expired,
             HttpStatusCode.Conflict => JobStartFailure.Conflict,
             HttpStatusCode.TooManyRequests => JobStartFailure.Full,
             HttpStatusCode.NotImplemented => JobStartFailure.Unsupported,

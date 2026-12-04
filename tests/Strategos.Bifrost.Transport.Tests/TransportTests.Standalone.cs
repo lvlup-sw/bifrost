@@ -18,6 +18,7 @@ public sealed partial class TransportTests
         var accepted = await client.StartJobAsync(handle, new ExportInput("batch", 1), "delivery");
         await Assert.That(accepted).IsEqualTo(new JobStartResult.Accepted(store.Receipt, false));
         await Assert.That(await client.RecoverAsync(handle, "delivery")).IsEqualTo(new JobStartResult.Accepted(store.Receipt, true));
+        await Assert.That((await client.GetStatusAsync(handle, Guid.Parse(store.Receipt.WorkId)))?.Receipt).IsEqualTo(store.Receipt);
         using var foreign = Http(app, "tenant-b");
         var foreignClient = new BifrostClient(foreign);
         await Assert.That(await foreignClient.RecoverAsync(new(1, Job, "delivery")))
@@ -40,6 +41,10 @@ public sealed partial class TransportTests
             ValueTask.FromResult<JobStartResult>(principal == new RemoteJobPrincipal("tenant-a", "producer") &&
                 start.Job == Job && start.DeliveryKey == this.Receipt.OperationKey && start.InputSchema == InputSchema
                 ? new JobStartResult.Accepted(this.Receipt, false) : new JobStartResult.Rejected(JobStartFailure.InvalidRequest));
+
+        public ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<JobStatusV1?>(principal.TenantId == this.Receipt.TenantId && job == Job && workId == Guid.Parse(this.Receipt.WorkId)
+                ? new(1, this.Receipt, JobStateV1.Pending, 0) : null);
 
         public ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal principal, JobStartKeyV1 key, CancellationToken cancellationToken) =>
             ValueTask.FromResult<JobStartResult>(principal.TenantId == this.Receipt.TenantId && key.Job == Job && key.DeliveryKey == this.Receipt.OperationKey

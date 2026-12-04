@@ -1,0 +1,245 @@
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Strategos.Execution;
+
+internal abstract class LocalStartBinding(string pool, string schema)
+{
+    internal string Pool { get; } = pool;
+
+    internal string Schema { get; } = schema;
+
+    internal abstract void Bind(WorkerBindings worker, IServiceScopeFactory scopes);
+
+    internal abstract LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
+        string operation, DateTimeOffset deadline);
+}
+
+internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid WorkId, Task? Completion);
+
+internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TResult> job, string pool, string handlerId,
+    JsonTypeInfo<TRequest> metadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
+    Func<TRequest, bool>? validate) : LocalStartBinding(pool, job.Input.Id)
+{
+    internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
+        worker.Bind(job, handlerId, async (context, request, token) =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            return await handler(scope.ServiceProvider, request, context, token).ConfigureAwait(false);
+        });
+
+    internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
+        string operation, DateTimeOffset deadline)
+    {
+        TRequest? value;
+        try
+        {
+            value = input.Deserialize(metadata);
+        }
+        catch (JsonException)
+        {
+            return new(null, default, null);
+        }
+
+        if (validate is not null && (value is null || !validate(value)))
+        {
+            return new(null, default, null);
+        }
+
+        var admitted = dispatcher.TryDispatchRetained(job, new(tenant, invocation, new(operation), deadline, value!), metadata);
+        return new(admitted.Outcome, admitted.Ticket?.WorkId ?? default, admitted.Ticket?.Completion);
+    }
+}
+
+internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartBinding> bindings, LocalReceiptOptions options,
+    LocalDispatcher dispatcher, TimeProvider clock)
+{
+    private readonly Lock gate = new();
+    private readonly Dictionary<(string Tenant, JobKeyV1 Job, string Delivery), Entry> entries = [];
+    private readonly Dictionary<Guid, Entry> byWork = [];
+    private readonly HashSet<(string Tenant, JobKeyV1 Job, string Delivery)> expired = [];
+    private readonly PriorityQueue<(string Tenant, JobKeyV1 Job, string Delivery), DateTimeOffset> expirations = new();
+
+    internal TimeSpan Lifetime => options.Lifetime;
+
+    internal bool HasJob(JobKeyV1 job) => bindings.ContainsKey(job);
+
+    internal JobStartResult Start(RemoteJobPrincipal caller, JobStartV1 start, JobStartResult? replayDenied, CancellationToken cancellationToken)
+    {
+        if (!bindings.TryGetValue(start.Job, out var binding))
+        {
+            return Reject(JobStartFailure.NotFound);
+        }
+
+        var key = (caller.TenantId, start.Job, start.DeliveryKey);
+        lock (this.gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var now = clock.GetUtcNow();
+            this.Expire(now);
+            if (this.expired.Contains(key))
+            {
+                return replayDenied ?? Reject(JobStartFailure.Expired);
+            }
+
+            if (this.entries.TryGetValue(key, out var existing))
+            {
+                if (replayDenied is not null)
+                {
+                    return replayDenied;
+                }
+
+                return existing.Schema == start.InputSchema && JsonElement.DeepEquals(existing.Input, start.Input)
+                    ? new JobStartResult.Accepted(existing.Receipt, true) : Reject(JobStartFailure.Conflict);
+            }
+
+            if (start.InputSchema != binding.Schema)
+            {
+                return Reject(JobStartFailure.InvalidRequest);
+            }
+
+            if (this.entries.Count + this.expired.Count >= options.KeyCapacity)
+            {
+                return Reject(JobStartFailure.Full);
+            }
+
+            var deadline = now.Add(options.Lifetime);
+            var invocation = Guid.NewGuid();
+            var ticket = binding.Submit(dispatcher, start.Input, caller.TenantId, invocation, start.DeliveryKey, deadline);
+            if (ticket.Outcome != LocalAdmissionOutcome.Accepted)
+            {
+                return Reject(ticket.Outcome switch
+                {
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull => JobStartFailure.Full,
+                    LocalAdmissionOutcome.Stopped => JobStartFailure.Unsupported,
+                    _ => JobStartFailure.InvalidRequest,
+                });
+            }
+
+            var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
+                1, now, deadline);
+            var entry = new Entry(receipt, start.InputSchema, start.Input.Clone(), binding.Pool, ticket.Completion!);
+            this.entries.Add(key, entry);
+            this.byWork.Add(ticket.WorkId, entry);
+            this.expirations.Enqueue(key, deadline);
+            _ = ticket.Completion!.ContinueWith(static task => _ = task.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return new JobStartResult.Accepted(receipt, false);
+        }
+    }
+
+    internal JobStartResult Recover(string tenant, JobStartKeyV1 key)
+    {
+        lock (this.gate)
+        {
+            this.Expire(clock.GetUtcNow());
+            var identity = (tenant, key.Job, key.DeliveryKey);
+            return this.entries.TryGetValue(identity, out var entry) ? new JobStartResult.Accepted(entry.Receipt, true) :
+                Reject(this.expired.Contains(identity) ? JobStartFailure.Expired : JobStartFailure.NotFound);
+        }
+    }
+
+    internal JobStatusV1? Status(string tenant, JobKeyV1 job, Guid workId)
+    {
+        lock (this.gate)
+        {
+            this.Expire(clock.GetUtcNow());
+            if (!this.byWork.TryGetValue(workId, out var entry) || entry.Receipt.Job != job || entry.Receipt.TenantId != tenant)
+            {
+                return null;
+            }
+
+            var local = dispatcher.FindWork(entry.Pool, tenant, workId);
+            var state = local?.Current.State switch
+            {
+                LocalWorkState.Pending => JobStateV1.Pending,
+                LocalWorkState.Running => JobStateV1.Running,
+                LocalWorkState.Cancelled => JobStateV1.Cancelled,
+                LocalWorkState.Failed => JobStateV1.Failed,
+                LocalWorkState.Succeeded => JobStateV1.Succeeded,
+                _ => entry.Completion.IsCompletedSuccessfully ? JobStateV1.Succeeded :
+                    entry.Completion.IsCanceled ? JobStateV1.Cancelled : JobStateV1.Failed,
+            };
+            return new(1, entry.Receipt, state, state is JobStateV1.Pending or JobStateV1.Running ? 0 : 1);
+        }
+    }
+
+    private void Expire(DateTimeOffset now)
+    {
+        while (this.expirations.TryPeek(out var key, out var deadline) && deadline <= now)
+        {
+            this.expirations.Dequeue();
+            this.entries.Remove(key, out var entry);
+            this.byWork.Remove(Guid.ParseExact(entry!.Receipt.WorkId, "N"));
+            this.expired.Add(key);
+        }
+    }
+
+    private static JobStartResult.Rejected Reject(JobStartFailure reason) => new(reason);
+
+    private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion);
+}
+
+internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy) : IStandaloneJobStore
+{
+    internal async ValueTask<JobCarrierCapabilities?> CapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
+        await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) == JobStartAccess.Allowed && ledger.HasJob(job)
+            ? new(false, ledger.Lifetime, false, false, false, false) : null;
+
+    public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, CancellationToken ct)
+    {
+        var denied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Start, ct).ConfigureAwait(false);
+        if (denied is not null)
+        {
+            return denied;
+        }
+
+        try
+        {
+            if (WireJson.Serialize(start).Length > 1_048_576)
+            {
+                return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
+            }
+        }
+        catch (JsonException)
+        {
+            return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
+        }
+
+        var replayDenied = await this.DeniedAsync(caller, start.Job, JobStartOperation.Read, ct).ConfigureAwait(false);
+        return ledger.Start(caller, start, replayDenied, ct);
+    }
+
+    public async ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal caller, JobStartKeyV1 key, CancellationToken ct)
+    {
+        var denied = await this.DeniedAsync(caller, key.Job, JobStartOperation.Read, ct).ConfigureAwait(false);
+        return denied ?? ledger.Recover(caller.TenantId, key);
+    }
+
+    public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken ct) =>
+        await this.DeniedAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) is null ? ledger.Status(caller.TenantId, job, id) : null;
+
+    private async ValueTask<JobStartResult?> DeniedAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        return await policy.AuthorizeAsync(caller, job, operation, ct).ConfigureAwait(false) switch
+        {
+            JobStartAccess.Allowed => null,
+            JobStartAccess.Forbidden => new JobStartResult.Rejected(JobStartFailure.Forbidden),
+            _ => new JobStartResult.Rejected(JobStartFailure.NotFound),
+        };
+    }
+}
+
+internal sealed class ScopedLocalProducer(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobStartTransport, IJobCapabilities
+{
+    public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken ct) => jobs.StartAsync(caller, start, ct);
+
+    public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken ct) => jobs.RecoverAsync(caller, key, ct);
+
+    public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken ct) => jobs.GetStatusAsync(caller, job, id, ct);
+
+    public ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken ct) => jobs.CapabilitiesAsync(caller, job, ct);
+}

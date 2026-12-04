@@ -31,6 +31,9 @@ public interface IStandaloneJobStore
     /// <summary>Authorizes start, validates the registered schema and commits or replays admission.</summary>
     ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken);
 
+    /// <summary>Reads the state of one standalone admission after authorizing its current caller.</summary>
+    ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
+
     /// <summary>Authorizes a read of the retained original admission.</summary>
     ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal principal, JobStartKeyV1 key, CancellationToken cancellationToken);
 }
