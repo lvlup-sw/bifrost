@@ -146,6 +146,13 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
 
+    /// <summary>Finds aggregate health for an exact compiled pool key.</summary>
+    public LocalPoolHealthSnapshot? FindPoolHealth(string pool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        return this.pools.TryGetValue(pool, out var queue) ? queue.ReadHealth() : null;
+    }
+
     /// <summary>Sets the active concurrency target for the exact compiled local pool.</summary>
     /// <param name="pool">The compiled pool key.</param>
     /// <param name="target">The target from zero through the configured ceiling.</param>

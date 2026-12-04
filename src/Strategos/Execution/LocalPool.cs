@@ -87,6 +87,14 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    internal LocalPoolHealthSnapshot ReadHealth()
+    {
+        lock (this.gate)
+        {
+            return new(!this.stopped, this.pending, limits.Pending, new(this.concurrencyTarget, this.active, limits.Concurrency));
+        }
+    }
+
     internal void SetConcurrencyTarget(int target)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(target);
