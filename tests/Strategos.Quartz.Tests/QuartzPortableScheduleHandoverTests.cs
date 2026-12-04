@@ -180,6 +180,75 @@ public sealed partial class QuartzWakeTests
         }
     }
 
+    [Test]
+    [QuartzPostgresRequired]
+    public async Task PortableHandoverVerifiesBoundedUtcCronWithoutAssumingZoneTransitions()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var database = "portable_cron_" + Guid.NewGuid().ToString("N");
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        try
+        {
+            settings.Database = database;
+            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await SeedPortableScheduleFixtureAsync(fixture, ct);
+            await RunFixtureSqlAsync(fixture, """
+                INSERT INTO bifrost_v3_handover_fixture.schedule_revision (tenant, schedule_id, generation, version, pool, definition)
+                SELECT 'tenant-a', schedule_id, '6a3cad54-a4e9-48de-9620-4cd4012e0659', 7, 'legacy-pool',
+                    jsonb_build_object('Pool', 'legacy-pool', 'Handler', '{"Id":"report","Version":1}'::jsonb,
+                        'Cadence', jsonb_build_object('cadence', 'cron', 'Expression', '30 * * * *', 'TimeZoneId', zone),
+                        'Payload', '{}'::jsonb, 'Class', 1, 'MissedFire', 1, 'Delivery', 0, 'AdmissionWindow', NULL)
+                FROM (VALUES ('utc-cron', NULL), ('alias-cron', 'Etc/UTC'), ('local-cron', 'America/New_York'),
+                    ('unverified-ordinal', 'UTC'), ('long-cron', 'UTC')) AS schedules(schedule_id, zone);
+                INSERT INTO bifrost_v3_handover_fixture.schedule
+                    (tenant, schedule_id, generation, version, lifecycle, anchor_at, jitter_seed, wake_revision, nominal_at, due_at, ordinal)
+                SELECT 'tenant-a', schedule_id, '6a3cad54-a4e9-48de-9620-4cd4012e0659', 7, 0, '2026-01-01 00:00:00Z',
+                    '00112233-4455-6677-8899-aabbccddeeff', '34f92af0-4c12-4515-9b40-859589fc295a',
+                    clock::timestamptz, clock::timestamptz, ordinal
+                FROM (VALUES ('utc-cron', '2026-01-01 02:30:00Z', 3), ('alias-cron', '2026-01-01 02:30:00Z', 3),
+                    ('local-cron', '2026-01-01 02:30:00Z', 3), ('unverified-ordinal', '2026-01-01 02:30:00Z', 2),
+                    ('long-cron', '2026-06-20 16:30:00Z', 4097)) AS cursors(schedule_id, clock, ordinal);
+                """, ct);
+            settings.Options = "-c default_transaction_read_only=on";
+            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            var reader = new PortableScheduleHandoverReader(readOnly);
+            var source = new PortableScheduleSource("bifrost_v3_handover_fixture",
+                Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "utc-cron",
+                Guid.Parse("6a3cad54-a4e9-48de-9620-4cd4012e0659"), 7);
+            var clock = new PortableScheduleSourceSettings(TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+            var anchor = new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+            var target = new WorkflowSchedule(new("fixture", "tenant-a", "report"),
+                new("report", 1, new("report", 1), CadenceDefinition.CronExpression("30 * * * *"),
+                    "UTC", MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
+                new('a', 64), anchor, TimeSpan.FromMinutes(1) - TimeSpan.FromMicroseconds(1), TimeSpan.FromMinutes(5));
+            var utc = await reader.CheckAsync(source, clock, target, ct);
+            await Assert.That(utc.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
+            await Assert.That(utc.EquivalentNextDueAt).IsEqualTo(anchor.AddMinutes(150));
+            await Assert.That(utc.TargetInitialDueAt).IsEqualTo(anchor.AddMinutes(30));
+            var next = ScheduleOccurrenceCalculator.Reconcile(new WorkflowScheduleState(target, utc.EquivalentNextDueAt), anchor.AddMinutes(150));
+            await Assert.That(next.Occurrences.Single().NominalAt).IsEqualTo(anchor.AddMinutes(150));
+            await Assert.That(next.State.NextAt).IsEqualTo(anchor.AddMinutes(210));
+            var alias = await reader.CheckAsync(source with { ScheduleId = "alias-cron" }, clock, target, ct);
+            await Assert.That(alias.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
+
+            var local = await reader.CheckAsync(source with { ScheduleId = "local-cron" }, clock, target, ct);
+            await Assert.That(local.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(local.EquivalentNextDueAt).IsNull();
+            var falseOrdinal = await reader.CheckAsync(source with { ScheduleId = "unverified-ordinal" }, clock, target, ct);
+            await Assert.That(falseOrdinal.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            var bounded = await reader.CheckAsync(source with { ScheduleId = "long-cron" }, clock, target, ct);
+            await Assert.That(bounded.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(bounded.EquivalentNextDueAt).IsNull();
+        }
+        finally
+        {
+            await RunFixtureSqlAsync(admin, $"""DROP DATABASE "{database}" """, CancellationToken.None);
+        }
+    }
+
     private static async Task SeedPortableScheduleFixtureAsync(NpgsqlDataSource fixture, CancellationToken ct, bool caseInsensitive = false)
     {
         var assembly = typeof(QuartzWakeTests).Assembly;

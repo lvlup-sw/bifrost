@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Cronos;
+
 using Npgsql;
 
 using Strategos.Services;
@@ -17,6 +19,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
     private const int MaxDefinitionBytes = 1_048_576;
     private const int SourceReplayLimit = 100;
     private const int SourceLateScanLimit = 512;
+    private const int MaxCronOrdinalCheck = 4_096;
     private readonly NpgsqlDataSource source = source ?? throw new ArgumentNullException(nameof(source));
 
     /// <summary>Observes the original persisted schedule and checks it entirely in memory against the supplied target.</summary>
@@ -105,6 +108,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         var disposition = cadence.GetProperty("cadence").GetString() switch
         {
             "interval" => CheckInterval(result, observed, cursor, target, cadence),
+            "cron" => CheckUtcCron(result, observed, cursor, cadence, target),
             "at" => CheckOneShot(result, observed, cursor, target, cadence.GetProperty("Instant").GetDateTimeOffset()),
             _ => result with { Reason = "The source cadence needs separate timezone or registered calculator evidence." },
         };
@@ -176,6 +180,53 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             Reason = "The late scan boundary is verified. The selected replay identities and source authority require reconciliation.",
             LateRangeEvidence = new(window, first, replay.AsReadOnly()),
         };
+    }
+
+    private static PortableScheduleHandoverCheck CheckUtcCron(PortableScheduleHandoverCheck result, PortableScheduleObservation source,
+        PortableScheduleCursor cursor, JsonElement cadence, WorkflowSchedule target)
+    {
+        if (target.Definition.Cadence.Kind != CadenceKind.Cron || target.Anchor != source.Anchor)
+        {
+            return Incompatible(result, "The target cron cadence or source anchor differs.");
+        }
+
+        string? expression = cadence.GetProperty("Expression").GetString();
+        string? zone = cadence.TryGetProperty("TimeZoneId", out var timeZone) ? timeZone.GetString() : null;
+        if (zone is not (null or "UTC" or "Etc/UTC") || target.Definition.TimeZone is not ("UTC" or "Etc/UTC"))
+        {
+            return result with { Reason = "The persisted cron zone needs separate transition rules before it can be compared." };
+        }
+
+        if (expression is null || expression != target.Definition.Cadence.Cron ||
+            result.SourceSettings.MinimumCadence > TimeSpan.FromMinutes(1))
+        {
+            return result with { Reason = "The UTC cron declaration or minimum spacing needs separate compatibility evidence." };
+        }
+
+        if (cursor.Ordinal > MaxCronOrdinalCheck)
+        {
+            return result with { Reason = "The retained cron ordinal exceeds the bounded verification range." };
+        }
+
+        var cron = CronExpression.Parse(expression, CronFormat.Standard);
+        var expected = source.Anchor;
+        for (long ordinal = 1; ordinal <= cursor.Ordinal; ordinal++)
+        {
+            if (cron.GetNextOccurrence(expected, TimeZoneInfo.Utc) is not { } next || next > cursor.NominalAt)
+            {
+                return result with { Reason = "The persisted cursor and ordinal do not match the original UTC cron calendar." };
+            }
+
+            expected = next;
+        }
+
+        if (cursor.NominalAt != expected || cursor.DueAt != expected ||
+            result.TargetInitialDueAt != cron.GetNextOccurrence(source.Anchor, TimeZoneInfo.Utc))
+        {
+            return result with { Reason = "The persisted cursor or compiled initial occurrence disagrees with the original UTC cron calendar." };
+        }
+
+        return Equivalent(result);
     }
 
     private static PortableScheduleHandoverCheck CheckOneShot(PortableScheduleHandoverCheck result, PortableScheduleObservation observed,

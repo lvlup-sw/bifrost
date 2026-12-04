@@ -44,10 +44,12 @@ generation, seed, wake revision, cursor, partial late scan, and current automati
 available. It also shows the target's fresh initial due time so an operator can distinguish it from
 the original next due time.
 
-`EquivalentTiming` covers a verified zero-amplitude interval or one-shot and its checked timing
-policies. The result leaves handler and input mapping, existing delivery and manual receipts, external
+`EquivalentTiming` covers a verified zero-amplitude interval, one-shot, or supported UTC cron
+calendar and its checked timing policies. The result leaves handler and input mapping, existing delivery and manual receipts, external
 effects, and writer fencing with the source owner. Nonzero seed timing is incompatible with the
-native identity hash. Ongoing late scans and cron or registered cadence equivalence need additional
+native identity hash. The UTC cron check requires the same five-field expression and anchor,
+a source minimum spacing of at most one minute, and a cursor within 4,096 occurrences of the
+anchor. Ongoing late scans, other cron zones, and registered cadence equivalence need additional
 evidence. `NoSourceWake` preserves the observed lack of a wake for a finished or removed source.
 The reader has no cutover or import operation.
 
