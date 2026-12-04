@@ -628,5 +628,35 @@
     "contract": "LegacyWorkStatusV2",
     "valid": false,
     "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1,\"providerEvidence\":\"internal\"}"
+  },
+  {
+    "name": "legacy recorded stop audit preserves the original action",
+    "contract": "LegacyWorkStopAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy recorded stop audit can require review",
+    "contract": "LegacyWorkStopAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"NeedsReview\"}}"
+  },
+  {
+    "name": "legacy stop audit excludes unmapped action kinds",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"ResolveReview\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy stop audit excludes internal evidence",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\",\"evidence\":\"internal\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy committed stop audit excludes unsuccessful receipts",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Conflict\",\"revision\":1,\"state\":\"Cancelled\"}}"
   }
 ]

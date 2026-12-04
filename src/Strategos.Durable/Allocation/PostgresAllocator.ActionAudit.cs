@@ -12,7 +12,7 @@ public sealed partial class PostgresAllocator
     internal static async Task<AllocationActionAudit?> FindActionAuditAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, Guid workId, Guid decisionId, CancellationToken ct)
     {
-        await using var command = Command(transaction, """
+        await using var command = ReadCommand(transaction, """
             SELECT i.invocation_id, i.work_id, i.admitted_at, o.actor,
                    CASE WHEN octet_length(o.decision_reason) <= 1024 THEN o.decision_reason END,
                    o.expected_revision, o.revision, o.outcome_kind, o.recorded_at

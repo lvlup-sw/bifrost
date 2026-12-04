@@ -221,6 +221,26 @@ export interface LegacyWorkStatusV2 {
   readonly rootWorkId?: DashedUuid;
 }
 
+export interface LegacyWorkStopAction {
+  readonly actionId: DashedUuid;
+  readonly kind: "Cancel";
+  readonly reason: string;
+}
+
+export interface LegacyWorkStopAudit {
+  readonly actor: string;
+  readonly action: LegacyWorkStopAction;
+  readonly receipt: LegacyWorkStopReceipt;
+}
+
+export interface LegacyWorkStopReceipt {
+  readonly outcome: "Applied";
+  readonly revision: SequenceNumber;
+  readonly state: LegacyWorkStopState;
+}
+
+export type LegacyWorkStopState = "Cancelled" | "NeedsReview";
+
 export type MediaType = string;
 
 export type NonnegativeInteger = number;
@@ -286,6 +306,10 @@ export interface WireTypes {
   readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
   readonly LegacyWorkState: LegacyWorkState;
   readonly LegacyWorkStatusV2: LegacyWorkStatusV2;
+  readonly LegacyWorkStopAction: LegacyWorkStopAction;
+  readonly LegacyWorkStopAudit: LegacyWorkStopAudit;
+  readonly LegacyWorkStopReceipt: LegacyWorkStopReceipt;
+  readonly LegacyWorkStopState: LegacyWorkStopState;
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
@@ -321,6 +345,10 @@ export const schemaIds = {
   JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
   LegacyWorkState: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json",
   LegacyWorkStatusV2: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStatusV2.json",
+  LegacyWorkStopAction: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAction.json",
+  LegacyWorkStopAudit: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAudit.json",
+  LegacyWorkStopReceipt: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopReceipt.json",
+  LegacyWorkStopState: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopState.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
@@ -1237,6 +1265,91 @@ export const schemaDocuments = {
     ],
     "description": "The scope-authorized historical status projection for a retained native allocation.",
     "additionalProperties": false
+  },
+  "LegacyWorkStopAction": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAction.json",
+    "type": "object",
+    "properties": {
+      "actionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "kind": {
+        "type": "string",
+        "const": "Cancel"
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      }
+    },
+    "required": [
+      "actionId",
+      "kind",
+      "reason"
+    ],
+    "description": "The retained operator's original stop action.",
+    "additionalProperties": false
+  },
+  "LegacyWorkStopAudit": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAudit.json",
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "action": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAction.json"
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopReceipt.json"
+      }
+    },
+    "required": [
+      "actor",
+      "action",
+      "receipt"
+    ],
+    "description": "The historical audit of a retained stop action.",
+    "additionalProperties": false
+  },
+  "LegacyWorkStopReceipt": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopReceipt.json",
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "type": "string",
+        "const": "Applied"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopState.json"
+      }
+    },
+    "required": [
+      "outcome",
+      "revision",
+      "state"
+    ],
+    "description": "The original receipt of the committed stop action.",
+    "additionalProperties": false
+  },
+  "LegacyWorkStopState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopState.json",
+    "type": "string",
+    "enum": [
+      "Cancelled",
+      "NeedsReview"
+    ],
+    "description": "The terminal or review disposition of a committed historical stop audit."
   },
   "MediaType": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

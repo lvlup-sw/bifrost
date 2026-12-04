@@ -38,6 +38,13 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
 
+        var run = fixture.NewRun();
+        var pendingVisit = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var request = ToWire(pendingVisit);
+        var job = request.Job;
+        var pendingDocument = (await fixture.ReadVisitAsync(pendingVisit.InvocationId))!;
+        var aliases = new FixtureLegacyStatusAliases(job, pendingDocument.Route.Pool);
+
         await using var bridge = fixture.OpenEffectScope();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -50,6 +57,8 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton<IRemoteWorkflowWorkStopAccess>(stopPolicy);
         builder.Services.AddStrategosDurableWorkActionAudit<FixtureAuditAccess>();
         builder.Services.AddStrategosDurableWorkStop<FixtureStopAccess>();
+        builder.Services.AddSingleton<ILegacyWorkStatusAliasResolver>(aliases);
+        builder.Services.AddStrategosDurableLegacyWorkStopAudit<FixtureAuditAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
@@ -57,6 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.MapBifrostJobHttp();
         app.MapBifrostWorkActionAudit();
         app.MapBifrostWorkStop();
+        app.MapBifrostLegacyWorkStopAudit();
         await app.StartAsync(ct);
 
         using var producerHttp = Authenticated("producer-fixture");
@@ -65,10 +75,6 @@ public sealed partial class WorkflowCoordinatorTests
         var producer = new BifrostClient(producerHttp);
         var op = new BifrostWorkStopClient(operatorHttp);
         var audit = new BifrostWorkActionAuditClient(operatorHttp);
-        var run = fixture.NewRun();
-        var pendingVisit = (await fixture.Coordinator.StartAsync(run, Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
-        var request = ToWire(pendingVisit);
-        var job = request.Job;
         var receipt = await producer.SubmitAsync(request, ct);
         var pending = Guid.ParseExact(receipt.WorkId, "N");
         var pendingDecision = Guid.NewGuid();
@@ -100,6 +106,19 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That(await audit.GetActionAuditAsync(job, pending, pendingDecision, ct)).IsEqualTo(cancelled.Audit);
 
+        var historical = await ReadLegacyAuditAsync(pending, pendingDecision);
+        await Assert.That(historical).IsEqualTo(new LegacyWorkStopAudit("different-actor",
+            new(pendingDecision.ToString("D"), "Cancel", reason), new("Applied", 1, LegacyWorkStopState.Cancelled)));
+        await RefuseLegacyAuditAsync(producerHttp, "invoice-v2", pending, pendingDecision);
+        await RefuseLegacyAuditAsync(foreignHttp, "invoice-v2", pending, pendingDecision);
+        await RefuseLegacyAuditAsync(operatorHttp, "incorrect-pool", pending, pendingDecision);
+        await RefuseLegacyAuditAsync(operatorHttp, "incorrect-job", pending, pendingDecision);
+        await RefuseLegacyAuditAsync(operatorHttp, "unknown-alias", pending, pendingDecision);
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", pending, Guid.NewGuid());
+        visits.DeniedDecision = pendingDecision;
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", pending, pendingDecision);
+        visits.DeniedDecision = null;
+
         var active = await StartSupervisedAsync(fixture);
         var launched = await supervisor.AdvanceAsync(active, ct);
         var claim = new WorkflowEffectClaim(active.Address, active.WorkId, active.LeaseId);
@@ -112,11 +131,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<HttpRequestException>(() => op.RequestStopAsync(job, active.WorkId, activeDecision, reason, ct));
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.Running);
         await Assert.That(await audit.GetActionAuditAsync(job, active.WorkId, activeDecision, ct)).IsNull();
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", active.WorkId, activeDecision);
         var stopped = await op.RequestStopAsync(job, active.WorkId, activeDecision, reason, ct);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(stopped.Audit!.Outcome).IsEqualTo(OutcomeKindV1.ReviewRequired);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, active.WorkId, ct))!.State).IsEqualTo(JobStateV1.ReviewRequired);
         await Assert.That(await audit.GetActionAuditAsync(job, active.WorkId, activeDecision, ct)).IsEqualTo(stopped.Audit);
+        await Assert.That((await ReadLegacyAuditAsync(active.WorkId, activeDecision)).Receipt.State).IsEqualTo(LegacyWorkStopState.NeedsReview);
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", active.WorkId, pendingDecision);
         await Assert.That(await fixture.ClaimAsync(active.Address.Tenant, active.WorkId)).IsNull();
         var late = await fixture.Writer.CompleteAsync(active.Address, active.WorkId, active.LeaseId,
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(27)), ct);
@@ -145,8 +167,35 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await op.RequestStopAsync(job, succeeded.WorkId, Guid.NewGuid(), reason, ct)).Status)
             .IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That((await producer.FindStatusByWorkIdAsync(job, succeeded.WorkId, ct))!.State).IsEqualTo(JobStateV1.Succeeded);
+        var otherVisit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct))!;
+        var other = await producer.SubmitAsync(ToWire(otherVisit), ct);
+        var otherWork = Guid.ParseExact(other.WorkId, "N");
+        var plainCancellation = new AllocationDecision(Guid.NewGuid(), 0, "different-actor", "An ordinary allocator decision.",
+            new(AllocationOutcomeKind.Cancelled, Reason: "Cancelled outside the stop operation."));
+        await Assert.That((await fixture.Writer.DecideAsync(otherVisit.Address, otherWork, plainCancellation,
+            cancellationToken: ct)).Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That(await audit.GetActionAuditAsync(job, otherWork, plainCancellation.DecisionId, ct)).IsNotNull();
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", otherWork, plainCancellation.DecisionId);
+
         await Assert.That(await fixture.PruneReceiptAsync(run.Tenant, pending)).IsTrue();
         await RefusedAsync(operatorHttp, pending, pendingDecision);
+        await RefuseLegacyAuditAsync(operatorHttp, "invoice-v2", pending, pendingDecision);
+
+        async Task<LegacyWorkStopAudit> ReadLegacyAuditAsync(Guid work, Guid decision)
+        {
+            using var response = await operatorHttp.GetAsync($"pools/invoice-v2/work/{work:D}/actions/{decision:D}", ct);
+            response.EnsureSuccessStatusCode();
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            return WireJson.Deserialize<LegacyWorkStopAudit>(await response.Content.ReadAsByteArrayAsync(ct));
+        }
+
+        async Task RefuseLegacyAuditAsync(HttpClient http, string alias, Guid work, Guid decision)
+        {
+            using var response = await http.GetAsync($"pools/{alias}/work/{work:D}/actions/{decision:D}", ct);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
+        }
 
         HttpClient Authenticated(string token)
         {

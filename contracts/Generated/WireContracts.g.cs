@@ -314,6 +314,36 @@ public sealed record LegacyWorkStatusV2(
     string? ParentWorkId = null,
     string? RootWorkId = null);
 
+/// <summary>The retained operator's original stop action.</summary>
+public sealed record LegacyWorkStopAction(
+    string ActionId,
+    string Kind,
+    string Reason);
+
+/// <summary>The historical audit of a retained stop action.</summary>
+public sealed record LegacyWorkStopAudit(
+    string Actor,
+    LegacyWorkStopAction Action,
+    LegacyWorkStopReceipt Receipt);
+
+/// <summary>The original receipt of the committed stop action.</summary>
+public sealed record LegacyWorkStopReceipt(
+    string Outcome,
+    long Revision,
+    LegacyWorkStopState State);
+
+/// <summary>The terminal or review disposition of a committed historical stop audit.</summary>
+/// <summary>Allowed LegacyWorkStopState wire values.</summary>
+public enum LegacyWorkStopState
+{
+    /// <summary>Wire value Cancelled.</summary>
+    [JsonStringEnumMemberName("Cancelled")]
+    Cancelled,
+    /// <summary>Wire value NeedsReview.</summary>
+    [JsonStringEnumMemberName("NeedsReview")]
+    NeedsReview,
+}
+
 /// <summary>Allowed OutcomeKindV1 wire values.</summary>
 public enum OutcomeKindV1
 {
@@ -389,6 +419,10 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobWorkerLaunchV1))]
 [JsonSerializable(typeof(LegacyWorkState))]
 [JsonSerializable(typeof(LegacyWorkStatusV2))]
+[JsonSerializable(typeof(LegacyWorkStopAction))]
+[JsonSerializable(typeof(LegacyWorkStopAudit))]
+[JsonSerializable(typeof(LegacyWorkStopReceipt))]
+[JsonSerializable(typeof(LegacyWorkStopState))]
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]

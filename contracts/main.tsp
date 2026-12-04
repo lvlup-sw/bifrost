@@ -61,6 +61,37 @@ model LegacyWorkStatusV2 {
   rootWorkId?: DashedUuid;
 }
 
+@doc("The terminal or review disposition of a committed historical stop audit.")
+enum LegacyWorkStopState {
+  Cancelled,
+  NeedsReview,
+}
+
+@doc("The retained operator's original stop action.")
+model LegacyWorkStopAction {
+  actionId: DashedUuid;
+  kind: "Cancel";
+  @minLength(1)
+  @maxLength(1024)
+  reason: string;
+}
+
+@doc("The original receipt of the committed stop action.")
+model LegacyWorkStopReceipt {
+  outcome: "Applied";
+  revision: SequenceNumber;
+  state: LegacyWorkStopState;
+}
+
+@doc("The historical audit of a retained stop action.")
+model LegacyWorkStopAudit {
+  @minLength(1)
+  @maxLength(512)
+  actor: string;
+  action: LegacyWorkStopAction;
+  receipt: LegacyWorkStopReceipt;
+}
+
 @doc("Names a job independently of CLR and TypeScript type names.")
 model JobKeyV1 {
   service: Identifier;

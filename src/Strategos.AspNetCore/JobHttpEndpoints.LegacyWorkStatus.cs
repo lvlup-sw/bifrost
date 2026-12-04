@@ -39,31 +39,13 @@ public static partial class JobHttpEndpoints
 
     private static async Task ReadLegacyWorkStatusAsync(HttpContext context, string pool, Guid workId)
     {
-        context.Response.Headers.CacheControl = "no-store";
-        if (ResolvePrincipal(context) is not { } principal)
+        if (await ResolveLegacyWorkTargetAsync(context, pool, workId).ConfigureAwait(false) is not { } access)
         {
-            context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
 
-        if (workId == Guid.Empty || pool.Length is 0 or > 128 || pool is "." or ".." ||
-            pool.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_' or '.' or '~')))
-        {
-            context.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
-        var services = context.RequestServices;
-        var resolver = services.GetRequiredService<ILegacyWorkStatusAliasResolver>();
-        var target = await resolver.ResolveAsync(principal, pool, context.RequestAborted).ConfigureAwait(false);
-        if (target is null || services.GetRequiredService<JobHttpCatalog>().Find(target.Job) is not { } declaration ||
-            !declaration.Authorize(principal, JobHttpOperation.Status))
-        {
-            context.Response.StatusCode = StatusCodes.Status404NotFound;
-            return;
-        }
-
-        var reader = services.GetRequiredService<IRemoteLegacyWorkStatus>();
+        var (principal, target) = access;
+        var reader = context.RequestServices.GetRequiredService<IRemoteLegacyWorkStatus>();
         var status = await reader.FindLegacyWorkStatusAsync(new(principal.TenantId, principal.ActorId), target.Job, target.PhysicalPool,
             workId, context.RequestAborted).ConfigureAwait(false);
         if (status is null)
@@ -78,5 +60,35 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(status), context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async ValueTask<(JobHttpPrincipal Principal, LegacyWorkStatusTarget Target)?> ResolveLegacyWorkTargetAsync(
+        HttpContext context, string pool, Guid workId)
+    {
+        context.Response.Headers.CacheControl = "no-store";
+        if (ResolvePrincipal(context) is not { } principal)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return null;
+        }
+
+        if (workId == Guid.Empty || pool.Length is 0 or > 128 || pool is "." or ".." ||
+            pool.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('-' or '_' or '.' or '~')))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return null;
+        }
+
+        var services = context.RequestServices;
+        var resolver = services.GetRequiredService<ILegacyWorkStatusAliasResolver>();
+        var target = await resolver.ResolveAsync(principal, pool, context.RequestAborted).ConfigureAwait(false);
+        if (target is null || services.GetRequiredService<JobHttpCatalog>().Find(target.Job) is not { } declaration ||
+            !declaration.Authorize(principal, JobHttpOperation.Status))
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return null;
+        }
+
+        return (principal, target);
     }
 }
