@@ -6,6 +6,7 @@
 
 using System.Numerics;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Strategos.Contracts.Generated;
 
 namespace Strategos.Contracts.Tests.Design;
@@ -53,6 +54,38 @@ public class DesignUnitLifecycleGuardTests
         "unresolved -> settled on execution.settled when batch.reachedTasks >= 1 and tasks.count >= 1 and tasks.notSettled = 0 and tasks.unresolved = 0",
         "approved -> unresolved on execution.settled when batch.reachedTasks >= 1 and tasks.unresolved >= 1",
         "settled -> unresolved on execution.settled when batch.reachedTasks >= 1 and tasks.unresolved >= 1",
+    ];
+
+    /// <summary>The members that each object of a guard may hold.</summary>
+    private static readonly IReadOnlyDictionary<string, string[]> GuardMembers = new Dictionary<string, string[]>(StringComparer.Ordinal)
+    {
+        ["all"] = ["kind", "predicates"],
+        ["comparison"] = ["kind", "property", "operator", "value"],
+        ["property"] = ["name", "scalarKind", "isNullable"],
+        ["literal"] = ["kind", "value"],
+    };
+
+    /// <summary>An extra member at each place of a guard, with the message of the Node rules for it.</summary>
+    private static readonly (string Name, Action<JsonNode> Change, string Message)[] ExtraMemberBreaks =
+    [
+        ("an expression text on a bare comparison guard",
+            table => BareGuard(table)["expression"] = "unit.pinned == true",
+            "the comparison: has members beyond kind, property, operator, value: expression"),
+        ("an expression text on an all guard",
+            table => AllGuard(table)["expression"] = "batch.reachedTasks >= 1",
+            "the all: has members beyond kind, predicates: expression"),
+        ("an extra member on a comparison inside an all",
+            table => AllGuard(table)["predicates"]![0]!["note"] = "first",
+            "the comparison: has members beyond kind, property, operator, value: note"),
+        ("an extra member on a property",
+            table => BareGuard(table)["property"]!["label"] = "pinned",
+            "the property: has members beyond name, scalarKind, isNullable: label"),
+        ("an enumTypeName on a property",
+            table => BareGuard(table)["property"]!["enumTypeName"] = "Pin",
+            "the property: has members beyond name, scalarKind, isNullable: enumTypeName"),
+        ("an extra member on a literal",
+            table => AllGuard(table)["predicates"]![0]!["value"]!["unit"] = "tasks",
+            "the literal: has members beyond kind, value: unit"),
     ];
 
     private static string SourcePath => Path.Combine(
@@ -154,6 +187,145 @@ public class DesignUnitLifecycleGuardTests
         }
 
         await Assert.That(read).IsEquivalentTo(declared.Keys).Because("each declared fact is read by a guard, and no other");
+    }
+
+    /// <summary>
+    /// Each <c>all</c>, comparison, property and literal of a guard holds only
+    /// its declared members, so a guard is the bare predicate with no
+    /// <c>expression</c> text. The predicate models of the schema are open and
+    /// the C# records drop a member that they do not know, so this test reads
+    /// the raw JSON of the source. It also shows that the check sees an extra
+    /// member at each place.
+    /// </summary>
+    [Test]
+    public async Task Guards_HoldOnlyTheirDeclaredMembers()
+    {
+        var source = JsonNode.Parse(await File.ReadAllTextAsync(SourcePath))!;
+        await Assert.That(ExtraGuardMembers(source)).IsEmpty();
+
+        foreach (var (name, change, _) in ExtraMemberBreaks)
+        {
+            var broken = source.DeepClone();
+            change(broken);
+            await Assert.That(ExtraGuardMembers(broken)).IsNotEmpty().Because($"the check does not see {name}");
+        }
+    }
+
+    /// <summary>
+    /// The Node rules of <c>scripts/design-unit-lifecycle.mjs</c>, which
+    /// <c>npm run check:design-units</c> applies to the source file and to the
+    /// exported constant, accept the source and reject a break of each rule:
+    /// an extra member at each place of a guard (an <c>expression</c> text in
+    /// particular), a fact that no guard reads, a fact of another scalar kind,
+    /// an <c>all</c> of one comparison, <c>kind</c> after another member, and a
+    /// nullable property.
+    /// </summary>
+    [Test]
+    public async Task NodeRules_RejectABreakOfEachRule()
+    {
+        var source = JsonNode.Parse(await File.ReadAllTextAsync(SourcePath))!;
+        var directory = Directory.CreateTempSubdirectory("design-unit-lifecycle-rules-").FullName;
+        try
+        {
+            var accepted = await RunNodeRulesAsync(source, Path.Combine(directory, "source.json"));
+            await Assert.That(accepted.ExitCode).IsEqualTo(0).Because(accepted.Output);
+
+            (string Name, Action<JsonNode> Change, string Message)[] otherBreaks =
+            [
+                ("a fact that no guard reads",
+                    table => table["facts"]!.AsArray().Add(new JsonObject { ["name"] = "unit.unread", ["scalarKind"] = "boolean" }),
+                    "fact unit.unread is read by no guard"),
+                ("a decimal fact",
+                    table => table["facts"]![0]!["scalarKind"] = "decimal",
+                    "not boolean or integer"),
+                ("an all of one comparison",
+                    table =>
+                    {
+                        var predicates = AllGuard(table)["predicates"]!.AsArray();
+                        predicates.RemoveRange(1, predicates.Count - 1);
+                    },
+                    "not an all of one"),
+                ("`kind` after the other members of a comparison",
+                    table =>
+                    {
+                        var guard = BareGuard(table);
+                        var kind = guard["kind"]!.DeepClone();
+                        guard.Remove("kind");
+                        guard["kind"] = kind;
+                    },
+                    "`kind` is not the first member"),
+                ("a nullable property",
+                    table => BareGuard(table)["property"]!["isNullable"] = true,
+                    "isNullable is not false"),
+            ];
+
+            var index = 0;
+            foreach (var (name, change, message) in ExtraMemberBreaks.Concat(otherBreaks))
+            {
+                var broken = source.DeepClone();
+                change(broken);
+                var rejected = await RunNodeRulesAsync(broken, Path.Combine(directory, $"break-{index++}.json"));
+                await Assert.That(rejected.ExitCode).IsEqualTo(1).Because($"the Node rules accept {name}: {rejected.Output}");
+                await Assert.That(rejected.Output).Contains(message).Because(name);
+            }
+        }
+        finally
+        {
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    /// <summary>The guard of the first transition whose guard is one bare comparison.</summary>
+    private static JsonObject BareGuard(JsonNode table) => table["transitions"]!.AsArray()
+        .Select(transition => transition!["guard"]!.AsObject())
+        .First(guard => (string?)guard["kind"] == "property-comparison");
+
+    /// <summary>The guard of the first transition whose guard is an <c>all</c>.</summary>
+    private static JsonObject AllGuard(JsonNode table) => table["transitions"]!.AsArray()
+        .Select(transition => transition!["guard"]!.AsObject())
+        .First(guard => (string?)guard["kind"] == "all");
+
+    /// <summary>Each member of an object of a guard beyond its declared ones, read from the raw JSON.</summary>
+    private static List<string> ExtraGuardMembers(JsonNode table)
+    {
+        var extra = new List<string>();
+        void Check(JsonObject value, string place, string where) =>
+            extra.AddRange(value.Select(member => member.Key)
+                .Where(key => !GuardMembers[place].Contains(key, StringComparer.Ordinal))
+                .Select(key => $"{where}: the {place} has {key}"));
+
+        void Comparison(JsonObject comparison, string where)
+        {
+            Check(comparison, "comparison", where);
+            Check(comparison["property"]!.AsObject(), "property", where);
+            Check(comparison["value"]!.AsObject(), "literal", where);
+        }
+
+        foreach (var (transition, index) in table["transitions"]!.AsArray().Select((transition, index) => (transition!, index)))
+        {
+            var guard = transition["guard"]!.AsObject();
+            var where = $"transition {index}";
+            if ((string?)guard["kind"] == "all")
+            {
+                Check(guard, "all", where);
+                foreach (var operand in guard["predicates"]!.AsArray())
+                {
+                    Comparison(operand!.AsObject(), where);
+                }
+            }
+            else
+            {
+                Comparison(guard, where);
+            }
+        }
+
+        return extra;
+    }
+
+    private static async Task<CliResult> RunNodeRulesAsync(JsonNode table, string file)
+    {
+        await File.WriteAllTextAsync(file, table.ToJsonString());
+        return await Cli.RunAsync("node", $"scripts/design-unit-lifecycle.mjs \"{file}\"", RepoLayout.ContractsProjectDir);
     }
 
     /// <summary>
