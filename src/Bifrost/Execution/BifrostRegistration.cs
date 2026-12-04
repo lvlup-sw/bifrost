@@ -96,7 +96,8 @@ public sealed class BifrostServiceBuilder
         this.Services.AddScoped<IStandaloneJobResults>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddBifrostJobClient(this.serializers);
-        this.Services.AddScoped<IJobCapabilities, ScopedLocalCapabilities>();
+        this.Services.AddScoped<IStandaloneJobCapabilities>(p => p.GetRequiredService<LocalStandaloneJobs>());
+        this.Services.AddScoped<IJobCapabilities, ScopedJobCapabilities>();
         return this;
     }
 

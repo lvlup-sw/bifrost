@@ -26,7 +26,7 @@ const schemas = new Map(
 const declaredSchemaNames = [
   'ArchivedWorkActionV1', 'ArchivedWorkEventV1', 'ArchivedWorkHistoryV1', 'ArchivedWorkPageV1', 'ArchivedWorkSearchV1', 'ArchivedWorkSummaryV1', 'ArchivedWorkWaitV1',
   'ArtifactLocation', 'ArtifactRefV1', 'DashedUuid', 'DispatchConflictV2', 'EffectObservationKindV1', 'EffectObservationV1', 'EffectReviewAuditV1', 'EffectReviewCommandV1', 'EffectReviewCompletionV1', 'EffectReviewReceiptV1', 'EffectReviewResolutionV1', 'HostRoleV1', 'Identifier', 'JobActionAuditV1', 'JobAttemptEventKindV1', 'JobAttemptEventKindV2', 'JobAttemptEventV1', 'JobAttemptEventV2',
-  'JobAttemptHistoryV1', 'JobAttemptHistoryV2', 'JobEffectFreeRerunReceiptWireV1', 'JobEffectFreeRerunRequestWireV1', 'JobExternalWaitHistoryV1', 'JobExternalWaitV1', 'JobKeyV1',
+  'JobAttemptHistoryV1', 'JobAttemptHistoryV2', 'JobCapabilitiesV1', 'JobEffectFreeRerunReceiptWireV1', 'JobEffectFreeRerunRequestWireV1', 'JobExternalWaitHistoryV1', 'JobExternalWaitV1', 'JobKeyV1',
   'JobOutcomeHistoryEntryV1', 'JobOutcomeHistoryV1', 'JobPoolSearchPageV1', 'JobPoolSearchV1', 'JobRequestV1', 'JobRerunLineageWireV1', 'JobResultV1', 'JobScopeSearchPageV1', 'JobScopeSearchV1', 'JobStartKeyV1', 'JobStartV1', 'JobStateV1',
   'JobStatusV1', 'JobTenantCountsV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'LegacyWorkRerunAction',
   'LegacyWorkRerunAudit', 'LegacyWorkRerunReceipt', 'LegacyWorkState', 'LegacyWorkStatusV2', 'LegacyWorkStopAction',

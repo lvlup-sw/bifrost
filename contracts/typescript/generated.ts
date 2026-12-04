@@ -202,6 +202,17 @@ export interface JobAttemptHistoryV2 {
   readonly nextAfter?: SequenceNumber;
 }
 
+export interface JobCapabilitiesV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly durable: boolean;
+  readonly receiptRetention: string;
+  readonly dependencyLimits: boolean;
+  readonly externalWait: boolean;
+  readonly scheduling: boolean;
+  readonly management: boolean;
+}
+
 export interface JobEffectFreeRerunReceiptWireV1 {
   readonly schemaVersion: 1;
   readonly job: JobKeyV1;
@@ -501,6 +512,7 @@ export interface WireTypes {
   readonly JobAttemptEventV2: JobAttemptEventV2;
   readonly JobAttemptHistoryV1: JobAttemptHistoryV1;
   readonly JobAttemptHistoryV2: JobAttemptHistoryV2;
+  readonly JobCapabilitiesV1: JobCapabilitiesV1;
   readonly JobEffectFreeRerunReceiptWireV1: JobEffectFreeRerunReceiptWireV1;
   readonly JobEffectFreeRerunRequestWireV1: JobEffectFreeRerunRequestWireV1;
   readonly JobExternalWaitHistoryV1: JobExternalWaitHistoryV1;
@@ -562,6 +574,7 @@ export const schemaIds = {
   JobAttemptEventV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV2.json",
   JobAttemptHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV1.json",
   JobAttemptHistoryV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV2.json",
+  JobCapabilitiesV1: "https://schemas.lvlup.software/bifrost/v1/JobCapabilitiesV1.json",
   JobEffectFreeRerunReceiptWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunReceiptWireV1.json",
   JobEffectFreeRerunRequestWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunRequestWireV1.json",
   JobExternalWaitHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitHistoryV1.json",
@@ -1404,6 +1417,54 @@ export const schemaDocuments = {
       "entries"
     ],
     "description": "A bounded page of tracked lease activity and completion correlations for one retained admission.",
+    "additionalProperties": false
+  },
+  "JobCapabilitiesV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobCapabilitiesV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "durable": {
+        "type": "boolean"
+      },
+      "receiptRetention": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 26,
+        "pattern": "^([0-9]{1,8}\\.)?([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{7})?(?![\\s\\S])",
+        "description": "Receipt retention in the invariant .NET TimeSpan constant format, [d.]hh:mm:ss[.fffffff]."
+      },
+      "dependencyLimits": {
+        "type": "boolean"
+      },
+      "externalWait": {
+        "type": "boolean"
+      },
+      "scheduling": {
+        "type": "boolean"
+      },
+      "management": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "durable",
+      "receiptRetention",
+      "dependencyLimits",
+      "externalWait",
+      "scheduling",
+      "management"
+    ],
+    "description": "Capabilities visible for one registered job and authenticated caller.",
     "additionalProperties": false
   },
   "JobEffectFreeRerunReceiptWireV1": {

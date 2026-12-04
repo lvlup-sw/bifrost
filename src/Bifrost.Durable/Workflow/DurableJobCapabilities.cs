@@ -50,10 +50,10 @@ public sealed class DurableProducerCatalog(CompiledJobCatalog catalog)
 }
 
 internal sealed class DurableJobCapabilities(
-    RemoteJobPrincipal caller, IJobStartPolicy policy, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
-    IEnumerable<RemoteJobInput> inputs, IServiceProviderIsService registered, DurableProducerCatalog catalog) : IJobCapabilities
+    IJobStartPolicy policy, WorkflowActivationCatalog activations, DurableDispatchRoutes routes,
+    IEnumerable<RemoteJobInput> inputs, IServiceProviderIsService registered, DurableProducerCatalog catalog) : IStandaloneJobCapabilities
 {
-    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken cancellationToken = default)
+    public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(caller.TenantId) || string.IsNullOrWhiteSpace(caller.ActorId) ||
             await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false) != JobStartAccess.Allowed)

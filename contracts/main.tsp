@@ -142,6 +142,22 @@ model JobStartKeyV1 {
   deliveryKey: Identifier;
 }
 
+@doc("Capabilities visible for one registered job and authenticated caller.")
+model JobCapabilitiesV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  durable: boolean;
+  @doc("Receipt retention in the invariant .NET TimeSpan constant format, [d.]hh:mm:ss[.fffffff].")
+  @minLength(2)
+  @maxLength(26)
+  @pattern("^([0-9]{1,8}\\.)?([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{7})?(?![\\s\\S])")
+  receiptRetention: string;
+  dependencyLimits: boolean;
+  externalWait: boolean;
+  scheduling: boolean;
+  management: boolean;
+}
+
 @doc("A portable job submission. Input is validated by the declared application schema.")
 model JobRequestV1 {
   schemaVersion: 1;

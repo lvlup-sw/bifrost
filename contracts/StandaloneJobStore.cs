@@ -43,3 +43,18 @@ public interface IStandaloneJobResults
 {
     ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
 }
+
+/// <summary>Discovers job guarantees using the identity established by the receiving transport.</summary>
+public interface IStandaloneJobCapabilities
+{
+    /// <summary>Returns the registered guarantees only after granting read access to this job.</summary>
+    ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal principal, JobKeyV1 job, CancellationToken cancellationToken);
+}
+
+/// <summary>Uses the initiating application scope for trusted in-process discovery.</summary>
+public sealed class ScopedJobCapabilities(RemoteJobPrincipal principal, IStandaloneJobCapabilities store) : IJobCapabilities
+{
+    /// <inheritdoc />
+    public ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken cancellationToken = default) =>
+        store.GetCapabilitiesAsync(principal, job, cancellationToken);
+}

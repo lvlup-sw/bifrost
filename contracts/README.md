@@ -70,7 +70,7 @@ A standalone client starts work with a generated `JobHandle<TRequest, TResult>`,
 | Admit an issued visit | `IRemoteJobAdmission.SubmitAsync`, `POST /bifrost/v1/jobs` | Admission of an existing authorized visit. |
 | Observe a job | `IJobClient.GetStatusAsync` | Scoped status for a versioned job and its allocated work ID. |
 
-A rejected standalone start returns 400 for invalid input, 409 for a conflicting delivery, or 429 for a full pool. Access failures use 401, 403 or a concealed 404. An installed operation can report 501 when the carrier lacks the capability. An accepted receipt includes a status location. Remote callers can recover the receipt after a disconnected response with the same job and delivery key. Cancellation stops the caller's wait. The carrier reports its receipt retention through `IJobCapabilities`.
+A rejected standalone start returns 400 for invalid input, 409 for a conflicting delivery, or 429 for a full pool. Access failures use 401, 403 or a concealed 404. An installed operation can report 501 when the carrier lacks the capability. An accepted receipt includes a status location. Remote callers can recover the receipt after a disconnected response with the same job and delivery key. Cancellation stops the caller's wait. The carrier reports its receipt retention through `IJobCapabilities`. The HTTP client implements the same interface through authenticated `GET /bifrost/v1/jobs/start/{service}/{job}/{version}/capabilities`. Unknown jobs and hidden jobs return 404.
 
 ### Share a generated producer contract
 
