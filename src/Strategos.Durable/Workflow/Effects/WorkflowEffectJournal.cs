@@ -89,7 +89,15 @@ public sealed partial class WorkflowEffectJournal(
 
             const string savepoint = "effect_grant";
             await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-            var granted = await ReserveAsync(context, claim.Address, claim.WorkId, claim.LeaseId, intent, External, ct).ConfigureAwait(false);
+            var transfer = await ReadTransferAsync(context, claim, ct).ConfigureAwait(false);
+            if (transfer is not null && (transfer.Intent != intent || (await ReadAsync(context.Transaction.Connection!,
+                context.Transaction, transfer.Original, transfer.CaseId, true, ct).ConfigureAwait(false))?.Case.WorkId != transfer.OriginalWorkId))
+            {
+                return new(WorkflowEffectDisposition.Ineligible);
+            }
+
+            var granted = await ReserveAsync(context, transfer?.Original ?? claim.Address, transfer?.OriginalWorkId ?? claim.WorkId,
+                claim.LeaseId, intent, External, ct).ConfigureAwait(false);
             if (granted.Disposition == WorkflowEffectDisposition.SendAuthorized &&
                 !await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {
@@ -125,9 +133,15 @@ public sealed partial class WorkflowEffectJournal(
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
             }
 
-            var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, claim.Address, caseId, true, ct)
+            var transfer = await ReadTransferAsync(context, claim, ct).ConfigureAwait(false);
+            if (transfer is not null && transfer.CaseId != caseId)
+            {
+                return new(WorkflowEffectDisposition.Ineligible);
+            }
+
+            var existing = await ReadAsync(context.Transaction.Connection!, context.Transaction, transfer?.Original ?? claim.Address, caseId, true, ct)
                 .ConfigureAwait(false);
-            if (existing is null || existing.Kind != External || existing.Case.WorkId != claim.WorkId)
+            if (existing is null || existing.Kind != External || existing.Case.WorkId != (transfer?.OriginalWorkId ?? claim.WorkId))
             {
                 return new(WorkflowEffectDisposition.Ineligible);
             }
@@ -177,6 +191,11 @@ public sealed partial class WorkflowEffectJournal(
             if (!await this.OwnsAsync(context, claim, ct).ConfigureAwait(false))
             {
                 return new WorkflowEffectResult(WorkflowEffectDisposition.Ineligible);
+            }
+
+            if (await ReadTransferAsync(context, claim, ct).ConfigureAwait(false) is not null)
+            {
+                return new(WorkflowEffectDisposition.Ineligible);
             }
 
             const string savepoint = "effect_transactional";

@@ -10,7 +10,8 @@ public sealed partial class WorkflowEffectJournal
             return null;
         }
 
-        var address = claim.Address;
+        var transfer = await ReadTransferAsync(context, claim, cancellationToken).ConfigureAwait(false);
+        var address = transfer?.Original ?? claim.Address;
         await using var query = Command(context.Transaction, $"""
             SELECT {Fields} FROM strategos_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6)
@@ -20,7 +21,13 @@ public sealed partial class WorkflowEffectJournal
         var cases = new List<WorkflowEffectCase>();
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {
-            cases.Add(ReadCase(reader, address).Case);
+            var saved = ReadCase(reader, address).Case;
+            if (transfer is not null && (saved.Id != transfer.CaseId || saved.WorkId != transfer.OriginalWorkId || saved.Intent != transfer.Intent))
+            {
+                return null;
+            }
+
+            cases.Add(transfer is null ? saved : saved with { WorkId = claim.WorkId, Address = claim.Address });
         }
 
         return cases;

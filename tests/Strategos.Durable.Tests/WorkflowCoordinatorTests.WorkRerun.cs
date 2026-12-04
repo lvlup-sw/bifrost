@@ -146,7 +146,57 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(visit.IssuedRerun).IsNull();
     }
 
-    private sealed class FixtureRerunAccess : IWorkflowWorkRerunAccess
+    [Test]
+    public async Task ReviewedExternalRerunRetainsCaseAndRejectsASecondSendWithoutFreshProof()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var ct = timeout.Token;
+        var runner = new SupervisorRunner { LoseResponse = false };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            terminalFirst: true, effects: true, effectPlan: new SingleEffectPlan(), rerunAccess: new FixtureRerunAccess());
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var parent = await StartSupervisedAsync(fixture);
+        var launch = await supervisor.AdvanceAsync(parent, ct);
+        var occurrence = runner.EffectIdFor(launch.LaunchId!.Value);
+        var intent = SupervisorEffectPlan.Create(occurrence, "invoice");
+        var original = (await fixture.Effects.AuthorizeExternalAsync(new(parent.Address, parent.WorkId, parent.LeaseId), intent, ct)).Case!;
+        runner.Succeed(launch.LaunchId.Value, 13);
+        await supervisor.AdvanceAsync(parent, ct);
+        await fixture.Coordinator.ResumeAsync(new(parent.Address, parent.WorkId, 1), cancellationToken: ct);
+
+        var principal = new RemoteJobPrincipal(parent.Address.Tenant, "operator");
+        await using var scope = fixture.OpenEffectScope();
+        var issuer = scope.ServiceProvider.GetRequiredService<DurableExternalWorkReruns>();
+        var action = new WorkflowWorkRerun(parent.Address, parent.WorkId, Guid.NewGuid(), 1, "Original send excluded.")
+            { ExternalEffect = new(original.Id, original.Revision) };
+        await Assert.That((await issuer.IssueAsync(principal, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+        var proof = await fixture.Effects.DecideAsync(parent.Address, original.Id, Decision(original, Exclude(original)), cancellationToken: ct);
+        action = action with { ExternalEffect = new(original.Id, proof.CaseRevision!.Value) };
+        var child = (await issuer.IssueAsync(principal, action, ct)).Receipt!;
+        await Assert.That((await issuer.IssueAsync(principal, action, ct)).Receipt).IsEqualTo(child);
+        var claimed = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
+        var replacement = await supervisor.AdvanceAsync(claimed, ct);
+        await Assert.That(runner.EffectIdFor(replacement.LaunchId!.Value)).IsEqualTo(occurrence);
+        var authority = new WorkflowEffectClaim(child.Child, claimed.WorkId, claimed.LeaseId);
+        await Assert.That((await fixture.Effects.AuthorizeExternalAsync(authority, SupervisorEffectPlan.Create(occurrence, "other"), ct)).Disposition)
+            .IsEqualTo(WorkflowEffectDisposition.Ineligible);
+        var send = await fixture.Effects.AuthorizeExternalAsync(authority, intent, ct);
+        await Assert.That(send.Disposition).IsEqualTo(WorkflowEffectDisposition.SendAuthorized);
+        await Assert.That(send.Case!.Id).IsEqualTo(original.Id);
+        await Assert.That(send.Case.ReplayUntil).IsEqualTo(original.ReplayUntil);
+        await Assert.That((await fixture.Effects.AuthorizeExternalAsync(authority, intent, ct)).Disposition).IsEqualTo(WorkflowEffectDisposition.Existing);
+        await Assert.That((await fixture.Effects.ObserveAsync(authority, original.Id, send.Case.Revision, Applied(send.Case), ct)).Disposition)
+            .IsEqualTo(WorkflowEffectDisposition.Recorded);
+    }
+
+    private sealed class SingleEffectPlan : IWorkerEffectPlan
+    {
+        public IReadOnlyCollection<WorkflowEffectIntent> Describe(IsolatedWorkerRequest request) =>
+            [SupervisorEffectPlan.Create(request.EffectId, "invoice")];
+    }
+
+    private sealed class FixtureRerunAccess : IExternalWorkRerunAccess
     {
         public ValueTask<bool> AllowsAsync(
             RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun, CancellationToken cancellationToken) =>

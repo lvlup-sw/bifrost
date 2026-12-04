@@ -17,7 +17,17 @@ namespace Strategos.Durable.Workflow;
 
 /// <summary>One exact operator decision to replace a reviewed effect-free allocation.</summary>
 public sealed record WorkflowWorkRerun(
-    DispatchAddress Parent, Guid ParentWorkId, Guid DecisionId, long ExpectedWorkRevision, string Reason);
+    DispatchAddress Parent, Guid ParentWorkId, Guid DecisionId, long ExpectedWorkRevision, string Reason)
+{
+    /// <summary>The exact operator-reviewed external case and revision for a single-effect transfer.</summary>
+    public ReviewedExternalEffect? ExternalEffect { get; init; }
+}
+
+/// <summary>Identifies a retained proof that excludes the previous external send.</summary>
+public sealed record ReviewedExternalEffect(Guid CaseId, long Revision);
+
+/// <summary>The original journal authority retained by a reviewed replacement worker.</summary>
+public sealed record WorkflowEffectTransfer(DispatchAddress Original, Guid OriginalWorkId, Guid CaseId, WorkflowEffectIntent Intent);
 
 /// <summary>The original work lineage of an issued replacement.</summary>
 public sealed record WorkflowWorkLineage(Guid ParentWorkId, Guid RootWorkId);
@@ -69,12 +79,40 @@ public sealed class DurableWorkReruns(
     /// <summary>Runs the exact scoped replacement or returns its existing committed receipt.</summary>
     public Task<WorkflowWorkRerunResult> IssueAsync(
         RemoteJobPrincipal principal, WorkflowWorkRerun rerun, CancellationToken cancellationToken = default) =>
-        coordinator.IssueEffectFreeRerunAsync(principal, rerun, access, effects, journal, cancellationToken);
+        rerun.ExternalEffect is null
+            ? coordinator.IssueEffectFreeRerunAsync(principal, rerun, access, effects, journal, cancellationToken)
+            : Task.FromResult(new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible));
 }
 
-/// <summary>Registers the explicitly authorized effect-free coordinator issuer.</summary>
+/// <summary>Authorizes the operator to transfer the specified reviewed external send.</summary>
+public interface IExternalWorkRerunAccess : IWorkflowWorkRerunAccess
+{
+}
+
+/// <summary>Authorizes replacement only when the original external send has been conclusively excluded.</summary>
+public sealed class DurableExternalWorkReruns(DurableCoordinator coordinator, IExternalWorkRerunAccess access,
+    IWorkerEffectPlan effects, WorkflowEffectJournal journal)
+{
+    /// <summary>Issues a replacement against the exact work and verified external case revisions.</summary>
+    public Task<WorkflowWorkRerunResult> IssueAsync(RemoteJobPrincipal principal, WorkflowWorkRerun rerun, CancellationToken cancellationToken = default) =>
+        rerun.ExternalEffect is { CaseId: var id, Revision: > 0 } && id != Guid.Empty
+            ? coordinator.IssueReviewedRerunAsync(principal, rerun, access, effects, journal, cancellationToken)
+            : Task.FromResult(new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible));
+}
+
+/// <summary>Registers scoped replacement issuers.</summary>
 public static class DurableWorkRerunRegistration
 {
+    /// <summary>Opts into single-effect transfers under an explicit operator grant and a verified exclusion proof.</summary>
+    public static IServiceCollection AddStrategosExternalWorkReruns<TAccess>(this IServiceCollection services)
+        where TAccess : class, IExternalWorkRerunAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<DurableExternalWorkReruns>();
+        services.TryAddScoped<IExternalWorkRerunAccess, TAccess>();
+        return services;
+    }
+
     /// <summary>Binds the issuer to the application's operator policy and registered pinned effect plan.</summary>
     public static IServiceCollection AddStrategosEffectFreeWorkReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
@@ -92,6 +130,13 @@ public sealed record WorkflowWorkRerunDecision(WorkflowWorkRerun Request, string
 public sealed partial class DurableCoordinator
 {
     internal Task<WorkflowWorkRerunResult> IssueEffectFreeRerunAsync(
+        RemoteJobPrincipal principal, WorkflowWorkRerun rerun, IWorkflowWorkRerunAccess access,
+        IWorkerEffectPlan effects, WorkflowEffectJournal journal, CancellationToken cancellationToken)
+        => rerun.ExternalEffect is null
+            ? this.IssueReviewedRerunAsync(principal, rerun, access, effects, journal, cancellationToken)
+            : Task.FromResult(new WorkflowWorkRerunResult(WorkflowWorkRerunStatus.Ineligible));
+
+    internal Task<WorkflowWorkRerunResult> IssueReviewedRerunAsync(
         RemoteJobPrincipal principal, WorkflowWorkRerun rerun, IWorkflowWorkRerunAccess access,
         IWorkerEffectPlan effects, WorkflowEffectJournal journal, CancellationToken cancellationToken)
     {
@@ -162,18 +207,38 @@ public sealed partial class DurableCoordinator
 
         var latestLaunch = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(launch => launch.WorkId == request.ParentWorkId)
             .OrderByDescending(launch => launch.Number).FirstOrDefaultAsync(ct).ConfigureAwait(false);
-        if (latestLaunch is not { Phase: SupervisorLaunchPhase.Closed, EffectFreePlan: true } ||
+        if (latestLaunch is not { Phase: SupervisorLaunchPhase.Closed } ||
             latestLaunch.CompensableEffect is not null || latestLaunch.RequiresInferenceEvidence || latestLaunch.Request.Address != address ||
             latestLaunch.Request.ActivationId != activationId || latestLaunch.Request.Executable != original.Executable ||
             latestLaunch.Request.InputSchema != original.InputSchema || latestLaunch.Request.ResultSchema != original.ResultSchema ||
-            !MatchesRerunInput(original, latestLaunch.Request.Input) ||
-            effects.Describe(latestLaunch.Request) is not { Count: 0 } ||
+            !MatchesRerunInput(original, latestLaunch.Request.Input))
+        {
+            return new(WorkflowWorkRerunStatus.Ineligible);
+        }
+
+        var manifest = effects.Describe(latestLaunch.Request);
+        WorkflowEffectTransfer? transfer = null;
+        if (request.ExternalEffect is { } reviewed)
+        {
+            if (manifest is not { Count: 1 } || manifest.Single().Key.OccurrenceId != latestLaunch.Request.EffectId ||
+                latestLaunch.PinnedExternalEffect != manifest.Single())
+            {
+                return new(WorkflowWorkRerunStatus.Ineligible);
+            }
+
+            transfer = await journal.VerifyTransferAsync(context, parent, reviewed, manifest.Single(), ct).ConfigureAwait(false);
+            if (transfer is null)
+            {
+                return new(WorkflowWorkRerunStatus.Ineligible);
+            }
+        }
+        else if (parent.EffectTransfer is not null || !latestLaunch.EffectFreePlan || manifest is not { Count: 0 } ||
             await journal.HasVisitEffectCasesAsync(context, address, ct).ConfigureAwait(false))
         {
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, ct).ConfigureAwait(false);
+        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, transfer, ct).ConfigureAwait(false);
     }
 
     private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
@@ -184,7 +249,7 @@ public sealed partial class DurableCoordinator
 
     private async Task<WorkflowWorkRerunResult> StageRerunAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request,
-        WorkflowVisitDocument parent, WorkflowRunDocument run, Guid effectId, CancellationToken ct)
+        WorkflowVisitDocument parent, WorkflowRunDocument run, Guid effectId, WorkflowEffectTransfer? transfer, CancellationToken ct)
     {
         var original = parent.Visit.Intent;
         var invocation = Guid.NewGuid();
@@ -218,7 +283,7 @@ public sealed partial class DurableCoordinator
 
         var stopped = await allocator.DecideAsync(tx, request.Parent.Tenant, request.ParentWorkId,
             new AllocationDecision(request.DecisionId, request.ExpectedWorkRevision, principal.ActorId, request.Reason,
-                new(AllocationOutcomeKind.Failed, Reason: "The reviewed effect-free work was replaced.")), ct).ConfigureAwait(false);
+                new(AllocationOutcomeKind.Failed, Reason: "The reviewed work was replaced.")), ct).ConfigureAwait(false);
         if (stopped is not { Status: OutcomeStatus.Applied, Receipt: { } parentReceipt })
         {
             await tx.RollbackAsync(savepoint, ct).ConfigureAwait(false);
@@ -239,6 +304,7 @@ public sealed partial class DurableCoordinator
             Visit = child.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
             RerunLineage = ancestry,
             InheritedEffectId = effectId,
+            EffectTransfer = transfer,
         });
         context.Documents.Store(run with { Revision = checked(run.Revision + 1), CurrentInvocation = invocation, CursorId = replacement.CursorId });
         await context.ObserveWriteAsync("workflow-rerun-issued", ct).ConfigureAwait(false);
