@@ -190,7 +190,10 @@ internal sealed record ReviewSnapshot(string Tenant, long Installation, string R
         this.Pull.ToString(System.Globalization.CultureInfo.InvariantCulture));
 }
 
-internal sealed record ReviewState(ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, ArtifactRefV1? Evidence = null);
+internal sealed record ReviewState(ReviewSnapshot Snapshot, string Summary, DateTimeOffset Deadline, ArtifactRefV1? Evidence = null)
+{
+    public DateTimeOffset? ReceivedAt { get; init; }
+}
 
 internal sealed record ReviewRequest(ReviewSnapshot Snapshot, string Summary);
 

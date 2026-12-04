@@ -1,3 +1,4 @@
+using Bifrost.Contracts;
 using Marten;
 
 using Microsoft.AspNetCore.Hosting;
@@ -90,6 +91,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 if (role.HasFlag(AssuranceRole.Coordinator))
                 {
+                    AssuranceProducer.Register(options.Services);
                     options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Coordinator), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableCoordinator>();
                     options.CodeGeneration.AlwaysUseServiceLocationFor<DurableCoordinator>();
@@ -128,7 +130,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
             });
         if (ingressTls is not null)
         {
-            builder.ConfigureWebHostDefaults(web => AssuranceIngressHttp.Configure(web, ingressTls, service.Digest));
+            builder.ConfigureWebHostDefaults(web => AssuranceIngressHttp.Configure(web, ingressTls));
         }
 
         var host = builder.Build();
@@ -182,11 +184,11 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
             HostConfigurationSource.CSharp()) { ActivationId = activation };
 }
 
-internal sealed class AssuranceIngress(DurableCoordinator coordinator, string graphDigest)
+internal sealed class AssuranceIngress(IServiceScopeFactory scopes)
 {
     internal const string Grant = "assurance.review";
 
-    internal async Task<(ReviewSnapshot Snapshot, DispatchIntent? Intent)> AcceptAsync(
+    internal async Task<(ReviewSnapshot Snapshot, WorkflowStartReceipt? Receipt)> AcceptAsync(
         AssuranceAuthority authority, AssuranceEvent contribution, CancellationToken cancellationToken = default,
         string? authenticatedActor = null)
     {
@@ -204,14 +206,21 @@ internal sealed class AssuranceIngress(DurableCoordinator coordinator, string gr
 
         var snapshot = new ReviewSnapshot(authority.Tenant, authority.Installation, repository, contribution.Pull,
             contribution.Head, contribution.Base, contribution.Policy, contribution.Generation);
-        var state = AssuranceJson.Element(new ReviewState(snapshot, contribution.Summary, contribution.Deadline.ToUniversalTime()));
-        var inputs = WorkflowActivationInputs.Capture(contribution.ReceivedAt, AssuranceJson.Element(snapshot));
-        var run = AssuranceDefinition.Run(snapshot, graphDigest);
-        var intent = authenticatedActor is null
-            ? await coordinator.StartAsync(run, state, inputs, cancellationToken).ConfigureAwait(false)
-            : await coordinator.StartAuthenticatedAsync(new(authority.Tenant, authenticatedActor), run, state, inputs, cancellationToken)
-                .ConfigureAwait(false);
-        return (snapshot, intent);
+        var state = new ReviewState(snapshot, contribution.Summary, contribution.Deadline.ToUniversalTime())
+        {
+            ReceivedAt = contribution.ReceivedAt.ToUniversalTime(),
+        };
+        await using var scope = scopes.CreateAsyncScope();
+        var authorityForStart = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();
+        authorityForStart.Authorize(snapshot, authenticatedActor ?? "assurance-intake");
+        var result = await scope.ServiceProvider.GetRequiredService<IWorkflowClient>().StartWorkflowAsync(
+            AssuranceDefinition.Workflows.ReviewGenerationV1, state, authorityForStart.Delivery, cancellationToken).ConfigureAwait(false);
+        return result switch
+        {
+            WorkflowStartResult.Accepted accepted => (snapshot, accepted.Receipt),
+            WorkflowStartResult.Rejected { Reason: JobStartFailure.Conflict or JobStartFailure.InvalidRequest } => (snapshot, null),
+            _ => throw new UnauthorizedAccessException("The authenticated caller cannot start this review generation."),
+        };
     }
 
     internal static void ValidateSha(string value)

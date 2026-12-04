@@ -1,5 +1,7 @@
 # PR Assurance
 
+The ingress validates the installation and repository grant, normalizes the contribution, and starts `AssuranceDefinition.Workflows.ReviewGenerationV1` through the scoped `IWorkflowClient`. The stable delivery key includes the trusted installation, repository, pull request and review generation. A redelivery after a newer generation returns the original receipt while the newer review keeps publication authority.
+
 The PR Assurance sample accepts trusted pull request generations, dispatches a typed static review, and verifies the worker's private content-addressed report. A separate publisher checks the active generation and live pull request head and base before writing a neutral GitHub check. It verifies the check and live revision again after publication.
 
 ## Verify locally

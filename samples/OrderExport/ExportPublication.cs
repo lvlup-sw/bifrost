@@ -1,5 +1,7 @@
 using System.Text.Json;
 
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
 using Marten;
 
 using Npgsql;
@@ -26,12 +28,17 @@ internal sealed record PublicationResult(PublicationDisposition Disposition, str
 
 internal sealed class ExportPublication(
     ExportGenerationFence fence, IDocumentStore documents, string candidates,
-    ExportFileDestination destination, WorkflowEffectJournal effects)
+    ExportFileDestination destination, WorkflowEffectJournal effects, IServiceScopeFactory scopes)
 {
-    internal Task<DispatchIntent?> StartAsync(
-        DurableCoordinator coordinator, WorkflowRunIdentity run, ExportState initial, WorkflowActivationInputs inputs, CancellationToken ct) =>
-        fence.ExecuteAsync(run.Tenant, run.Scope, (_, token) =>
-            coordinator.StartAsync(run, JsonSerializer.SerializeToElement(initial, ExportJson.Default.ExportState), inputs, token), ct);
+    internal Task<WorkflowStartResult> StartAsync(WorkflowRunIdentity run, ExportState initial, CancellationToken ct) =>
+        fence.ExecuteAsync(run.Tenant, run.Scope, async (_, token) =>
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var authority = scope.ServiceProvider.GetRequiredService<ExportProducer>();
+            authority.AuthorizeRun(run);
+            return await scope.ServiceProvider.GetRequiredService<IWorkflowClient>()
+                .StartWorkflowAsync(OrderExportDefinition.Workflows.ExportBatchV2, initial, authority.Delivery, token);
+        }, ct);
 
     // An uncertain send stays in the journal until the exact destination can prove its result.
     internal Task<PublicationResult> PublishAsync(WorkflowRunIdentity run, bool paused, bool advisory, CancellationToken ct) =>

@@ -106,7 +106,7 @@ try
         case "--ingest":
             var evt = JsonSerializer.Deserialize<AssuranceEvent>(await File.ReadAllTextAsync(args[1], stopping.Token), AssuranceJson.Options)
                 ?? throw new JsonException("A trusted ingress event is required.");
-            var ingress = new AssuranceIngress(host.Services.GetRequiredService<DurableCoordinator>(), compiled.Digest);
+            var ingress = host.Services.GetRequiredService<AssuranceIngress>();
             var accepted = await ingress.AcceptAsync(Authority(AssuranceIngress.Grant), evt, stopping.Token);
             Console.WriteLine(JsonSerializer.Serialize(accepted.Snapshot, AssuranceJson.Options));
             return 0;

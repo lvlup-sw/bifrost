@@ -66,7 +66,7 @@ internal static partial class AssuranceVerification
             publication: AdvisoryPublisher.Protection(publisher, Repository), cancellationToken: ct).ConfigureAwait(false);
         var supervisor = host.Services.GetRequiredService<AttemptSupervisor>();
         runner.Supervisor = supervisor;
-        var ingress = new AssuranceIngress(host.Services.GetRequiredService<DurableCoordinator>(), compiled.Digest);
+        var ingress = host.Services.GetRequiredService<AssuranceIngress>();
         var submitter = new AssuranceAuthority(Tenant, Installation, [Repository], [AssuranceIngress.Grant]);
         var fork = new AssuranceAuthority(Tenant, Installation, ["fixture/other"], [AssuranceIngress.Grant]);
         var received = DateTimeOffset.UtcNow;
@@ -74,10 +74,10 @@ internal static partial class AssuranceVerification
         await UnauthorizedAsync(async () => await ingress.AcceptAsync(fork, firstEvent, ct).ConfigureAwait(false)).ConfigureAwait(false);
         var first = await ingress.AcceptAsync(submitter, firstEvent, ct).ConfigureAwait(false);
         var identical = await ingress.AcceptAsync(submitter, firstEvent, ct).ConfigureAwait(false);
-        Require(first.Intent is not null && first.Intent.InvocationId == identical.Intent?.InvocationId, "Ingress redelivery created another invocation.");
+        Require(first.Receipt?.FirstInvocation is not null && first.Receipt == identical.Receipt, "Ingress redelivery created another invocation.");
 
         var reads = host.StateReader();
-        var olderClaim = await ClaimAsync(first.Intent!, "first admission").ConfigureAwait(false);
+        var olderClaim = await ClaimAsync(first.Receipt!.FirstInvocation!.Value, "first admission").ConfigureAwait(false);
         var ambiguous = await supervisor.AdvanceAsync(olderClaim, ct).ConfigureAwait(false);
         Require(ambiguous.Disposition == SupervisorDisposition.Waiting && ambiguous.LaunchId.HasValue,
             "Response loss from the worker launch did not preserve its identity.");
@@ -88,7 +88,7 @@ internal static partial class AssuranceVerification
 
         var other = new AssuranceAuthority("other-team", Installation, [Repository], [AssuranceIngress.Grant]);
         var blocker = await ingress.AcceptAsync(other, firstEvent with { Pull = 43 }, ct).ConfigureAwait(false);
-        var blockerClaim = await ClaimAsync(blocker.Intent!, "saturation fixture admission").ConfigureAwait(false);
+        var blockerClaim = await ClaimAsync(blocker.Receipt!.FirstInvocation!.Value, "saturation fixture admission").ConfigureAwait(false);
         var newestEvent = firstEvent with
         {
             Generation = 2,
@@ -96,23 +96,28 @@ internal static partial class AssuranceVerification
             Summary = "Describe the reviewed change and relevant tests.\t",
         };
         var newest = await ingress.AcceptAsync(submitter, newestEvent, ct).ConfigureAwait(false);
-        Require(newest.Intent is not null && await reads.IsCurrentAsync(newest.Snapshot, ct).ConfigureAwait(false),
+        Require(newest.Receipt?.FirstInvocation is not null && await reads.IsCurrentAsync(newest.Snapshot, ct).ConfigureAwait(false),
             "Saturation prevented ingress from recording a newer generation.");
+        var redeliveredOlder = await ingress.AcceptAsync(submitter, firstEvent, ct).ConfigureAwait(false);
+        Require(redeliveredOlder.Receipt == first.Receipt && await reads.IsCurrentAsync(newest.Snapshot, ct).ConfigureAwait(false),
+            "Recovering a committed delivery must preserve the newer generation's authority.");
+        var conflict = await ingress.AcceptAsync(submitter, firstEvent with { Summary = "different" }, ct).ConfigureAwait(false);
+        Require(conflict.Receipt is null, "A previously committed delivery was reused for a different normalized event.");
         var deferred = await WaitForAsync(async () =>
         {
-            var visit = await reads.ReadVisitAsync(newest.Intent!.InvocationId, ct).ConfigureAwait(false);
+            var visit = await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct).ConfigureAwait(false);
             return visit is { WakeToken: not null, Visit.WorkId: null } ? visit : null;
         }, "durable deferral under saturation", ct).ConfigureAwait(false);
-        Require(deferred.Visit.Intent.InvocationId == newest.Intent!.InvocationId && deferred.Visit.Intent.AdmissionDeadline == firstEvent.Deadline,
+        Require(deferred.Visit.Intent.InvocationId == newest.Receipt!.FirstInvocation!.Value && deferred.Visit.Intent.AdmissionDeadline == firstEvent.Deadline,
             "A saturated pool did not retain the original deferred intent.");
 
         controls.AdmissionsPaused = true;
-        var wake = new DurableAdmissionMessage(newest.Intent.Address, deferred.WakeAt, deferred.WakeToken);
+        var wake = new DurableAdmissionMessage(deferred.Visit.Intent.Address, deferred.WakeAt, deferred.WakeToken);
         var held = await host.Services.GetRequiredService<AssuranceAdmissions>().DeliverAsync(wake, null, ct).ConfigureAwait(false);
         Require(held.Status == AdmissionStatus.Full, "The independent admission pause did not hold the visit.");
         Require((await supervisor.AdvanceAsync(blockerClaim, ct).ConfigureAwait(false)).Disposition == SupervisorDisposition.Committed,
             "The blocker did not free the shared worker capacity.");
-        Require((await reads.ReadVisitAsync(newest.Intent.InvocationId, ct).ConfigureAwait(false))!.Visit.WorkId is null,
+        Require((await reads.ReadVisitAsync(newest.Receipt!.FirstInvocation!.Value, ct).ConfigureAwait(false))!.Visit.WorkId is null,
             "A paused admission allocated after capacity became available.");
         controls.AdmissionsPaused = false;
 
@@ -121,8 +126,9 @@ internal static partial class AssuranceVerification
         var latestEvidence = await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "latest committed evidence", ct).ConfigureAwait(false);
         Require(latestEvidence.Location == "sha256:" + latestEvidence.Sha256 && runner.Starts == 3, "The eligible result had no immutable artifact.");
 
-        async Task<SupervisedClaim> ClaimAsync(DispatchIntent intent, string subject)
+        async Task<SupervisedClaim> ClaimAsync(Guid invocation, string subject)
         {
+            var intent = (await reads.ReadVisitAsync(invocation, ct).ConfigureAwait(false))!.Visit.Intent;
             await WaitForAsync(() => ReadWorkAsync(reads, intent.InvocationId, ct), subject, ct).ConfigureAwait(false);
             var work = (await ReadWorkAsync(reads, intent.InvocationId, ct).ConfigureAwait(false))!.Value;
             return await supervisor.ClaimAsync(intent.Address, work, ct).ConfigureAwait(false) ??

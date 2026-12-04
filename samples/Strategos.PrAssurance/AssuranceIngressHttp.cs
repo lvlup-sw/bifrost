@@ -64,7 +64,7 @@ internal static class AssuranceIngressHttp
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     };
 
-    internal static void Configure(IWebHostBuilder web, AssuranceIngressTls settings, string graphDigest)
+    internal static void Configure(IWebHostBuilder web, AssuranceIngressTls settings)
     {
         web.UseKestrel(server => server.Listen(settings.Address, settings.Port, endpoint =>
             endpoint.UseHttps(https =>
@@ -78,12 +78,12 @@ internal static class AssuranceIngressHttp
         {
             app.UseRouting();
             app.UseEndpoints(endpoints => endpoints.MapPost("/assurance/v1/reviews",
-                (HttpContext context, DurableCoordinator coordinator) => ReceiveAsync(context, coordinator, settings, graphDigest)));
+                (HttpContext context, AssuranceIngress ingress) => ReceiveAsync(context, ingress, settings)));
         });
     }
 
-    private static async Task<IResult> ReceiveAsync(HttpContext context, DurableCoordinator coordinator,
-        AssuranceIngressTls settings, string graphDigest)
+    private static async Task<IResult> ReceiveAsync(HttpContext context, AssuranceIngress ingress,
+        AssuranceIngressTls settings)
     {
         context.Response.Headers.CacheControl = "no-store";
         var ct = context.RequestAborted;
@@ -113,15 +113,14 @@ internal static class AssuranceIngressHttp
                 return Results.BadRequest();
             }
 
-            var ingress = new AssuranceIngress(coordinator, graphDigest);
-            var (snapshot, intent) = await ingress.AcceptAsync(settings.Authority, contribution, ct, settings.Actor)
+            var (snapshot, receipt) = await ingress.AcceptAsync(settings.Authority, contribution, ct, settings.Actor)
                 .ConfigureAwait(false);
-            if (intent is null)
+            if (receipt?.FirstInvocation is not { } invocation)
             {
                 return Results.Conflict();
             }
 
-            return Results.Json(new AssuranceIntakeReceipt(snapshot, intent.InvocationId), IntakeJson,
+            return Results.Json(new AssuranceIntakeReceipt(snapshot, invocation), IntakeJson,
                 statusCode: StatusCodes.Status202Accepted);
         }
         catch (UnauthorizedAccessException)
