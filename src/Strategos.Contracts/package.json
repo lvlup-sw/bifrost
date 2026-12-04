@@ -34,7 +34,8 @@
     "check:zod": "tsc --project tsconfig.typecheck.json",
     "build:package": "tsc --project tsconfig.build.json",
     "prepack": "npm run build:package && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
-    "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs"
+    "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs",
+    "check:design-units": "npm run build:package && node scripts/verify-design-unit-conformance.mjs"
   },
   "peerDependencies": {
     "zod": "^4.4.3"

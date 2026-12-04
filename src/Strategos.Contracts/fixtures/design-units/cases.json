@@ -1,0 +1,515 @@
+[
+  {
+    "name": "testgen-case-null-values",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/cases/0/input": null,
+      "/check/cases/0/expected": null
+    },
+    "valid": true,
+    "rule": "A testgen case holds any JSON value, null included."
+  },
+  {
+    "name": "testgen-case-object-input",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/cases/1/input": {
+        "count": 99,
+        "muted": false
+      }
+    },
+    "valid": true,
+    "rule": "A testgen input can be a JSON object."
+  },
+  {
+    "name": "testgen-domain-nested",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/domain": {
+        "kind": "record",
+        "fields": {
+          "count": {
+            "type": "integer"
+          }
+        },
+        "extra": [
+          1,
+          "two",
+          null
+        ]
+      }
+    },
+    "valid": true,
+    "rule": "The testgen domain is an open JSON object that Remit's testgen owns."
+  },
+  {
+    "name": "decision-without-check-or-supersedes",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "unset": [
+      "/check",
+      "/supersedes"
+    ],
+    "valid": true,
+    "rule": "check and supersedes are optional on a decision."
+  },
+  {
+    "name": "section-empty-text",
+    "base": "DesignUnitV1/section.json",
+    "set": {
+      "/text": ""
+    },
+    "valid": true,
+    "rule": "A section can have an empty text."
+  },
+  {
+    "name": "task-touches-nothing",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/touches": []
+    },
+    "valid": true,
+    "rule": "A task can touch no file."
+  },
+  {
+    "name": "verification-failed-leaf",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/status": "failed",
+      "/verification/0": {
+        "outcome": "failed",
+        "failedLeaf": "unit-tests"
+      },
+      "/evidence": [],
+      "/choices": []
+    },
+    "valid": true,
+    "rule": "A failed verification names the leaf that failed."
+  },
+  {
+    "name": "requirement-touches-files",
+    "base": "DesignUnitV1/requirement.json",
+    "set": {
+      "/touches": [
+        "src/a.ts"
+      ]
+    },
+    "valid": false,
+    "rule": "Only a task touches files."
+  },
+  {
+    "name": "task-without-touches",
+    "base": "DesignUnitV1/task.json",
+    "unset": [
+      "/touches"
+    ],
+    "valid": false,
+    "rule": "A task must list the files it touches."
+  },
+  {
+    "name": "task-with-decision-field",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/question": "Which one?"
+    },
+    "valid": false,
+    "rule": "Decision fields are only on a decision."
+  },
+  {
+    "name": "section-with-check",
+    "base": "DesignUnitV1/section.json",
+    "set": {
+      "/check": {
+        "kind": "test",
+        "path": "tests/a.test.ts"
+      }
+    },
+    "valid": false,
+    "rule": "Only a decision has a check."
+  },
+  {
+    "name": "unknown-unit-kind",
+    "base": "DesignUnitV1/requirement.json",
+    "set": {
+      "/kind": "goal"
+    },
+    "valid": false,
+    "rule": "kind is one of requirement, task, decision, section."
+  },
+  {
+    "name": "answered-without-answer",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "unset": [
+      "/answer"
+    ],
+    "valid": false,
+    "rule": "An answered decision must have an answer."
+  },
+  {
+    "name": "approved-with-answer",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/answer": "10"
+    },
+    "valid": false,
+    "rule": "Only an answered decision has an answer."
+  },
+  {
+    "name": "delegated-with-answer",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/answer": "On the receipt"
+    },
+    "valid": false,
+    "rule": "Only an answered decision has an answer."
+  },
+  {
+    "name": "unknown-decision-status",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/status": "rejected"
+    },
+    "valid": false,
+    "rule": "status is one of approved, answered, delegated."
+  },
+  {
+    "name": "decision-without-round",
+    "base": "DesignUnitV1/decision-approved.json",
+    "unset": [
+      "/round"
+    ],
+    "valid": false,
+    "rule": "round is required on a decision."
+  },
+  {
+    "name": "decision-without-applies-to",
+    "base": "DesignUnitV1/decision-approved.json",
+    "unset": [
+      "/appliesTo"
+    ],
+    "valid": false,
+    "rule": "appliesTo is required on a decision."
+  },
+  {
+    "name": "blank-title",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/title": "   "
+    },
+    "valid": false,
+    "rule": "title is a non-blank string."
+  },
+  {
+    "name": "blank-default",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/default": " "
+    },
+    "valid": false,
+    "rule": "default is a non-blank string."
+  },
+  {
+    "name": "unknown-check-kind",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/check/kind": "manual"
+    },
+    "valid": false,
+    "rule": "A check is testgen or test."
+  },
+  {
+    "name": "test-check-with-domain",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/check/domain": {}
+    },
+    "valid": false,
+    "rule": "A test check holds a path only."
+  },
+  {
+    "name": "testgen-check-without-cases",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "unset": [
+      "/check/cases"
+    ],
+    "valid": false,
+    "rule": "A testgen check holds its table of cases."
+  },
+  {
+    "name": "testgen-case-without-input",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "unset": [
+      "/check/cases/0/input"
+    ],
+    "valid": false,
+    "rule": "A testgen case holds an input."
+  },
+  {
+    "name": "testgen-case-extra-field",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/cases/0/note": "limit"
+    },
+    "valid": false,
+    "rule": "A testgen case holds an input and an expected value only."
+  },
+  {
+    "name": "unknown-link-kind",
+    "base": "DesignUnitLinkV1/implements.json",
+    "set": {
+      "/kind": "dependsOn"
+    },
+    "valid": false,
+    "rule": "kind is one of implements, appliesTo, touches, supersedes."
+  },
+  {
+    "name": "link-without-to",
+    "base": "DesignUnitLinkV1/touches.json",
+    "unset": [
+      "/to"
+    ],
+    "valid": false,
+    "rule": "A link has a target."
+  },
+  {
+    "name": "link-extra-field",
+    "base": "DesignUnitLinkV1/applies-to.json",
+    "set": {
+      "/weight": 1
+    },
+    "valid": false,
+    "rule": "A link has kind, from and to only."
+  },
+  {
+    "name": "unknown-lifecycle-state",
+    "base": "DesignUnitStateV1/settled.json",
+    "set": {
+      "/state": "done"
+    },
+    "valid": false,
+    "rule": "state is one of approved, settled, unresolved, revised, superseded."
+  },
+  {
+    "name": "trigger-without-sequence",
+    "base": "DesignUnitStateV1/settled.json",
+    "unset": [
+      "/trigger/sequence"
+    ],
+    "valid": false,
+    "rule": "The ledger row has an event type and a sequence."
+  },
+  {
+    "name": "state-without-timestamp",
+    "base": "DesignUnitStateV1/settled.json",
+    "unset": [
+      "/timestamp"
+    ],
+    "valid": false,
+    "rule": "A state has the time of its ledger row."
+  },
+  {
+    "name": "state-extra-field",
+    "base": "DesignUnitStateV1/settled.json",
+    "set": {
+      "/actor": "remit"
+    },
+    "valid": false,
+    "rule": "A state has no field outside the contract."
+  },
+  {
+    "name": "task-result-with-level",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/level": "verified"
+    },
+    "valid": false,
+    "rule": "Only a decision result has a level."
+  },
+  {
+    "name": "unknown-claim-status",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/status": "passed"
+    },
+    "valid": false,
+    "rule": "The claim status is completed, failed, blocked or skipped."
+  },
+  {
+    "name": "requirement-result-with-status",
+    "base": "DesignUnitResultV1/requirement.json",
+    "set": {
+      "/status": "completed"
+    },
+    "valid": false,
+    "rule": "Only a task result has a claim status."
+  },
+  {
+    "name": "evidence-without-ref",
+    "base": "DesignUnitResultV1/task.json",
+    "unset": [
+      "/evidence/0/ref"
+    ],
+    "valid": false,
+    "rule": "Evidence has a kind and a ref."
+  },
+  {
+    "name": "unknown-verification-outcome",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/verification/0/outcome": "passed"
+    },
+    "valid": false,
+    "rule": "A verification outcome is verified, already-complete or failed."
+  },
+  {
+    "name": "choice-without-statement",
+    "base": "DesignUnitResultV1/decision-chosen.json",
+    "unset": [
+      "/choices/0/statement"
+    ],
+    "valid": false,
+    "rule": "A choice has a statement."
+  },
+  {
+    "name": "chosen-without-choices",
+    "base": "DesignUnitResultV1/decision-chosen.json",
+    "unset": [
+      "/choices"
+    ],
+    "valid": false,
+    "rule": "A chosen decision result holds the choices of the agent."
+  },
+  {
+    "name": "settled-under-with-commit",
+    "base": "DesignUnitResultV1/decision-settled-under.json",
+    "set": {
+      "/baseCommit": "0000000000000000000000000000000000000000"
+    },
+    "valid": false,
+    "rule": "Only a verified decision result has commits."
+  },
+  {
+    "name": "unknown-decision-level",
+    "base": "DesignUnitResultV1/decision-settled-under.json",
+    "set": {
+      "/level": "proven"
+    },
+    "valid": false,
+    "rule": "The level is chosen, settled-under or verified."
+  },
+  {
+    "name": "verified-without-final-commit",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "unset": [
+      "/finalCommit"
+    ],
+    "valid": false,
+    "rule": "A verified result has both commits."
+  },
+  {
+    "name": "verified-without-base-outcome",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "unset": [
+      "/baseOutcome"
+    ],
+    "valid": false,
+    "rule": "A verified result has both outcomes."
+  },
+  {
+    "name": "verified-passing-on-base",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "set": {
+      "/baseOutcome": "passed"
+    },
+    "valid": false,
+    "rule": "verified means the check failed on the base commit."
+  },
+  {
+    "name": "verified-failing-on-final",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "set": {
+      "/finalOutcome": "failed"
+    },
+    "valid": false,
+    "rule": "verified means the check passed on the final tree."
+  },
+  {
+    "name": "reference-without-version",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/reference": "ask-step#T-04"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A stored reference carries the design version."
+  },
+  {
+    "name": "design-version-zero",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/designVersion": 0
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "designVersion counts from 1."
+  },
+  {
+    "name": "round-three",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/round": 3
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "round is 1 or 2."
+  },
+  {
+    "name": "digest-without-algorithm",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/digest": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A digest is sha256: and 64 lowercase hex digits."
+  },
+  {
+    "name": "applies-to-bare-id",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/appliesTo/0": "DR-1"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "appliesTo holds unit references."
+  },
+  {
+    "name": "implements-to-path",
+    "base": "DesignUnitLinkV1/implements.json",
+    "set": {
+      "/to": "src/verbs/prepare/bind-knowledge.ts"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "Only a touches link points to a path."
+  },
+  {
+    "name": "integration-tip-short",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/integrationTip": "abc1234"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A commit is a full object name."
+  },
+  {
+    "name": "negative-sequence",
+    "base": "DesignUnitStateV1/settled.json",
+    "set": {
+      "/trigger/sequence": -1
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A ledger sequence is not negative."
+  }
+]

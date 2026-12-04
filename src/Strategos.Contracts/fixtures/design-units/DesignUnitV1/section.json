@@ -1,0 +1,10 @@
+{
+  "kind": "section",
+  "reference": "ask-step#problem-statement@2",
+  "feature": "ask-step",
+  "id": "problem-statement",
+  "designVersion": 2,
+  "title": "Problem Statement",
+  "text": "A design leaves points open, and the agent fills them in silence.",
+  "digest": "sha256:5d7a039acb7d6a287546a1af4fc1cbbcbf96e643f6a69a1ccf1a6e8687422643"
+}

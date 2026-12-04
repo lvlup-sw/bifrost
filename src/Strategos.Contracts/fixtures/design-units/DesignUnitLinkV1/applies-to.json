@@ -1,0 +1,5 @@
+{
+  "kind": "appliesTo",
+  "from": "ask-step#D-3@2",
+  "to": "ask-step#T-04@2"
+}
