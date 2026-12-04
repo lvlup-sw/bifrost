@@ -1,8 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Security.Claims;
-using System.Text.Encodings.Web;
 using System.Text.Json;
 
 using Bifrost.AspNetCore;
@@ -18,7 +16,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
@@ -266,33 +263,6 @@ public sealed partial class WorkflowCoordinatorTests
         await using var command = connection.CreateCommand();
         command.CommandText = sql;
         return await command.ExecuteScalarAsync(ct);
-    }
-
-    private sealed class ProducerAuthentication(
-        IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)
-        : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
-    {
-        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
-        {
-            string? actor = this.Request.Headers.Authorization.ToString() switch
-            {
-                "Bearer producer-fixture" or "Bearer other-tenant-fixture" => "producer",
-                "Bearer other-actor-fixture" => "different-actor",
-                "Bearer submit-only-fixture" => "submit-only",
-                "Bearer operator-fixture" => "operator",
-                _ => null,
-            };
-            if (actor is null)
-            {
-                return Task.FromResult(AuthenticateResult.NoResult());
-            }
-
-            string tenant = this.Request.Headers.Authorization.ToString() == "Bearer other-tenant-fixture" ? "tenant-other" : "tenant-test";
-            var identity = new ClaimsIdentity(
-                [new(JobHttpClaimsResolver.TenantClaim, tenant), new(ClaimTypes.NameIdentifier, actor)],
-                this.Scheme.Name);
-            return Task.FromResult(AuthenticateResult.Success(new(new(identity), this.Scheme.Name)));
-        }
     }
 
     private sealed class LostWorkflowStartReply() : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })

@@ -35,7 +35,6 @@ public sealed partial class WorkflowCoordinatorTests
 {
     private const string Schema = "durable.value";
     private const string Pool = "durable-test-pool";
-    private const string ConnectionVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
 
     [Test]
     public async Task EveryBoundaryRollsBackAndResumeStagesExactlyOneSuccessor()
