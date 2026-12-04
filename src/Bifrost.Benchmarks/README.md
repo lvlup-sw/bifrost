@@ -304,3 +304,9 @@ Run the summary against a finished run directory containing `host.txt`, `order.c
 ```sh
 dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-cpq-paired /tmp/cpq-paired
 ```
+
+The queue invariant controls run on a temporary copy of the committed source. The verifier checks six passing baselines, applies one reviewed source mutation at a time, and requires the matching named test to fail. It saves logs and TRX results for each case.
+
+```sh
+dotnet run -c Release --project eng/Bifrost.QueueMutationProof -- artifacts/invariants/mutations
+```
