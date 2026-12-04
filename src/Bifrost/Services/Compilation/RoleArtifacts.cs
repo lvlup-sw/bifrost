@@ -162,7 +162,8 @@ public static class RoleArtifacts
     internal static DispatcherManifest Dispatcher(ServiceDefinition graph, string digest) => new(
         Header(graph, digest, ServiceRole.Dispatcher),
         graph.Pools,
-        [.. graph.Jobs.Select(job => new DispatchJobContract(job.Key, job.Pool, job.InputSchema, job.Recovery, job.Dependency, job.ReceiptRetention))],
+        [.. graph.Jobs.Select(job => new DispatchJobContract(job.Key, job.Pool, job.InputSchema, job.Recovery, job.Dependency, job.ReceiptRetention)
+            { StandaloneRetry = job.StandaloneRetry })],
         graph.Schedules,
         Unique(graph.Pools.SelectMany(pool => new[] { pool.Tenant, pool.FairnessKey })
             .Concat(graph.Schedules.Select(schedule => schedule.Input)).OfType<BindingReference>()));

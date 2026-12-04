@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 #if STRATEGOS_ANALYZER
 using Strategos.Generators.ServiceModel;
 #else
@@ -84,7 +85,12 @@ public sealed record DispatchJobContract(
     string InputSchema,
     JobRecovery Recovery,
     string? Dependency,
-    TimeSpan? ReceiptRetention);
+    TimeSpan? ReceiptRetention)
+{
+    /// <summary>The authored retry policy for durable standalone invocations, when supplied.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RetryPolicy? StandaloneRetry { get; init; }
+}
 
 /// <summary>Worker requirements. Does not carry workflow or scheduler bindings.</summary>
 public sealed record WorkerManifest(

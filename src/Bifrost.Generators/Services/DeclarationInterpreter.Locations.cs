@@ -87,6 +87,7 @@ internal sealed partial class DeclarationInterpreter
     {
         nameof(JobBuilder<object, object>.In) => "pool",
         nameof(JobBuilder<object, object>.Handler) => "handler",
+        nameof(JobBuilder<object, object>.RetryDurableStandaloneAttempts) => "standaloneRetry",
         nameof(JobBuilder<object, object>.RequiresDependency) => "dependency",
         _ => "policy",
     };

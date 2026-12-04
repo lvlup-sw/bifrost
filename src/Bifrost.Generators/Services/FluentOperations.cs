@@ -40,6 +40,7 @@ internal sealed partial class DeclarationInterpreter
     {
         nameof(JobBuilder<object, object>.In) => job.In(args.At<PoolBuilder>(0)),
         nameof(JobBuilder<object, object>.Recovery) => job.Recovery((JobRecovery)args.Int(0)),
+        nameof(JobBuilder<object, object>.RetryDurableStandaloneAttempts) => job.RetryDurableStandaloneAttempts(args.Int(0), args.At<TimeSpan>(1)),
         nameof(JobBuilder<object, object>.RequiresDependency) => job.RequiresDependency(args.At<string>(0)),
         nameof(JobBuilder<object, object>.KeepReceiptsFor) => job.KeepReceiptsFor(args.At<TimeSpan>(0)),
         nameof(JobBuilder<object, object>.Handler) => job.Handler(args.At<string>(0)),

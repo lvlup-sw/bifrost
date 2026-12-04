@@ -159,6 +159,11 @@ internal static partial class GraphValidator
                 Add(errors, "BF103", path, "The job recovery and receipt retention policy is invalid.");
             }
 
+            if (job.StandaloneRetry is { MaxAttempts: <= 0 } or { Delay.Ticks: < 0 })
+            {
+                Add(errors, "BF103", $"{path}/standaloneRetry", "Standalone attempts require a positive limit and nonnegative delay.");
+            }
+
             if (job.Dependency is not null)
             {
                 RequireId(job.Dependency, $"{path}/dependency", errors);
