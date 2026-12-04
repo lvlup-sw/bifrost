@@ -45,6 +45,7 @@ public sealed class LocalScheduleRestartTests
         builder.Logging.ClearProviders();
         builder.Logging.AddProvider(logger);
         builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddSingleton(_ => new LocalScheduleEventLog(16));
         builder.Services.AddSingleton(new LocalScheduleRestartPolicy(2, TimeSpan.FromMinutes(1), backoff));
         builder.Services.AddStrategosScheduleCadence(_ => cadence);
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
@@ -61,8 +62,14 @@ public sealed class LocalScheduleRestartTests
         await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Starting);
         await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, anchor,
             TimeSpan.Zero, TimeSpan.FromMinutes(3)), ct);
+        var events = host.Services.GetRequiredService<LocalScheduleEventLog>();
+        await using var faults = events.ObserveFaults(scope.Service, cancellationToken: ct).GetAsyncEnumerator();
+        var waitingForFault = faults.MoveNextAsync().AsTask();
         await host.StartAsync(ct);
         await clock.Armed.WaitAsync(ct);
+        await Assert.That(await waitingForFault.WaitAsync(ct)).IsTrue();
+        await Assert.That(faults.Current.Items.All(e => e.Change == LocalScheduleChange.Fault &&
+            e.ErrorType == nameof(InvalidOperationException) && e.Scope == null)).IsTrue();
         await Assert.That(cadence.Faults).IsEqualTo(2);
         await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Retrying);
         if (stopEarly)

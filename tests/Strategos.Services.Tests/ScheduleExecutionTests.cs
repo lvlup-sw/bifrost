@@ -68,8 +68,9 @@ public sealed class ScheduleExecutionTests
     {
         var anchor = DateTimeOffset.UnixEpoch;
         var schedule = Spec(anchor, CadenceDefinition.Every(TimeSpan.FromSeconds(1)), missed);
-        var journal = new InMemoryWorkflowScheduleJournal();
         var clock = new FakeTimeProvider(anchor.AddSeconds(5));
+        using var events = new LocalScheduleEventLog(32);
+        var journal = new InMemoryWorkflowScheduleJournal(new(), null, clock, events);
         await journal.RegisterAsync(schedule);
         var runner = new WorkflowScheduleRunner(journal, clock);
         var observed = new List<int>();
@@ -82,6 +83,11 @@ public sealed class ScheduleExecutionTests
             await journal.SettleAsync(claim, ScheduleSettlement.Delivered, clock.GetUtcNow());
         }
 
+        var notices = events.Read(schedule.Scope).Items;
+        var missedNotice = notices.Single(e => e.Change == LocalScheduleChange.Missed);
+        await Assert.That(missedNotice.MissedCount).IsEqualTo(4L);
+        await Assert.That(missedNotice.MissedPolicy).IsEqualTo(missed);
+        await Assert.That(notices.Count(e => e.Status == WorkflowOccurrenceStatus.Delivered)).IsEqualTo(observed.Count);
         await Assert.That(recorded).IsEqualTo(observed.Count);
         await Assert.That(string.Join(',', observed)).IsEqualTo(expected);
     }
@@ -316,6 +322,51 @@ public sealed class ScheduleExecutionTests
         await Assert.That(await journal.ReadScheduleAsync(spec.Scope)).IsNull();
         await Assert.That((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId!))!.Status)
             .IsEqualTo(WorkflowOccurrenceStatus.Pending);
+    }
+
+    [Test]
+    public async Task ReplacingRemovedCalendarFencesOldClaimAndReportsScopedMutationHistory()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var spec = Spec(now, CadenceDefinition.Every(TimeSpan.FromHours(1)));
+        var clock = new FakeTimeProvider(now);
+        using var log = new LocalScheduleEventLog(4);
+        var journal = new InMemoryWorkflowScheduleJournal(new(), null, clock, log);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        var foreign = spec.Scope with { Tenant = "foreign" };
+        await using var reader = log.Observe(spec.Scope, cancellationToken: ct).GetAsyncEnumerator();
+        var waiting = reader.MoveNextAsync().AsTask();
+        await journal.RegisterAsync(spec with { Scope = foreign }, ct);
+        await journal.RegisterAsync(spec, ct);
+        await Assert.That(await waiting.WaitAsync(ct)).IsTrue();
+        var initial = reader.Current;
+        await Assert.That(initial.Items.Single().Change).IsEqualTo(LocalScheduleChange.Registered);
+        var manual = await journal.TriggerAsync(spec.Scope, new(1, 0), "generation-one", now, ct);
+        var claimed = (await journal.ClaimAsync(spec.Scope.Service, now, TimeSpan.FromMinutes(1), ct))!;
+        var paused = await journal.ChangeLifecycleAsync(spec.Scope, new(1, 0), ScheduleControl.Pause, ct);
+        var resumed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, paused.State!.Revision), ScheduleControl.Resume, ct);
+        var removed = await journal.ChangeLifecycleAsync(spec.Scope, new(1, resumed.State!.Revision), ScheduleControl.Remove, ct);
+        await Assert.That(removed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
+        var changes = log.Read(spec.Scope, initial.Through);
+        await Assert.That(changes.LostHistory).IsFalse();
+        await Assert.That(changes.Items.Select(e => e.Change).SequenceEqual(
+            [LocalScheduleChange.Triggered, LocalScheduleChange.Paused, LocalScheduleChange.Resumed, LocalScheduleChange.Removed])).IsTrue();
+        await Assert.That(await journal.ReadScheduleAsync(spec.Scope, ct)).IsNull();
+        var replacement = spec with { Definition = spec.Definition with { Generation = 2, Cadence = CadenceDefinition.Every(TimeSpan.FromHours(2)) } };
+        await Assert.That(await journal.RegisterAsync(replacement, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+        await Assert.That(await journal.SettleAsync(claimed, ScheduleSettlement.Delivered, now, cancellationToken: ct)).IsFalse();
+        await Assert.That((await journal.ReadOccurrenceAsync(spec.Scope, manual.OccurrenceId!, ct))!.Status)
+            .IsEqualTo(WorkflowOccurrenceStatus.Superseded);
+        await Assert.That((await journal.ReadScheduleAsync(spec.Scope, ct))!.Schedule.Definition.Generation).IsEqualTo(2L);
+        var expired = log.Read(spec.Scope);
+        await Assert.That(expired.LostHistory).IsTrue();
+        await Assert.That(expired.Items[^1].Change).IsEqualTo(LocalScheduleChange.Replaced);
+        await Assert.That(expired.Items.All(e => e.Scope == spec.Scope)).IsTrue();
+        await Assert.That(log.Read(foreign).Items).IsEmpty();
+        var final = expired.Through;
+        await Assert.That(await journal.RegisterAsync(replacement, ct)).IsEqualTo(ScheduleRegistrationOutcome.Duplicate);
+        await Assert.That(log.Read(spec.Scope, final).Items).IsEmpty();
     }
 
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;

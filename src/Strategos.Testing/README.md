@@ -12,3 +12,13 @@ For compiled local schedules, register a shared `FakeTimeProvider` as the host's
 `FireDueJobsAsync` keeps the current instant. Both wait for the deployed local
 pools to settle. `WaitForIdleAsync` also accepts a real-time timeout, so an
 unreleased handler can fail the test while the simulated clock is stationary.
+
+To observe local calendar changes, register a `LocalScheduleEventLog` with a
+bounded capacity in the execution host. Read or follow one exact schedule
+scope using `Read` or `Observe`. Resume from the returned cursor and handle
+`LostHistory` when the process has evicted older entries. Calendar notices
+include committed lifecycle changes, manual triggers, counted misses and
+delivery results. `ObserveFaults` reports delivery faults for a trusted host
+operator. Use the journal's occurrence history for retained work IDs and
+PostgreSQL history across process restarts. Application authorization still
+owns access to schedule operations.

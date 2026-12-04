@@ -91,6 +91,7 @@ public static class ScheduleOccurrenceCalculator
         var definition = state.Schedule.Definition;
         var cadence = Prepare(definition);
         var window = state.Window ?? new ScheduleSweepWindow(now, CalendarMath.Add(now, -state.Schedule.MissedAfter) ?? DateTimeOffset.MinValue);
+        var initialLate = window.LateCount;
         var occurrences = ImmutableArray.CreateBuilder<WorkflowOccurrence>();
         var (next, scanned) = CalendarMath.Scan((DateTimeOffset?)cursor, ScanLimit,
             candidate => candidate is { } instant && instant < window.LateBefore && occurrences.Count < BatchLimit &&
@@ -117,7 +118,8 @@ public static class ScheduleOccurrenceCalculator
 
         if (next is { } stillLate && stillLate < window.LateBefore || occurrences.Count == BatchLimit)
         {
-            return new WorkflowSchedulePlan(state with { NextAt = next, Window = next.HasValue ? window : null }, occurrences.ToImmutable());
+            return new WorkflowSchedulePlan(state with { NextAt = next, Window = next.HasValue ? window : null }, occurrences.ToImmutable())
+            { NewlyMissed = window.LateCount - initialLate };
         }
 
         if (!window.LateSettled && definition.Missed == MissedOccurrencePolicy.Coalesce && window.LatestLate is { } latest)
@@ -136,7 +138,8 @@ public static class ScheduleOccurrenceCalculator
             });
 
         var pending = next is { } remaining && remaining <= window.Through ? window : null;
-        return new WorkflowSchedulePlan(state with { NextAt = next, Window = pending }, occurrences.ToImmutable());
+        return new WorkflowSchedulePlan(state with { NextAt = next, Window = pending }, occurrences.ToImmutable())
+        { NewlyMissed = window.LateCount - initialLate };
 
         bool CanSkipIntervals() => definition.Cadence.Kind == CadenceKind.Interval &&
             (definition.Missed != MissedOccurrencePolicy.Replay || window.LateCount >= definition.ReplayLimit);

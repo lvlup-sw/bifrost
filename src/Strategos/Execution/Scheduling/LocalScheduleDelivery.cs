@@ -122,6 +122,9 @@ public sealed class LocalScheduleDelivery(
 
     internal TimeProvider Clock => this.clock;
 
+    internal void NotifyHostFault(string errorType) =>
+        journal.NotifyHostFault(bindings.Service, errorType, this.clock.GetUtcNow());
+
     internal async Task DrainDueAsync(CancellationToken cancellationToken)
     {
         bool more;

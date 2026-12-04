@@ -115,7 +115,7 @@ public static partial class LocalExecutionRegistration
             services.TryAddSingleton<WorkflowScheduleCadences>();
             services.AddSingleton(provider => new InMemoryWorkflowScheduleJournal(
                 provider.GetService<WorkflowScheduleLimits>() ?? new(), provider.GetService<WorkflowScheduleCadences>(),
-                provider.GetService<TimeProvider>() ?? TimeProvider.System));
+                provider.GetService<TimeProvider>() ?? TimeProvider.System, provider.GetService<LocalScheduleEventLog>()));
             services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
@@ -152,6 +152,7 @@ public static partial class LocalExecutionRegistration
                     {
                         waiting = LocalScheduleHealthState.Retrying;
                         string errorType = error.GetType().Name;
+                        delivery.NotifyHostFault(errorType);
                         if (restart is not null)
                         {
                             var now = clock.GetTimestamp();

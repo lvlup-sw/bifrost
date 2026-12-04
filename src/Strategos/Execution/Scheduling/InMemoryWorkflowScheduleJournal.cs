@@ -10,6 +10,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
     private readonly WorkflowScheduleLimits limits;
     private readonly WorkflowScheduleCadences? cadences;
     private readonly TimeProvider archiveClock;
+    private readonly LocalScheduleEventLog? events;
     private readonly Dictionary<ScheduleScope, (WorkflowScheduleState State, string Fingerprint)> schedules = [];
     private readonly Dictionary<string, Delivery> deliveries = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorkflowOccurrenceReceipt> archive = new(StringComparer.Ordinal);
@@ -34,7 +35,15 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
     /// <summary>Creates a local journal with the deployment's limits, calendar bindings and archive clock.</summary>
     public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences, TimeProvider archiveClock)
+        : this(limits, cadences, archiveClock, null)
     {
+    }
+
+    /// <summary>Creates a local journal with an optional bounded event log owned by the host.</summary>
+    public InMemoryWorkflowScheduleJournal(WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences, TimeProvider archiveClock,
+        LocalScheduleEventLog? events)
+    {
+        this.events = events;
         ArgumentNullException.ThrowIfNull(limits);
         limits.Validate();
         this.limits = limits;
@@ -98,9 +107,12 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             foreach (var retired in this.deliveries.Values.Where(delivery => delivery.Pending && delivery.Occurrence.Scope == schedule.Scope))
             {
                 retired.Status = WorkflowOccurrenceStatus.Superseded;
+                this.NotifyDelivery(retired, this.archiveClock.GetUtcNow());
             }
 
             this.schedules[schedule.Scope] = (proposed, fingerprint);
+            this.events?.Record(new(exists ? LocalScheduleChange.Replaced : LocalScheduleChange.Registered,
+                this.archiveClock.GetUtcNow(), schedule.Scope.Service, schedule.Scope, schedule.Definition.Generation, proposed.Revision));
             return ValueTask.FromResult(ScheduleRegistrationOutcome.Registered);
         }
     }
@@ -145,12 +157,19 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 };
                 if (!this.archive.ContainsKey(occurrence.Id) && this.deliveries.TryAdd(occurrence.Id, delivery))
                 {
+                    this.NotifyDelivery(delivery, now);
                     --capacity;
                     ++recorded;
                 }
             }
 
             this.schedules[wake.Scope] = (plan.State, current.Fingerprint);
+            if (plan.NewlyMissed > 0)
+            {
+                this.events?.Record(new(LocalScheduleChange.Missed, now, wake.Scope.Service, wake.Scope, wake.Generation, wake.Revision)
+                { MissedCount = plan.NewlyMissed, MissedPolicy = current.State.Schedule.Definition.Missed });
+            }
+
             return ValueTask.FromResult(recorded);
         }
     }
@@ -171,6 +190,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                          delivery.Occurrence.Scope.Service == service && delivery.Occurrence.AdmissionDeadline <= now))
             {
                 expired.Status = WorkflowOccurrenceStatus.NeedsReview;
+                this.NotifyDelivery(expired, now);
                 expiredCount++;
             }
 
@@ -212,6 +232,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
             Settle(delivery, settlement, retry);
             status = delivery.Status;
+            this.NotifyDelivery(delivery, now);
         }
 
         WorkflowScheduleRunner.RecordSettlement(status, 1, now - claim.Occurrence.NominalAt);
@@ -264,6 +285,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             }
 
             status = delivery.Status;
+            this.NotifyDelivery(delivery, now);
         }
 
         WorkflowScheduleRunner.RecordSettlement(status, 1, now - claim.Occurrence.NominalAt);
@@ -310,6 +332,13 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             if (result.Outcome == ScheduleControlOutcome.Updated)
             {
                 this.schedules[scope] = (result.State!, current.Fingerprint);
+                var change = control switch
+                {
+                    ScheduleControl.Pause => LocalScheduleChange.Paused,
+                    ScheduleControl.Resume => LocalScheduleChange.Resumed,
+                    _ => LocalScheduleChange.Removed,
+                };
+                this.events?.Record(new(change, this.archiveClock.GetUtcNow(), scope.Service, scope, expected.Generation, result.State!.Revision));
             }
 
             return ValueTask.FromResult(result);
@@ -350,6 +379,8 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
             var occurrence = ScheduleOccurrenceCalculator.ManualOccurrence(current.State, requestId, now);
             this.deliveries.Add(id, new Delivery(occurrence, occurrence.NominalAt) { IsManual = true });
+            this.events?.Record(new(LocalScheduleChange.Triggered, now, scope.Service, scope, expected.Generation, expected.Revision)
+            { OccurrenceId = id });
             return ValueTask.FromResult(new ManualScheduleResult(ManualScheduleOutcome.Accepted, id));
         }
     }
@@ -470,6 +501,17 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
     private static WorkflowOccurrenceReceipt Receipt(Delivery delivery) =>
         new(delivery.Occurrence, delivery.Status, delivery.WorkId);
+
+    internal void NotifyHostFault(string service, string errorType, DateTimeOffset now) =>
+        this.events?.Record(new(LocalScheduleChange.Fault, now, service) { ErrorType = errorType });
+
+    private void NotifyDelivery(Delivery delivery, DateTimeOffset now)
+    {
+        var occurrence = delivery.Occurrence;
+        this.events?.Record(new(LocalScheduleChange.Occurrence, now, occurrence.Scope.Service, occurrence.Scope,
+            occurrence.Generation, occurrence.ScheduleRevision)
+        { OccurrenceId = occurrence.Id, WorkId = delivery.WorkId, Status = delivery.Status });
+    }
 
     private int AvailableDeliveries(ScheduleScope scope, out int manual)
     {

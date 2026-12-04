@@ -101,7 +101,10 @@ public sealed record WorkflowOccurrence(
 }
 
 /// <summary>Changes to persist together when reconciling one occurrence window.</summary>
-public sealed record WorkflowSchedulePlan(WorkflowScheduleState State, ImmutableArray<WorkflowOccurrence> Occurrences);
+public sealed record WorkflowSchedulePlan(WorkflowScheduleState State, ImmutableArray<WorkflowOccurrence> Occurrences)
+{
+    internal long NewlyMissed { get; init; }
+}
 
 /// <summary>An idempotent installation result or a reason a generation was rejected.</summary>
 public enum ScheduleRegistrationOutcome
