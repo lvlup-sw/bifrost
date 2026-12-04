@@ -4,9 +4,10 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Strategos.Builders;
 using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
+using Strategos.Execution.Continuation;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -45,13 +46,13 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
             var missing = await store.RecoverAsync(caller, new(1, key, request.DeliveryKey), default);
             await Assert.That(((JobStartResult.Rejected)missing).Reason).IsEqualTo(JobStartFailure.NotFound);
-            var starts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.StartAsync(caller, request, default).AsTask()));
-            var accepted = starts.Cast<JobStartResult.Accepted>().ToArray();
-            await Assert.That(accepted.Count(a => !a.Replayed)).IsEqualTo(1);
-            receipt = accepted[0].Receipt;
+            // Drop the first accepting response, then recover using only the producer's original delivery.
             loss.At = TransactionMoment.AfterCommit;
             await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
-            await Assert.That(accepted.All(a => a.Receipt == receipt)).IsTrue();
+            var starts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.StartAsync(caller, request, default).AsTask()));
+            var accepted = starts.Cast<JobStartResult.Accepted>().ToArray();
+            receipt = accepted[0].Receipt;
+            await Assert.That(accepted.All(a => a.Replayed && a.Receipt == receipt)).IsTrue();
             var invalid = (JobStartResult.Rejected)await store.StartAsync(caller, request with { DeliveryKey = "bad", Input = Json(-1) }, default);
             await Assert.That(invalid.Reason).IsEqualTo(JobStartFailure.InvalidRequest);
             var full = (JobStartResult.Rejected)await store.StartAsync(caller, request with { DeliveryKey = "second" }, default);
@@ -84,12 +85,17 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(((JobStartResult.Rejected)await recovered.RecoverAsync(caller, lookup, default)).Reason).IsEqualTo(JobStartFailure.Expired);
         await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Expired);
         await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
+        var next = request with { DeliveryKey = "racing-first" };
+        var race = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => recovered.StartAsync(caller, next, default).AsTask()));
+        var admissions = race.Cast<JobStartResult.Accepted>().ToArray();
+        await Assert.That(admissions.Count(a => !a.Replayed)).IsEqualTo(1);
+        await Assert.That(admissions.All(a => a.Receipt == admissions[0].Receipt)).IsTrue();
         policy.Read = false;
-        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
+        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, next, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
         policy.Allowed = false;
         await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
         await Assert.That(await recovered.GetStatusAsync(caller, key, work, default)).IsNull();
-        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
+        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, next, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
         await Assert.That(((JobStartResult.Rejected)await recovered.RecoverAsync(caller, lookup, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
     }
 
@@ -130,6 +136,13 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await supervisor.AdvanceAsync(other)).LaunchId).IsNotNull();
         await Assert.That(runner.StartCount).IsEqualTo(2);
         await Assert.That((await store.GetStatusAsync(caller, key, first.WorkId, default))!.State).IsEqualTo(JobStateV1.Waiting);
+        await Assert.That(await supervisor.ReadProviderOccupancyAsync(caller.TenantId)).IsEqualTo(new SupervisorProviderOccupancy(2, 1, 1, 1));
+        runner.Succeed(active.LaunchId.Value, 27);
+        await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        await Assert.That(await supervisor.ReadProviderOccupancyAsync(caller.TenantId)).IsEqualTo(new SupervisorProviderOccupancy(1, 0, 0, 0));
+        await supervisor.AdvanceAsync(first);
+        await Assert.That(await supervisor.ReadProviderOccupancyAsync(caller.TenantId)).IsEqualTo(new SupervisorProviderOccupancy(1, 0, 0, 0));
+        await Assert.That(runner.CountFor(first.Address)).IsEqualTo(1);
     }
 
     [Test]
@@ -155,6 +168,17 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(replay.Receipt).IsEqualTo(first.Receipt);
         await Assert.That(replay.Replayed).IsTrue();
         await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 23, "head-a")).Reason).IsEqualTo(JobStartFailure.Conflict);
+        var original = (await fixture.ReadVisitAsync(first.Receipt.FirstInvocation!.Value))!;
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(original.Visit.Intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(tenant, receipt.WorkId))!;
+        var updated = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 29, "head-b");
+        await Assert.That(updated.Receipt.Scope).IsEqualTo(first.Receipt.Scope);
+        await Assert.That(updated.Receipt.Generation).IsEqualTo(2L);
+        await Assert.That((await fixture.ReadVisitAsync(original.Id))!.Visit.Phase).IsEqualTo(DispatchPhase.Superseded);
+        var stale = await fixture.Writer.CompleteAsync(original.Visit.Intent.Address, receipt.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(31)));
+        await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
+        await Assert.That(((WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a")).Receipt).IsEqualTo(first.Receipt);
         policy.Allowed = false;
         await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 17, "head-a")).Reason).IsEqualTo(JobStartFailure.Forbidden);
     }
@@ -186,6 +210,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow, string schema,
             JsonElement state, string delivery, CancellationToken ct) => ValueTask.FromResult(new DurableWorkflowStartGrant(
-                this.Allowed ? JobStartAccess.Allowed : JobStartAccess.Forbidden, JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddHours(1))));
+                this.Allowed ? JobStartAccess.Allowed : JobStartAccess.Forbidden, JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddHours(1)),
+                "approved-scope", delivery == "head-b" ? 2 : 1));
     }
 }
