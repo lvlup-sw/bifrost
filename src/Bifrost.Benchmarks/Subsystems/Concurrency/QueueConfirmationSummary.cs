@@ -107,6 +107,13 @@ internal static partial class QueueConfirmationSummary
             writer.WritePropertyName(key);
         }
 
+        // WriteRawValue does not indent array elements; retain the archived JSON layout.
+        var indent = key is null ? "\n" + new string(' ', writer.CurrentDepth * 2) : "";
+        writer.WriteRawValue(indent + Number(value));
+    }
+
+    internal static string Number(double value)
+    {
         var text = value.ToString("R", CultureInfo.InvariantCulture).ToLowerInvariant();
         if (Math.Abs(value) >= 1e16 && !text.Contains('e'))
         {
@@ -120,8 +127,6 @@ internal static partial class QueueConfirmationSummary
             text += ".0";
         }
 
-        // WriteRawValue does not indent array elements; retain the archived JSON layout.
-        var indent = key is null ? "\n" + new string(' ', writer.CurrentDepth * 2) : "";
-        writer.WriteRawValue(indent + text);
+        return text;
     }
 }
