@@ -31,6 +31,7 @@ PG_PORT=55432
 # shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
+  tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
   tests/Bifrost.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
   tests/Bifrost.Agents.Tests/Strategos.Agents.Tests.csproj
   tests/Bifrost.Architecture.Tests/Strategos.Architecture.Tests.csproj
