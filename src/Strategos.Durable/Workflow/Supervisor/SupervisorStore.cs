@@ -82,7 +82,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (last is { Number: > 1, InheritedWaitUntil: null })
                 {
-                    // Older retries did not carry their original wait deadline into the next launch.
                     var earlier = await context.Documents.Query<WorkflowSupervisorLaunch>()
                         .Where(entry => entry.WorkId == claim.WorkId && entry.Number < last.Number && entry.WaitUntil != null)
                         .OrderBy(entry => entry.WaitUntil).FirstOrDefaultAsync(ct).ConfigureAwait(false);
