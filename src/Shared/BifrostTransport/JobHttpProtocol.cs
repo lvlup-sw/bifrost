@@ -3,6 +3,7 @@ using System.Text;
 
 using Bifrost.Contracts;
 using Strategos.Durable.Workflow;
+using Strategos.Execution;
 
 namespace Bifrost.Transport;
 
@@ -94,6 +95,19 @@ internal static class JobHttpProtocol
 
     internal static bool Matches(JobRequestV1 request, DispatchConflictV2 collision) =>
         collision == OperationKeyCollision(request);
+
+    internal const string EffectReviewPattern = WorkPattern + "/effects/{caseId:guid}/decisions/{decisionId:guid}";
+
+    internal static string EffectReviewPath(EffectReviewTarget target) =>
+        WorkPath(target.Job, target.WorkId) + $"/effects/{target.CaseId:D}/decisions/{target.DecisionId:D}";
+
+    internal static bool Matches(string tenant, EffectReviewTarget target, EffectReviewReceiptV1 receipt) =>
+        receipt.Tenant == tenant && receipt.Job == target.Job && receipt.WorkId == target.WorkId.ToString("D") &&
+        receipt.CaseId == target.CaseId.ToString("D") && receipt.DecisionId == target.DecisionId.ToString("D");
+
+    internal static bool Matches(string tenant, EffectReviewTarget target, EffectReviewCommandV1 command, EffectReviewReceiptV1 receipt) =>
+        Matches(tenant, target, receipt) && receipt.CaseRevision == command.ExpectedCaseRevision + 1 &&
+        receipt.WorkRevision == command.Completion?.ExpectedWorkRevision + 1;
 
     internal static string WorkStatusPath(JobKeyV1 job, Guid workId) => WorkPath(job, workId) + "/status";
 

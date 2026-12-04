@@ -95,6 +95,19 @@ public sealed partial class WorkflowEffectJournal
         ArgumentOutOfRangeException.ThrowIfEqual(decisionId, Guid.Empty);
 
         await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return await ReadDecisionAuditAsync(connection, null, address, caseId, decisionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<WorkflowEffectCase?> ReadAdmittedCaseAsync(NpgsqlTransaction tx, DispatchAddress address,
+        Guid caseId, Guid workId, CancellationToken ct)
+    {
+        var saved = await ReadAsync(tx.Connection!, tx, address, caseId, false, ct).ConfigureAwait(false);
+        return saved is not null && saved.Kind != Publication && saved.Case.WorkId == workId ? saved.Case : null;
+    }
+
+    internal static async Task<WorkflowEffectDecisionAudit?> ReadDecisionAuditAsync(NpgsqlConnection connection, NpgsqlTransaction? transaction,
+        DispatchAddress address, Guid caseId, Guid decisionId, CancellationToken cancellationToken)
+    {
         await using var command = new NpgsqlCommand("""
             SELECT d.case_revision, d.work_revision, d.workflow_revision,
                    d.actor, d.reason, e.recorded_at, e.observation, e.evidence, e.proof_revision
@@ -105,7 +118,7 @@ public sealed partial class WorkflowEffectJournal
               ON (c.tenant, c.case_id) = (d.tenant, d.case_id)
             WHERE c.tenant = $1 AND c.scope = $2 AND c.generation = $3
               AND c.invocation_id = $4 AND c.case_id = $5 AND d.decision_id = $6
-            """, connection);
+            """, connection, transaction);
         Add(command, address.Tenant, address.Scope, address.Generation, address.InvocationId, caseId, decisionId);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
@@ -120,9 +133,10 @@ public sealed partial class WorkflowEffectJournal
         return new(decisionId, caseId, reader.GetString(3), reader.GetString(4), observation, recordedAt, receipt);
     }
 
-    private Task<WorkflowEffectDecisionReceipt> DecideCoreAsync(
+    internal Task<WorkflowEffectDecisionReceipt> DecideCoreAsync(
         DispatchAddress address, Guid caseId, WorkflowEffectDecision decision, WorkflowEffectCompletion? completion,
-        WorkflowPreAdmissionClosure? closure, CancellationToken cancellationToken)
+        WorkflowPreAdmissionClosure? closure, CancellationToken cancellationToken,
+        Func<WorkflowTransactionContext, WorkflowEffectCase, CancellationToken, ValueTask<bool>>? authorize = null)
     {
         Validate(address);
         ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
@@ -177,7 +191,8 @@ public sealed partial class WorkflowEffectJournal
 
             var tx = context.Transaction;
             var saved = await ReadAsync(tx.Connection!, tx, address, caseId, true, ct).ConfigureAwait(false);
-            if (saved is null || saved.Kind == Publication)
+            if (saved is null || saved.Kind == Publication || (authorize is not null &&
+                !await authorize(context, saved.Case, ct).ConfigureAwait(false)))
             {
                 return new(WorkflowEffectDisposition.Ineligible);
             }

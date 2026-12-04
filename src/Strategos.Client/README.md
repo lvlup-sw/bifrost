@@ -43,3 +43,8 @@ The service requires a separate grant for the entire summary query. Exact work
 history and action evidence keep their own grants. Preserve the query and actor
 when resuming with a protected continuation. Use a shared data-protection key
 ring for archive readers that serve the same source on multiple hosts.
+
+On a host with `MapBifrostEffectReviews()`, use `DecideEffectAsync` with the original work ID,
+case ID, decision ID, expected case revision and typed observation. Supply the expected work
+revision when also committing a terminal outcome. An exact replay returns the original receipt.
+Use `ReadEffectReviewAuditAsync` for the recorded actor, reason and evidence with audit credentials.

@@ -737,5 +737,29 @@
     "contract": "ArchivedWorkPageV1",
     "valid": true,
     "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"items\":[{\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"acceptedAt\":\"2028-02-29T12:05:00Z\",\"state\":7,\"workClass\":2,\"jobType\":\"render\",\"revision\":3}]}"
+  },
+  {
+    "name": "effect review with typed result",
+    "contract": "EffectReviewCommandV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"expectedCaseRevision\":1,\"reason\":\"checked\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"completion\":{\"resolution\":\"confirmResult\",\"expectedWorkRevision\":1,\"resultSchema\":\"invoice.v1\",\"result\":{\"amount\":3}}}"
+  },
+  {
+    "name": "effect review schema missing result",
+    "contract": "EffectReviewCommandV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"expectedCaseRevision\":1,\"reason\":\"checked\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"completion\":{\"resolution\":\"confirmResult\",\"expectedWorkRevision\":1,\"resultSchema\":\"invoice.v1\"}}"
+  },
+  {
+    "name": "effect decision receipt",
+    "contract": "EffectReviewReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"tenant\":\"tenant-a\",\"job\":{\"service\":\"export\",\"job\":\"invoice\",\"version\":1},\"workId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"decisionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseRevision\":2,\"workRevision\":2}"
+  },
+  {
+    "name": "effect decision audit",
+    "contract": "EffectReviewAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"tenant\":\"tenant-a\",\"job\":{\"service\":\"export\",\"job\":\"invoice\",\"version\":1},\"workId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"decisionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseRevision\":2,\"workRevision\":2},\"actor\":\"operator\",\"reason\":\"confirmed\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"recordedAt\":\"2028-02-29T13:00:00Z\"}"
   }
 ]

@@ -108,6 +108,71 @@ public sealed record DispatchConflictV2(
     string OperationKey,
     long Generation);
 
+/// <summary>The destination evidence reviewed for an exact authorized send.</summary>
+/// <summary>Allowed EffectObservationKindV1 wire values.</summary>
+public enum EffectObservationKindV1
+{
+    /// <summary>Wire value applied.</summary>
+    [JsonStringEnumMemberName("applied")]
+    Applied,
+    /// <summary>Wire value provenNotApplied.</summary>
+    [JsonStringEnumMemberName("provenNotApplied")]
+    ProvenNotApplied,
+    /// <summary>Wire value unknown.</summary>
+    [JsonStringEnumMemberName("unknown")]
+    Unknown,
+}
+
+public sealed record EffectObservationV1(
+    EffectObservationKindV1 Kind,
+    string Evidence,
+    long? SendRevision = null);
+
+/// <summary>Scoped audit evidence of the committed decision on its original effect case.</summary>
+public sealed record EffectReviewAuditV1(
+    long SchemaVersion,
+    EffectReviewReceiptV1 Receipt,
+    string Actor,
+    string Reason,
+    EffectObservationV1 Observation,
+    DateTimeOffset RecordedAt);
+
+/// <summary>An operator decision with the exact case revision and optional typed work completion.</summary>
+public sealed record EffectReviewCommandV1(
+    long SchemaVersion,
+    long ExpectedCaseRevision,
+    string Reason,
+    EffectObservationV1 Observation,
+    EffectReviewCompletionV1? Completion = null);
+
+public sealed record EffectReviewCompletionV1(
+    EffectReviewResolutionV1 Resolution,
+    long ExpectedWorkRevision,
+    string? ResultSchema = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] JsonElement Result = default);
+
+/// <summary>The immutable receipt of one committed effect review decision.</summary>
+public sealed record EffectReviewReceiptV1(
+    long SchemaVersion,
+    string Tenant,
+    JobKeyV1 Job,
+    string WorkId,
+    string CaseId,
+    string DecisionId,
+    long CaseRevision,
+    long? WorkRevision = null);
+
+/// <summary>Allowed EffectReviewResolutionV1 wire values.</summary>
+public enum EffectReviewResolutionV1
+{
+    /// <summary>Wire value confirmResult.</summary>
+    [JsonStringEnumMemberName("confirmResult")]
+    ConfirmResult,
+    /// <summary>Wire value confirmNotApplied.</summary>
+    [JsonStringEnumMemberName("confirmNotApplied")]
+    ConfirmNotApplied,
+}
+
 /// <summary>Allowed HostRoleV1 wire values.</summary>
 public enum HostRoleV1
 {
@@ -518,6 +583,13 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(ArchivedWorkWaitV1))]
 [JsonSerializable(typeof(ArtifactRefV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]
+[JsonSerializable(typeof(EffectObservationKindV1))]
+[JsonSerializable(typeof(EffectObservationV1))]
+[JsonSerializable(typeof(EffectReviewAuditV1))]
+[JsonSerializable(typeof(EffectReviewCommandV1))]
+[JsonSerializable(typeof(EffectReviewCompletionV1))]
+[JsonSerializable(typeof(EffectReviewReceiptV1))]
+[JsonSerializable(typeof(EffectReviewResolutionV1))]
 [JsonSerializable(typeof(HostRoleV1))]
 [JsonSerializable(typeof(JobActionAuditV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV1))]

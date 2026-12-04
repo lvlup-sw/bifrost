@@ -106,7 +106,49 @@ export interface DispatchConflictV2 {
   readonly operationKey: Identifier;
   readonly generation: SequenceNumber;
 }
+export type EffectObservationKindV1 = "applied" | "provenNotApplied" | "unknown";
 
+export interface EffectObservationV1 {
+  readonly kind: EffectObservationKindV1;
+  readonly evidence: string;
+  readonly sendRevision?: NonnegativeInteger;
+}
+
+export interface EffectReviewAuditV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: EffectReviewReceiptV1;
+  readonly actor: string;
+  readonly reason: string;
+  readonly observation: EffectObservationV1;
+  readonly recordedAt: UtcInstant;
+}
+
+export interface EffectReviewCommandV1 {
+  readonly schemaVersion: 1;
+  readonly expectedCaseRevision: SequenceNumber;
+  readonly reason: string;
+  readonly observation: EffectObservationV1;
+  readonly completion?: EffectReviewCompletionV1;
+}
+
+export interface EffectReviewCompletionV1 {
+  readonly resolution: EffectReviewResolutionV1;
+  readonly expectedWorkRevision: SequenceNumber;
+  readonly resultSchema?: Identifier;
+  readonly result?: JsonValue;
+}
+
+export interface EffectReviewReceiptV1 {
+  readonly schemaVersion: 1;
+  readonly tenant: Identifier;
+  readonly job: JobKeyV1;
+  readonly workId: DashedUuid;
+  readonly caseId: DashedUuid;
+  readonly decisionId: DashedUuid;
+  readonly caseRevision: SequenceNumber;
+  readonly workRevision?: SequenceNumber;
+}
+export type EffectReviewResolutionV1 = "confirmResult" | "confirmNotApplied";
 export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
 
 export type Identifier = string;
@@ -405,6 +447,13 @@ export interface WireTypes {
   readonly ArchivedWorkWaitV1: ArchivedWorkWaitV1;
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
+  readonly EffectObservationKindV1: EffectObservationKindV1;
+  readonly EffectObservationV1: EffectObservationV1;
+  readonly EffectReviewAuditV1: EffectReviewAuditV1;
+  readonly EffectReviewCommandV1: EffectReviewCommandV1;
+  readonly EffectReviewCompletionV1: EffectReviewCompletionV1;
+  readonly EffectReviewReceiptV1: EffectReviewReceiptV1;
+  readonly EffectReviewResolutionV1: EffectReviewResolutionV1;
   readonly HostRoleV1: HostRoleV1;
   readonly JobActionAuditV1: JobActionAuditV1;
   readonly JobAttemptEventKindV1: JobAttemptEventKindV1;
@@ -455,6 +504,13 @@ export const schemaIds = {
   ArchivedWorkWaitV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json",
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
+  EffectObservationKindV1: "https://schemas.lvlup.software/bifrost/v1/EffectObservationKindV1.json",
+  EffectObservationV1: "https://schemas.lvlup.software/bifrost/v1/EffectObservationV1.json",
+  EffectReviewAuditV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewAuditV1.json",
+  EffectReviewCommandV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewCommandV1.json",
+  EffectReviewCompletionV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewCompletionV1.json",
+  EffectReviewReceiptV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewReceiptV1.json",
+  EffectReviewResolutionV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewResolutionV1.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
   JobActionAuditV1: "https://schemas.lvlup.software/bifrost/v1/JobActionAuditV1.json",
   JobAttemptEventKindV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json",
@@ -907,6 +963,191 @@ export const schemaDocuments = {
     ],
     "description": "A distinct visit attempted to use an operation key already assigned to another invocation.",
     "additionalProperties": false
+  },
+  "EffectObservationKindV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectObservationKindV1.json",
+    "type": "string",
+    "enum": [
+      "applied",
+      "provenNotApplied",
+      "unknown"
+    ],
+    "description": "The destination evidence reviewed for an exact authorized send."
+  },
+  "EffectObservationV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectObservationV1.json",
+    "type": "object",
+    "properties": {
+      "kind": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectObservationKindV1.json"
+      },
+      "evidence": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "sendRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "kind",
+      "evidence"
+    ],
+    "additionalProperties": false
+  },
+  "EffectReviewAuditV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewAuditV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectReviewReceiptV1.json"
+      },
+      "actor": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "observation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectObservationV1.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "actor",
+      "reason",
+      "observation",
+      "recordedAt"
+    ],
+    "description": "Scoped audit evidence of the committed decision on its original effect case.",
+    "additionalProperties": false
+  },
+  "EffectReviewCommandV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewCommandV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "expectedCaseRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "observation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectObservationV1.json"
+      },
+      "completion": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectReviewCompletionV1.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "expectedCaseRevision",
+      "reason",
+      "observation"
+    ],
+    "description": "An operator decision with the exact case revision and optional typed work completion.",
+    "additionalProperties": false
+  },
+  "EffectReviewCompletionV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewCompletionV1.json",
+    "type": "object",
+    "properties": {
+      "resolution": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/EffectReviewResolutionV1.json"
+      },
+      "expectedWorkRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "resultSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "result": {}
+    },
+    "required": [
+      "resolution",
+      "expectedWorkRevision"
+    ],
+    "dependentRequired": {
+      "result": [
+        "resultSchema"
+      ],
+      "resultSchema": [
+        "result"
+      ]
+    },
+    "additionalProperties": false
+  },
+  "EffectReviewReceiptV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewReceiptV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "tenant": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "caseId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "decisionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "caseRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "workRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "tenant",
+      "job",
+      "workId",
+      "caseId",
+      "decisionId",
+      "caseRevision"
+    ],
+    "description": "The immutable receipt of one committed effect review decision.",
+    "additionalProperties": false
+  },
+  "EffectReviewResolutionV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewResolutionV1.json",
+    "type": "string",
+    "enum": [
+      "confirmResult",
+      "confirmNotApplied"
+    ]
   },
   "HostRoleV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

@@ -536,3 +536,53 @@ model ArchivedWorkPageV1 {
   items: ArchivedWorkSummaryV1[];
   cursor?: WorkSearchCursor;
 }
+
+@doc("The destination evidence reviewed for an exact authorized send.")
+enum EffectObservationKindV1 { applied, provenNotApplied, unknownEvidence: "unknown" }
+
+model EffectObservationV1 {
+  kind: EffectObservationKindV1;
+  @minLength(1) @maxLength(512) evidence: string;
+  sendRevision?: NonnegativeInteger;
+}
+
+enum EffectReviewResolutionV1 { confirmResult, confirmNotApplied }
+
+@extension("dependentRequired", #{ result: #["resultSchema"], resultSchema: #["result"] })
+model EffectReviewCompletionV1 {
+  resolution: EffectReviewResolutionV1;
+  expectedWorkRevision: SequenceNumber;
+  resultSchema?: Identifier;
+  result?: unknown;
+}
+
+@doc("An operator decision with the exact case revision and optional typed work completion.")
+model EffectReviewCommandV1 {
+  schemaVersion: 1;
+  expectedCaseRevision: SequenceNumber;
+  @minLength(1) @maxLength(512) reason: string;
+  observation: EffectObservationV1;
+  completion?: EffectReviewCompletionV1;
+}
+
+@doc("The immutable receipt of one committed effect review decision.")
+model EffectReviewReceiptV1 {
+  schemaVersion: 1;
+  tenant: Identifier;
+  job: JobKeyV1;
+  workId: DashedUuid;
+  caseId: DashedUuid;
+  decisionId: DashedUuid;
+  caseRevision: SequenceNumber;
+  workRevision?: SequenceNumber;
+}
+
+@doc("Scoped audit evidence of the committed decision on its original effect case.")
+model EffectReviewAuditV1 {
+  schemaVersion: 1;
+  receipt: EffectReviewReceiptV1;
+  actor: string;
+  reason: string;
+  observation: EffectObservationV1;
+  recordedAt: UtcInstant;
+}

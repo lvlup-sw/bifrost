@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewCommandV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "expectedCaseRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "observation": {
+      "$ref": "#/$defs/EffectObservationV1"
+    },
+    "completion": {
+      "$ref": "#/$defs/EffectReviewCompletionV1"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "expectedCaseRevision",
+    "reason",
+    "observation"
+  ],
+  "description": "An operator decision with the exact case revision and optional typed work completion.",
+  "additionalProperties": false,
+  "$defs": {
+    "EffectObservationKindV1": {
+      "type": "string",
+      "enum": [
+        "applied",
+        "provenNotApplied",
+        "unknown"
+      ],
+      "description": "The destination evidence reviewed for an exact authorized send."
+    },
+    "EffectObservationV1": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/EffectObservationKindV1"
+        },
+        "evidence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sendRevision": {
+          "$ref": "#/$defs/NonnegativeInteger"
+        }
+      },
+      "required": [
+        "kind",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "EffectReviewCompletionV1": {
+      "type": "object",
+      "properties": {
+        "resolution": {
+          "$ref": "#/$defs/EffectReviewResolutionV1"
+        },
+        "expectedWorkRevision": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "resultSchema": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "result": {}
+      },
+      "required": [
+        "resolution",
+        "expectedWorkRevision"
+      ],
+      "dependentRequired": {
+        "result": [
+          "resultSchema"
+        ],
+        "resultSchema": [
+          "result"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "EffectReviewResolutionV1": {
+      "type": "string",
+      "enum": [
+        "confirmResult",
+        "confirmNotApplied"
+      ]
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

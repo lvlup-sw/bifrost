@@ -128,6 +128,11 @@ public sealed partial class WorkflowCoordinatorTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         builder.Services.AddAuthentication("producer-fixture")
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
+        if (fixture.RemoteEffectReview is { } effectReview)
+        {
+            builder.Services.AddSingleton(effectReview);
+        }
+
         builder.Services.AddSingleton(fixture.Remote);
         builder.Services.AddSingleton(fixture.RemoteStatus);
         builder.Services.AddSingleton(fixture.RemoteStatusByWorkId);
@@ -191,6 +196,11 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
+        if (fixture.RemoteEffectReview is not null)
+        {
+            app.MapBifrostEffectReviews();
+        }
+
         if (issueRun is not null)
         {
             var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));

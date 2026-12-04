@@ -73,3 +73,11 @@ Create one versioned input declaration with `RemoteJobInput.Create(jobKey, schem
 Set `WorkflowPendingLimits.RoutePerTenant` on a batch job route to reserve admission headroom for interactive routes in the same physical pool. The threshold applies to all pending reservations for this tenant, including interactive work. Local dispatch has the same behavior through `LocalPoolLimits.BatchPendingPerTenant`. The shared pool and tenant ceilings continue to apply.
 
 Register `AddStrategosDurableTenantCounts<TAccess>()` only for principals authorized to read the entire tenant's counts across jobs in that physical pool. The in-process `IRemoteTenantCounts` and HTTP `BifrostClient.ReadTenantCountsAsync` use the same snapshot. `ReservedPending` counts unallocated reservations used by admission. The remaining fields count retained, allocated work by its current status. A read does not reserve capacity.
+
+For admitted work with an unresolved effect, register
+`AddStrategosEffectReview<TAccess>()` with the durable effect journal and the current application
+grant. The command checks the retained work, pinned visit and exact effect case inside the journal
+transaction, including decision replay. Use that transaction to serialize mutable grant revocation
+with the decision. An applied receipt can confirm success with the pinned typed result. A verified
+exclusion can confirm failure. An unknown observation keeps the effect open. Each decision binds
+a case revision and an action ID. Audit reads require a separate grant.

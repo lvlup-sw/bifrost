@@ -475,6 +475,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteTenantCounts? TenantCounts => scope.ServiceProvider.GetService<IRemoteTenantCounts>();
 
+        public FixtureEffectReviewAccess EffectReviewAccess => (FixtureEffectReviewAccess)scope.ServiceProvider.GetRequiredService<IWorkflowEffectReviewAccess>();
+
+        public IRemoteEffectReview? RemoteEffectReview => scope.ServiceProvider.GetService<IRemoteEffectReview>();
+
         public IRemoteWorkflowWorkSearch? RemoteWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowWorkSearch>();
 
         public IRemoteWorkflowPoolWorkSearch? RemotePoolWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowPoolWorkSearch>();
@@ -707,6 +711,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (effects)
                 {
+                    options.Services.AddStrategosEffectReview<FixtureEffectReviewAccess>();
                     options.Services.AddStrategosWorkflowEffects(
                         [new("tenant-test", EffectDestination, TimeSpan.FromMinutes(10), new FixtureEffectVerifier())]);
                 }
