@@ -47,7 +47,11 @@ if [ ! -f "${UNSHIPPED}" ] || [ ! -f "${SHIPPED}" ]; then
   exit 2
 fi
 
-tag_shipped="$(git show "${tag}:${SHIPPED}" 2>/dev/null || true)"
+tag_root=src/Bifrost
+if ! git cat-file -e "${tag}:${SHIPPED}" 2>/dev/null; then
+  tag_root=src/Strategos
+fi
+tag_shipped="$(git show "${tag}:${tag_root}/PublicAPI/PublicAPI.Shipped.txt" 2>/dev/null || true)"
 if [ -z "${tag_shipped}" ]; then
   echo "::error::check-unshipped-against-tag: ${SHIPPED} not found at ${tag}; result indeterminate." >&2
   exit 2
@@ -56,7 +60,7 @@ fi
 # Concatenate the tag's re-enabled sources (a file absent at the tag is simply empty).
 tag_sources=""
 for src in "${SCOPED_SOURCES[@]}"; do
-  tag_sources+="$(git show "${tag}:${src}" 2>/dev/null || true)"$'\n'
+  tag_sources+="$(git show "${tag}:${tag_root}/${src#src/Bifrost/}" 2>/dev/null || true)"$'\n'
 done
 
 # Map a baseline type name to the source file it lives in at the tag; only the

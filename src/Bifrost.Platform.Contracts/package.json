@@ -29,7 +29,7 @@
     "compile:json-schema": "tsp compile . --emit @typespec/json-schema",
     "generate:zod-smoke": "node scripts/zod-smoke.mjs",
     "roundtrip": "node scripts/cross-product-roundtrip.mjs",
-    "schema-diff": "node scripts/contracts-schema-diff.mjs",
+    "schema-diff": "node ../../scripts/contracts-schema-diff.mjs",
     "emit:zod": "node scripts/emit-zod.mjs",
     "check:zod": "tsc --project tsconfig.typecheck.json",
     "build:package": "tsc --project tsconfig.build.json",

@@ -666,7 +666,8 @@ public sealed partial class WorkflowCoordinatorTests
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
             IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
-            Action<IServiceCollection>? configureProducer = null, string? providerSchema = null)
+            Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
+            Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -767,7 +768,10 @@ public sealed partial class WorkflowCoordinatorTests
                     [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16), WorkClass = workClass }],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
-                            new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)]));
+                            new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)],
+                    externalWork is null ? [] : [DurableExternalWorkBinding.Create(compiled.Digest,
+                        new JobHandle<int, int>(new(compiled.Dispatcher.Header.ServiceKey, worker.Key.Name, worker.Key.Version), Schema, Schema),
+                        FixtureFairnessJson.Default.Int32, externalWork)]));
                 if (supervisedRunner is not null)
                 {
                     options.Services.AddSingleton<IIsolatedWorkerLauncher>(supervisedRunner);

@@ -343,9 +343,8 @@ public sealed partial class DurableCoordinator
             Visit = parent.Visit with { Phase = DispatchPhase.Completed, LastOutcomeRevision = parentReceipt.Revision },
             IssuedRerun = new(request, principal.ActorId, issued),
         });
-        context.Documents.Insert(child with
+        context.Documents.Insert(child.LinkReceipt(receipt, transfer is null ? null : parent.ExternalDeadline) with
         {
-            Visit = child.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
             RerunLineage = ancestry,
             InheritedEffectId = effectId,
             EffectTransfer = transfer,

@@ -15,7 +15,7 @@ internal static class PerVisitExternalPolicy
         var original = DurableExternalWorkBinding.Create(graph, job, WorkerJson.Default.Int32, input =>
         {
             Interlocked.Increment(ref projections);
-            return new DispatchExternalWorkOptions(input == 5003 ? TimeSpan.FromMicroseconds(1) : TimeSpan.FromSeconds(24),
+            return new DispatchExternalWorkOptions(input switch { 5003 => TimeSpan.FromTicks(19), 5004 => TimeSpan.MaxValue, _ => TimeSpan.FromSeconds(24) },
                 retainDependencyPermit: input == 5000);
         });
         var changed = DurableExternalWorkBinding.Create(graph, job, WorkerJson.Default.Int32, _ =>
@@ -40,6 +40,8 @@ internal static class PerVisitExternalPolicy
             while (await state.ExecuteScalarAsync(ct) is not true) await Task.Delay(25, ct);
         }
 
+        if (await client.StartJobAsync(job, 5004, "policy-overflow", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
+            throw new InvalidOperationException("Unrepresentable lifetime issued work or escaped as a server error.");
         var retained = await Submit(5000);
         using (var first = build(changed, true))
         {
@@ -73,7 +75,7 @@ internal static class PerVisitExternalPolicy
         await started(5002);
         release(5001);
         foreach (var work in new[] { retained, claimed, follower }) await Until(work, JobStateV1.Succeeded);
-        if (projections != 4) throw new InvalidOperationException("A trusted per-work choice was evaluated again on replay or takeover.");
+        if (projections != 5) throw new InvalidOperationException("A trusted per-work choice was evaluated again on replay or takeover.");
 
         await using var dates = new NpgsqlCommand($"""
             SELECT count(*)=4 AND bool_and((v.data->>'ExternalDeadline')::timestamptz =

@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
         var plan = new FixtureRerunEffectPlan();
         await using var fixture = await Fixture.StartAsync(
             supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), terminalFirst: true,
-            effects: true, effectPlan: plan, rerunAccess: policy);
+            effects: true, effectPlan: plan, rerunAccess: policy, externalWork: _ => new(TimeSpan.FromMinutes(2)));
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
@@ -80,6 +80,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(child.Allocation.WorkId).IsNotEqualTo(first.WorkId);
         var childVisit = (await fixture.ReadVisitAsync(child.Child.InvocationId))!;
         await Assert.That(childVisit.RerunLineage).IsEqualTo(child.Lineage);
+        await Assert.That(childVisit.ExternalDeadline).IsEqualTo(child.Allocation.AdmittedAt.AddMinutes(2));
         await Assert.That(childVisit.Visit.Intent.InputBytes.AsSpan().SequenceEqual(original.InputBytes.AsSpan())).IsTrue();
         await Assert.That(childVisit.Visit.Intent.Executable).IsEqualTo(original.Executable);
         await Assert.That(childVisit.Visit.Intent.AdmissionDeadline).IsEqualTo(original.AdmissionDeadline);
@@ -165,7 +166,8 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false };
         var compiled = Compile(terminalFirst: true);
         await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            effects: true, effectPlan: new SingleEffectPlan(), rerunAccess: new FixtureRerunAccess(), remoteAccess: new FixtureLineageAccess());
+            effects: true, effectPlan: new SingleEffectPlan(), rerunAccess: new FixtureRerunAccess(), remoteAccess: new FixtureLineageAccess(),
+            externalWork: _ => new(TimeSpan.FromMinutes(2)));
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var parent = await StartSupervisedAsync(fixture);
@@ -208,6 +210,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await IssueAsync(proof.CaseRevision.Value)).IsEqualTo(issued);
         var child = (await fixture.ReadVisitAsync(parent.Address.InvocationId))!.IssuedRerun!.Receipt;
         await Assert.That(issued.Receipt!.ChildWorkId).IsEqualTo(child.Allocation.WorkId);
+        await Assert.That(visit.ExternalDeadline).IsNotNull();
+        await Assert.That((await fixture.ReadVisitAsync(child.Child.InvocationId))!.ExternalDeadline).IsEqualTo(visit.ExternalDeadline);
         var claimed = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
         var replacement = await supervisor.AdvanceAsync(claimed, ct);
         await Assert.That(runner.EffectIdFor(replacement.LaunchId!.Value)).IsEqualTo(occurrence);

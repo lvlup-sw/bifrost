@@ -282,6 +282,9 @@ public sealed class DurableDispatchRoutes
             intent.OperationKey, Encoding.UTF8.GetString(intent.InputBytes.AsSpan()), intent.AdmissionDeadline)
         {
             FairnessKey = document.FairnessKey,
+            LatestExternalAdmission = document.ExternalWork is { } external
+                ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)
+                : DateTimeOffset.MaxValue,
             WorkClass = document.Route.AllocationClass,
         };
     }

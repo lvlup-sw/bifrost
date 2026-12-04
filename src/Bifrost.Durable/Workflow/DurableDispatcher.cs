@@ -103,13 +103,7 @@ public sealed class DurableDispatcher(
 
             if (document.Visit.Phase == DispatchPhase.AwaitingAdmission)
             {
-                context.Documents.Store(document with
-                {
-                    Visit = document.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
-                    ExternalDeadline = document.ExternalWork is { } external ? receipt.AdmittedAt.Add(external.Lifetime) : null,
-                    WakeAt = null,
-                    WakeToken = null,
-                });
+                context.Documents.Store(document.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null });
                 await context.ObserveWriteAsync("workflow-link", cancellationToken).ConfigureAwait(false);
             }
 

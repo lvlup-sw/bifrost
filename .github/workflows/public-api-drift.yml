@@ -46,6 +46,7 @@ on:
       - 'src/Bifrost.Ontology/PublicAPI.Shipped.txt'
       - 'src/Bifrost.Ontology/PublicAPI.Unshipped.txt'
       - 'scripts/build-drift-issue.sh'
+      - 'scripts/ci/api-drift.sh'
       - '.github/workflows/public-api-drift.yml'
 
 permissions:
@@ -68,7 +69,6 @@ jobs:
         id: diff
         run: |
           set -euo pipefail
-          baseline='src/Bifrost/PublicAPI/PublicAPI.Shipped.txt src/Bifrost.Ontology/PublicAPI.Shipped.txt'
           # Anyone with write access can push a v* tag with any name, so only a
           # strict version tag may become the baseline or reach the step outputs.
           core='(0|[1-9][0-9]*)'
@@ -94,9 +94,8 @@ jobs:
             echo "changed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          echo "Comparing ${baseline} : ${prev_tag}..HEAD"
-          # shellcheck disable=SC2086 # intentional word-splitting over the baseline list
-          if git diff --quiet "${prev_tag}" HEAD -- ${baseline}; then
+          BASE_SHA="$prev_tag" bash scripts/ci/api-drift.sh --shipped-only
+          if [[ ! -s ci-out/api-drift.txt ]]; then
             echo "Builder baseline unchanged since ${prev_tag}."
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else

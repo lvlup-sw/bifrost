@@ -230,30 +230,33 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             """
             SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2) < $4 AND
                        ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
-                   clock_timestamp() >= $5
+                   clock_timestamp() >= $5, clock_timestamp() > $8
             FROM strategos_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             """,
             request.Pool, request.Tenant, limits.Pool, limits.PerTenant, request.Deadline.ToUniversalTime());
         AddFairnessKey(capacity, request.FairnessKey);
         capacity.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
+        capacity.Parameters.AddWithValue(request.LatestExternalAdmission);
         bool expired;
+        bool invalidPolicy;
         bool available;
         await using (var reader = await capacity.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
             await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
             expired = reader.GetBoolean(1);
+            invalidPolicy = reader.GetBoolean(2);
             available = reader.GetBoolean(0);
         }
 
-        if (expired)
+        if (expired || invalidPolicy)
         {
             if (workflow)
             {
                 await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
             }
 
-            return new(AdmissionStatus.Expired);
+            return new(expired ? AdmissionStatus.Expired : AdmissionStatus.InvalidPolicy);
         }
 
         if (!allowNewAllocation || !available ||
@@ -266,22 +269,31 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         await using var allocate = Command(
             transaction,
             """
-            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
+            WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), allocated AS (
             UPDATE strategos_allocation.intent i SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
                 receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
             FROM timing
-            WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id IS NULL AND deadline > timing.now
-            RETURNING admitted_at
+            WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id IS NULL AND deadline > timing.now AND timing.now <= $5
+            RETURNING admitted_at)
+            SELECT allocated.admitted_at, timing.now > $5 FROM timing LEFT JOIN allocated ON true
             """,
-            request.Tenant, request.InvocationId, workId, limits.ReceiptRetention ?? TimeSpan.Zero);
-        if (await allocate.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not DateTime admittedAt)
+            request.Tenant, request.InvocationId, workId, limits.ReceiptRetention ?? TimeSpan.Zero, request.LatestExternalAdmission);
+        DateTime? admissionTime;
+        await using (var allocation = await allocate.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await allocation.ReadAsync(cancellationToken).ConfigureAwait(false);
+            admissionTime = await allocation.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : allocation.GetDateTime(0);
+            invalidPolicy = allocation.GetBoolean(1);
+        }
+
+        if (admissionTime is not { } admittedAt)
         {
             if (workflow)
             {
                 await ReleaseWorkflowPendingAsync(transaction, request, false, cancellationToken).ConfigureAwait(false);
             }
 
-            return new(AdmissionStatus.Expired);
+            return new(invalidPolicy ? AdmissionStatus.InvalidPolicy : AdmissionStatus.Expired);
         }
 
         if (workflow)

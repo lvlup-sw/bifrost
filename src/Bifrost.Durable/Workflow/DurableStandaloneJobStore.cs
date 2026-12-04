@@ -112,6 +112,7 @@ public sealed class DurableStandaloneJobStore(
                         {
                             AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => JobStartFailure.Full,
                             AdmissionStatus.Expired => JobStartFailure.Expired,
+                            AdmissionStatus.InvalidPolicy => JobStartFailure.InvalidRequest,
                             _ => JobStartFailure.Conflict,
                         });
                     }
