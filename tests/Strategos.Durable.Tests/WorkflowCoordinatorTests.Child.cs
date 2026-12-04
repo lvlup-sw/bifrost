@@ -37,7 +37,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(replay.InvocationId).IsEqualTo(childIntent.InvocationId);
         await Assert.That(replay.OperationKey).IsEqualTo(childIntent.OperationKey);
         await Assert.That(replay.AdmissionDeadline).IsEqualTo(childIntent.AdmissionDeadline);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<WorkflowStartConflictException>(() =>
             fixture.Coordinator.StartAuthenticatedAsync(principal, run, Json(3), inputs));
         await Assert.ThrowsAsync<ArgumentException>(() => fixture.Coordinator.StartAsync(childIntent.Run, Json(3), inputs));
 

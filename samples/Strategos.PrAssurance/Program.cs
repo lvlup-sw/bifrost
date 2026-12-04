@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using System.Net.Http.Headers;
 using System.Text.Json;
 
@@ -40,10 +42,10 @@ if (args is ["--verify"])
     return 0;
 }
 
-if (args.Length == 0 || args[0] is not ("--migrate" or "--coordinator" or "--ingest" or "--dispatcher" or "--publish") ||
+if (args.Length == 0 || args[0] is not ("--migrate" or "--coordinator" or "--ingress" or "--ingest" or "--dispatcher" or "--publish") ||
     ((args[0] is "--ingest" or "--publish") ? args.Length != 2 : args.Length != 1))
 {
-    Console.Error.WriteLine("Usage: --check-definition | --verify | --migrate | --coordinator | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json");
+    Console.Error.WriteLine("Usage: --check-definition | --verify | --migrate | --coordinator | --ingress | --ingest EVENT.json | --dispatcher | --publish SNAPSHOT.json | --worker ASSIGNMENT.json");
     return 2;
 }
 
@@ -55,7 +57,7 @@ Console.CancelKeyPress += (_, eventArgs) =>
 };
 var role = args[0] switch
 {
-    "--coordinator" or "--ingest" => AssuranceRole.Coordinator,
+    "--coordinator" or "--ingress" or "--ingest" => AssuranceRole.Coordinator,
     "--dispatcher" => AssuranceRole.Dispatcher,
     "--migrate" => AssuranceRole.Dispatcher | AssuranceRole.Coordinator,
     _ => AssuranceRole.Publisher,
@@ -80,10 +82,21 @@ var limits = role == AssuranceRole.Dispatcher
         long.Parse(Required("STRATEGOS_ASSURANCE_SPEND_PER_LAUNCH"), CultureInfo.InvariantCulture),
         1, TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(3))
     : null;
+using var ingressCertificate = args[0] == "--ingress"
+    ? X509CertificateLoader.LoadPkcs12FromFile(Required("STRATEGOS_ASSURANCE_SERVER_CERTIFICATE"),
+        Environment.GetEnvironmentVariable("STRATEGOS_ASSURANCE_SERVER_CERTIFICATE_PASSWORD"))
+    : null;
+var ingressTls = ingressCertificate is null ? null : new AssuranceIngressTls(
+    IPAddress.Parse(Required("STRATEGOS_ASSURANCE_LISTEN_ADDRESS")),
+    int.Parse(Required("STRATEGOS_ASSURANCE_LISTEN_PORT"), CultureInfo.InvariantCulture),
+    ingressCertificate,
+    Required("STRATEGOS_ASSURANCE_CLIENT_CERTIFICATE_SHA256"),
+    Required("STRATEGOS_ASSURANCE_INGRESS_ACTOR"),
+    Authority(AssuranceIngress.Grant));
 await using var host = await AssuranceHost.StartAsync(Required("STRATEGOS_ASSURANCE_POSTGRES"), compiled, role, controls, capacity,
     runnerClient is null ? null : new HttpIsolatedWorkerLauncher(runnerClient, enforcesLaunchAuthority: true),
     evidence, limits, migrate: args[0] == "--migrate", start: args[0] != "--migrate",
-    automaticPolling: args[0] == "--dispatcher", publication: publisherPolicy, cancellationToken: stopping.Token);
+    automaticPolling: args[0] == "--dispatcher", publication: publisherPolicy, cancellationToken: stopping.Token, ingressTls: ingressTls);
 try
 {
     switch (args[0])

@@ -82,7 +82,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         var intent = (await authorized.StartBifrostWorkflowAsync(ingressPolicy, run, Json(2), inputs,
             fixture.Coordinator.StartAuthenticatedAsync))!;
-        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Coordinator.StartAuthenticatedAsync(
+        await Assert.ThrowsAsync<WorkflowStartConflictException>(() => fixture.Coordinator.StartAuthenticatedAsync(
             principal with { ActorId = "impersonator" }, run, Json(2), inputs));
         await Assert.That((await fixture.ReadRunAsync(run))!.IngressActor).IsEqualTo(principal.ActorId);
 

@@ -14,6 +14,15 @@ using Wolverine;
 
 namespace Strategos.Durable.Workflow;
 
+/// <summary>An existing workflow generation owns a different immutable start request.</summary>
+public sealed class WorkflowStartConflictException : InvalidOperationException
+{
+    internal WorkflowStartConflictException()
+        : base("This workflow generation already has different immutable input.")
+    {
+    }
+}
+
 /// <summary>Owns the saved lifecycle of a compiled durable workflow.</summary>
 public sealed partial class DurableCoordinator(
     WorkflowTransactions transactions,
@@ -115,7 +124,7 @@ public sealed partial class DurableCoordinator(
                 (requested.ActivationId is not null && existing.Run.ActivationId != requested.ActivationId) ||
                 existing.InitialState != initialState.GetRawText() || existing.Inputs != inputs || existing.IngressActor != ingressActor)
             {
-                throw new InvalidOperationException("This workflow generation already has different immutable input.");
+                throw new WorkflowStartConflictException();
             }
 
             return existing.FirstInvocation is { } first

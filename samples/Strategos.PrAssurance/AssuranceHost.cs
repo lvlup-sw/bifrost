@@ -1,5 +1,9 @@
 using Marten;
 
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -37,16 +41,24 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     internal CompiledService Service { get; } = service;
     internal AssuranceControls Controls { get; } = controls;
 
+    internal Uri? IngressAddress => host.Services.GetService<IServer>()?.Features.Get<IServerAddressesFeature>()?.Addresses.SingleOrDefault()
+        is { } address ? new Uri(address) : null;
+
     internal static async Task<AssuranceHost> StartAsync(string database, CompiledService service, AssuranceRole role,
         AssuranceControls controls, int poolCapacity, IIsolatedWorkerLauncher? runner = null, PrivateEvidence? evidence = null,
         SupervisorLimits? limits = null, bool migrate = false, bool start = true, bool automaticPolling = false,
         WorkflowEffectProtection? publication = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, AssuranceIngressTls? ingressTls = null)
     {
+        if (ingressTls is not null && (role != AssuranceRole.Coordinator || !start || migrate))
+        {
+            throw new ArgumentException("Live ingress requires a running coordinator role.", nameof(ingressTls));
+        }
+
         ArgumentOutOfRangeException.ThrowIfLessThan(poolCapacity, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(poolCapacity, 64);
         var dataSource = NpgsqlDataSource.Create(database);
-        var host = Host.CreateDefaultBuilder().UseEnvironment("Production")
+        var builder = Host.CreateDefaultBuilder().UseEnvironment("Production")
             .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
             .UseWolverine(options =>
             {
@@ -113,7 +125,13 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
                         }
                     }
                 }
-            }).Build();
+            });
+        if (ingressTls is not null)
+        {
+            builder.ConfigureWebHostDefaults(web => AssuranceIngressHttp.Configure(web, ingressTls, service.Digest));
+        }
+
+        var host = builder.Build();
         try
         {
             if (migrate)
@@ -169,7 +187,8 @@ internal sealed class AssuranceIngress(DurableCoordinator coordinator, string gr
     internal const string Grant = "assurance.review";
 
     internal async Task<(ReviewSnapshot Snapshot, DispatchIntent? Intent)> AcceptAsync(
-        AssuranceAuthority authority, AssuranceEvent contribution, CancellationToken cancellationToken = default)
+        AssuranceAuthority authority, AssuranceEvent contribution, CancellationToken cancellationToken = default,
+        string? authenticatedActor = null)
     {
         var repository = authority.RequireRepository(contribution.Repository, Grant);
         _ = new OperationKey(contribution.Policy);
@@ -187,8 +206,11 @@ internal sealed class AssuranceIngress(DurableCoordinator coordinator, string gr
             contribution.Head, contribution.Base, contribution.Policy, contribution.Generation);
         var state = AssuranceJson.Element(new ReviewState(snapshot, contribution.Summary, contribution.Deadline.ToUniversalTime()));
         var inputs = WorkflowActivationInputs.Capture(contribution.ReceivedAt, AssuranceJson.Element(snapshot));
-        var intent = await coordinator.StartAsync(AssuranceDefinition.Run(snapshot, graphDigest), state, inputs, cancellationToken)
-            .ConfigureAwait(false);
+        var run = AssuranceDefinition.Run(snapshot, graphDigest);
+        var intent = authenticatedActor is null
+            ? await coordinator.StartAsync(run, state, inputs, cancellationToken).ConfigureAwait(false)
+            : await coordinator.StartAuthenticatedAsync(new(authority.Tenant, authenticatedActor), run, state, inputs, cancellationToken)
+                .ConfigureAwait(false);
         return (snapshot, intent);
     }
 

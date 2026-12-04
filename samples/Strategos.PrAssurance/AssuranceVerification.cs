@@ -13,7 +13,7 @@ using Npgsql;
 
 namespace Strategos.PrAssurance;
 
-internal static class AssuranceVerification
+internal static partial class AssuranceVerification
 {
     private const string Repository = "fixture/notes";
     private const string Tenant = "fixture-team";
@@ -37,6 +37,7 @@ internal static class AssuranceVerification
         {
             var database = new NpgsqlConnectionStringBuilder(adminConnection) { Database = name, Pooling = false }.ConnectionString;
             await VerifyAsync(compiled, database, scratch).ConfigureAwait(false);
+            await VerifyHttpsIngressAsync(compiled, database).ConfigureAwait(false);
         }
         finally
         {
