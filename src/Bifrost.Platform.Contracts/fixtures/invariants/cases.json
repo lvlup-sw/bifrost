@@ -856,5 +856,91 @@
         ]
       }
     }
+  },
+  {
+    "name": "property-reference-v2-boolean-absent",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "boolean"
+    },
+    "valid": true
+  },
+  {
+    "name": "property-reference-v2-boolean-null",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "boolean",
+      "enumTypeName": null
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-boolean-blank",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "boolean",
+      "enumTypeName": "  "
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-boolean-named",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "boolean",
+      "enumTypeName": "OrderStatus"
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-enum-absent",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "enum"
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-enum-null",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "enum",
+      "enumTypeName": null
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-enum-blank",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "enum",
+      "enumTypeName": "  "
+    },
+    "valid": false
+  },
+  {
+    "name": "property-reference-v2-enum-named",
+    "model": "ActionPropertyReferenceV2",
+    "document": {
+      "name": "status",
+      "isNullable": false,
+      "scalarKind": "enum",
+      "enumTypeName": "OrderStatus"
+    },
+    "valid": true
   }
 ]

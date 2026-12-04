@@ -15,6 +15,12 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.19.0]
+
+### Added
+
+- Select `ActionPropertyReferenceV2` in .NET or `ActionPropertyReferenceV2Schema` in npm for the same enum-name validation in both readers. Supply a nonblank `enumTypeName` for enum properties. Remove that field from boolean and other non-enum properties before migrating. Existing predicate v1 documents continue to use their original reader.
+
 ## [0.18.0]
 
 ### Changed

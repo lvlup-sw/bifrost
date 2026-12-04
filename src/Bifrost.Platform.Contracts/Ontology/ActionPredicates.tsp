@@ -163,6 +163,20 @@ model ActionPropertyReferenceV1 {
   enumTypeName?: string;
 }
 
+/** Version 2 requires a nonblank enum type name exactly for enum properties. */
+@jsonSchema
+@extension("if", #{ required: #["enumTypeName"] })
+@extension("then", #{ properties: #{ scalarKind: #{ `const`: "enum" } } })
+@extension("else", #{ properties: #{ scalarKind: #{ `not`: #{ `const`: "enum" } } } })
+model ActionPropertyReferenceV2 {
+  @minLength(1)
+  name: string;
+  scalarKind: ActionPredicateScalarKindV1;
+  isNullable: boolean;
+  @pattern("\\S")
+  enumTypeName?: string;
+}
+
 /** Compare one ontology property with a typed literal. */
 model ActionPropertyComparisonPredicateV1 {
   kind: "property-comparison";

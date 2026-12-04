@@ -1,0 +1,48 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "ActionPropertyReferenceV2.json",
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string",
+            "minLength": 1
+        },
+        "scalarKind": {
+            "$ref": "ActionPredicateScalarKindV1.json"
+        },
+        "isNullable": {
+            "type": "boolean"
+        },
+        "enumTypeName": {
+            "type": "string",
+            "pattern": "\\S"
+        }
+    },
+    "required": [
+        "name",
+        "scalarKind",
+        "isNullable"
+    ],
+    "description": "Version 2 requires a nonblank enum type name exactly for enum properties.",
+    "else": {
+        "properties": {
+            "scalarKind": {
+                "not": {
+                    "const": "enum"
+                }
+            }
+        }
+    },
+    "then": {
+        "properties": {
+            "scalarKind": {
+                "const": "enum"
+            }
+        }
+    },
+    "if": {
+        "required": [
+            "enumTypeName"
+        ]
+    }
+}

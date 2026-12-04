@@ -562,6 +562,12 @@ public static class RecordEmitter
                 sb.AppendLine("    [JsonRequired]");
             }
 
+            if (doc.TypeName == "ActionPropertyReferenceV2" && prop.WireName == "enumTypeName")
+            {
+                sb.AppendLine("    public string? EnumTypeName { get; init => field = value ?? throw new global::System.Text.Json.JsonException(\"enumTypeName must be a string.\"); }");
+                continue;
+            }
+
             sb.Append("    public ").Append(clrType).Append(' ').Append(propName)
               .Append(" { get; init; }");
 
@@ -630,12 +636,12 @@ public static class RecordEmitter
                 }
             }
 
-            if (string.Equals(doc.TypeName, "ActionPropertyReferenceV1", StringComparison.Ordinal))
+            if (doc.TypeName is "ActionPropertyReferenceV1" or "ActionPropertyReferenceV2")
             {
                 sb.AppendLine(
                     "        global::Strategos.Contracts.ContractJsonValidation.RequireEnumTypeName("
                     + "ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "
-                    + "\"ActionPropertyReferenceV1.enumTypeName\");");
+                    + $"\"{doc.TypeName}.enumTypeName\");");
             }
 
             sb.AppendLine("    }");

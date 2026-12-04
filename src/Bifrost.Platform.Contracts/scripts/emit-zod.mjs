@@ -48,7 +48,7 @@ const LOWERED = new Set([
   "properties", "required", "items",
   "minLength", "maxLength", "pattern",
   "minimum", "maximum", "minItems", "minProperties",
-  "unevaluatedProperties", "if", "then",
+  "unevaluatedProperties", "if", "then", "else",
 ]);
 const ANNOTATIONS = new Set(["$schema", "$id", "description", "format", "default", "title"]);
 
@@ -511,7 +511,7 @@ function compile(node, context) {
   switch (node.type) {
     case "object":
       requireConsumed(node, context, [
-        "type", "properties", "required", "unevaluatedProperties", "additionalProperties", "minProperties", "if", "then",
+        "type", "properties", "required", "unevaluatedProperties", "additionalProperties", "minProperties", "if", "then", "else",
       ]);
       return objectExpression(node, context);
     case "array":
@@ -700,7 +700,7 @@ function objectExpression(node, context) {
     expression = minPropertiesRefinement(expression, node.minProperties);
   }
 
-  if ("if" in node || "then" in node) {
+  if ("if" in node || "then" in node || "else" in node) {
     expression = `${expression}${conditionalRefinement(node, context)}`;
   }
 
@@ -752,6 +752,22 @@ function conditionalRefinement(node, context) {
         `      });\n` +
         `    }`)
     .join("\n");
+
+  if ("else" in node) {
+    const [check] = checks;
+    const alternative = node.else;
+    const opposite = alternative?.properties?.[check?.name];
+    if (checks.length !== 1 || Object.keys(alternative ?? {}).length !== 1 ||
+        Object.keys(alternative.properties ?? {}).length !== 1 ||
+        Object.keys(opposite ?? {}).length !== 1 || Object.keys(opposite?.not ?? {}).length !== 1 ||
+        JSON.stringify(opposite?.not?.const) !== check.literal) {
+      fail(`${context.where}: expected an else branch forbidding the then constant`);
+    }
+    return `.superRefine((value, context) => {\n` +
+      `  if ((${trigger}) !== (value[${JSON.stringify(check.name)}] === ${check.literal})) {\n` +
+      `    context.addIssue({ code: "custom", path: ${JSON.stringify(condition.required)}, message: ${JSON.stringify(
+        `${condition.required.join(" and ")} must be present exactly when ${check.name} is ${check.literal}`) } });\n  }\n})`;
+  }
 
   return `.superRefine((value, context) => {\n  if (${trigger}) {\n${body}\n  }\n})`;
 }

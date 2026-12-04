@@ -30,6 +30,7 @@ export * from "./ActionPredicateScalarKindV1.js";
 export * from "./ActionPredicateV1.js";
 export * from "./ActionPropertyComparisonPredicateV1.js";
 export * from "./ActionPropertyReferenceV1.js";
+export * from "./ActionPropertyReferenceV2.js";
 export * from "./ActionPropertyResourceV1.js";
 export * from "./ActionReferenceV1.js";
 export * from "./ActionRelationHoldsPredicateV1.js";
