@@ -329,7 +329,8 @@ internal static class JobHttpProtocol
         && receipt.AcceptedAt < receipt.AdmissionDeadline;
 
     private static bool HasMatchingRevision(JobStatusV1 status) =>
-        (status.Revision == 0) == (status.State is JobStateV1.Pending or JobStateV1.Running);
+        (status.Revision == 0) == (status.State is JobStateV1.Pending or JobStateV1.Running or JobStateV1.Waiting
+            or JobStateV1.RetryScheduled or JobStateV1.RetryDue or JobStateV1.Unclassified);
 
     internal static bool Matches(JobRequestV1 request, ReceiptV1 receipt) =>
         receipt.Job == request.Job

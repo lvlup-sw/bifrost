@@ -80,6 +80,30 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
                 }
 
+                if (last is { Number: > 1, InheritedWaitUntil: null })
+                {
+                    // Older retries did not carry their original wait deadline into the next launch.
+                    var earlier = await context.Documents.Query<WorkflowSupervisorLaunch>()
+                        .Where(entry => entry.WorkId == claim.WorkId && entry.Number < last.Number && entry.WaitUntil != null)
+                        .OrderBy(entry => entry.WaitUntil).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+                    if (earlier?.WaitUntil is { } original && earlier.Request.Address == claim.Address)
+                    {
+                        last = last with { InheritedWaitUntil = original };
+                        context.Documents.Store(last);
+                    }
+                }
+
+                if (last?.RetryAt is not null && now >= last.ExternalDeadline)
+                {
+                    last = last with { RetryAt = null };
+                    context.Documents.Store(last);
+                }
+
+                if (last is not null)
+                {
+                    await RecordSupervisorStateAsync(context.Transaction, last, ct).ConfigureAwait(false);
+                }
+
                 if (last is not null && (last.RetryAt is null || last.RetryAt > now))
                 {
                     return (SupervisorDisposition.Waiting, last);
@@ -114,8 +138,14 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
 
+                var executionDeadline = now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout);
+                if (last?.ExternalDeadline is { } originalDeadline && executionDeadline > originalDeadline)
+                {
+                    executionDeadline = originalDeadline;
+                }
+
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
-                    intent.InputSchema, intent.ResultSchema, input, now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout),
+                    intent.InputSchema, intent.ResultSchema, input, executionDeadline,
                     limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch, IngressActor = run.IngressActor };
                 var declared = effectPlan?.Describe(request);
                 var single = declared is { Count: 1 } ? declared.Single() : null;
@@ -129,7 +159,9 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
                     RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(run, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
-                    PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null);
+                    PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
+                    InheritedWaitUntil: last?.ExternalDeadline);
+                await RecordSupervisorStateAsync(context.Transaction, launch, ct).ConfigureAwait(false);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
                 await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
@@ -162,7 +194,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             var launch = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(launchId, ct).ConfigureAwait(false);
             return now is not null && launch?.Request.Address == claim.Address && launch.WorkId == claim.WorkId &&
                 launch.Phase != SupervisorLaunchPhase.Closed &&
-                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline &&
+                (!starting || (launch.Phase == SupervisorLaunchPhase.Reserved && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline) &&
                     launch.Request.RecoveryEpoch == recoveryEpoch));
         }, cancellationToken);
 
@@ -216,13 +248,15 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            StoreClosure(context, budget, launch, launch with
+            var retired = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
                 ActualSpend = actualSpend,
                 Reason = "The retired launch was stopped by the supervisor.",
                 ClosedAt = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false),
-            }, actualSpend);
+            };
+            await RecordSupervisorStateAsync(context.Transaction, retired, ct).ConfigureAwait(false);
+            StoreClosure(context, budget, launch, retired, actualSpend);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", ct).ConfigureAwait(false);
             return true;
         }, cancellationToken);
@@ -241,7 +275,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            var until = launch.WaitUntil ?? now!.Value.Add(limits.ExternalWait);
+            var until = launch.ExternalDeadline ?? now!.Value.Add(limits.ExternalWait);
             if (until > launch.Request.ExecutionDeadline)
             {
                 until = launch.Request.ExecutionDeadline;
@@ -278,14 +312,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             if (budget is not null || recheckAt is not null)
             {
                 var reason = observation.WaitReason is { Length: > 0 and <= 256 } supplied ? supplied : "External operation pending.";
-                context.Documents.Store(launch with
+                var waiting = launch with
                 {
                     Phase = SupervisorLaunchPhase.ExternalWait,
                     WaitUntil = until,
                     RecheckAt = recheckAt,
                     WaitReason = reason,
                     WaitCount = launch.WaitCount + 1,
-                });
+                };
+                await RecordSupervisorStateAsync(context.Transaction, waiting, ct).ConfigureAwait(false);
+                context.Documents.Store(waiting);
             }
 
             await context.ObserveWriteAsync("supervisor-external-wait", ct).ConfigureAwait(false);
@@ -330,7 +366,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return null;
             }
 
-            if (outcome == AllocationOutcomeKind.Succeeded && now >= launch.Request.ExecutionDeadline)
+            if (outcome == AllocationOutcomeKind.Succeeded && (now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline))
             {
                 outcome = AllocationOutcomeKind.ReviewRequired;
                 reason = "Worker success was not verified before the execution deadline.";
@@ -348,11 +384,12 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 resultJson = null;
             }
 
+            DateTimeOffset? retryAt = canRetry && launch.Number < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null;
             var closed = launch with
             {
                 Phase = SupervisorLaunchPhase.Closed,
                 ClosedAt = now,
-                RetryAt = canRetry && launch.Number < launch.MaxAttempts && !(now >= launch.WaitUntil) ? now!.Value.Add(launch.RetryDelay) : null,
+                RetryAt = retryAt >= launch.ExternalDeadline ? null : retryAt,
                 ActualSpend = actualSpend,
                 Outcome = outcome,
                 Reason = reason,
@@ -361,6 +398,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 ResultJson = resultJson,
                 InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
             };
+            await RecordSupervisorStateAsync(context.Transaction, closed, ct).ConfigureAwait(false);
             StoreClosure(context, budget, launch, closed, actualSpend);
             await context.ObserveWriteAsync("supervisor-launch-closed", ct).ConfigureAwait(false);
             return closed;
@@ -379,6 +417,21 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             cancellationToken).ConfigureAwait(false);
         return work is not null && work.WorkId == launch.WorkId && work.VisitGeneration == address.Generation &&
             (work.ActiveGeneration > address.Generation || work.CurrentOutcome is not null);
+    }
+
+    private static async Task RecordSupervisorStateAsync(NpgsqlTransaction transaction, WorkflowSupervisorLaunch launch,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("""
+            UPDATE strategos_allocation.intent SET supervisor_waiting = $3, supervisor_retry_at = $4
+            WHERE tenant = $1 AND work_id = $2 AND outcome_kind IS NULL
+                AND (supervisor_waiting, supervisor_retry_at) IS DISTINCT FROM ($3, $4)
+            """, transaction.Connection, transaction);
+        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
+        command.Parameters.AddWithValue(launch.WorkId);
+        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.ExternalWait);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.RetryAt ?? DBNull.Value);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static void StoreClosure(WorkflowTransactionContext context, WorkflowSupervisorBudget budget,

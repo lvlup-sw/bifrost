@@ -94,18 +94,35 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
         var limits = NewSupervisorLimits();
-        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, supervisedRetry: true);
-        await using var app = await StartProducerAdmissionAsync(Compile(supervisedRetry: true), fixture, CancellationToken.None);
-        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+        var pool = "waits-" + Guid.NewGuid().ToString("N");
+        var access = new FixturePoolSearchAccess { PhysicalPool = pool, Discovery = true };
+        var service = Compile(supervisedRetry: true, retryDelay: TimeSpan.FromSeconds(3));
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, service: service,
+            physicalPool: pool, countAccess: new FixtureCountAccess(pool), remoteAccess: access, poolSearchAccess: access);
+        await using var host = await StartProducerAdmissionAsync(service, fixture, CancellationToken.None);
+        using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
         var client = new BifrostClient(http);
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
-        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
         var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
         var job = ToWire(visit).Job;
         var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        async Task<JobTenantCountsV1> CountsAsync() => (await client.ReadTenantCountsAsync(job, principal.TenantId, pool))!;
+        async Task FindAsync(JobStateV1 state)
+        {
+            var page = await client.SearchPoolAsync(new(1, job, principal.TenantId, pool, DateTimeOffset.UtcNow.AddHours(-1),
+                DateTimeOffset.UtcNow.AddHours(1), 10, state));
+            await Assert.That(Guid.Parse(page!.Items.Single().Receipt.WorkId)).IsEqualTo(claim.WorkId);
+            await Assert.That(page.Items.Single().State).IsEqualTo(state);
+        }
+
+        await fixture.ExecuteEffectFixtureSqlAsync("UPDATE strategos_allocation.intent SET supervisor_waiting = NULL WHERE work_id = $1", claim.WorkId);
+        await Assert.That((await CountsAsync()).Unclassified).IsEqualTo(1L);
+        await FindAsync(JobStateV1.Unclassified);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        await Assert.That((await CountsAsync()).Unclassified).IsEqualTo(0L);
         DateTimeOffset? deadline = null;
         for (int poll = 0; poll < 4; poll++)
         {
@@ -113,6 +130,10 @@ public sealed partial class WorkflowCoordinatorTests
             var waiting = await supervisor.AdvanceAsync(claim);
             await Assert.That(waiting.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
             await Assert.That(waiting.LaunchId).IsEqualTo(launch);
+            var counts = await CountsAsync();
+            await Assert.That(counts.Waiting).IsEqualTo(1L);
+            await Assert.That(counts.Running + counts.AdmittedPending + counts.ReservedPending).IsEqualTo(0L);
+            await FindAsync(JobStateV1.Waiting);
             await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
             await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.LeaseLost);
 
@@ -150,10 +171,27 @@ public sealed partial class WorkflowCoordinatorTests
 
         runner.Fail(launch);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var retry = await CountsAsync();
+        await Assert.That(retry.Waiting).IsEqualTo(0L);
+        await Assert.That(retry.RetryScheduled).IsEqualTo(1L);
+        await FindAsync(JobStateV1.RetryScheduled);
+        await fixture.WaitForAsync("retry eligible on the database clock", async () => (await CountsAsync()).RetryDue == 1L ? claim.WorkId : null);
+        await FindAsync(JobStateV1.RetryDue);
         var retried = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        await Assert.That((await CountsAsync()).RetryDue).IsEqualTo(0L);
         await Assert.That(retried).IsNotEqualTo(launch);
         await Assert.That(runner.EffectIdFor(retried)).IsEqualTo(runner.EffectIdFor(launch));
         await Assert.That(runner.StartCount).IsEqualTo(2);
+        await Assert.That(await fixture.RemoveInheritedWaitDeadlineAsync(retried)).IsTrue();
+        runner.Wait(retried);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        await Assert.That((await CountsAsync()).Waiting).IsEqualTo(1L);
+        await FindAsync(JobStateV1.Waiting);
+        var history = (await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5))!;
+        await Assert.That(history.Count).IsEqualTo(2);
+        await Assert.That(history[1].Deadline).IsEqualTo(deadline!.Value);
+        var stored = await fixture.ReadSupervisorLaunchAsync(retried);
+        await Assert.That(stored.GetProperty("InheritedWaitUntil").GetDateTimeOffset()).IsEqualTo(deadline.Value);
     }
 
     [Test]

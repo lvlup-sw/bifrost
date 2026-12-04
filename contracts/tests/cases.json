@@ -690,6 +690,18 @@
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
   },
   {
+    "name": "tenant census distinguishes delayed and due work",
+    "contract": "JobTenantCountsV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0,\"waiting\":2,\"retryScheduled\":3,\"retryDue\":1,\"unclassified\":0}"
+  },
+  {
+    "name": "tenant census rejects negative waiting count",
+    "contract": "JobTenantCountsV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0,\"waiting\":-1}"
+  },
+  {
     "name": "tenant admission counts reject a negative reservation",
     "contract": "JobTenantCountsV1",
     "valid": false,

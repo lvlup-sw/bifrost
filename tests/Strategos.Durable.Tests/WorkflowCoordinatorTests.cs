@@ -368,7 +368,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute")
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -414,7 +414,7 @@ public sealed partial class WorkflowCoordinatorTests
                         policy.Compensate("reverse-write", "durable.compensate", Compensate);
                         if (supervisedRetry)
                         {
-                            policy.Retry(2, TimeSpan.Zero);
+                            policy.Retry(2, retryDelay ?? TimeSpan.Zero);
                         }
                     });
 
@@ -556,6 +556,11 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<bool> RemoveSupervisorLaunchTimestampsAsync(Guid launchId) =>
             await this.ExecuteEffectFixtureSqlAsync(
                 $"UPDATE {documentSchema}.mt_doc_workflowsupervisorlaunch SET data = data - 'ReservedAt' - 'ClosedAt' WHERE id = $1 RETURNING id",
+                launchId) is Guid;
+
+        public async Task<bool> RemoveInheritedWaitDeadlineAsync(Guid launchId) =>
+            await this.ExecuteEffectFixtureSqlAsync(
+                $"UPDATE {documentSchema}.mt_doc_workflowsupervisorlaunch SET data = data - 'InheritedWaitUntil' WHERE id = $1 RETURNING id",
                 launchId) is Guid;
 
         public async Task<bool> RemoveSupervisorLaunchAsync(Guid launchId) =>

@@ -160,6 +160,10 @@ enum JobStateV1 {
   cancelled,
   superseded,
   reviewRequired,
+  waiting,
+  retryScheduled,
+  retryDue,
+  unclassified,
 }
 
 @doc("The current state of an exact retained admission. Revision is zero until an outcome commits.")
@@ -239,6 +243,10 @@ model JobTenantCountsV1 {
   failed: NonnegativeInteger;
   cancelled: NonnegativeInteger;
   superseded: NonnegativeInteger;
+  waiting?: NonnegativeInteger;
+  retryScheduled?: NonnegativeInteger;
+  retryDue?: NonnegativeInteger;
+  unclassified?: NonnegativeInteger;
 }
 
 @doc("One committed operator decision for an authorized retained job admission.")

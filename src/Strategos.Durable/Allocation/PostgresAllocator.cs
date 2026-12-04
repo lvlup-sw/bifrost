@@ -14,7 +14,7 @@ namespace Strategos.Durable.Allocation;
 /// <param name="observer">Optional execution checkpoints for fault injection.</param>
 public sealed partial class PostgresAllocator(ITransactionObserver? observer = null)
 {
-    private const int CurrentSchemaVersion = 12;
+    private const int CurrentSchemaVersion = 13;
 
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
@@ -85,9 +85,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await ApplyMigrationAsync(transaction, "011_WorkPoolSearch", cancellationToken).ConfigureAwait(false);
         }
 
-        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        if (await ClaimMigrationAsync(transaction, 12, cancellationToken).ConfigureAwait(false))
         {
             await ApplyMigrationAsync(transaction, "012_ExternalRecheck", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "013_SupervisionCounts", cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -367,7 +372,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             transaction,
             """
             WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            UPDATE strategos_allocation.intent i SET work_id = $3, admitted_at = timing.now,
+            UPDATE strategos_allocation.intent i SET work_id = $3, admitted_at = timing.now, supervisor_waiting = false,
                 receipt_replay_until = CASE WHEN $4 > interval '0' THEN timing.now + $4 END
             FROM timing
             WHERE i.tenant = $1 AND i.invocation_id = $2 AND i.work_id IS NULL AND deadline > timing.now

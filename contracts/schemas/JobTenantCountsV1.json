@@ -39,6 +39,18 @@
     },
     "superseded": {
       "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "waiting": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "retryScheduled": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "retryDue": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "unclassified": {
+      "$ref": "#/$defs/NonnegativeInteger"
     }
   },
   "required": [

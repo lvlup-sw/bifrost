@@ -217,7 +217,8 @@ public sealed partial class PostgresAllocator
             SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
                    COALESCE(lease_expires_at > statement_timestamp(), false),
                    CASE WHEN $7 THEN COALESCE((SELECT MAX(attempt) FROM strategos_allocation.attempt_event a
-                       WHERE a.tenant = i.tenant AND a.work_id = i.work_id), 0) ELSE 0 END
+                       WHERE a.tenant = i.tenant AND a.work_id = i.work_id), 0) ELSE 0 END,
+                   supervisor_waiting, supervisor_retry_at <= statement_timestamp()
             FROM strategos_allocation.intent i
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4
               AND pool = $5 AND operation_key = $6 AND work_id IS NOT NULL AND pruned_at IS NULL
@@ -231,7 +232,9 @@ public sealed partial class PostgresAllocator
         var outcome = await reader.IsDBNullAsync(4, cancellationToken).ConfigureAwait(false)
             ? (AllocationOutcomeKind?)null
             : (AllocationOutcomeKind)reader.GetInt16(4);
-        return new(ReadReceipt(reader), reader.GetInt64(3), outcome, reader.GetBoolean(5), reader.GetInt64(6));
+        return new(ReadReceipt(reader), reader.GetInt64(3), outcome, reader.GetBoolean(5), reader.GetInt64(6),
+            await reader.IsDBNullAsync(7, cancellationToken).ConfigureAwait(false) ? null : reader.GetBoolean(7),
+            await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetBoolean(8));
     }
 
     private async Task<OutcomeResult> WriteOutcomeAsync(

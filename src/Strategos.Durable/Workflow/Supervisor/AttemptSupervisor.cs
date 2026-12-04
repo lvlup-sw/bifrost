@@ -203,7 +203,7 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        if (now >= launch.WaitUntil)
+        if (now >= launch.ExternalDeadline)
         {
             return await this.EndExternalWaitAsync(claim, launch, cancellationToken).ConfigureAwait(false);
         }

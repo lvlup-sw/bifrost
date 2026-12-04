@@ -56,11 +56,15 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         var pending = await allocator.ReadTenantPendingAsync(tx, physicalPool, principal.TenantId, cancellationToken)
             .ConfigureAwait(false);
         await using var query = new NpgsqlCommand($"""
-            SELECT count(*) FILTER (WHERE outcome_kind IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())),
-                   count(*) FILTER (WHERE outcome_kind IS NULL AND lease_expires_at > statement_timestamp()),
+            SELECT count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS FALSE AND supervisor_retry_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())),
+                   count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS FALSE AND supervisor_retry_at IS NULL AND lease_expires_at > statement_timestamp()),
                    count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.ReviewRequired}), count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.Succeeded}),
                    count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.Failed}), count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.Cancelled}),
-                   count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.Superseded})
+                   count(*) FILTER (WHERE outcome_kind = {(short)AllocationOutcomeKind.Superseded}),
+                   count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting),
+                   count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_retry_at > statement_timestamp()),
+                   count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_retry_at <= statement_timestamp()),
+                   count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS NULL)
             FROM strategos_allocation.intent
             WHERE pool = $1 AND tenant = $2 AND work_id IS NOT NULL AND pruned_at IS NULL
             """, connection, tx);
@@ -69,6 +73,6 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
         return new(1, job, principal.TenantId, physicalPool, pending, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
-            reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6));
+            reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10));
     }
 }

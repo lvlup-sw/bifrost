@@ -103,7 +103,7 @@ public enum AdmissionStatus
 public sealed record AllocationReceipt(Guid InvocationId, Guid WorkId, DateTimeOffset AdmittedAt);
 
 internal sealed record AllocationStatusSnapshot(
-    AllocationReceipt Receipt, long Revision, AllocationOutcomeKind? Outcome, bool HasLiveLease, long Attempts);
+    AllocationReceipt Receipt, long Revision, AllocationOutcomeKind? Outcome, bool HasLiveLease, long Attempts, bool? SupervisorWaiting, bool? RetryDue);
 
 /// <summary>The result and optional receipt for an admission attempt.</summary>
 /// <param name="Status">How the attempt was resolved.</param>

@@ -402,6 +402,18 @@ public enum JobStateV1
     /// <summary>Wire value reviewRequired.</summary>
     [JsonStringEnumMemberName("reviewRequired")]
     ReviewRequired,
+    /// <summary>Wire value waiting.</summary>
+    [JsonStringEnumMemberName("waiting")]
+    Waiting,
+    /// <summary>Wire value retryScheduled.</summary>
+    [JsonStringEnumMemberName("retryScheduled")]
+    RetryScheduled,
+    /// <summary>Wire value retryDue.</summary>
+    [JsonStringEnumMemberName("retryDue")]
+    RetryDue,
+    /// <summary>Wire value unclassified.</summary>
+    [JsonStringEnumMemberName("unclassified")]
+    Unclassified,
 }
 
 /// <summary>The current state of an exact retained admission. Revision is zero until an outcome commits.</summary>
@@ -424,7 +436,11 @@ public sealed record JobTenantCountsV1(
     long Succeeded,
     long Failed,
     long Cancelled,
-    long Superseded);
+    long Superseded,
+    long? Waiting = null,
+    long? RetryScheduled = null,
+    long? RetryDue = null,
+    long? Unclassified = null);
 
 /// <summary>A bounded page of supervisor launches for one retained admission, ordered by launch number.</summary>
 public sealed record JobWorkerLaunchHistoryV1(

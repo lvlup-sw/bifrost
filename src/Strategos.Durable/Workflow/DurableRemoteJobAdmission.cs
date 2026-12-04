@@ -233,6 +233,10 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             AllocationOutcomeKind.Cancelled => JobStateV1.Cancelled,
             AllocationOutcomeKind.ReviewRequired => JobStateV1.ReviewRequired,
             AllocationOutcomeKind.Superseded => JobStateV1.Superseded,
+            null when status.SupervisorWaiting is null => JobStateV1.Unclassified,
+            null when status.SupervisorWaiting is true => JobStateV1.Waiting,
+            null when status.RetryDue is true => JobStateV1.RetryDue,
+            null when status.RetryDue is false => JobStateV1.RetryScheduled,
             null => status.HasLiveLease ? JobStateV1.Running : JobStateV1.Pending,
             _ => throw new InvalidOperationException("The allocator returned an unknown outcome."),
         };

@@ -87,7 +87,11 @@
         "failed",
         "cancelled",
         "superseded",
-        "reviewRequired"
+        "reviewRequired",
+        "waiting",
+        "retryScheduled",
+        "retryDue",
+        "unclassified"
       ]
     },
     "SequenceNumber": {

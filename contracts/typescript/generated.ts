@@ -326,7 +326,7 @@ export interface JobScopeSearchV1 {
   readonly cursor?: WorkSearchCursor;
 }
 
-export type JobStateV1 = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired";
+export type JobStateV1 = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired" | "waiting" | "retryScheduled" | "retryDue" | "unclassified";
 
 export interface JobStatusV1 {
   readonly schemaVersion: 1;
@@ -348,6 +348,10 @@ export interface JobTenantCountsV1 {
   readonly failed: NonnegativeInteger;
   readonly cancelled: NonnegativeInteger;
   readonly superseded: NonnegativeInteger;
+  readonly waiting?: NonnegativeInteger;
+  readonly retryScheduled?: NonnegativeInteger;
+  readonly retryDue?: NonnegativeInteger;
+  readonly unclassified?: NonnegativeInteger;
 }
 
 export interface JobWorkerLaunchHistoryV1 {
@@ -1905,7 +1909,11 @@ export const schemaDocuments = {
       "failed",
       "cancelled",
       "superseded",
-      "reviewRequired"
+      "reviewRequired",
+      "waiting",
+      "retryScheduled",
+      "retryDue",
+      "unclassified"
     ]
   },
   "JobStatusV1": {
@@ -1976,6 +1984,18 @@ export const schemaDocuments = {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
       },
       "superseded": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "waiting": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "retryScheduled": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "retryDue": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "unclassified": {
         "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
       }
     },

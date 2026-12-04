@@ -20,7 +20,10 @@ internal sealed record WorkflowSupervisorLaunch(
     WorkerInferenceCandidate? InferenceCandidate = null, bool RequiresInferenceEvidence = false,
     RecoveryArtifactRegistration? ArtifactRegistration = null, DateTimeOffset? ReservedAt = null, DateTimeOffset? ClosedAt = null,
     bool EffectFreePlan = false, WorkflowEffectIntent? PinnedExternalEffect = null, string? WaitReason = null,
-    DateTimeOffset? RecheckAt = null, long WaitCount = 0);
+    DateTimeOffset? RecheckAt = null, long WaitCount = 0, DateTimeOffset? InheritedWaitUntil = null)
+{
+    internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
+}
 
 internal sealed record WorkflowSupervisorBudget(
     string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);
