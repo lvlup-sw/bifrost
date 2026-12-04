@@ -89,6 +89,26 @@ public sealed partial class NpmPackageParityTests
                 + "sources would make the consumer's build depend on our tsconfig.");
     }
 
+    /// <summary>
+    /// The <c>exports</c> map resolves the package root, each built module, and
+    /// the design unit corpus under <c>design-units/</c>, all inside <c>dist</c>.
+    /// </summary>
+    /// <returns>A task representing the asynchronous test.</returns>
+    [Test]
+    public async Task Exports_ResolveTheModulesAndTheDesignUnitCorpus()
+    {
+        var exports = Manifest().GetProperty("exports");
+        var keys = exports.EnumerateObject().Select(entry => entry.Name).ToArray();
+
+        await Assert.That(keys).IsEquivalentTo(new[] { ".", "./design-units/*.json", "./*" })
+            .Because("a consumer resolves the index and the examples by package specifier, not by a node_modules path.");
+        await Assert.That(exports.GetProperty("./design-units/*.json").GetString())
+            .IsEqualTo("./dist/design-units/*.json")
+            .Because("the corpus is built into dist/design-units/ by the package build.");
+        await Assert.That(exports.GetProperty("./*").GetProperty("default").GetString()).IsEqualTo("./dist/*.js");
+        await Assert.That(exports.GetProperty(".").GetProperty("default").GetString()).IsEqualTo("./dist/index.js");
+    }
+
     private static JsonElement Manifest()
     {
         var path = Path.Combine(RepoRoot(), "src", "Strategos.Contracts", "package.json");

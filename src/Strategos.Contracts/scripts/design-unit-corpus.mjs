@@ -7,7 +7,7 @@ import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
 
 export const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const corpusRoot = path.join(projectRoot, "fixtures", "design-units");
+export const corpusRoot = path.join(projectRoot, "fixtures", "design-units");
 
 /** The four roots. Each directory under the corpus is named for one. */
 export const ROOTS = ["DesignUnitV1", "DesignUnitLinkV1", "DesignUnitStateV1", "DesignUnitResultV1"];
@@ -55,7 +55,8 @@ function applyCase(base, test) {
   return document;
 }
 
-export async function loadCorpus() {
+/** The examples of the corpus, keyed `<root>/<file>`, in a stable order. */
+export async function loadExamples() {
   const examples = new Map();
   for (const root of ROOTS) {
     const files = (await readdir(path.join(corpusRoot, root))).filter(file => file.endsWith(".json")).sort();
@@ -68,6 +69,11 @@ export async function loadCorpus() {
   for (const key of REQUIRED_EXAMPLES) {
     if (!examples.has(key)) throw new Error(`missing required example ${key}`);
   }
+  return examples;
+}
+
+export async function loadCorpus() {
+  const examples = await loadExamples();
 
   // Every example is valid on every arm, and is its own case.
   const cases = [...examples].map(([key, document]) => ({

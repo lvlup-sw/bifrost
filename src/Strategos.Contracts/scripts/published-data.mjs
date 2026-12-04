@@ -14,6 +14,8 @@ export const DATA_MODULES = [
     model: "DesignUnitLifecycleV1",
     // The source file, relative to the project.
     source: "Design/design-unit-lifecycle.json",
+    // Where the package build copies the source, relative to dist/.
+    published: "design-units/lifecycle.json",
     // The doc comment of the constant.
     summary:
       "The lifecycle of a design unit as a table: its states, and the event type of the ledger row " +
