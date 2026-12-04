@@ -51,7 +51,6 @@ public sealed partial class QuartzWakeTests
             var authority = new TransferFixtureAuthority(transfer);
             var installer = new PortableScheduleHandoverInstaller(journal, authority);
 
-            // Earlier revisions still have pending deliveries. A matching current cursor alone cannot transfer them.
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
             await Assert.That(await journal.ReadScheduleAsync(scope, ct)).IsNull();
             await RunFixtureSqlAsync(database, """
@@ -61,7 +60,6 @@ public sealed partial class QuartzWakeTests
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
             authority.CoverageVerified = true;
             await Assert.That(await installer.ApplyAsync(transfer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Conflict);
-            // The independent destination census still knew the job after journal compaction.
             await RunFixtureSqlAsync(database, """
                 UPDATE bifrost_v3_handover_fixture.work SET state = 3, next_eligible_at = NULL, wait_reason = NULL
                 WHERE work_id = '926d9030-7359-4a48-ae29-aa1876ab70fe'

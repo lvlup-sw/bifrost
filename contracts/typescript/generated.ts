@@ -1,6 +1,58 @@
 // Generated from main.tsp by scripts/generate.mjs.
 import type { JsonValue } from "./json-value.js";
 
+export interface ArchivedWorkActionV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly workId: DashedUuid;
+  readonly actionId: DashedUuid;
+  readonly kind: NonnegativeInteger;
+  readonly actor: string;
+  readonly reason: string;
+  readonly evidence?: string;
+  readonly expectedRevision?: NonnegativeInteger;
+  readonly disposition?: NonnegativeInteger;
+  readonly resultingRevision: SequenceNumber;
+  readonly state: NonnegativeInteger;
+  readonly childWorkId?: DashedUuid;
+}
+
+export interface ArchivedWorkEventV1 {
+  readonly revision: SequenceNumber;
+  readonly kind: NonnegativeInteger;
+  readonly recordedAt: UtcInstant;
+  readonly attempts: NonnegativeInteger;
+  readonly previousState?: NonnegativeInteger;
+  readonly state: NonnegativeInteger;
+  readonly actionId?: DashedUuid;
+  readonly failureCode?: string;
+  readonly external?: ArchivedWorkWaitV1;
+}
+
+export interface ArchivedWorkHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly workId: DashedUuid;
+  readonly workRevision: SequenceNumber;
+  readonly historyExpired: boolean;
+  readonly events: ReadonlyArray<ArchivedWorkEventV1>;
+}
+
+export interface ArchivedWorkWaitV1 {
+  readonly failures: NonnegativeInteger;
+  readonly waits: NonnegativeInteger;
+  readonly reason?: string;
+  readonly recheckAt?: UtcInstant;
+  readonly deadline?: UtcInstant;
+  readonly permitHeld: boolean;
+  readonly stopActor?: string;
+  readonly stopEvidence?: string;
+}
+
 export type ArtifactLocation = string;
 
 export interface ArtifactRefV1 {
@@ -1886,55 +1938,3 @@ export const schemaDocuments = {
     "description": "An opaque continuation protected by the current host."
   }
 };
-
-export interface ArchivedWorkActionV1 {
-  readonly schemaVersion: 1;
-  readonly sourceSchema: string;
-  readonly tenant: string;
-  readonly pool: string;
-  readonly workId: DashedUuid;
-  readonly actionId: DashedUuid;
-  readonly kind: NonnegativeInteger;
-  readonly actor: string;
-  readonly reason: string;
-  readonly evidence?: string;
-  readonly expectedRevision?: NonnegativeInteger;
-  readonly disposition?: NonnegativeInteger;
-  readonly resultingRevision: SequenceNumber;
-  readonly state: NonnegativeInteger;
-  readonly childWorkId?: DashedUuid;
-}
-
-export interface ArchivedWorkHistoryV1 {
-  readonly schemaVersion: 1;
-  readonly sourceSchema: string;
-  readonly tenant: string;
-  readonly pool: string;
-  readonly workId: DashedUuid;
-  readonly workRevision: SequenceNumber;
-  readonly historyExpired: boolean;
-  readonly events: ReadonlyArray<ArchivedWorkEventV1>;
-}
-
-export interface ArchivedWorkWaitV1 {
-  readonly failures: NonnegativeInteger;
-  readonly waits: NonnegativeInteger;
-  readonly reason?: string;
-  readonly recheckAt?: UtcInstant;
-  readonly deadline?: UtcInstant;
-  readonly permitHeld: boolean;
-  readonly stopActor?: string;
-  readonly stopEvidence?: string;
-}
-
-export interface ArchivedWorkEventV1 {
-  readonly revision: SequenceNumber;
-  readonly kind: NonnegativeInteger;
-  readonly recordedAt: UtcInstant;
-  readonly attempts: NonnegativeInteger;
-  readonly previousState?: NonnegativeInteger;
-  readonly state: NonnegativeInteger;
-  readonly actionId?: DashedUuid;
-  readonly failureCode?: string;
-  readonly external?: ArchivedWorkWaitV1;
-}

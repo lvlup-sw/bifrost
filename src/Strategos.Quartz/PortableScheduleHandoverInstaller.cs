@@ -130,7 +130,6 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             return null;
         }
 
-        // NOT VALID preserves the retired rows for lookup while PostgreSQL enforces the fence on new writes, including legacy binaries.
         await using var format = new NpgsqlCommand("""
             SELECT format('CHECK (tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L) NOT VALID', $1::text, $2::text)
             """, tx.Connection, tx);
@@ -157,7 +156,6 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
 
     private static async Task<bool> WritersAreRestrictedAsync(PortableScheduleTransfer transfer, NpgsqlTransaction tx, CancellationToken ct)
     {
-        // Include reachable roles, even when the login has to SET ROLE to obtain their powers.
         await using var command = new NpgsqlCommand("""
             WITH declared AS (SELECT unnest($1::text[]) AS name),
             reachable AS (
