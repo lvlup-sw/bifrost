@@ -1,0 +1,120 @@
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Npgsql;
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Scheduling;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
+
+internal static class ScheduledVisitProof
+{
+    internal sealed record HostOptions(PostgresScheduleBindings Bindings, bool Deliver, JournalFault Fault);
+    internal sealed class JournalFault : ITransactionObserver
+    {
+        public bool Armed { get; set; }
+
+        public ValueTask ReachAsync(TransactionCheckpoint point, CancellationToken cancellationToken = default)
+        {
+            if (Armed && point is { Write: "scheduled-visit", Moment: TransactionMoment.AfterWrite })
+            {
+                Armed = false;
+                throw new IOException("scheduled-visit-rollback");
+            }
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    internal static async Task VerifyAsync(string database, string pool, CompiledService compiled, JobHandle<int,int> job,
+        DurableJobRoute[] routes, Func<HostOptions,IHost> host, IReadOnlyDictionary<int,DurableSubmittedWork> invoked, CancellationToken ct)
+    {
+        var fault = new JournalFault();
+        var service = compiled.Dispatcher.Header.ServiceKey;
+        PostgresScheduleBindings Bind(Func<ScheduleOccurrence,int> projection) => new(compiled.Dispatcher, compiled.Digest,
+            [ScheduleProjection.Create("test.schedule", new Schema<int>("number"), WorkerJson.Default.Int32, projection)], routes);
+        var installed = Bind(DependencyJobs.ScheduledInput);
+        var foreign = Bind(_ => throw new InvalidOperationException("Unregistered schedule binding executed."));
+        using var first = host(new(installed, false, fault));
+        await first.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        var journal = first.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
+        await journal.InitializeAsync(ct);
+        await first.StartAsync(ct);
+        await using var scope = first.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        var blocker = ((JobStartResult.Accepted)await client.StartJobAsync(job, 9199, "schedule-blocker", ct)).Receipt;
+        var delay = TimeSpan.FromMilliseconds(200);
+        var live = TimeSpan.FromSeconds(30);
+        var epoch = DateTimeOffset.UtcNow;
+        async Task<ScheduleDeliveryClaim> Trigger(string key, bool finalize)
+        {
+            var definition = compiled.Dispatcher.Schedules.Single(s => s.Key == key);
+            var spec = new WorkflowSchedule(new(service,"tenant",key), definition, compiled.Digest, epoch,
+                TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2)) { RejectOnFull = finalize };
+            if (await journal.RegisterAsync(spec, ct) != ScheduleRegistrationOutcome.Registered) throw new InvalidOperationException("Schedule registration failed.");
+            var trigger = await journal.TriggerAsync(spec.Scope, new(1,0), "manual-" + key, DateTimeOffset.UtcNow, ct);
+            var claim = await journal.ClaimCompatibleAsync(service,[compiled.Digest],DateTimeOffset.UtcNow,live,ct);
+            if (claim is null || claim.Occurrence.Id != trigger.OccurrenceId) throw new InvalidOperationException("Missing original manual occurrence.");
+            return claim;
+        }
+        var rejected = await Trigger("scheduled-reject", true);
+        var refused = await installed.DeliverAsync(journal, rejected, DateTimeOffset.UtcNow, delay, ct);
+        if (refused?.Status != AdmissionStatus.Full ||
+            (await journal.ReadOccurrenceAsync(rejected.Occurrence.Scope, rejected.Occurrence.Id, ct))?.Status != WorkflowOccurrenceStatus.Rejected)
+            throw new InvalidOperationException("Definitive capacity rejection was lost.");
+        var pending = await Trigger("scheduled-retry", false);
+        if (await foreign.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct) is not null ||
+            await installed.DeliverAsync(journal,pending with { Token = Guid.NewGuid() },DateTimeOffset.UtcNow,delay,ct) is not null)
+            throw new InvalidOperationException("Unregistered projection or stale claim issued work.");
+        fault.Armed = true;
+        try
+        {
+            await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct);
+            throw new InvalidOperationException("Scheduled visit failure injection did not fire.");
+        }
+        catch (IOException failure) when (failure.Message == "scheduled-visit-rollback") {}
+        await using var read = new NpgsqlConnection(database);
+        await read.OpenAsync(ct);
+        var invocation = new Guid(Convert.FromHexString(pending.Occurrence.Id[..32]));
+        await using var check = new NpgsqlCommand($"""
+            SELECT NOT EXISTS(SELECT FROM {pool}doc.mt_doc_workflowvisitdocument WHERE id=$1)
+                AND NOT EXISTS(SELECT FROM strategos_allocation.intent WHERE invocation_id=$1)
+            """,read);
+        check.Parameters.AddWithValue(invocation);
+        if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");
+        if ((await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
+            throw new InvalidOperationException("Expected reversible schedule capacity rejection.");
+        var recovery = PostgresWorkflowScheduleJournal.GetRecoveryScope(pending.Occurrence.Scope);
+        var address = new DispatchAddress(recovery.Tenant,recovery.Scope,pending.Occurrence.Generation,invocation);
+        if ((await scope.ServiceProvider.GetRequiredService<DurableDispatcher>().AdmitAsync(new(address),cancellationToken:ct)).Status != AdmissionStatus.UnknownInvocation)
+            throw new InvalidOperationException("Generic admission bypassed the pending occurrence lease.");
+
+        var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+        var blockerId = Guid.Parse(blocker.InvocationId);
+        var held = await supervisor.ClaimAsync(new(blocker.TenantId,$"standalone-{blockerId:N}",1,blockerId),Guid.Parse(blocker.WorkId),ct);
+        await supervisor.AdvanceAsync(held!,ct);
+        await first.StopAsync(ct);
+        using var second = host(new(foreign, true, fault)); // retained issued visit must not call this changed projection
+        await second.StartAsync(ct);
+        var recovered = second.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
+        await using var restarted = second.Services.CreateAsyncScope();
+        var newClient = restarted.ServiceProvider.GetRequiredService<IJobClient>();
+        WorkflowOccurrenceReceipt? receipt;
+        while ((receipt = await recovered.ReadOccurrenceAsync(pending.Occurrence.Scope,pending.Occurrence.Id,ct))?.WorkId is null)
+            await Task.Delay(80,ct);
+        var work = receipt.WorkId.Value;
+        while ((await newClient.GetStatusAsync(job,work,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
+        if (receipt.Status != WorkflowOccurrenceStatus.Delivered || (await newClient.GetResultAsync(job,work,ct))?.Value != 9100 ||
+            invoked[9100] is not { ScheduleKey: "scheduled-retry", FinalizeOnFull: false, HandlerId: "plain.execute", Tenant: "tenant" } meta ||
+            meta.DeliveryKey != pending.Occurrence.Id || meta.AdmissionDeadline != pending.Occurrence.AdmissionDeadline || invoked.ContainsKey(9101))
+            throw new InvalidOperationException("Hosted scheduled receipt, result or actual handler authority differed from recorded occurrence.");
+        if (await installed.DeliverAsync(recovered,pending,DateTimeOffset.UtcNow,delay,ct) is not null)
+            throw new InvalidOperationException("A stale delivery created a second receipt.");
+        await second.StopAsync(ct);
+        Console.WriteLine("PASS registered schedule and fenced occurrence issued one visit, rollback after visit write removed intent and document, terminal Full prevented execution, pending Full resumed under original projection after restart, stale and unregistered claims refused, typed worker and authenticated result used the original scheduled receipt.");
+    }
+}

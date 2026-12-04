@@ -246,11 +246,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
                     limits.LaunchSpend)
                 {
-                    SubmittedWork = visit.Submission is { } submission && visit.Origin is { } origin
+                    SubmittedWork = visit.Origin is { } origin && (visit.Submission is not null || origin.Schedule is not null)
                         ? new(claim.Address.Tenant, visit.FairnessKey, origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
-                            visit.Route.AllocationClass, submission.Deadline, submission.NotBefore, visit.Route.Dependency,
-                            intent.AuthoredRetry?.MaxAttempts ?? 1, submission.ReplayExpiredClaims,
-                            visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false) : null,
+                            visit.Route.AllocationClass, visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
+                            visit.Submission?.NotBefore, visit.Route.Dependency,
+                            intent.AuthoredRetry?.MaxAttempts ?? 1, visit.Submission?.ReplayExpiredClaims ?? true,
+                            visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false)
+                            { ScheduleKey = origin.Schedule?.Key, FinalizeOnFull = origin.Schedule?.RejectOnFull ?? false } : null,
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,

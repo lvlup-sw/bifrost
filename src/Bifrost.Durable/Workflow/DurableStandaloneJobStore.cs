@@ -13,7 +13,14 @@ using Strategos.Services;
 namespace Strategos.Durable.Workflow;
 
 /// <summary>The trusted origin and activation settings retained with a standalone allocation.</summary>
-public sealed record StandaloneOrigin(JobStartKeyV1 Key, string Actor, string ActivationManifest);
+public sealed record StandaloneOrigin(JobStartKeyV1 Key, string Actor, string ActivationManifest)
+{
+    /// <summary>The recorded schedule generation when its fenced occurrence issued this work.</summary>
+    public ScheduledOrigin? Schedule { get; init; }
+}
+
+/// <summary>Immutable source authority for a journaled delivery.</summary>
+public sealed record ScheduledOrigin(string Key, long Generation, bool RejectOnFull);
 
 /// <summary>Issues standalone work through the same PostgreSQL admission and lease authority as workflow visits.</summary>
 public sealed class DurableStandaloneJobStore(
@@ -96,9 +103,7 @@ public sealed class DurableStandaloneJobStore(
                     var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
                     if (selected is not null)
                     {
-                        if (!Enum.IsDefined(selected.WorkClass) || selected.NotBefore?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9 ||
-                            selected.Deadline?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9 ||
-                            selected.MaximumFailures is { } maximum && (maximum < 1 || maximum > (retry?.MaxAttempts ?? 1)))
+                        if (!selected.IsValid(retry))
                             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
                         // A bound immediate submission may have no cutoff. The allocator uses the last finite
                         // PostgreSQL microsecond representable by the .NET carrier for that open interval.
