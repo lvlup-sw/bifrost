@@ -92,6 +92,33 @@ model LegacyWorkStopAudit {
   receipt: LegacyWorkStopReceipt;
 }
 
+@doc("The retained operator's original replacement action.")
+model LegacyWorkRerunAction {
+  actionId: DashedUuid;
+  kind: "Rerun";
+  @minLength(1)
+  @maxLength(1024)
+  reason: string;
+  expectedRevision: SequenceNumber;
+}
+
+@doc("The original parent outcome and already-issued child of the committed replacement.")
+model LegacyWorkRerunReceipt {
+  outcome: "Applied";
+  revision: SequenceNumber;
+  state: "Failed";
+  childWorkId: DashedUuid;
+}
+
+@doc("The historical audit of a committed effect-free replacement.")
+model LegacyWorkRerunAudit {
+  @minLength(1)
+  @maxLength(512)
+  actor: string;
+  action: LegacyWorkRerunAction;
+  receipt: LegacyWorkRerunReceipt;
+}
+
 @doc("Names a job independently of CLR and TypeScript type names.")
 model JobKeyV1 {
   service: Identifier;

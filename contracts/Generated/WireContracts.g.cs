@@ -278,6 +278,26 @@ public sealed record JobWorkerLaunchV1(
     DateTimeOffset? RetryAt = null,
     OutcomeKindV1? Outcome = null);
 
+/// <summary>The retained operator's original replacement action.</summary>
+public sealed record LegacyWorkRerunAction(
+    string ActionId,
+    string Kind,
+    string Reason,
+    long ExpectedRevision);
+
+/// <summary>The historical audit of a committed effect-free replacement.</summary>
+public sealed record LegacyWorkRerunAudit(
+    string Actor,
+    LegacyWorkRerunAction Action,
+    LegacyWorkRerunReceipt Receipt);
+
+/// <summary>The original parent outcome and already-issued child of the committed replacement.</summary>
+public sealed record LegacyWorkRerunReceipt(
+    string Outcome,
+    long Revision,
+    string State,
+    string ChildWorkId);
+
 /// <summary>The state names consumed by the historical Bifrost status client.</summary>
 /// <summary>Allowed LegacyWorkState wire values.</summary>
 public enum LegacyWorkState
@@ -417,6 +437,9 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchStateV1))]
 [JsonSerializable(typeof(JobWorkerLaunchV1))]
+[JsonSerializable(typeof(LegacyWorkRerunAction))]
+[JsonSerializable(typeof(LegacyWorkRerunAudit))]
+[JsonSerializable(typeof(LegacyWorkRerunReceipt))]
 [JsonSerializable(typeof(LegacyWorkState))]
 [JsonSerializable(typeof(LegacyWorkStatusV2))]
 [JsonSerializable(typeof(LegacyWorkStopAction))]

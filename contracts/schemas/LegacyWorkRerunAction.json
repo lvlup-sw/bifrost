@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAction.json",
+  "type": "object",
+  "properties": {
+    "actionId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "kind": {
+      "type": "string",
+      "const": "Rerun"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "expectedRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    }
+  },
+  "required": [
+    "actionId",
+    "kind",
+    "reason",
+    "expectedRevision"
+  ],
+  "description": "The retained operator's original replacement action.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

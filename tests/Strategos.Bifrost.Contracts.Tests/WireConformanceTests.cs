@@ -34,6 +34,7 @@ public sealed class WireConformanceTests
                     nameof(JobRerunLineageWireV1) => RoundTrip<JobRerunLineageWireV1>(bytes),
                     nameof(LegacyWorkStatusV2) => RoundTrip<LegacyWorkStatusV2>(bytes),
                     nameof(LegacyWorkStopAudit) => RoundTrip<LegacyWorkStopAudit>(bytes),
+                    nameof(LegacyWorkRerunAudit) => RoundTrip<LegacyWorkRerunAudit>(bytes),
                     nameof(JobEffectFreeRerunRequestWireV1) => RoundTrip<JobEffectFreeRerunRequestWireV1>(bytes),
                     nameof(JobEffectFreeRerunReceiptWireV1) => RoundTrip<JobEffectFreeRerunReceiptWireV1>(bytes),
                     nameof(JobWorkerLaunchHistoryV1) => RoundTrip<JobWorkerLaunchHistoryV1>(bytes),

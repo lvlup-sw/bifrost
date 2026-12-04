@@ -658,5 +658,29 @@
     "contract": "LegacyWorkStopAudit",
     "valid": false,
     "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Conflict\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit retains expected revision and child",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit refuses stop action",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit requires child work",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit excludes effect evidence",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1,\"evidence\":\"private\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
   }
 ]

@@ -207,6 +207,26 @@ export interface JobWorkerLaunchV1 {
   readonly outcome?: OutcomeKindV1;
 }
 
+export interface LegacyWorkRerunAction {
+  readonly actionId: DashedUuid;
+  readonly kind: "Rerun";
+  readonly reason: string;
+  readonly expectedRevision: SequenceNumber;
+}
+
+export interface LegacyWorkRerunAudit {
+  readonly actor: string;
+  readonly action: LegacyWorkRerunAction;
+  readonly receipt: LegacyWorkRerunReceipt;
+}
+
+export interface LegacyWorkRerunReceipt {
+  readonly outcome: "Applied";
+  readonly revision: SequenceNumber;
+  readonly state: "Failed";
+  readonly childWorkId: DashedUuid;
+}
+
 export type LegacyWorkState = "Pending" | "Running" | "Succeeded" | "Failed" | "NeedsReview" | "Cancelled";
 
 export interface LegacyWorkStatusV2 {
@@ -304,6 +324,9 @@ export interface WireTypes {
   readonly JobWorkerLaunchHistoryV1: JobWorkerLaunchHistoryV1;
   readonly JobWorkerLaunchStateV1: JobWorkerLaunchStateV1;
   readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
+  readonly LegacyWorkRerunAction: LegacyWorkRerunAction;
+  readonly LegacyWorkRerunAudit: LegacyWorkRerunAudit;
+  readonly LegacyWorkRerunReceipt: LegacyWorkRerunReceipt;
   readonly LegacyWorkState: LegacyWorkState;
   readonly LegacyWorkStatusV2: LegacyWorkStatusV2;
   readonly LegacyWorkStopAction: LegacyWorkStopAction;
@@ -343,6 +366,9 @@ export const schemaIds = {
   JobWorkerLaunchHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
   JobWorkerLaunchStateV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
   JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
+  LegacyWorkRerunAction: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAction.json",
+  LegacyWorkRerunAudit: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAudit.json",
+  LegacyWorkRerunReceipt: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunReceipt.json",
   LegacyWorkState: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json",
   LegacyWorkStatusV2: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStatusV2.json",
   LegacyWorkStopAction: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAction.json",
@@ -1205,6 +1231,90 @@ export const schemaDocuments = {
       "state"
     ],
     "description": "One persisted supervisor launch. Historical records can lack reservation or closure time.",
+    "additionalProperties": false
+  },
+  "LegacyWorkRerunAction": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAction.json",
+    "type": "object",
+    "properties": {
+      "actionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "kind": {
+        "type": "string",
+        "const": "Rerun"
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      },
+      "expectedRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "actionId",
+      "kind",
+      "reason",
+      "expectedRevision"
+    ],
+    "description": "The retained operator's original replacement action.",
+    "additionalProperties": false
+  },
+  "LegacyWorkRerunAudit": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAudit.json",
+    "type": "object",
+    "properties": {
+      "actor": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "action": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunAction.json"
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunReceipt.json"
+      }
+    },
+    "required": [
+      "actor",
+      "action",
+      "receipt"
+    ],
+    "description": "The historical audit of a committed effect-free replacement.",
+    "additionalProperties": false
+  },
+  "LegacyWorkRerunReceipt": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkRerunReceipt.json",
+    "type": "object",
+    "properties": {
+      "outcome": {
+        "type": "string",
+        "const": "Applied"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "state": {
+        "type": "string",
+        "const": "Failed"
+      },
+      "childWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      }
+    },
+    "required": [
+      "outcome",
+      "revision",
+      "state",
+      "childWorkId"
+    ],
+    "description": "The original parent outcome and already-issued child of the committed replacement.",
     "additionalProperties": false
   },
   "LegacyWorkState": {
