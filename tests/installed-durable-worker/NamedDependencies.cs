@@ -24,6 +24,8 @@ public static partial class DependencyJobs
         var number = new Schema<int>("number");
         service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
         service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
+        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute");
+        service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
         service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
     }
 }
@@ -36,12 +38,15 @@ internal static class NamedDependencies
         var retained = DependencyJobs.Jobs.RetainedV1;
         var claimOnly = DependencyJobs.Jobs.ClaimV1;
         var burst = DependencyJobs.Jobs.BurstV1;
+        var plain = DependencyJobs.Jobs.PlainV1;
+        var shared = DependencyJobs.Jobs.SharedV1;
         var bindings = new EmptyBindings();
         var executables = compiled.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id,
             EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest)).ToArray();
         var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
             [], [], executables, JsonSerializer.SerializeToElement(new { }));
         var seen = new ConcurrentDictionary<int, long>();
+        var sharedResume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async ValueTask<int> Execute(IServiceProvider services, int input, JobAttemptContext attempt, CancellationToken token)
         {
@@ -55,13 +60,14 @@ internal static class NamedDependencies
                 await resume.Task.WaitAsync(token);
             }
 
+            if (input == 1000) await sharedResume.Task.WaitAsync(token);
             return input;
         }
 
         var isolated = Host.CreateApplicationBuilder();
         isolated.Logging.ClearProviders();
         isolated.Services.AddBifrostDurableWorker(compiled.Worker, activation, executables, WorkerJson.Default.Options)
-            .Bind(retained, Execute).Bind(claimOnly, Execute).Bind(burst, Execute);
+            .Bind(retained, Execute).Bind(claimOnly, Execute).Bind(burst, Execute).Bind(plain, Execute).Bind(shared, Execute);
         using var worker = isolated.Build();
         await worker.StartAsync(ct);
         var provider = new TestProvider(worker.Services.GetRequiredService<DurableWorkerHandlers>(), TimeSpan.FromMilliseconds(450));
@@ -72,7 +78,7 @@ internal static class NamedDependencies
         var partition = "q" + Guid.NewGuid().ToString("N");
         var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new(16, 16))
         {
-            DependencyQuota = job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
+            DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
@@ -87,7 +93,7 @@ internal static class NamedDependencies
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
                         new([compiled.Dispatcher], configured))
-                    .BindInput(retained).BindInput(claimOnly).BindInput(burst);
+                    .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
                     TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30)));
@@ -268,7 +274,7 @@ internal static class NamedDependencies
         Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
 
         partition = "s" + Guid.NewGuid().ToString("N");
-        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = new(2, 2, 16) }).ToArray();
+        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = route.DependencyQuota is null ? null : new(2, 2, 16) }).ToArray();
         using (var seed = Dispatcher(scalingRoutes, database, scalingPoller: false))
         {
             await seed.Services.MigrateStrategosWorkflowStorageAsync(ct);
@@ -308,8 +314,44 @@ internal static class NamedDependencies
                 throw new InvalidOperationException("The drained pool failed to scale to zero.");
             await scaled.StopAsync(ct);
         }
+        partition = "t" + Guid.NewGuid().ToString("N");
+        var crossPoolRoutes = routes.Select(route => route with {
+            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new(256, 128),
+            DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new(10, 1, 0.001m) : new(2, 10, 0.001m),
+        }).ToArray();
+        using (var holder = Dispatcher(crossPoolRoutes, database))
+        {
+            await holder.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await holder.StartAsync(ct);
+            await using var client = holder.Services.CreateAsyncScope();
+            await SubmitAsync(client.ServiceProvider.GetRequiredService<IJobClient>(), shared, 1000);
+            await StartedAsync(1000);
+            await holder.StopAsync(ct);
+        }
+        using (var waiting = Dispatcher(crossPoolRoutes, database, scalingPoller: false))
+        {
+            await waiting.StartAsync(ct);
+            var demand = waiting.Services.GetRequiredService<IWorkerDemandSource>();
+            int input = 2000;
+            async Task QueueAsync(string who, JobHandle<int, int> job)
+            {
+                tenant.Value = who;
+                await using var scope = waiting.Services.CreateAsyncScope();
+                await SubmitAsync(scope.ServiceProvider.GetRequiredService<IJobClient>(), job, ++input);
+            }
+            for (int i = 0; i < 100; i++) await QueueAsync("tenant-" + i, retained);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 1, 99))
+                throw new InvalidOperationException("The retained reservation in another pool was absent from demand.");
+            await QueueAsync("tenant-0", claimOnly);
+            await QueueAsync("tenant-1", claimOnly);
+            await QueueAsync("tenant-1", plain);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 3, 100))
+                throw new InvalidOperationException("The alternate resource burst or unkeyed tenant slot was counted twice.");
+            await waiting.StopAsync(ct);
+        }
+        sharedResume.TrySetResult();
         await worker.StopAsync(ct);
-        Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, capped target, supervised pool drain and scale to zero.");
+        Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
 
     private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,
