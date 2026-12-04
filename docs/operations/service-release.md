@@ -8,6 +8,25 @@ The source build packs the service roles from the Strategos solution. The `Level
 
 The existing tag publishers use the same pack command and verify the resulting archive manifest before they publish their Strategos packages. The product publisher selects the existing Strategos package scope from the manifest. It pushes each NuGet package with its matching symbol archive when present. A registry conflict stops the workflow before it creates the GitHub Release. If a run stops after pushing some packages, use the original archive record to reconcile the accepted package and symbol versions before retrying. The unified controller owns publication of the Bifrost role archives. The unified controller handoff requires a Strategos-bound Buildkite pipeline, pinned image and required proofs, plus the registry workflow bindings. The disabled controller source is reviewed separately. Enroll the controller, move the publication credentials, qualify the merged archives and perform cutover under [Bifrost #218](https://github.com/lvlup-sw/bifrost/issues/218).
 
+
+### Recheck a revision-two candidate
+
+For the original component-based release layout, use a separate clean checkout of that
+revision and an offline NuGet dependency directory. Restore the component projects before
+inspecting their public role graph. The pack command builds the historical solution and its
+wire contract tests, creates the 21 local archives, and writes the matching controller index.
+Use a new index path outside the empty feed.
+
+```sh
+dotnet run --project eng/Bifrost.PackageConsumers -- revision2-roles "$ORIGINAL_CHECKOUT"
+dotnet run --project eng/Bifrost.PackageConsumers -- revision2-pack "$ORIGINAL_CHECKOUT" "$EMPTY_FEED" "$RUNTIME_VERSION" "$DEPENDENCIES" "$HANDOFF_INDEX"
+dotnet run --project eng/Bifrost.PackageConsumers -- revision2-verify "$ORIGINAL_CHECKOUT" "$EMPTY_FEED" "$NEW_WORK_DIRECTORY" "$DEPENDENCIES" --aot-rid linux-x64
+```
+
+The verifier isolates NuGet and npm installations, checks their bytes, and runs both
+sample definitions. Add `--sample-runtime` with `BIFROST_TEST_POSTGRES` set to a disposable
+PostgreSQL fixture to exercise PR Assurance and Order Export. The optional `--aot-rid`
+must match the current machine to execute the resulting scheduling binary.
 ## Migrating a portable calendar
 
 The legacy portable definition coalesces missed occurrences by default. Set
