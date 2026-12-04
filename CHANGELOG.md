@@ -57,6 +57,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resolver also counts a returned row only when its id is the caller's. An interface
   narrow over a hop is refused instead of ignored.
 
+- Legacy compensation and workflow recovery require a saga-issued failure claim.
+  Rollback failure and timeout messages affect only the matching inverse execution.
+- The workflow generator caps retry policies at 32 attempts (AGWF052).
+  The action-contract solver limits frame projection and satisfiability search.
+- Structural ontology queries stop issuing continuation cursors at the page limit.
+
 ### Fixed
 
 - Exact-decimal normalization strips trailing zeros without a full-width division per

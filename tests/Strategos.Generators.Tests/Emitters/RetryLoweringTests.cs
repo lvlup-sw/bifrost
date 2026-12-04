@@ -97,6 +97,21 @@ public class RetryLoweringTests
         await Assert.That(source).DoesNotContain("Configure(HandlerChain");
     }
 
+    /// <summary>Every allowed attempt gets one cooldown at the supported boundary.</summary>
+    [Test]
+    public async Task Emit_StepAtRetryLimit_EmitsOneCooldownPerAttempt()
+    {
+        var step = StepModel.Create(
+            "FlakyStep",
+            "TestNamespace.FlakyStep",
+            retry: new RetryModel(MaxAttempts: 32, InitialDelay: TimeSpan.FromMilliseconds(50)));
+
+        var source = WorkerHandlerEmitter.Emit(ModelWithStep(step));
+        var cooldown = source.Split("RetryWithCooldown(", StringSplitOptions.None)[1].Split(';')[0];
+
+        await Assert.That(cooldown.Split(',')).HasCount().EqualTo(32);
+    }
+
     private static WorkflowModel ModelWithStep(StepModel step)
     {
         return new WorkflowModel(
