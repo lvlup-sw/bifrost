@@ -1,3 +1,5 @@
+using Bifrost.Schema;
+
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -25,105 +27,6 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences)
     : IBatchedWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
-    private const string Schema = """
-        CREATE TABLE IF NOT EXISTS strategos_schedule.schedule (
-            service text COLLATE "C" NOT NULL,
-            tenant text COLLATE "C" NOT NULL,
-            schedule_key text COLLATE "C" NOT NULL,
-            generation bigint NOT NULL CHECK (generation > 0),
-            fingerprint text NOT NULL,
-            next_at timestamptz,
-            body jsonb NOT NULL,
-            PRIMARY KEY (service, tenant, schedule_key)
-        );
-
-        CREATE INDEX IF NOT EXISTS schedule_due ON strategos_schedule.schedule (service, next_at, tenant, schedule_key)
-            WHERE next_at IS NOT NULL;
-
-        CREATE TABLE IF NOT EXISTS strategos_schedule.occurrence (
-            id text COLLATE "C" PRIMARY KEY,
-            service text COLLATE "C" NOT NULL,
-            tenant text COLLATE "C" NOT NULL,
-            schedule_key text COLLATE "C" NOT NULL,
-            generation bigint NOT NULL CHECK (generation > 0),
-            nominal_at timestamptz NOT NULL,
-            deadline timestamptz NOT NULL,
-            available_at timestamptz NOT NULL,
-            body jsonb NOT NULL,
-            disposition smallint NOT NULL DEFAULT 0 CHECK (disposition BETWEEN 0 AND 3),
-            lease_token uuid,
-            lease_expires_at timestamptz,
-            work_id uuid,
-            UNIQUE (service, tenant, schedule_key, generation, nominal_at),
-            FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.schedule (service, tenant, schedule_key),
-            CHECK ((lease_token IS NULL) = (lease_expires_at IS NULL)),
-            CHECK (lease_token IS NULL OR disposition = 0),
-            CHECK (work_id IS NULL OR disposition = 1)
-        );
-
-        CREATE INDEX IF NOT EXISTS occurrences_pending ON strategos_schedule.occurrence
-            (service, nominal_at, tenant, schedule_key, id) WHERE disposition = 0;
-        """;
-
-    private const string ManualOccurrenceSchema = """
-        ALTER TABLE strategos_schedule.occurrence
-            ADD COLUMN is_manual boolean NOT NULL DEFAULT false,
-            DROP CONSTRAINT occurrence_disposition_check,
-            ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 4);
-        DO $migration$
-        DECLARE
-            old_constraint text;
-        BEGIN
-            SELECT conname INTO STRICT old_constraint FROM pg_constraint
-            WHERE conrelid = 'strategos_schedule.occurrence'::regclass AND contype = 'u'
-              AND pg_get_constraintdef(oid) = 'UNIQUE (service, tenant, schedule_key, generation, nominal_at)';
-            EXECUTE format('ALTER TABLE strategos_schedule.occurrence DROP CONSTRAINT %I', old_constraint);
-        END;
-        $migration$;
-        CREATE UNIQUE INDEX occurrences_calendar_identity ON strategos_schedule.occurrence
-            (service, tenant, schedule_key, generation, nominal_at) WHERE NOT is_manual;
-        CREATE INDEX occurrences_manual_pending ON strategos_schedule.occurrence (service)
-            WHERE is_manual AND disposition = 0;
-        """;
-
-    private const string ScheduleCapacitySchema = """
-        ALTER TABLE strategos_schedule.occurrence
-            DROP CONSTRAINT occurrence_disposition_check,
-            ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 5);
-        CREATE TABLE IF NOT EXISTS strategos_schedule.capacity (
-            service text COLLATE "C" PRIMARY KEY,
-            schedules_per_tenant integer NOT NULL CHECK (schedules_per_tenant > 0),
-            schedules_per_service integer NOT NULL CHECK (schedules_per_service > 0),
-            pending_per_tenant integer NOT NULL CHECK (pending_per_tenant > 0),
-            pending_per_service integer NOT NULL CHECK (pending_per_service > 0),
-            manual_slots_per_service integer NOT NULL CHECK (manual_slots_per_service > 0)
-        );
-        """;
-
-    private const string OccurrenceHistorySchema = """
-        CREATE INDEX occurrence_history ON strategos_schedule.occurrence
-            (service, tenant, schedule_key, nominal_at, id);
-        """;
-
-    private const string OccurrenceArchiveSchema = """
-        ALTER TABLE strategos_schedule.occurrence ADD COLUMN archived boolean NOT NULL DEFAULT false;
-        ALTER TABLE strategos_schedule.occurrence ADD CONSTRAINT occurrence_archive_marker
-            CHECK (NOT archived OR (disposition = 1 AND work_id IS NOT NULL AND body = '{}'::jsonb));
-        CREATE TABLE strategos_schedule.archived_occurrence (
-            id text COLLATE "C" PRIMARY KEY REFERENCES strategos_schedule.occurrence (id),
-            body jsonb NOT NULL
-        );
-        """;
-
-    private const string OccurrenceRetentionSchema = """
-        ALTER TABLE strategos_schedule.occurrence ADD COLUMN delivered_at timestamptz;
-        ALTER TABLE strategos_schedule.occurrence ADD CONSTRAINT occurrence_delivered_at
-            CHECK (delivered_at IS NULL OR (disposition = 1 AND work_id IS NOT NULL));
-        CREATE INDEX occurrence_hot_delivery_history ON strategos_schedule.occurrence
-            (service, tenant, schedule_key, is_manual, delivered_at, id) INCLUDE (deadline)
-            WHERE disposition = 1 AND work_id IS NOT NULL AND delivered_at IS NOT NULL AND NOT archived;
-        """;
-
     private readonly WorkflowScheduleLimits limits = ValidateLimits(limits);
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
     private readonly PostgresAllocator allocator = allocator ?? new PostgresAllocator();
@@ -160,73 +63,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.allocator.InitializeAsync(transaction, cancellationToken).ConfigureAwait(false);
-        await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(811573072998744127)", connection, transaction);
-        await gate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var existing = new NpgsqlCommand(
-            "SELECT to_regclass('strategos_schedule.migration') IS NOT NULL", connection, transaction);
-        if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
-        {
-            await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 9)", connection, transaction);
-            if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
-            {
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                return;
-            }
-        }
-
-        await using var versions = new NpgsqlCommand("""
-            CREATE SCHEMA IF NOT EXISTS strategos_schedule;
-            CREATE TABLE IF NOT EXISTS strategos_schedule.migration (version integer PRIMARY KEY);
-            """, connection, transaction);
-        await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 1, Schema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 2, ManualOccurrenceSchema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 3, ScheduleCapacitySchema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 4, OccurrenceHistorySchema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 5, OccurrenceArchiveSchema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 6, OccurrenceRetentionSchema, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 7, """
-            CREATE TABLE strategos_schedule.portable_handover (
-                source_key text COLLATE "C" PRIMARY KEY, decision uuid UNIQUE NOT NULL,
-                request_digest text COLLATE "C" NOT NULL, service text COLLATE "C" NOT NULL,
-                tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
-                UNIQUE (service, tenant, schedule_key)
-            );
-            CREATE TABLE strategos_schedule.portable_manual_receipt (
-                service text COLLATE "C" NOT NULL, tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
-                request_id text COLLATE "C" NOT NULL, original_id text COLLATE "C" NOT NULL,
-                PRIMARY KEY (service, tenant, schedule_key, request_id),
-                FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.portable_handover (service, tenant, schedule_key)
-            )
-            """, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 8, """
-            CREATE FUNCTION strategos_schedule.retain_transferred_schedule() RETURNS trigger
-            LANGUAGE plpgsql AS $body$
-            BEGIN
-                RAISE EXCEPTION 'The transferred schedule is read-only' USING ERRCODE = '23514';
-            END;
-            $body$
-            """, cancellationToken).ConfigureAwait(false);
-        await ApplyMigrationAsync(connection, transaction, 9, """
-            ALTER TABLE strategos_schedule.portable_handover ADD COLUMN cleanup_fenced boolean NOT NULL DEFAULT false
-            """, cancellationToken).ConfigureAwait(false);
+        await SchemaMigrator.ApplyAsync("scheduler", SchemaMigrator.CurrentTarget("scheduler"), transaction, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async Task ApplyMigrationAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        int version, string sql, CancellationToken cancellationToken)
-    {
-        await using var claim = new NpgsqlCommand("""
-            INSERT INTO strategos_schedule.migration (version) VALUES ($1)
-            ON CONFLICT DO NOTHING RETURNING version
-            """, connection, transaction);
-        claim.Parameters.AddWithValue(version);
-        if (await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not null)
-        {
-            await using var command = new NpgsqlCommand(sql, connection, transaction);
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
     }
 
     /// <inheritdoc />

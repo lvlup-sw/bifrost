@@ -1,3 +1,5 @@
+using Bifrost.Schema;
+
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -14,125 +16,13 @@ namespace Strategos.Durable.Allocation;
 /// <param name="observer">Optional execution checkpoints for fault injection.</param>
 public sealed partial class PostgresAllocator(ITransactionObserver? observer = null)
 {
-    private const int CurrentSchemaVersion = 14;
-
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
     /// <param name="cancellationToken">Cancellation for the migration.</param>
     /// <returns>The asynchronous schema operation.</returns>
     public async Task InitializeAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
-        if (await HasCurrentSchemaAsync(transaction, cancellationToken).ConfigureAwait(false))
-        {
-            return;
-        }
-
-        await using var migrationLock = Command(transaction, "SELECT pg_advisory_xact_lock(879029934981130682)");
-        await migrationLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var versions = Command(transaction, """
-            CREATE SCHEMA IF NOT EXISTS strategos_allocation;
-            CREATE TABLE IF NOT EXISTS strategos_allocation.migration (version integer PRIMARY KEY);
-            """);
-        await versions.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        if (await ClaimMigrationAsync(transaction, 2, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "001_Allocation", cancellationToken).ConfigureAwait(false);
-            await ApplyMigrationAsync(transaction, "002_RetentionAndSupersession", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 3, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "003_WorkflowPending", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 4, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "004_RecoveryIngress", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 5, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "005_RecoveryWorkload", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 6, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "006_FairnessKey", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 7, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "007_RelaxedPriority", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 8, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "008_AttemptHistory", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 9, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "009_WorkSearch", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 10, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "010_AttemptCompletion", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 11, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "011_WorkPoolSearch", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 12, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "012_ExternalRecheck", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, 13, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "013_SupervisionCounts", cancellationToken).ConfigureAwait(false);
-        }
-
-        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
-        {
-            await ApplyMigrationAsync(transaction, "014_LeaseProvenance", cancellationToken).ConfigureAwait(false);
-        }
-    }
-
-    private static async Task<bool> ClaimMigrationAsync(
-        NpgsqlTransaction transaction, int version, CancellationToken cancellationToken)
-    {
-        await using var claim = Command(transaction, """
-            INSERT INTO strategos_allocation.migration (version) VALUES ($1)
-            ON CONFLICT DO NOTHING RETURNING version
-            """, version);
-        return await claim.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int;
-    }
-
-    private static async Task<bool> HasCurrentSchemaAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken)
-    {
-        await using var table = Command(transaction, "SELECT to_regclass('strategos_allocation.migration') IS NOT NULL");
-        if (await table.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
-        {
-            return false;
-        }
-
-        await using var version = Command(transaction, "SELECT EXISTS (SELECT 1 FROM strategos_allocation.migration WHERE version = $1)",
-            CurrentSchemaVersion);
-        return await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
-    }
-
-    private static async Task ApplyMigrationAsync(NpgsqlTransaction transaction, string name, CancellationToken cancellationToken)
-    {
-        await using var script = typeof(PostgresAllocator).Assembly.GetManifestResourceStream(
-            $"Strategos.Durable.Allocation.{name}.sql")
-            ?? throw new InvalidOperationException("The allocation migration resource is missing.");
-        using var reader = new StreamReader(script);
-        var sql = await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false);
-        await using var migration = Command(transaction, sql);
-        await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await SchemaMigrator.ApplyAsync("allocator", SchemaMigrator.CurrentTarget("allocator"), transaction, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Establishes or advances the active generation for an authorized scope.</summary>

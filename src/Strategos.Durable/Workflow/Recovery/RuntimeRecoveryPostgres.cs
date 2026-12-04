@@ -1,3 +1,5 @@
+using Bifrost.Schema;
+
 using Npgsql;
 using NpgsqlTypes;
 
@@ -6,86 +8,6 @@ namespace Strategos.Durable.Workflow.Recovery;
 /// <summary>Stores epoch, pause and per-scope controls on a PostgreSQL cluster outside the workload lineage.</summary>
 public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
 {
-    private const string Schema = """
-        CREATE SCHEMA IF NOT EXISTS strategos_recovery_control;
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.installation (
-            installation text PRIMARY KEY,
-            workload_system text NOT NULL,
-            epoch bigint NOT NULL CHECK (epoch > 0),
-            phase smallint NOT NULL CHECK (phase BETWEEN 0 AND 2)
-        );
-        LOCK TABLE strategos_recovery_control.installation IN EXCLUSIVE MODE;
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.fence (
-            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-            epoch bigint NOT NULL,
-            evidence_id text NOT NULL,
-            restore_point_id text NOT NULL,
-            restored_through timestamptz NOT NULL,
-            fenced_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (installation, epoch),
-            UNIQUE (installation, evidence_id)
-        );
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope (
-            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-            epoch bigint NOT NULL,
-            tenant text NOT NULL,
-            scope text NOT NULL,
-            evidence_id text NOT NULL,
-            report jsonb NOT NULL,
-            cleared boolean NOT NULL,
-            observed_through timestamptz NOT NULL,
-            PRIMARY KEY (installation, epoch, tenant, scope)
-        );
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.scope_observation (
-            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-            epoch bigint NOT NULL,
-            tenant text NOT NULL,
-            scope text NOT NULL,
-            evidence_id text NOT NULL,
-            report jsonb NOT NULL,
-            PRIMARY KEY (installation, epoch, tenant, scope, evidence_id)
-        );
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.permit (
-            id uuid PRIMARY KEY,
-            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-            epoch bigint NOT NULL,
-            tenant text,
-            scope text,
-            operation_id uuid NOT NULL,
-            mutation smallint NOT NULL CHECK (mutation BETWEEN 0 AND 4),
-            disposition smallint NOT NULL DEFAULT 0 CHECK (disposition BETWEEN 0 AND 3),
-            started_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            resolved_at timestamptz,
-            CHECK ((tenant IS NULL) = (scope IS NULL))
-        );
-        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_unsettled
-            ON strategos_recovery_control.permit (installation, epoch, disposition)
-            WHERE disposition IN (0,3);
-        ALTER TABLE strategos_recovery_control.permit
-            ADD COLUMN IF NOT EXISTS workload_receipt boolean NOT NULL DEFAULT false;
-        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_rewind
-            ON strategos_recovery_control.permit (installation, tenant, scope, epoch)
-            WHERE disposition IN (0,1,3);
-        CREATE TABLE IF NOT EXISTS strategos_recovery_control.effect_send (
-            installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-            epoch bigint NOT NULL,
-            tenant text NOT NULL,
-            scope text NOT NULL,
-            effect_id uuid NOT NULL,
-            operation_id uuid NOT NULL,
-            work_id uuid NOT NULL,
-            destination text NOT NULL,
-            payload_digest text NOT NULL,
-            first_send_at timestamptz NOT NULL,
-            replay_until timestamptz NOT NULL,
-            send_revision bigint NOT NULL CHECK (send_revision > 0),
-            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-            PRIMARY KEY (installation, effect_id, send_revision)
-        );
-        CREATE INDEX IF NOT EXISTS ix_strategos_recovery_effect_send_scope
-            ON strategos_recovery_control.effect_send (installation, tenant, scope, epoch);
-        """;
-
     private readonly NpgsqlDataSource control;
     private readonly NpgsqlDataSource workload;
     private readonly IRecoveryFenceAuthority authority;
@@ -110,26 +32,7 @@ public sealed partial class PostgresRecoveryRuntimeGate : IRecoveryRuntimeGate
         string workloadSystem = await this.VerifyIndependentClustersAsync(cancellationToken).ConfigureAwait(false);
         await using var connection = await this.control.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using (var schemaLock = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended('strategos_recovery_control.schema', 0))", connection, transaction))
-        {
-            await schemaLock.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
-
-        await using (var current = new NpgsqlCommand("""
-            SELECT EXISTS (
-                SELECT 1 FROM pg_catalog.pg_attribute
-                WHERE attrelid = to_regclass('strategos_recovery_control.permit')
-                  AND attname = 'workload_receipt' AND NOT attisdropped
-            ) AND to_regclass('strategos_recovery_control.ix_strategos_recovery_rewind') IS NOT NULL
-            """, connection, transaction))
-        {
-            if (await current.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
-            {
-                await using var migration = new NpgsqlCommand(Schema, connection, transaction);
-                await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-        }
+        await SchemaMigrator.ApplyAsync("control", SchemaMigrator.CurrentTarget("control"), transaction, cancellationToken).ConfigureAwait(false);
 
         await using (var install = new NpgsqlCommand("""
             INSERT INTO strategos_recovery_control.installation VALUES ($1, $2, 1, 0) ON CONFLICT DO NOTHING

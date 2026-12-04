@@ -6,8 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
-    <EmbeddedResource Include="Allocation/*.sql" LogicalName="Strategos.Durable.Allocation.%(Filename)%(Extension)" />
-    <EmbeddedResource Include="Workflow/Effects/*.sql" LogicalName="Strategos.Durable.Workflow.Effects.%(Filename)%(Extension)" />
+    <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
     <PackageReference Include="Marten" />
     <PackageReference Include="Npgsql" />
     <PackageReference Include="WolverineFx.Postgresql" />

@@ -1,3 +1,5 @@
+using Bifrost.Schema;
+
 using System.Text.Json;
 
 using Npgsql;
@@ -12,20 +14,7 @@ internal sealed class WorkerRunnerLedger(NpgsqlDataSource database)
     {
         await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await using var command = new NpgsqlCommand("""
-            SELECT pg_advisory_xact_lock(hashtextextended('strategos_worker_runner.schema', 0));
-            CREATE SCHEMA IF NOT EXISTS strategos_worker_runner;
-            CREATE TABLE IF NOT EXISTS strategos_worker_runner.launch (
-                launch_id uuid PRIMARY KEY,
-                request jsonb NOT NULL,
-                deployment jsonb,
-                stopping boolean NOT NULL DEFAULT false,
-                tombstone jsonb,
-                CHECK (stopping OR deployment IS NOT NULL),
-                CHECK (tombstone IS NULL OR stopping)
-            );
-            """, connection, tx);
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await SchemaMigrator.ApplyAsync("runner", SchemaMigrator.CurrentTarget("runner"), tx, cancellationToken).ConfigureAwait(false);
         await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 

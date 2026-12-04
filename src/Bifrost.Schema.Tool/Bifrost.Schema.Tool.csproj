@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>bifrost-schema</ToolCommandName>
+    <PackageId>LevelUp.Bifrost.Schema.Tool</PackageId>
+    <Description>Inspect, plan and apply Bifrost PostgreSQL migrations.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
+  </ItemGroup>
+</Project>

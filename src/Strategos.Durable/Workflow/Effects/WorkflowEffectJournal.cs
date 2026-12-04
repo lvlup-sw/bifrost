@@ -1,3 +1,5 @@
+using Bifrost.Schema;
+
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
@@ -34,38 +36,7 @@ public sealed partial class WorkflowEffectJournal(
     /// <summary>Provisions effect storage in the caller's migration transaction.</summary>
     public static async Task InitializeAsync(NpgsqlTransaction transaction, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(transaction);
-        await using var migrate = Command(transaction, "SELECT pg_advisory_xact_lock(903188073508112117)");
-        await migrate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var exists = Command(transaction, "SELECT to_regclass('strategos_effects.migration') IS NOT NULL");
-        bool initialized = await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
-        await EnsureMigrationAsync(transaction, 1, "001_Effects.sql", initialized, cancellationToken).ConfigureAwait(false);
-        await EnsureMigrationAsync(transaction, 2, "002_OutcomeEffect.sql", true, cancellationToken).ConfigureAwait(false);
-        await EnsureMigrationAsync(transaction, 3, "003_Publication.sql", true, cancellationToken).ConfigureAwait(false);
-        await EnsureMigrationAsync(transaction, 4, "004_WorkerOccurrence.sql", true, cancellationToken).ConfigureAwait(false);
-    }
-
-    private static async Task EnsureMigrationAsync(
-        NpgsqlTransaction transaction, int version, string resource, bool historyExists, CancellationToken cancellationToken)
-    {
-        if (historyExists)
-        {
-            await using var applied = Command(transaction,
-                "SELECT EXISTS (SELECT 1 FROM strategos_effects.migration WHERE version = $1)", version);
-            if (await applied.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
-            {
-                return;
-            }
-        }
-
-        await using var script = typeof(WorkflowEffectJournal).Assembly.GetManifestResourceStream(
-            "Strategos.Durable.Workflow.Effects." + resource)
-            ?? throw new InvalidOperationException("The effect migration resource is missing.");
-        using var reader = new StreamReader(script);
-        await using var migration = Command(transaction, await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
-        await migration.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await using var record = Command(transaction, "INSERT INTO strategos_effects.migration (version) VALUES ($1)", version);
-        await record.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await SchemaMigrator.ApplyAsync("effects", SchemaMigrator.CurrentTarget("effects"), transaction, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Commits the first send intent or grants one repeat after verified exclusion of the prior send.</summary>
