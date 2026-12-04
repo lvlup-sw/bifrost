@@ -98,7 +98,7 @@ public sealed partial class WorkflowCoordinatorTests
         var access = new FixturePoolSearchAccess { PhysicalPool = pool, Discovery = true };
         var service = Compile(supervisedRetry: true, retryDelay: TimeSpan.FromSeconds(3));
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, service: service,
-            physicalPool: pool, countAccess: new FixtureCountAccess(pool), remoteAccess: access, poolSearchAccess: access);
+            physicalPool: pool, countAccess: new FixtureCountAccess(pool), poolSearchAccess: access);
         await using var host = await StartProducerAdmissionAsync(service, fixture, CancellationToken.None);
         using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
         http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
