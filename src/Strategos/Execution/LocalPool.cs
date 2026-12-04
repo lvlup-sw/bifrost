@@ -508,7 +508,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         this.history?.Transition(attempt.WorkId, state, now);
         if (attempt.Notice is { } notice)
         {
-            this.Observer!.Record(notice with { At = now, State = state });
+            this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.HandlerStarted ? 1 : 0 });
         }
     }
 
@@ -653,6 +653,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             this.cancellation.Unregister();
         }
 
+        internal bool HandlerStarted { get; private protected set; }
+
         internal abstract void Cancel();
 
         internal abstract ValueTask RunAsync(Action<LocalWorkState>? finish);
@@ -688,6 +690,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
                 using var signal = timeout is not null
                     ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token) : null;
+                this.HandlerStarted = true;
                 var result = await handler(context, request.Input, signal?.Token ?? cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();

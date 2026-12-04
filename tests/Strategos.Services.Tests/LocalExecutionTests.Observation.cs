@@ -49,10 +49,12 @@ public sealed partial class LocalExecutionTests
         await Assert.That(deadLetters.All(item => item.Captured)).IsTrue();
         await Assert.That(matching.Last().Captured).IsTrue();
         await Assert.That(deadLetters[0].WorkId).IsNull();
-        await Assert.That(deadLetters[0].Payload).IsEqualTo("rejected-3");
-        await Assert.That(deadLetters[1].Payload).IsEqualTo("fail");
-        await Assert.That(deadLetters[1].State).IsEqualTo(LocalWorkState.Failed);
-        await Assert.That(observer.EvictedDeadLetters).IsEqualTo(3L);
+        await Assert.That(deadLetters[0].AttemptCount).IsEqualTo(0);
+        await Assert.That(deadLetters[2].AttemptCount).IsEqualTo(1);
+        await Assert.That(deadLetters[0].Payload).IsEqualTo("rejected-2");
+        await Assert.That(deadLetters[2].Payload).IsEqualTo("fail");
+        await Assert.That(deadLetters[2].State).IsEqualTo(LocalWorkState.Failed);
+        await Assert.That(observer.EvictedDeadLetters).IsEqualTo(2L);
         await Assert.That(observer.ReadDeadLetters("b").Count).IsEqualTo(0);
     }
 

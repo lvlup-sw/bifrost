@@ -17,6 +17,9 @@ public sealed record LocalWorkNotification(DateTimeOffset At, string Tenant, Ver
 {
     /// <summary>Whether the bounded local dead-letter buffer retained this failure when it occurred.</summary>
     public bool Captured { get; init; }
+
+    /// <summary>The number of local handler invocations represented by this notification.</summary>
+    public int AttemptCount { get; init; }
 }
 
 /// <summary>Identifies an executing local handler without retaining its input or adding identifiers to metrics.</summary>
@@ -105,10 +108,11 @@ public sealed class LocalPoolObserver
     private readonly LocalPoolObservationOptions options;
     private readonly Dictionary<Guid, ActiveLocalWork> active = [];
     private readonly List<LocalPoolSubscription> subscriptions = [];
-    private readonly Queue<LocalWorkNotification> deadLetters = [];
+    private readonly Queue<(long Order, LocalWorkNotification Notice)> failures = [];
+    private readonly Queue<(long Order, LocalWorkNotification Notice)> rejections = [];
+    private long captureSequence;
     private bool completed;
     private long evicted;
-    private int handlerFailures;
 
     internal LocalPoolObserver(LocalPoolObservationOptions options)
     {
@@ -139,7 +143,8 @@ public sealed class LocalPoolObserver
         ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
         lock (this.gate)
         {
-            return this.deadLetters.Where(item => item.Tenant == tenant).ToArray();
+            return this.failures.Concat(this.rejections).Where(item => item.Notice.Tenant == tenant)
+                .OrderBy(item => item.Order).Select(item => item.Notice).ToArray();
         }
     }
 
@@ -147,7 +152,7 @@ public sealed class LocalPoolObserver
     {
         lock (this.gate)
         {
-            return new(at, target, accepting, this.active.Values.ToArray(), this.deadLetters.Count, this.handlerFailures,
+            return new(at, target, accepting, this.active.Values.ToArray(), this.failures.Count + this.rejections.Count, this.failures.Count,
                 this.options.DeadLetterCapacity, this.evicted);
         }
     }
@@ -176,25 +181,18 @@ public sealed class LocalPoolObserver
             if (entry is LocalWorkNotification work && this.options.DeadLetterCapacity > 0 &&
                 (work.Admission != LocalAdmissionOutcome.Accepted || work.State == LocalWorkState.Failed))
             {
-                if (this.deadLetters.Count == this.options.DeadLetterCapacity)
+                // Producer overload cannot evict evidence of an executed handler failure.
+                var buffer = work.Admission == LocalAdmissionOutcome.Accepted ? this.failures : this.rejections;
+                if (buffer.Count == this.options.DeadLetterCapacity)
                 {
-                    if (this.deadLetters.Dequeue().State == LocalWorkState.Failed)
-                    {
-                        --this.handlerFailures;
-                    }
-
+                    buffer.Dequeue();
                     Interlocked.Increment(ref this.evicted);
                     ExecutionTelemetry.EvictDeadLetter();
                 }
 
                 var retained = work with { Captured = true };
-                this.deadLetters.Enqueue(retained);
+                buffer.Enqueue((++this.captureSequence, retained));
                 ExecutionTelemetry.CaptureDeadLetter();
-                if (retained.State == LocalWorkState.Failed)
-                {
-                    ++this.handlerFailures;
-                }
-
                 entry = retained;
             }
 
