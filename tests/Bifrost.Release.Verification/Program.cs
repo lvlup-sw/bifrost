@@ -16,6 +16,7 @@ internal static class Program
 
     private static void Main()
     {
+        RestoredArchiveChecks.Run();
         var index = Path.GetTempFileName();
         try
         {

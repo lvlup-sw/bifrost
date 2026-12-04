@@ -31,14 +31,14 @@ internal static class Program
         {
             foreach (var role in Roles)
             {
-                Check(role, Path.Combine(probe, role), packages, probe, pilot: false);
+                Check(role, Path.Combine(probe, role), packages, pilot: false);
             }
 
             if (pilotCommit.Length > 0)
             {
                 foreach (var pilot in Pilots)
                 {
-                    Check(pilot, Path.Combine(probe, "samples", pilot), packages, probe, pilot: true);
+                    Check(pilot, Path.Combine(probe, "samples", pilot), packages, pilot: true);
                 }
             }
 
@@ -138,7 +138,7 @@ internal static class Program
         return packages;
     }
 
-    private static void Check(string role, string directory, Dictionary<string, Package> packages, string probe, bool pilot)
+    private static void Check(string role, string directory, Dictionary<string, Package> packages, bool pilot)
     {
         using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj", "project.assets.json")));
         var closure = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -150,11 +150,14 @@ internal static class Program
             if (packages.TryGetValue(identity[0], out var candidate))
             {
                 Require(identity[1] == candidate.Version, $"{role} restored a different version of {identity[0]}.");
-                var cached = Path.Combine(probe, "packages", library.Value.GetProperty("path").GetString()!, library.Name.Replace('/', '.').ToLowerInvariant() + ".nupkg");
-                using var original = File.OpenRead(candidate.Path);
-                using var restored = File.OpenRead(cached);
-                Require(SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(restored)), $"{role} restored different bytes for {library.Name}.");
+                VerifyRestoredArchive(doc.RootElement.GetProperty("packageFolders"), library.Value.GetProperty("path").GetString()!,
+                    library.Name, candidate.Path);
             }
+        }
+
+        if (!pilot)
+        {
+            Require(closure.Contains("LevelUp." + role), $"{role} omitted its own package.");
         }
 
         if (pilot)
@@ -188,6 +191,19 @@ internal static class Program
         }
 
         Console.WriteLine($"{role}: {closure.Count} verified package identities");
+    }
+
+    internal static void VerifyRestoredArchive(JsonElement packageFolders, string libraryPath, string identity, string originalPath)
+    {
+        var parts = libraryPath.Split('/');
+        Require(parts.Length == 2 && string.Equals(libraryPath, identity, StringComparison.OrdinalIgnoreCase)
+            && parts.All(part => part.Length > 0 && part is not ("." or "..") && !part.Contains('\\')), "Unexpected package path in project.assets.json.");
+        var folder = packageFolders.EnumerateObject().Select(root => Path.Combine(root.Name, libraryPath)).FirstOrDefault(Directory.Exists)
+            ?? throw new InvalidDataException($"No package folder contains {identity}.");
+        var archive = Path.Combine(folder, identity.Replace('/', '.').ToLowerInvariant() + ".nupkg");
+        using var original = File.OpenRead(originalPath);
+        using var restored = File.OpenRead(archive);
+        Require(SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(restored)), $"NuGet restored different bytes for {identity}.");
     }
 
     private static void Require(bool condition, string message)
