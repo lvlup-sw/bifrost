@@ -9,7 +9,7 @@ namespace Bifrost.PackageConsumers;
 
 internal static class Program
 {
-    private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents", "Bifrost.Knowledge", "Bifrost.Mcp"];
+    private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents", "Bifrost.Knowledge", "Bifrost.Mcp", "Bifrost.Testing", "Bifrost.Quartz", "Bifrost.AspNetCore"];
     private static readonly string[] Pilots = ["OrderExport", "Bifrost.PrAssurance"];
     private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts", "LevelUp.Strategos.Generators"];
     private static readonly string[] Forbidden =
@@ -61,6 +61,9 @@ internal static class Program
                 "Bifrost.Knowledge" => ["Bifrost.Ontology.Tests/Knowledge/ScopedKnowledgeTests.cs"],
                 "Bifrost.Mcp" => ["Bifrost.Ontology.MCP.Hosting.Tests/TestOntologyGraphFactory.cs",
                     "Bifrost.Ontology.MCP.Hosting.Tests/AddOntologyToolsTests.cs", "Bifrost.Agents.Mcp.Tests/ScopedMcpToolSourceTests.cs"],
+                "Bifrost.Testing" => ["Bifrost.Testing.Tests/ExecutionHarnessTests.cs"],
+                "Bifrost.Quartz" => ["Bifrost.Quartz.Tests/QuartzWakeTests.cs"],
+                "Bifrost.AspNetCore" => ["Bifrost.Transport.Tests/LocalPoolHealthTests.cs"],
                 _ => throw new InvalidDataException($"Unknown package role {role}."),
             };
             foreach (var source in sources)
@@ -68,7 +71,7 @@ internal static class Program
                 File.Copy(Path.Combine(repository, "tests", source), Path.Combine(folder, Path.GetFileName(source)));
             }
 
-            bool runTests = role is "Bifrost.Agents" or "Bifrost.Knowledge" or "Bifrost.Mcp";
+            bool runTests = role is "Bifrost.Agents" or "Bifrost.Knowledge" or "Bifrost.Mcp" or "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore";
             var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
                 new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("OutputType", "Exe"),
                     new XElement("StrategosServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true),
@@ -78,6 +81,8 @@ internal static class Program
                 new XElement("ItemGroup", Reference(package, packages[package].Version),
                     role != "Bifrost.Client" ? Reference(container, Version(container)) : null,
                     runTests ? Reference("TUnit", Version("TUnit")) : null,
+                    role == "Bifrost.Quartz" ? Reference("Microsoft.Extensions.Hosting", Version("Microsoft.Extensions.Hosting")) : null,
+                    role == "Bifrost.Quartz" ? Reference("Microsoft.Extensions.TimeProvider.Testing", Version("Microsoft.Extensions.TimeProvider.Testing")) : null,
                     role == "Bifrost.Knowledge" ? Reference("NSubstitute", Version("NSubstitute")) : null,
                     role == "Bifrost.Knowledge" ? new XElement("Using", new XAttribute("Include", "NSubstitute")) : null,
                     new XElement("CompilerVisibleProperty", new XAttribute("Include", "StrategosServiceRole"))));
@@ -163,6 +168,25 @@ internal static class Program
         if (pilot)
         {
             Require(closure.IsSupersetOf(PilotPackages), $"{role} omitted required packages.");
+        }
+        else if (role is "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore")
+        {
+            string[] common = ["LevelUp.Strategos", "LevelUp.Strategos.Contracts", "LevelUp.Strategos.Identity.Abstractions", "LevelUp.Bifrost.Contracts"];
+            var expected = common.Append("LevelUp." + role).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (role == "Bifrost.Quartz")
+            {
+                expected.UnionWith(["LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Schema"]);
+                Require(closure.Contains("Quartz") && closure.Contains("Npgsql"), "Quartz is missing its persistent scheduler.");
+            }
+            else
+            {
+                Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated provider.");
+            }
+
+            Require(expected.SetEquals(closure.Where(p => p.StartsWith("LevelUp.", StringComparison.OrdinalIgnoreCase))), $"{role} restored an unexpected first-party package set.");
+            var aspNet = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
+                .Any(t => t.Value.TryGetProperty("frameworkReferences", out var references) && references.EnumerateArray().Any(f => f.GetString() == "Microsoft.AspNetCore.App"));
+            Require(aspNet == (role == "Bifrost.AspNetCore"), $"{role} restored the wrong ASP.NET Core framework closure.");
         }
         else if (role == "Bifrost.Durable")
         {

@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
 
 using Npgsql;
 using Quartz;
@@ -10,7 +11,6 @@ using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Scheduling;
-using Strategos.Testing;
 
 namespace Strategos.Quartz.Tests;
 
@@ -33,7 +33,7 @@ public sealed partial class QuartzWakeTests
         var firstDue = spring ? new DateTimeOffset(2026, 3, 9, 6, 30, 0, TimeSpan.Zero)
             : new DateTimeOffset(2026, 11, 1, 5, 30, 0, TimeSpan.Zero);
         var anchor = spring ? new DateTimeOffset(2026, 3, 8, 0, 0, 0, TimeSpan.Zero) : firstDue.AddMinutes(-90);
-        var clock = new ExecutionHarness(firstDue).Clock;
+        var clock = new FakeTimeProvider(firstDue);
         var scope = new ScheduleScope($"quartz-{Guid.NewGuid():N}", "tenant", "report");
         var spec = new WorkflowSchedule(scope,
             new("report", 1, new("report", 1), CadenceDefinition.CronExpression(spring ? "30 2 * * *" : "30 1 * * *"), "America/New_York",
