@@ -312,6 +312,10 @@ export type UtcInstant = string;
 export type WorkSearchCursor = string;
 
 export interface WireTypes {
+  readonly ArchivedWorkActionV1: ArchivedWorkActionV1;
+  readonly ArchivedWorkEventV1: ArchivedWorkEventV1;
+  readonly ArchivedWorkHistoryV1: ArchivedWorkHistoryV1;
+  readonly ArchivedWorkWaitV1: ArchivedWorkWaitV1;
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
   readonly HostRoleV1: HostRoleV1;
@@ -355,6 +359,10 @@ export interface WireTypes {
 }
 
 export const schemaIds = {
+  ArchivedWorkActionV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkActionV1.json",
+  ArchivedWorkEventV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkEventV1.json",
+  ArchivedWorkHistoryV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkHistoryV1.json",
+  ArchivedWorkWaitV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json",
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
@@ -398,6 +406,203 @@ export const schemaIds = {
 } as const;
 
 export const schemaDocuments = {
+  "ArchivedWorkActionV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkActionV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "sourceSchema": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "pool": {
+        "type": "string"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "actionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "kind": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "actor": {
+        "type": "string"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "string"
+      },
+      "expectedRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "disposition": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "resultingRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "childWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "sourceSchema",
+      "tenant",
+      "pool",
+      "workId",
+      "actionId",
+      "kind",
+      "actor",
+      "reason",
+      "resultingRevision",
+      "state"
+    ],
+    "description": "The original audited action, including its committed decision and resulting work revision.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkEventV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkEventV1.json",
+    "type": "object",
+    "properties": {
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "kind": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "attempts": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "previousState": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "actionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "failureCode": {
+        "type": "string"
+      },
+      "external": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json"
+      }
+    },
+    "required": [
+      "revision",
+      "kind",
+      "recordedAt",
+      "attempts",
+      "state"
+    ],
+    "description": "One original Bifrost journal revision with source-native state and kind codes.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "sourceSchema": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "pool": {
+        "type": "string"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "workRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "historyExpired": {
+        "type": "boolean"
+      },
+      "events": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkEventV1.json"
+        },
+        "maxItems": 200
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "sourceSchema",
+      "tenant",
+      "pool",
+      "workId",
+      "workRevision",
+      "historyExpired",
+      "events"
+    ],
+    "description": "A page of original events identified by the database-bound source, tenant, pool and work.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkWaitV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json",
+    "type": "object",
+    "properties": {
+      "failures": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "waits": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "reason": {
+        "type": "string"
+      },
+      "recheckAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "deadline": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "permitHeld": {
+        "type": "boolean"
+      },
+      "stopActor": {
+        "type": "string"
+      },
+      "stopEvidence": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "failures",
+      "waits",
+      "permitHeld"
+    ],
+    "description": "The external-job evidence committed with an original portable dispatch event.",
+    "additionalProperties": false
+  },
   "ArtifactLocation": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.lvlup.software/bifrost/v1/ArtifactLocation.json",
@@ -1681,3 +1886,55 @@ export const schemaDocuments = {
     "description": "An opaque continuation protected by the current host."
   }
 };
+
+export interface ArchivedWorkActionV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly workId: DashedUuid;
+  readonly actionId: DashedUuid;
+  readonly kind: NonnegativeInteger;
+  readonly actor: string;
+  readonly reason: string;
+  readonly evidence?: string;
+  readonly expectedRevision?: NonnegativeInteger;
+  readonly disposition?: NonnegativeInteger;
+  readonly resultingRevision: SequenceNumber;
+  readonly state: NonnegativeInteger;
+  readonly childWorkId?: DashedUuid;
+}
+
+export interface ArchivedWorkHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly workId: DashedUuid;
+  readonly workRevision: SequenceNumber;
+  readonly historyExpired: boolean;
+  readonly events: ReadonlyArray<ArchivedWorkEventV1>;
+}
+
+export interface ArchivedWorkWaitV1 {
+  readonly failures: NonnegativeInteger;
+  readonly waits: NonnegativeInteger;
+  readonly reason?: string;
+  readonly recheckAt?: UtcInstant;
+  readonly deadline?: UtcInstant;
+  readonly permitHeld: boolean;
+  readonly stopActor?: string;
+  readonly stopEvidence?: string;
+}
+
+export interface ArchivedWorkEventV1 {
+  readonly revision: SequenceNumber;
+  readonly kind: NonnegativeInteger;
+  readonly recordedAt: UtcInstant;
+  readonly attempts: NonnegativeInteger;
+  readonly previousState?: NonnegativeInteger;
+  readonly state: NonnegativeInteger;
+  readonly actionId?: DashedUuid;
+  readonly failureCode?: string;
+  readonly external?: ArchivedWorkWaitV1;
+}

@@ -6,6 +6,58 @@ using System.Text.Json.Serialization;
 
 namespace Bifrost.Contracts;
 
+/// <summary>The original audited action, including its committed decision and resulting work revision.</summary>
+public sealed record ArchivedWorkActionV1(
+    long SchemaVersion,
+    string SourceSchema,
+    string Tenant,
+    string Pool,
+    string WorkId,
+    string ActionId,
+    long Kind,
+    string Actor,
+    string Reason,
+    long ResultingRevision,
+    long State,
+    string? Evidence = null,
+    long? ExpectedRevision = null,
+    long? Disposition = null,
+    string? ChildWorkId = null);
+
+/// <summary>One original Bifrost journal revision with source-native state and kind codes.</summary>
+public sealed record ArchivedWorkEventV1(
+    long Revision,
+    long Kind,
+    DateTimeOffset RecordedAt,
+    long Attempts,
+    long State,
+    long? PreviousState = null,
+    string? ActionId = null,
+    string? FailureCode = null,
+    ArchivedWorkWaitV1? External = null);
+
+/// <summary>A page of original events identified by the database-bound source, tenant, pool and work.</summary>
+public sealed record ArchivedWorkHistoryV1(
+    long SchemaVersion,
+    string SourceSchema,
+    string Tenant,
+    string Pool,
+    string WorkId,
+    long WorkRevision,
+    bool HistoryExpired,
+    ArchivedWorkEventV1[] Events);
+
+/// <summary>The external-job evidence committed with an original portable dispatch event.</summary>
+public sealed record ArchivedWorkWaitV1(
+    long Failures,
+    long Waits,
+    bool PermitHeld,
+    string? Reason = null,
+    DateTimeOffset? RecheckAt = null,
+    DateTimeOffset? Deadline = null,
+    string? StopActor = null,
+    string? StopEvidence = null);
+
 /// <summary>Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.</summary>
 public sealed record ArtifactRefV1(
     long SchemaVersion,
@@ -425,6 +477,10 @@ public sealed record RoleBindingV1(
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     UseStringEnumConverter = true,
     Converters = [typeof(WireUtcInstantConverter), typeof(WireIntegerConverter)])]
+[JsonSerializable(typeof(ArchivedWorkActionV1))]
+[JsonSerializable(typeof(ArchivedWorkEventV1))]
+[JsonSerializable(typeof(ArchivedWorkHistoryV1))]
+[JsonSerializable(typeof(ArchivedWorkWaitV1))]
 [JsonSerializable(typeof(ArtifactRefV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]
 [JsonSerializable(typeof(HostRoleV1))]

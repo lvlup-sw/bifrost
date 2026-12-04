@@ -1,0 +1,146 @@
+using System.Net;
+using System.Net.Http.Headers;
+
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ArchivedJournalReadsOriginalRevisionsAndSeparatelyGrantedAudit(bool portable)
+    {
+        var database = "archive_" + Guid.NewGuid().ToString("N");
+        var schema = portable ? "bifrost_v3_archive" : "bifrost_durable";
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await using (var create = admin.CreateCommand($"""CREATE DATABASE "{database}" """))
+        {
+            await create.ExecuteNonQueryAsync();
+        }
+
+        try
+        {
+            settings.Database = database;
+            await using var source = NpgsqlDataSource.Create(settings.ConnectionString);
+            var work = new RetainedBifrostWork(schema, "pool/a", Guid.NewGuid());
+            var actionId = Guid.NewGuid();
+            await SeedArchiveAsync(source, work, actionId, portable);
+            settings.Options = "-c default_transaction_read_only=on";
+            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            var builder = WebApplication.CreateSlimBuilder();
+            builder.Logging.ClearProviders();
+            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+            builder.Services.AddAuthentication("fixture")
+                .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
+            builder.Services.AddBifrostJobHttp();
+            builder.Services.AddStrategosRetainedBifrostJournal<ArchiveFixtureAccess>(readOnly, schema);
+            await using var app = builder.Build();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapBifrostArchivedWork();
+            await app.StartAsync();
+            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+            var client = new BifrostClient(http);
+            var first = await client.ReadArchivedHistoryAsync("tenant-test", work, limit: 1);
+            await Assert.That(first!.Events.Single().Revision).IsEqualTo(1L);
+            var next = await client.ReadArchivedHistoryAsync("tenant-test", work, first.Events[0].Revision);
+            var entry = next!.Events.Single();
+            await Assert.That(entry.Revision).IsEqualTo(2L);
+            await Assert.That(next.WorkRevision).IsEqualTo(2L);
+            await Assert.That(entry.ActionId).IsEqualTo(actionId.ToString("D"));
+            await Assert.That(entry.External?.Waits).IsEqualTo(portable ? 17L : (long?)null);
+            await Assert.That((await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 2))!.Events).IsEmpty();
+            await Assert.That(entry.External?.StopEvidence).IsEqualTo(portable ? "stop-proof" : null);
+            var audit = await client.ReadArchivedActionAsync("tenant-test", work, actionId);
+            await Assert.That(audit!.Actor).IsEqualTo("original-actor");
+            await Assert.That(audit.Evidence).IsEqualTo("held-receipt");
+            await Assert.That(audit.ResultingRevision).IsEqualTo(entry.Revision);
+            await Assert.That(await client.ReadArchivedActionAsync("tenant-test", work, Guid.NewGuid())).IsNull();
+            await Assert.That(await client.ReadArchivedHistoryAsync("tenant-test", work with { SourceSchema = "elsewhere" })).IsNull();
+            await Assert.That(await client.ReadArchivedHistoryAsync("tenant-test", work with { Pool = "Pool/A" })).IsNull();
+
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
+            var readWithoutAudit = await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 1);
+            await Assert.That(readWithoutAudit!.Events.Single().External?.StopEvidence).IsNull();
+            await Assert.That(await client.ReadArchivedActionAsync("tenant-test", work, actionId)).IsNull();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
+            await Assert.That(await client.ReadArchivedHistoryAsync("tenant-other", work)).IsNull();
+
+            await using var expire = source.CreateCommand($"""
+                DELETE FROM "{schema}".work_event;
+                UPDATE "{schema}".work SET history_expired = true;
+                """);
+            await expire.ExecuteNonQueryAsync();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+            var expired = await client.ReadArchivedHistoryAsync("tenant-test", work);
+            await Assert.That(expired!.HistoryExpired).IsTrue();
+            await Assert.That(expired.Events).IsEmpty();
+        }
+        finally
+        {
+            await using var drop = admin.CreateCommand($"""DROP DATABASE "{database}" WITH (FORCE) """);
+            await drop.ExecuteNonQueryAsync();
+        }
+    }
+
+    private sealed class ArchiveFixtureAccess : IRetainedBifrostJournalAccess
+    {
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool actionAudit,
+            CancellationToken cancellationToken) => ValueTask.FromResult(!actionAudit || principal.ActorId == "producer");
+    }
+
+    private static async Task SeedArchiveAsync(NpgsqlDataSource source, RetainedBifrostWork work, Guid actionId, bool portable)
+    {
+        using var stream = typeof(WorkflowCoordinatorTests).Assembly.GetManifestResourceStream(portable ? "Archive.Portable.sql" : "Archive.Legacy.sql")!;
+        using var reader = new StreamReader(stream);
+        var sql = await reader.ReadToEndAsync();
+        string schema = work.SourceSchema;
+        await using var migration = source.CreateCommand(portable ? sql.Replace("bifrost_v3", schema, StringComparison.Ordinal) : sql);
+        await migration.ExecuteNonQueryAsync();
+        await using var pool = source.CreateCommand($"""INSERT INTO "{schema}".pool (name) VALUES ($1)""");
+        pool.Parameters.AddWithValue(work.Pool);
+        await pool.ExecuteNonQueryAsync();
+
+        string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
+        string extraValues = portable ? ", 1, 0, 0, 2" : string.Empty;
+        await using var item = source.CreateCommand($"""
+            INSERT INTO "{schema}".work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at{extraColumns})
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(){extraValues})
+            """);
+        item.Parameters.AddWithValue(work.Pool);
+        item.Parameters.AddWithValue(work.WorkId);
+        await item.ExecuteNonQueryAsync();
+        await using var audit = source.CreateCommand($"""
+            INSERT INTO "{schema}".work_action (pool, tenant, work_id, action_id, kind, actor, reason, evidence,
+                expected_revision, disposition, resulting_revision, state)
+            VALUES ($1, 'tenant-test', $2, $3, 0, 'original-actor', 'operator-reason', 'held-receipt', 1, NULL, 2, 6)
+            """);
+        audit.Parameters.AddWithValue(work.Pool);
+        audit.Parameters.AddWithValue(work.WorkId);
+        audit.Parameters.AddWithValue(actionId);
+        await audit.ExecuteNonQueryAsync();
+        var events = portable
+            ? $"""
+                INSERT INTO "{schema}".work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence)
+                VALUES ($1, 1, 1, now(), 0, 0, NULL, 0, NULL), ($1, 2, 20, now(), 1, 7, $2, 17, 'stop-proof')
+                """
+            : $"""UPDATE "{schema}".work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
+        await using var history = source.CreateCommand(events);
+        history.Parameters.AddWithValue(work.WorkId);
+        history.Parameters.AddWithValue(actionId);
+        await history.ExecuteNonQueryAsync();
+    }
+}

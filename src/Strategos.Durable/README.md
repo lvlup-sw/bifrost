@@ -47,6 +47,25 @@ A coordinator host with an explicit operator policy, a pinned worker effect plan
 
 The worker effect journal gives each tenant, occurrence ID and item key one original visit owner. Claims from a different visit receive a conflict before the journal grants a send or starts a transactional effect. An exact original visit retry keeps the original effect case, first-send time and replay deadline. Historical competing cases remain available for evidence review and prevent further grants for their key. Workflow-terminal publication uses its own original anchor and prior-publication gate.
 
+
+### Original Bifrost work history
+
+Register `AddStrategosRetainedBifrostJournal<TAccess>(readOnlyDataSource, sourceSchema)`
+for the original `bifrost_durable` inbox or an explicitly selected `bifrost_v3_*`
+portable schema. Use a read-only source login. The host owns the persisted source
+binding. Its access policy checks the current actor, tenant, source, pool and work
+identity and grants action-audit reads separately. Use the same bound source
+throughout pagination.
+
+Read `IRetainedBifrostJournal.ReadHistoryAsync` with the original work ID.
+Entries retain their original revision, event kind, state, attempt and timestamp.
+Legacy and portable state codes follow the original schema. Portable rows also
+carry failure and wait counts, the recheck time, deadline and retained permit.
+Pass the last returned revision as the exclusive cursor. `HistoryExpired` reports
+the source retention decision. Missing work and denied scopes return no page.
+Use `ReadActionAsync` with the exact action ID for its committed actor, disposition,
+revision and child receipt. Native allocation and attempt journals use their own
+cursors.
 ### Worker-only admission and tenant headroom
 
 Create one versioned input declaration with `RemoteJobInput.Create(jobKey, schemaId, jsonTypeInfo, validate)`. Register it with `AddStrategosTypedJobAdmission(input)` in a worker host. Resolve `GetRequiredKeyedService<IRemoteJobAdmission>(jobKey)` and submit the original request from `IssueWorkflowJobAsync` with a trusted tenant and actor. An HTTP host can pass the same declaration to `AddBifrostHttpJob(input, authorize)`. Both carriers check the input before admitting. When a validator changes, an authorized exact receipt lookup can still recover already committed work.

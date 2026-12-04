@@ -694,5 +694,30 @@
     "contract": "JobTenantCountsV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":-1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
+
+  },
+  {
+    "name": "original portable wait",
+    "contract": "ArchivedWorkHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_reports\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"workRevision\":5,\"historyExpired\":false,\"events\":[{\"revision\":3,\"kind\":20,\"recordedAt\":\"2028-02-29T12:00:00Z\",\"attempts\":2,\"state\":7,\"external\":{\"failures\":1,\"waits\":2,\"permitHeld\":true,\"reason\":\"processing\"}}]}"
+  },
+  {
+    "name": "invalid original revision",
+    "contract": "ArchivedWorkHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_reports\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"workRevision\":0,\"historyExpired\":false,\"events\":[{\"revision\":3,\"kind\":20,\"recordedAt\":\"2028-02-29T12:00:00Z\",\"attempts\":2,\"state\":7,\"external\":{\"failures\":1,\"waits\":2,\"permitHeld\":true,\"reason\":\"processing\"}}]}"
+  },
+  {
+    "name": "original vendor action",
+    "contract": "ArchivedWorkActionV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"actionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"kind\":1,\"actor\":\"operator\",\"reason\":\"settled\",\"state\":3,\"resultingRevision\":3}"
+  },
+  {
+    "name": "invalid original action id",
+    "contract": "ArchivedWorkActionV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"actionId\":\"different\",\"kind\":1,\"actor\":\"operator\",\"reason\":\"settled\",\"state\":3,\"resultingRevision\":3}"
   }
 ]

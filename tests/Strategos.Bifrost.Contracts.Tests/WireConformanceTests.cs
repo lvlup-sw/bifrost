@@ -22,6 +22,8 @@ public sealed class WireConformanceTests
             {
                 written = contract switch
                 {
+                    nameof(ArchivedWorkHistoryV1) => RoundTrip<ArchivedWorkHistoryV1>(bytes),
+                    nameof(ArchivedWorkActionV1) => RoundTrip<ArchivedWorkActionV1>(bytes),
                     nameof(ArtifactRefV1) => RoundTrip<ArtifactRefV1>(bytes),
                     nameof(DispatchConflictV2) => RoundTrip<DispatchConflictV2>(bytes),
                     nameof(HostRoleV1) => RoundTrip<HostRoleV1>(bytes),

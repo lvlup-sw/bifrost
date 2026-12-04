@@ -31,3 +31,8 @@ The budget includes earlier attempts and delays. If the requested delay
 reaches the remaining budget, the caller receives the original response and
 can use its Retry-After to schedule a durable retry. Keep the original
 operation identity and external deadline when rescheduling.
+
+Use `ReadArchivedHistoryAsync` and `ReadArchivedActionAsync` on an archive-enabled
+host. Supply the expected tenant, configured original source schema, pool and work
+ID. Resume original history with the last original revision. A pruned journal
+reports `HistoryExpired`. Native outcome and attempt cursors are distinct.

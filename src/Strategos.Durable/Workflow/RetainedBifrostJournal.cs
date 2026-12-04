@@ -1,0 +1,157 @@
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+
+using Strategos.Execution;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>Separately authorizes event history and audit evidence for an exact archived work item.</summary>
+public interface IRetainedBifrostJournalAccess
+{
+    /// <summary>Checks the current actor and tenant against the configured source schema, pool, work and requested audit capability.</summary>
+    ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work,
+        bool actionAudit, CancellationToken cancellationToken);
+}
+
+/// <summary>Registers an authorized reader of the application's read-only Bifrost source.</summary>
+public static class RetainedBifrostJournalRegistration
+{
+    /// <summary>Binds each scope to the host-selected archive source and its current access policy.</summary>
+    public static IServiceCollection AddStrategosRetainedBifrostJournal<TAccess>(this IServiceCollection services,
+        NpgsqlDataSource source, string sourceSchema) where TAccess : class, IRetainedBifrostJournalAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddScoped<TAccess>();
+        return services.AddScoped<IRetainedBifrostJournal>(provider =>
+            new RetainedBifrostJournal(source, sourceSchema, provider.GetRequiredService<TAccess>()));
+    }
+}
+
+/// <summary>Reads original Bifrost inbox or portable event revisions and committed actions from a host-bound source.</summary>
+public sealed class RetainedBifrostJournal : IRetainedBifrostJournal
+{
+    private readonly NpgsqlDataSource source;
+    private readonly string schema;
+    private readonly IRetainedBifrostJournalAccess access;
+
+    /// <summary>Binds the original read-only data source and its tenant-aware operator policy.</summary>
+    public RetainedBifrostJournal(NpgsqlDataSource source, string sourceSchema, IRetainedBifrostJournalAccess access)
+    {
+        this.source = source ?? throw new ArgumentNullException(nameof(source));
+        this.access = access ?? throw new ArgumentNullException(nameof(access));
+        const string prefix = "bifrost_v3_";
+        if (sourceSchema != "bifrost_durable" && (sourceSchema is not { Length: > 11 and <= 63 } ||
+            !sourceSchema.StartsWith(prefix, StringComparison.Ordinal) ||
+            sourceSchema.AsSpan(prefix.Length).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789_")))
+        {
+            throw new ArgumentException("Expected the original inbox schema or a portable runtime schema.", nameof(sourceSchema));
+        }
+
+        this.schema = sourceSchema;
+    }
+
+    /// <summary>Reads committed revisions strictly after the supplied revision in original order.</summary>
+    public async ValueTask<ArchivedWorkHistoryV1?> ReadHistoryAsync(RemoteJobPrincipal principal, RetainedBifrostWork work,
+        long afterRevision = 0, int limit = 100, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(afterRevision);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 200);
+        if (!await this.AllowsAsync(principal, work, false, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var portable = this.schema != "bifrost_durable";
+        bool includeAudit = portable && await this.AllowsAsync(principal, work, true, cancellationToken).ConfigureAwait(false);
+        var external = portable ? ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence" : string.Empty;
+        await using var query = this.source.CreateCommand($"""
+            SELECT w.revision, w.history_expired, e.revision, e.kind, e.recorded_at, e.attempts, e.previous_state,
+                e.state, e.action_id, e.failure_code{external}
+            FROM "{this.schema}".work AS w
+            LEFT JOIN LATERAL (
+                SELECT * FROM "{this.schema}".work_event
+                WHERE work_id = w.work_id AND revision > $4 ORDER BY revision LIMIT $5
+            ) AS e ON true
+            WHERE w.pool COLLATE pg_catalog."C" = $1 AND w.tenant COLLATE pg_catalog."C" = $2 AND w.work_id = $3
+            ORDER BY e.revision
+            """);
+        Bind(query, principal, work);
+        query.Parameters.AddWithValue(afterRevision);
+        query.Parameters.AddWithValue(limit);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        var events = new List<ArchivedWorkEventV1>();
+        var revision = reader.GetInt64(0);
+        var expired = reader.GetBoolean(1);
+        do
+        {
+            if (!await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false))
+            {
+                var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
+                    reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
+                    includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
+                events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false),
+                    reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
+                    Text(reader, 9), externalEvidence));
+            }
+        }
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+
+        return new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), revision, expired, [.. events]);
+    }
+
+    /// <summary>Reads the exact scope and original committed receipt for an operator action.</summary>
+    public async ValueTask<ArchivedWorkActionV1?> ReadActionAsync(RemoteJobPrincipal principal, RetainedBifrostWork work,
+        Guid actionId, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(actionId, Guid.Empty);
+        if (!await this.AllowsAsync(principal, work, true, cancellationToken).ConfigureAwait(false))
+        {
+            return null;
+        }
+
+        await using var query = this.source.CreateCommand($"""
+            SELECT action_id, kind, actor, reason, evidence, expected_revision, disposition, resulting_revision, state, child_work_id
+            FROM "{this.schema}".work_action
+            WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3 AND action_id = $4
+            """);
+        Bind(query, principal, work);
+        query.Parameters.AddWithValue(actionId);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+            ? new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), reader.GetGuid(0).ToString("D"),
+                reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(7), reader.GetInt32(8),
+                Text(reader, 4), Optional<long>(reader, 5), Optional<int>(reader, 6), Optional<Guid>(reader, 9)?.ToString("D"))
+            : null;
+    }
+
+    private static T? Optional<T>(NpgsqlDataReader reader, int index) where T : struct =>
+        reader.IsDBNull(index) ? null : reader.GetFieldValue<T>(index);
+
+    private static string? Text(NpgsqlDataReader reader, int index) =>
+        reader.IsDBNull(index) ? null : reader.GetString(index);
+
+    private static void Bind(NpgsqlCommand query, RemoteJobPrincipal principal, RetainedBifrostWork work)
+    {
+        query.Parameters.AddWithValue(work.Pool);
+        query.Parameters.AddWithValue(principal.TenantId);
+        query.Parameters.AddWithValue(work.WorkId);
+    }
+
+    private ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool audit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(work);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal.TenantId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(principal.ActorId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(work.Pool);
+        ArgumentOutOfRangeException.ThrowIfEqual(work.WorkId, Guid.Empty);
+        return this.schema == work.SourceSchema ? this.access.AllowsAsync(principal, work, audit, ct) : ValueTask.FromResult(false);
+    }
+}

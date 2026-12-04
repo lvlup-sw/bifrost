@@ -9,7 +9,7 @@ using Strategos.Durable.Workflow;
 namespace Bifrost.Client;
 
 /// <summary>Submits typed jobs and reads retained receipts or status using an authenticated HTTP transport.</summary>
-public sealed class BifrostClient
+public sealed partial class BifrostClient
 {
     private const int MaxReceiptBytes = 16 * 1024;
     private const int MaxHistoryBytes = 64 * 1024;

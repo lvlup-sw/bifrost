@@ -27,6 +27,33 @@ internal static class JobHttpProtocol
 
     private const string CollisionKind = "operationKeyCollision";
 
+    internal const string ArchiveWork = "/archive/{sourceSchema}/work/{workId:guid}";
+
+    internal static bool Matches(RetainedBifrostWork work, string tenant, long after, int limit, ArchivedWorkHistoryV1 page)
+    {
+        if (page.SourceSchema != work.SourceSchema || page.Pool != work.Pool || page.WorkId != work.WorkId.ToString("D") ||
+            page.Tenant != tenant || page.Events is null || page.Events.Length > limit)
+        {
+            return false;
+        }
+
+        foreach (var entry in page.Events)
+        {
+            if (entry is null || entry.Revision <= after || entry.Revision > page.WorkRevision)
+            {
+                return false;
+            }
+
+            after = entry.Revision;
+        }
+
+        return true;
+    }
+
+    internal static bool Matches(RetainedBifrostWork work, string tenant, Guid actionId, ArchivedWorkActionV1 action) =>
+        action.SourceSchema == work.SourceSchema && action.Pool == work.Pool && action.Tenant == tenant &&
+        action.WorkId == work.WorkId.ToString("D") && action.ActionId == actionId.ToString("D");
+
     internal static string ClassSearchSegment(WorkflowWorkClass workClass) => workClass switch
     {
         WorkflowWorkClass.Batch => "/batch",

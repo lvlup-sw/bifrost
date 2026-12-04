@@ -26,7 +26,6 @@ To expose committed work decisions, register `AddStrategosDurableWorkActionAudit
 
 For a protected operator rerun, register `AddStrategosDurableRemoteEffectFreeReruns` with the application's exact operator grant and map `MapBifrostEffectFreeReruns`. `BifrostEffectFreeRerunClient` submits the parent work ID, reviewed revision, decision ID and reason. Keep these values stable on retry to recover the original child ID. The command checks the current visit and operator grants and only replaces work with a closed, pinned effect-free launch and no effect case. An application can separately register the authorized lineage reader.
 
-// hint: Logic changed on both sides. Requires understanding intent of each change.
 For in-process pool readiness, call `AddHealthChecks().AddStrategosLocalPoolHealth(poolKey)` after configuring the compiled local dispatcher. A queue above 95% pending capacity reports degraded. A missing, paused or stopped pool reports unhealthy. The host chooses the health endpoint and its access policy. The check reports only aggregate pool counts.
 
 A host with compiled local schedules can call `AddHealthChecks().AddStrategosLocalScheduleHealth()`. The check observes the actual delivery loop, including an overdue pass, a planned retry and an exhausted restart budget. It reports unhealthy if more than half of its last 100 observed dispatches failed. It uses counts from the hosted scheduler and leaves endpoint mapping to the host.
@@ -37,3 +36,11 @@ A host can also register `AddStrategosDurableLegacyWorkStopAudit<TAccess>()` and
 To expose the audit of an already-issued effect-free replacement, also register `AddStrategosDurableLegacyWorkRerunAudit<TAccess>()` and the separate lineage grant. Map the historical URL once with `MapBifrostLegacyWorkAudit()`. The lookup checks the committed parent decision and discloses the child only under current lineage visibility.
 
 A host can register `AddStrategosDurableRemoteExternalReruns<TAccess>()` with its scoped external-transfer policy and map `MapBifrostExternalReruns()`. Post the same reviewed work revision and reason to the work URL followed by `/effects/{caseId}/revisions/{caseRevision}/reruns/{decisionId}`. The reviewed case must cover the single effect pinned at launch, with verified exclusion of its last send and time left in its original replay window. The replacement keeps the original effect identity, journal and replay deadline. Read the returned child work ID through the normal lineage and status APIs. Older launches without the pinned effect declaration remain ineligible.
+
+An archive host can call `MapBifrostArchivedWork()` after registering its principal
+resolver and retained Bifrost journal. Its authenticated GET endpoints are
+`/bifrost/v1/archive/{sourceSchema}/work/{workId}/history?pool=...&after=...&limit=...`
+and `/bifrost/v1/archive/{sourceSchema}/work/{workId}/actions/{actionId}?pool=...`.
+These read original journal entries and original action receipts. The source
+schema must match the host registration. The journal derives tenant scope from
+the authenticated principal and checks its history or action grant on each read.

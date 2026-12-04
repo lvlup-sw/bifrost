@@ -441,3 +441,60 @@ model DispatchConflictV2 {
   operationKey: Identifier;
   generation: SequenceNumber;
 }
+
+@doc("The external-job evidence committed with an original portable dispatch event.")
+model ArchivedWorkWaitV1 {
+  failures: NonnegativeInteger;
+  waits: NonnegativeInteger;
+  reason?: string;
+  recheckAt?: UtcInstant;
+  deadline?: UtcInstant;
+  permitHeld: boolean;
+  stopActor?: string;
+  stopEvidence?: string;
+}
+
+@doc("One original Bifrost journal revision with source-native state and kind codes.")
+model ArchivedWorkEventV1 {
+  revision: SequenceNumber;
+  kind: NonnegativeInteger;
+  recordedAt: UtcInstant;
+  attempts: NonnegativeInteger;
+  previousState?: NonnegativeInteger;
+  state: NonnegativeInteger;
+  actionId?: DashedUuid;
+  failureCode?: string;
+  external?: ArchivedWorkWaitV1;
+}
+
+@doc("A page of original events identified by the database-bound source, tenant, pool and work.")
+model ArchivedWorkHistoryV1 {
+  schemaVersion: 1;
+  sourceSchema: string;
+  tenant: string;
+  pool: string;
+  workId: DashedUuid;
+  workRevision: SequenceNumber;
+  historyExpired: boolean;
+  @maxItems(200)
+  events: ArchivedWorkEventV1[];
+}
+
+@doc("The original audited action, including its committed decision and resulting work revision.")
+model ArchivedWorkActionV1 {
+  schemaVersion: 1;
+  sourceSchema: string;
+  tenant: string;
+  pool: string;
+  workId: DashedUuid;
+  actionId: DashedUuid;
+  kind: NonnegativeInteger;
+  actor: string;
+  reason: string;
+  evidence?: string;
+  expectedRevision?: NonnegativeInteger;
+  disposition?: NonnegativeInteger;
+  resultingRevision: SequenceNumber;
+  state: NonnegativeInteger;
+  childWorkId?: DashedUuid;
+}
