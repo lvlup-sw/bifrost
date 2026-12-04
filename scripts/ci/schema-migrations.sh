@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Requires a disposable local PostgreSQL service with createdb and psql, and an installed tool.
 set -euo pipefail
+: "${SCHEMA_TEST_INDEPENDENT_CONTAINER:?Set the independent PostgreSQL witness container id}"
 : "${SCHEMA_TEST_CONTAINER:?Set the disposable PostgreSQL container id}"
 : "${SCHEMA_TEST_CONNECTION:?Set the PostgreSQL connection string without a Database key}"
 : "${SCHEMA_TEST_TOOL:?Set the path to the installed bifrost-schema executable}"
@@ -42,7 +43,13 @@ VALUES ('tenant','00000000-0000-0000-0000-000000000001','scope',1,'pool','delive
 SQL
 }
 
+export BIFROST_SCHEMA_WORKLOAD_SYSTEM
+BIFROST_SCHEMA_WORKLOAD_SYSTEM=$("$engine" exec "$SCHEMA_TEST_INDEPENDENT_CONTAINER" psql -XAtq -U postgres -c 'SELECT system_identifier FROM pg_control_system()')
 create "$candidate_db"
+same_system=$(sql "$candidate_db" -c 'SELECT system_identifier FROM pg_control_system()')
+[[ "$same_system" != "$BIFROST_SCHEMA_WORKLOAD_SYSTEM" ]]
+BIFROST_SCHEMA_WORKLOAD_SYSTEM="$same_system" reject run_tool apply catalog 20261204000001_InitialCatalog
+[[ $(sql "$candidate_db" -c "SELECT to_regnamespace('strategos_recovery') IS NULL") == t ]]
 for store in allocator effects scheduler control catalog runner; do
     target=$(target_for "$store")
     case "$store" in

@@ -47,6 +47,7 @@ public sealed class DmlOnlySchemaHostTests
                     """, setup);
                 await grant.ExecuteNonQueryAsync(ct.Token);
             }
+
             await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", setup);
             await historyProtection.ExecuteNonQueryAsync(ct.Token);
         }

@@ -27,6 +27,23 @@ try
     };
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(cancel.Token).ConfigureAwait(false);
+    var workloadSystem = Environment.GetEnvironmentVariable("BIFROST_SCHEMA_WORKLOAD_SYSTEM");
+    if (args[1] is "control" or "catalog" || (args[1] == "runner" && workloadSystem is not null))
+    {
+        if (!ulong.TryParse(workloadSystem, System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture, out var expected) || expected == 0)
+        {
+            throw new InvalidOperationException("Set BIFROST_SCHEMA_WORKLOAD_SYSTEM to the protected workload's PostgreSQL system identifier.");
+        }
+
+        await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", connection);
+        if (await identity.ExecuteScalarAsync(cancel.Token).ConfigureAwait(false) is not string actual
+            || actual == expected.ToString(System.Globalization.CultureInfo.InvariantCulture))
+        {
+            throw new InvalidOperationException("The selected store must be independent of the protected workload cluster.");
+        }
+    }
+
     await using var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancel.Token).ConfigureAwait(false);
     var operation = args[0];
     SchemaPlan plan;

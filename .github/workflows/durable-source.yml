@@ -49,6 +49,7 @@ jobs:
       - name: Verify installed PostgreSQL schema tool
         env:
           SCHEMA_TEST_CONTAINER: ${{ job.services.workload.id }}
+          SCHEMA_TEST_INDEPENDENT_CONTAINER: ${{ job.services.recovery.id }}
           SCHEMA_TEST_CONNECTION: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Username=postgres
         run: |
           set -euo pipefail
