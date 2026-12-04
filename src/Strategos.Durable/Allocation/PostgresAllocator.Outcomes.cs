@@ -202,7 +202,7 @@ public sealed partial class PostgresAllocator
     internal static async Task<Guid?> FindRetainedInvocationAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, CancellationToken cancellationToken)
     {
-        await using var command = Command(transaction, """
+        await using var command = ReadCommand(transaction, """
             SELECT invocation_id FROM strategos_allocation.intent
             WHERE tenant = $1 AND work_id = $2 AND pruned_at IS NULL
             """, tenant, workId);
@@ -212,7 +212,7 @@ public sealed partial class PostgresAllocator
     internal async Task<AllocationStatusSnapshot?> FindStatusAsync(
         NpgsqlTransaction transaction, DispatchIntent intent, string pool, CancellationToken cancellationToken, bool includeAttempts = false)
     {
-        await using var command = Command(transaction, """
+        await using var command = ReadCommand(transaction, """
             SELECT invocation_id, work_id, admitted_at, revision, outcome_kind,
                    COALESCE(lease_expires_at > statement_timestamp(), false),
                    CASE WHEN $7 THEN COALESCE((SELECT MAX(attempt) FROM strategos_allocation.attempt_event a

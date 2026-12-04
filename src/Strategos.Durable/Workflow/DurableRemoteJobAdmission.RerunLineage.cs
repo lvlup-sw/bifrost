@@ -62,7 +62,16 @@ internal sealed partial class DurableRemoteJobAdmission
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
         var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
-        if (child is not { Document.RerunLineage: { } lineage } || lineage.ParentWorkId == workId || lineage.RootWorkId == workId ||
+        return child is null ? null : await this.ReadRerunLineageAsync(transaction, session, principal, job, child, authority, ct)
+            .ConfigureAwait(false);
+    }
+
+    private async Task<JobRerunLineageV1?> ReadRerunLineageAsync(NpgsqlTransaction transaction, IDocumentSession session,
+        RemoteJobPrincipal principal, JobKeyV1 job, RetainedLineageVisit child, IRemoteWorkflowRerunLineageAccess authority,
+        CancellationToken ct)
+    {
+        Guid workId = child.Receipt.WorkId;
+        if (child.Document.RerunLineage is not { } lineage || lineage.ParentWorkId == workId || lineage.RootWorkId == workId ||
             !await authority.AllowsAsync(principal, child.Document.Visit.Intent, ct).ConfigureAwait(false))
         {
             return null;

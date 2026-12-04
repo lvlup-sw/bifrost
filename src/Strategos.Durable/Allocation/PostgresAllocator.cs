@@ -390,7 +390,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
     }
 
     /// <summary>Reads a retained receipt by its tenant-scoped operation key.</summary>
-    /// <param name="transaction">The caller's active read-committed transaction.</param>
+    /// <param name="transaction">The caller's active read-committed or repeatable-read transaction.</param>
     /// <param name="tenant">Authorized tenant.</param>
     /// <param name="scope">Workflow generation scope.</param>
     /// <param name="pool">Execution pool.</param>
@@ -405,7 +405,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         ValidateKey(scope, nameof(scope));
         ValidateKey(pool, nameof(pool));
         ValidateKey(operationKey, nameof(operationKey));
-        await using var command = Command(
+        await using var command = ReadCommand(
             transaction,
             """
             SELECT invocation_id, work_id, admitted_at
@@ -533,6 +533,23 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             throw new InvalidOperationException("Allocation requires a read-committed transaction.");
         }
 
+        return CreateCommand(transaction, connection, sql, parameters);
+    }
+
+    private static NpgsqlCommand ReadCommand(NpgsqlTransaction transaction, string sql, params object[] parameters)
+    {
+        ArgumentNullException.ThrowIfNull(transaction);
+        var connection = transaction.Connection ?? throw new InvalidOperationException("The transaction must be active.");
+        if (transaction.IsolationLevel is not (IsolationLevel.ReadCommitted or IsolationLevel.RepeatableRead))
+        {
+            throw new InvalidOperationException("Allocation reads require a read-committed or repeatable-read transaction.");
+        }
+
+        return CreateCommand(transaction, connection, sql, parameters);
+    }
+
+    private static NpgsqlCommand CreateCommand(NpgsqlTransaction transaction, NpgsqlConnection connection, string sql, object[] parameters)
+    {
         var command = new NpgsqlCommand(sql, connection, transaction);
         foreach (var parameter in parameters)
         {

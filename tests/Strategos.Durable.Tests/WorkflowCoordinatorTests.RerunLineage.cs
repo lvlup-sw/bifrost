@@ -59,6 +59,8 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddStrategosDurableRerunLineage<FixtureLineageAccess>();
         builder.Services.AddSingleton<ILegacyWorkStatusAliasResolver>(aliases);
         builder.Services.AddStrategosDurableLegacyWorkStatus();
+        builder.Services.AddSingleton(actions.ServiceProvider.GetRequiredService<WorkflowTransactions>());
+        builder.Services.AddStrategosDurableWorkStop<FixtureStopAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
@@ -185,6 +187,42 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         rights.DeniedInvocation = null;
+        var legacyReadOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var continueLegacyRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rights.BeforeVisitAccess = async (intent, token) =>
+        {
+            if (intent.Address == replacement.Child)
+            {
+                legacyReadOpened.TrySetResult();
+                await continueLegacyRead.Task.WaitAsync(token);
+            }
+        };
+        var inFlight = ReadLegacyAsync(operatorHttp, workId);
+        try
+        {
+            await legacyReadOpened.Task.WaitAsync(ct);
+            rights.BeforeVisitAccess = null;
+            await using var stopScope = app.Services.CreateAsyncScope();
+            var stop = stopScope.ServiceProvider.GetRequiredService<IRemoteJobWorkStop>();
+            var stopped = await stop.RequestStopAsync(new(original.Address.Tenant, "different-actor"), job, workId,
+                Guid.NewGuid(), "Stop while a historical status read is in progress.", ct);
+            await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
+        }
+        finally
+        {
+            rights.BeforeVisitAccess = null;
+            continueLegacyRead.TrySetResult();
+        }
+
+        var beforeStop = await inFlight;
+        await Assert.That(beforeStop.State).IsEqualTo(LegacyWorkState.Pending);
+        await Assert.That(beforeStop.Revision).IsEqualTo(0);
+        await Assert.That(beforeStop.CancellationRequested).IsFalse();
+        var afterStop = await ReadLegacyAsync(operatorHttp, workId);
+        await Assert.That(afterStop.State).IsEqualTo(LegacyWorkState.Cancelled);
+        await Assert.That(afterStop.Revision).IsEqualTo(1);
+        await Assert.That(afterStop.CancellationRequested).IsTrue();
+
         await Assert.That(await fixture.PruneReceiptAsync(original.Address.Tenant, original.WorkId)).IsTrue();
         await RefusedAsync(operatorHttp, job, workId);
         await RefuseLegacyAsync(operatorHttp, "invoice-v2", original.WorkId);
@@ -271,9 +309,18 @@ public sealed partial class WorkflowCoordinatorTests
 
         public bool LineageAllowed { get; set; } = true;
 
-        public ValueTask<bool> AllowsAsync(
-            RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(!submit && principal.TenantId == intent.Run.Tenant && intent.InvocationId != this.DeniedInvocation);
+        public Func<DispatchIntent, CancellationToken, Task>? BeforeVisitAccess { get; set; }
+
+        public async ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken)
+        {
+            if (this.BeforeVisitAccess is { } checkpoint)
+            {
+                await checkpoint(intent, cancellationToken);
+            }
+
+            return !submit && principal.TenantId == intent.Run.Tenant && intent.InvocationId != this.DeniedInvocation;
+        }
 
         public ValueTask<bool> AllowsAsync(
             RemoteJobPrincipal principal, DispatchIntent replacement, CancellationToken cancellationToken) =>

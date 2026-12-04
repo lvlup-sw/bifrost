@@ -2,6 +2,10 @@ using System.Data;
 
 using Bifrost.Contracts;
 
+using Marten.Services;
+
+using Npgsql;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -35,27 +39,37 @@ internal sealed partial class DurableRemoteJobAdmission
     internal async ValueTask<LegacyWorkStatusV2?> FindLegacyWorkStatusAsync(RemoteJobPrincipal principal, JobKeyV1 job, string physicalPool,
         Guid workId, IRemoteWorkflowRerunLineageAccess? lineageAccess, CancellationToken ct)
     {
-        var visit = await this.ResolveWorkAsync(principal, job, workId, ct).ConfigureAwait(false);
-        if (visit is null || visit.Route.Pool != physicalPool)
+        ArgumentNullException.ThrowIfNull(principal);
+        ArgumentNullException.ThrowIfNull(job);
+        if (workId == Guid.Empty || job.Service != activations.Current.Manifest.Service)
         {
             return null;
         }
 
-        var intent = visit.Visit.Intent;
-        AllocationStatusSnapshot? status;
-        await using (var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false))
-        await using (var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false))
+        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
+        await using (var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction))
         {
-            status = await allocator.FindStatusAsync(transaction, intent, physicalPool, ct, includeAttempts: true).ConfigureAwait(false);
+            await readOnly.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        if (status?.Receipt.WorkId != workId)
+        await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
+        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
+        if (retained is null || retained.Document.Route.Pool != physicalPool)
         {
             return null;
         }
 
-        var lineage = visit.RerunLineage is not null && lineageAccess is not null
-            ? await this.FindRerunLineageAsync(principal, job, workId, lineageAccess, ct).ConfigureAwait(false)
+        var visit = retained.Document.Visit;
+        var intent = visit.Intent;
+        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, ct, includeAttempts: true).ConfigureAwait(false);
+        if (status?.Receipt != retained.Receipt)
+        {
+            return null;
+        }
+
+        var lineage = lineageAccess is not null
+            ? await this.ReadRerunLineageAsync(transaction, session, principal, job, retained, lineageAccess, ct).ConfigureAwait(false)
             : null;
         var state = status.Outcome switch
         {
@@ -67,6 +81,6 @@ internal sealed partial class DurableRemoteJobAdmission
             _ => throw new InvalidOperationException("The allocator returned an unknown legacy status."),
         };
         return new(workId.ToString("D"), state, status.Attempts, status.Receipt.AdmittedAt, intent.Job.Name,
-            visit.Visit.CancellationRequested, status.Revision, lineage?.ParentWorkId.ToString("D"), lineage?.RootWorkId.ToString("D"));
+            visit.CancellationRequested, status.Revision, lineage?.ParentWorkId.ToString("D"), lineage?.RootWorkId.ToString("D"));
     }
 }
