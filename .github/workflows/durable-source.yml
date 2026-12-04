@@ -15,6 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
+      scheduler:
+        image: mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013c7b87b7a8e443bcd220d4fb37c32ced8ee23438719
+        ports:
+          - 8080/tcp
       workload:
         image: docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
         env:
@@ -68,6 +72,8 @@ jobs:
           fi
           SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
       - name: Verify local dispatch, schedules, search, and samples
+        env:
+          DURABLE_TASK_SCHEDULER_CONNECTION_STRING: Endpoint=http://127.0.0.1:${{ job.services.scheduler.ports['8080'] }};TaskHub=default;Authentication=None
         run: |
           set -euo pipefail
           dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
@@ -82,6 +88,7 @@ jobs:
           dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
           dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
           bash samples/Bifrost.RuntimeParity/verify.sh memory
+          dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
