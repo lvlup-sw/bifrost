@@ -107,7 +107,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             OperationId(claim.Occurrence.Id), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
+        if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
         {
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return false;
@@ -173,7 +173,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        if (!await LockClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false))
+        if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken, lockDelivery: false).ConfigureAwait(false))
         {
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return null;
@@ -237,7 +237,10 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 .ConfigureAwait(false);
         }
 
-        if (session is not null && !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false))
+        // Allocation may wait on the pool. Lock the occurrence only after allocation and recheck
+        // the exact lease before committing either the work identity or its delivery settlement.
+        if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false) ||
+            (session is not null && !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false)))
         {
             await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
@@ -309,8 +312,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return new(scope.Tenant, scope.Scope, generation, OperationId(id), id);
     }
 
-    private static async Task<bool> LockClaimAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        ScheduleDeliveryClaim claim, DateTimeOffset now, CancellationToken cancellationToken)
+    private static async Task<bool> CheckClaimAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
+        ScheduleDeliveryClaim claim, DateTimeOffset now, CancellationToken cancellationToken, bool lockDelivery = true)
     {
         var occurrence = claim.Occurrence;
         await using var schedule = new NpgsqlCommand(
@@ -326,13 +329,12 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return false;
         }
 
-        await using var delivery = new NpgsqlCommand(
-            """
+        const string lookup = """
             SELECT body FROM strategos_schedule.occurrence
             WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND generation = $4 AND id = $5
                 AND disposition = 0 AND lease_token = $6 AND lease_expires_at = $7 AND lease_expires_at > $8
-            FOR NO KEY UPDATE
-            """, connection, transaction);
+            """;
+        await using var delivery = new NpgsqlCommand(lockDelivery ? lookup + " FOR NO KEY UPDATE" : lookup, connection, transaction);
         BindLease(delivery, claim);
         Timestamp(delivery, now);
         if (await delivery.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not string body)
