@@ -19,6 +19,8 @@ internal sealed partial class DeclarationInterpreter
     private readonly Dictionary<(ServiceRole Role, string Id), IMethodSymbol> bindings = [];
     private readonly CancellationToken cancellationToken;
 
+    internal Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> HandleTypes { get; } = [];
+
     internal DeclarationInterpreter(
         Compilation compilation, IEnumerable<IAssemblySymbol>? allowedBindingAssemblies, CancellationToken cancellationToken)
     {
@@ -117,7 +119,7 @@ internal sealed partial class DeclarationInterpreter
         var previousNode = this.Track(target, method.Name, args);
         try
         {
-            return target switch
+            var result = target switch
             {
                 ServiceBuilder service when this.IsType(type, "Strategos.Services.ServiceBuilder") => this.InvokeService(service, method.Name, args),
                 PoolBuilder pool when this.IsType(type, "Strategos.Services.PoolBuilder") => this.InvokePool(pool, method.Name, args),
@@ -129,6 +131,13 @@ internal sealed partial class DeclarationInterpreter
                 ScheduleBuilder<object> schedule when this.IsType(type, "Strategos.Services.ScheduleBuilder`1") => this.InvokeSchedule(schedule, method.Name, args),
                 _ => throw Unsupported(invocation, "Only recognized Bifrost fluent methods may be invoked inside a declaration."),
             };
+            if (target is ServiceBuilder && method.Name is nameof(ServiceBuilder.Job) or nameof(ServiceBuilder.Workflow))
+            {
+                var key = result is JobBuilder<object, object> jobBuilder ? jobBuilder.Key : ((WorkflowBuilder<object>)result).Key;
+                this.HandleTypes[(method.Name, key)] = method.TypeArguments;
+            }
+
+            return result;
         }
         finally
         {

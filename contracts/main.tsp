@@ -126,6 +126,22 @@ model JobKeyV1 {
   version: SequenceNumber;
 }
 
+@doc("An application request for new work. The authenticated scope supplies the tenant and actor.")
+model JobStartV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  deliveryKey: Identifier;
+  inputSchema: Identifier;
+  input: unknown;
+}
+
+@doc("Recover an accepted standalone start within the authenticated caller's tenant.")
+model JobStartKeyV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  deliveryKey: Identifier;
+}
+
 @doc("A portable job submission. Input is validated by the declared application schema.")
 model JobRequestV1 {
   schemaVersion: 1;

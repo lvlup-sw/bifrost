@@ -378,6 +378,20 @@ public sealed record JobScopeSearchV1(
     JobStateV1? State = null,
     string? Cursor = null);
 
+/// <summary>Recover an accepted standalone start within the authenticated caller's tenant.</summary>
+public sealed record JobStartKeyV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string DeliveryKey);
+
+/// <summary>An application request for new work. The authenticated scope supplies the tenant and actor.</summary>
+public sealed record JobStartV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string DeliveryKey,
+    string InputSchema,
+    JsonElement Input);
+
 /// <summary>Allowed JobStateV1 wire values.</summary>
 public enum JobStateV1
 {
@@ -646,6 +660,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobResultV1))]
 [JsonSerializable(typeof(JobScopeSearchPageV1))]
 [JsonSerializable(typeof(JobScopeSearchV1))]
+[JsonSerializable(typeof(JobStartKeyV1))]
+[JsonSerializable(typeof(JobStartV1))]
 [JsonSerializable(typeof(JobStateV1))]
 [JsonSerializable(typeof(JobStatusV1))]
 [JsonSerializable(typeof(JobTenantCountsV1))]

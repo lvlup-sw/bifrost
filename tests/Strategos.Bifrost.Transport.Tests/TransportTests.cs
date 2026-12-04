@@ -392,7 +392,7 @@ public sealed partial class TransportTests
         return http;
     }
 
-    private static async Task<WebApplication> StartAsync(ReceiptStore store, int maxBodyBytes = 1_048_576)
+    private static async Task<WebApplication> StartAsync(ReceiptStore store, int maxBodyBytes = 1_048_576, IStandaloneJobStore? standalone = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -400,6 +400,11 @@ public sealed partial class TransportTests
 
         builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("fixture", _ => { });
         builder.Services.AddSingleton<IRemoteJobAdmission>(store);
+        if (standalone is not null)
+        {
+            builder.Services.AddSingleton(standalone);
+        }
+
         var service = Service.Create(Job.Service);
         var job = service.Job(Job.Job, (int)Job.Version, new Schema<ExportInput>(InputSchema), new Schema<string>("exports.output.v1"))
             .In(service.Pool("exports")).Handler("exports.run");

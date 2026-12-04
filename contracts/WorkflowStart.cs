@@ -1,0 +1,26 @@
+namespace Bifrost.Contracts;
+
+/// <summary>A versioned workflow declaration and the schema of its normalized initial state.</summary>
+public sealed record WorkflowHandle<TState>(string Service, string Workflow, int Version, string StateSchema);
+
+/// <summary>The pinned workflow lineage returned even when no job has been issued yet.</summary>
+public sealed record WorkflowStartReceipt(string Tenant, string Scope, long Generation, string Service,
+    string Workflow, int Version, string GraphDigest, string ActivationId);
+
+/// <summary>A workflow admission or a typed failure decision.</summary>
+public abstract record WorkflowStartResult
+{
+    private WorkflowStartResult() { }
+
+    public sealed record Accepted(WorkflowStartReceipt Receipt, bool Replayed) : WorkflowStartResult;
+
+    public sealed record Rejected(JobStartFailure Reason) : WorkflowStartResult;
+}
+
+/// <summary>A producer bound to a trusted application scope and coordinator activation.</summary>
+public interface IWorkflowClient
+{
+    /// <summary>Starts a workflow from normalized initial state or replays the original admission for this delivery.</summary>
+    ValueTask<WorkflowStartResult> StartWorkflowAsync<TState>(WorkflowHandle<TState> workflow, TState initialState,
+        string deliveryKey, CancellationToken cancellationToken = default);
+}

@@ -67,6 +67,12 @@ public static partial class JobHttpEndpoints
         }
 
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
+        if (registered?.IsService(typeof(IStandaloneJobStore)) == true)
+        {
+            group.MapPost(JobHttpProtocol.StandaloneStart, (HttpContext context) => HandleStandaloneAsync(context, maxBodyBytes, false));
+            group.MapPost(JobHttpProtocol.StandaloneReceipt, (HttpContext context) => HandleStandaloneAsync(context, 4096, true));
+        }
+
         if (registered?.IsService(typeof(IRemoteExternalWaitHistory)) == true)
         {
             group.MapGet(JobHttpProtocol.ExternalWaitHistoryPattern,

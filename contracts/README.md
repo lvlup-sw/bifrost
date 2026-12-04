@@ -47,3 +47,17 @@ The state describes the durable supervisor record. A reserved launch can be runn
 The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, `JobEffectFreeRerunRequestWireV1`, and `JobEffectFreeRerunReceiptWireV1`. The typed .NET clients expose the existing `Strategos.Execution` records and convert their GUIDs to hyphenated strings in these payloads. Route paths and ordinary admission receipts retain their existing identifier formats.
 
 An effect-free rerun request must leave room for the committed revision within JavaScript's safe integer range. The maximum expected revision is 9,007,199,254,740,990. The operator's reason must also contain non-whitespace text, contain no NUL characters, and fit within 1,024 UTF-8 bytes.
+
+### Starting work
+
+A standalone client starts work with a generated `JobHandle<TRequest, TResult>`, a typed input and a stable delivery key. Register `JobClient` with the authenticated transport and the application's JSON metadata. `JobStartV1` carries the versioned job, input schema, input and delivery key. The host derives the actor and tenant from its authenticated scope. The application supplies its grants and result schema.
+
+| Operation | Interface or route | Result |
+| --- | --- | --- |
+| Start a standalone job | `IJobClient.StartJobAsync`, `POST /bifrost/v1/jobs/start` | 202 and a receipt on first admission, 200 and the original receipt on replay. |
+| Recover a standalone receipt | `IJobClient.RecoverAsync`, `POST /bifrost/v1/jobs/start/receipt` | 200 and the retained receipt after a fresh authorization check. |
+| Start a workflow | `IWorkflowClient.StartWorkflowAsync` | A workflow lineage receipt for normalized application state. The coordinator owns visit issuance. |
+| Admit an issued visit | `IRemoteJobAdmission.SubmitAsync`, `POST /bifrost/v1/jobs` | Admission of an existing authorized visit. |
+| Observe a job | `IJobClient.GetStatusAsync` | Scoped status for a versioned job and its allocated work ID. |
+
+A rejected standalone start returns 400 for invalid input, 409 for a conflicting delivery, or 429 for a full pool. Access failures use 401, 403 or a concealed 404. An installed operation can report 501 when the carrier lacks the capability. An accepted receipt includes a status location. Remote callers can recover the receipt after a disconnected response with the same job and delivery key. Cancellation stops the caller's wait. The carrier reports its receipt retention through `IJobCapabilities`.

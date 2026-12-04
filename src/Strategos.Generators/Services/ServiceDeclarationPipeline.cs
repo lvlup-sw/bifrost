@@ -19,7 +19,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace Strategos.Generators.Services;
 
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
-internal static class ServiceDeclarationPipeline
+internal static partial class ServiceDeclarationPipeline
 {
     internal static void Register(IncrementalGeneratorInitializationContext context)
     {
@@ -78,7 +78,9 @@ internal static class ServiceDeclarationPipeline
                 continue;
             }
 
-            var result = SemanticDeclarationBinder.Compile(compilation, methods[0], modules, cancellationToken: output.CancellationToken);
+            var handleTypes = new Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>>();
+            var result = SemanticDeclarationBinder.Compile(compilation, methods[0], modules, cancellationToken: output.CancellationToken,
+                handleTypes: handleTypes);
             foreach (var diagnostic in result.Diagnostics)
             {
                 var declarationTree = methods[0].DeclaringSyntaxReferences.FirstOrDefault()?.SyntaxTree;
@@ -87,6 +89,12 @@ internal static class ServiceDeclarationPipeline
 
             if (result.Service is { } service)
             {
+                if (!emitted.ContainsKey(service.Graph.ServiceKey) &&
+                    compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
+                {
+                    EmitTypedHandles(output, methods[0].ContainingType, service, handleTypes);
+                }
+
                 EmitCompiled(output, emitted, service, role, location);
             }
         }

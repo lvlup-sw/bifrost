@@ -23,7 +23,8 @@ internal static class SemanticDeclarationBinder
         IMethodSymbol declaration,
         IReadOnlyDictionary<VersionedKey, ServiceDefinition>? modules = null,
         IEnumerable<IAssemblySymbol>? allowedBindingAssemblies = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>>? handleTypes = null)
     {
         ThrowHelper.ThrowIfNull(compilation, nameof(compilation));
         ThrowHelper.ThrowIfNull(declaration, nameof(declaration));
@@ -65,6 +66,14 @@ internal static class SemanticDeclarationBinder
             var service = new ServiceBuilder(key);
             binder.Declare(root, declaration.Parameters[0], service);
             var result = ServiceCompiler.Compile(service.Build(), modules);
+            if (result.IsSuccess && handleTypes is not null)
+            {
+                foreach (var entry in binder.HandleTypes)
+                {
+                    handleTypes.Add(entry.Key, entry.Value);
+                }
+            }
+
             return result.IsSuccess ? result : result with
             {
                 Diagnostics = [.. result.Diagnostics.Select(diagnostic => diagnostic with
