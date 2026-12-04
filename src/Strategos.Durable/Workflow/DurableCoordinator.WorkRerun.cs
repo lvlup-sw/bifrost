@@ -106,7 +106,8 @@ public sealed partial class DurableCoordinator
         }
 
         if (rerun.ParentWorkId == Guid.Empty || rerun.DecisionId == Guid.Empty || rerun.Parent.InvocationId == Guid.Empty ||
-            rerun.ExpectedWorkRevision < 1 || Encoding.UTF8.GetByteCount(rerun.Reason) > 1024 ||
+            rerun.ExpectedWorkRevision is < 1 or long.MaxValue || rerun.Reason.Contains('\0') ||
+            Encoding.UTF8.GetByteCount(rerun.Reason) > 1024 || principal.ActorId.Contains('\0') ||
             Encoding.UTF8.GetByteCount(principal.ActorId) > 512)
         {
             throw new ArgumentException("A work rerun needs a bounded reason and exact decision, visit, work and revision.", nameof(rerun));

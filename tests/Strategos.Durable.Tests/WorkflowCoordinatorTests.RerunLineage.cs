@@ -28,11 +28,12 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
         var ct = timeout.Token;
         var rights = new FixtureLineageAccess();
+        var rerunRights = new FixtureHttpRerunAccess();
         var runner = new SupervisorRunner { LoseResponse = false };
         var compiled = Compile(terminalFirst: true);
         await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner,
             supervisedLimits: NewSupervisorLimits(), effects: true, effectPlan: new FixtureRerunEffectPlan(),
-            rerunAccess: new FixtureRerunAccess(), remoteAccess: rights,
+            rerunAccess: rerunRights, remoteAccess: rights,
             allocationLimits: new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
@@ -41,7 +42,7 @@ public sealed partial class WorkflowCoordinatorTests
         var original = await StartSupervisedAsync(fixture);
         var child = await RerunAsync(original);
         var childClaim = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
-        var replacement = await RerunAsync(childClaim);
+        await MarkForRerunAsync(childClaim);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -49,6 +50,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddAuthentication("producer-fixture")
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
         builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
+        builder.Services.AddSingleton(actions.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>());
         builder.Services.AddSingleton<IRemoteWorkflowRerunLineageAccess>(rights);
         builder.Services.AddStrategosDurableRerunLineage<FixtureLineageAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
@@ -57,6 +59,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var app = builder.Build();
         app.MapBifrostJobHttp();
         app.MapBifrostWorkRerunLineage();
+        app.MapBifrostEffectFreeReruns();
         await app.StartAsync(ct);
 
         using var operatorHttp = Authenticated("other-actor-fixture");
@@ -65,7 +68,31 @@ public sealed partial class WorkflowCoordinatorTests
         var lineageClient = new BifrostWorkRerunLineageClient(operatorHttp);
         var originalVisit = (await fixture.ReadVisitAsync(original.Address.InvocationId))!;
         var job = ToWire(originalVisit.Visit.Intent).Job;
-        Guid workId = replacement.Allocation.WorkId;
+        var decision = Guid.NewGuid();
+        var reviewed = new JobEffectFreeRerunRequestV1(1, "Retry exact reviewed effect-free work.");
+        var rerunClient = new BifrostEffectFreeRerunClient(operatorHttp);
+        await Assert.That((await new BifrostEffectFreeRerunClient(producerHttp)
+            .IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+        await Assert.That((await new BifrostEffectFreeRerunClient(foreignHttp)
+            .IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+        rights.DeniedInvocation = childClaim.Address.InvocationId;
+        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+        rights.DeniedInvocation = null;
+        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed with { ExpectedRevision = 2 }, ct)).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
+
+        var issued = await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct);
+        await Assert.That(issued.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+        await Assert.That(await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).IsEqualTo(issued);
+        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed with { Reason = "Changed reason" }, ct)).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
+        var replacement = (await fixture.ReadVisitAsync(childClaim.Address.InvocationId))!.IssuedRerun!.Receipt;
+        var workId = replacement.Allocation.WorkId;
+        await Assert.That(issued.Receipt).IsEqualTo(new JobEffectFreeRerunReceiptV1(1, job, childClaim.WorkId, workId, decision, 2));
+        rerunRights.RemoteAllowed = false;
+        await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
 
         await Assert.That(await lineageClient.FindRerunLineageAsync(job, child.Allocation.WorkId, ct))
             .IsEqualTo(new JobRerunLineageV1(1, job, child.Allocation.WorkId, original.WorkId, original.WorkId));
@@ -103,14 +130,19 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task<WorkflowWorkRerunReceipt> RerunAsync(SupervisedClaim claim)
         {
-            var launch = await supervisor.AdvanceAsync(claim, ct);
-            runner.Succeed(launch.LaunchId!.Value, 13);
-            await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
-            await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
+            await MarkForRerunAsync(claim);
             var result = await reruns.IssueAsync(new(claim.Address.Tenant, "operator"),
                 new(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work."), ct);
             await Assert.That(result.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
             return result.Receipt!;
+        }
+
+        async Task MarkForRerunAsync(SupervisedClaim claim)
+        {
+            var launch = await supervisor.AdvanceAsync(claim, ct);
+            runner.Succeed(launch.LaunchId!.Value, 13);
+            await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+            await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
         }
 
         HttpClient Authenticated(string token)
@@ -130,6 +162,15 @@ public sealed partial class WorkflowCoordinatorTests
 
         static string Path(JobKeyV1 key, Guid work) =>
             $"bifrost/v1/jobs/by-work/{key.Service}/{key.Job}/{key.Version}/{work:N}/rerun-lineage";
+    }
+
+    private sealed class FixtureHttpRerunAccess : IWorkflowWorkRerunAccess
+    {
+        internal bool RemoteAllowed { get; set; } = true;
+
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, WorkflowWorkRerun rerun,
+            CancellationToken cancellationToken) => ValueTask.FromResult(principal.TenantId == intent.Run.Tenant &&
+                (principal.ActorId == "operator" || (principal.ActorId == "different-actor" && this.RemoteAllowed)));
     }
 
     private sealed class FixtureLineageAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowRerunLineageAccess

@@ -14,7 +14,7 @@ internal static class JobHttpProtocol
     internal const string ScopeSearch = "/jobs/search";
     internal const string PoolSearch = "/jobs/search/pool";
     private const string WorkResource = "/jobs/by-work";
-    private const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
+    internal const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
     internal const string WorkStatusPattern = WorkPattern + "/status";
     internal const string WorkRerunLineagePattern = WorkPattern + "/rerun-lineage";
     internal const string WorkHistoryPattern = WorkPattern + "/history";
@@ -45,7 +45,7 @@ internal static class JobHttpProtocol
     internal static string WorkerLaunchHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/launches?after={after}&limit={limit}");
 
-    private static string WorkPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
+    internal static string WorkPath(JobKeyV1 job, Guid workId) => string.Create(CultureInfo.InvariantCulture,
         $"{WorkResource}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}");
 
     internal static bool Matches(JobRequestV1 request, JobStatusV1 status) =>
