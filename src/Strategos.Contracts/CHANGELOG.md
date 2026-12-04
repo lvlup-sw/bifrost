@@ -67,9 +67,10 @@ and carry a line here.
   `DesignUnitLifecycleGuardTests` checks the guards against the design table and proves
   that for one state, one trigger and one combination of the facts at most one guard
   holds. `scripts/design-unit-lifecycle.mjs` states the guard rules that the schema does
-  not, and `npm run check:design-units` applies them. The table itself ships in
-  the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the package root and from
-  `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
+  not, among them that a guard holds only its declared members (no `expression` text) and
+  that each fact is read by a guard, and `npm run check:design-units` applies them. The
+  table itself ships in the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the
+  package root and from `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
   `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
   `Design/design-unit-lifecycle.json`. The constant is frozen and its type is read-only.
   The README lists the transitions and the readings of the design that the table holds,
