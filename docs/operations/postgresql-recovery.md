@@ -25,7 +25,7 @@ Use those node IDs for PostgreSQL `cluster_name` and standby replication `applic
 Use a deployment provider and reverse proxy or database router with independent durable state. Revoke the former writer's platform power or storage permission and client credentials or network access. Terminate existing sessions and enforce the new epoch on reconnect. A database lock or merely changing DNS cannot establish a fence. Put the independent recovery catalog and ingress/effect evidence stores in failure domains that survive loss or rewind of the workload database. Their credentials and storage must also survive that event.
 
 ```sh
-python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" check writer_a standby_b --epoch "$WRITER_EPOCH"
+/opt/bifrost/bifrost-recovery check --writer writer_a --standby standby_b --profile "$RECOVERY_PROFILE" --epoch "$WRITER_EPOCH"
 ```
 
 The command checks the designated primary and standby roles, database identity, distinct configured failure domains, named synchronous standby, and the actual routed writer. Validate configured domains against the installation inventory. Observe `SyncRep` and the independent producer while stopping the protection peer during the witnessed drill. Connections to the administrative probe are separate from application ingress.
@@ -52,10 +52,10 @@ Every write request carries `installation`, `operation`, `expected_epoch`, `form
 A provider adapter must verify promotion and route uniqueness despite a service restart and loss of the former site's networks. If a controller call times out, inspect its durable operation record before retrying. Reissue only the exact operation with its authoritative epoch. `reconnect` continues a verified closed handover after promotion if repair was interrupted. Keep producer, scheduler, worker, outbox and callback credentials gated separately until application reconciliation passes.
 
 ```sh
-python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" handover writer_a standby_b repair_c \
+/opt/bifrost/bifrost-recovery handover --former writer_a --writer standby_b --repair repair_c --profile "$RECOVERY_PROFILE" \
   --operation "$RECOVERY_OPERATION" --epoch "$WRITER_EPOCH" \
   --required-timeline "$ACK_TIMELINE" --required-lsn "$ACK_LSN"
-python3 eng/recovery/writer_control.py --profile "$RECOVERY_PROFILE" reconnect writer_a standby_b repair_c \
+/opt/bifrost/bifrost-recovery reconnect --former writer_a --writer standby_b --repair repair_c --profile "$RECOVERY_PROFILE" \
   --operation "$RECOVERY_OPERATION" --epoch "$FENCED_EPOCH" \
   --required-timeline "$ACK_TIMELINE" --required-lsn "$ACK_LSN"
 ```
@@ -105,7 +105,7 @@ The local tests use only owned disposable rootless Podman resources. The three s
 
 ```sh
 python3 -m unittest discover -s eng/tests -p test_recovery.py
-python3 eng/recovery/failover_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" --output "$NEW_FAILOVER_FIXTURE_DIRECTORY"
+bash scripts/ci/recovery-hook.sh "$CACHED_POSTGRES_16_IMAGE" | tee "$FAILOVER_FIXTURE_LOG"
 python3 eng/recovery/pit_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" --output "$NEW_RESTORE_FIXTURE_DIRECTORY"
 ```
 
@@ -156,7 +156,7 @@ Use `RecoveryInventoryAssembly.SealAsync` to observe the protected writer and is
 
 The assembly verifies each stored result against its exact dispatch address, activation, and schema in the visit. It hashes the result bytes and compares that digest with the committed success receipt for the same work revision. An absent or conflicting receipt prevents sealing the point.
 
-Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `recovery_health.py` and protect the catalog independently.
+Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `bifrost-recovery health` and protect the catalog independently.
 
 ```sh
 dotnet build tests/Strategos.Durable.Tests -c Release
