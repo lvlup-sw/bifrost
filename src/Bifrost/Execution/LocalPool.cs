@@ -19,6 +19,9 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private TaskCompletionSource? capacityChanged;
     private int waitingProducers;
     private long admissionSequence;
+    private readonly int batchCeiling = (int)((limits.PriorityAdmission?.Batch ?? 1) * limits.Pending);
+    private readonly int defaultCeiling = (int)((limits.PriorityAdmission?.Default ?? 1) * limits.Pending);
+    private readonly int interactiveCeiling = (int)((limits.PriorityAdmission?.Interactive ?? 1) * limits.Pending);
     private int pending;
     private int blocked;
     private int active;
@@ -48,7 +51,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 TimeSpan remaining;
                 lock (this.gate)
                 {
-                    bool canWait = waiting || this.waitingProducers < limits.Pending;
+                    bool canWait = limits.PriorityAdmission is null && (waiting || this.waitingProducers < limits.Pending);
                     var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, payload, canWait);
                     if (!canWait || !IsFull(admission.Outcome))
                     {
@@ -107,7 +110,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     }
 
     private static bool IsFull(LocalAdmissionOutcome outcome) =>
-        outcome is LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull;
+        outcome is LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded;
 
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
@@ -139,6 +142,16 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             if (this.pending >= limits.Pending)
             {
                 return Reject(LocalAdmissionOutcome.PoolFull);
+            }
+
+            if (limits.PriorityAdmission is not null && this.pending >= request.Class switch
+                {
+                    PoolWorkClass.Batch => this.batchCeiling,
+                    PoolWorkClass.Interactive => this.interactiveCeiling,
+                    _ => this.defaultCeiling,
+                })
+            {
+                return Reject(LocalAdmissionOutcome.WatermarkExceeded);
             }
 
             int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
@@ -294,7 +307,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             {
                 return new(admission.Outcome switch
                 {
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull => LocalWorkRerunStatus.Full,
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded => LocalWorkRerunStatus.Full,
                     LocalAdmissionOutcome.DeadlineElapsed => LocalWorkRerunStatus.DeadlineElapsed,
                     _ => LocalWorkRerunStatus.Ineligible,
                 });

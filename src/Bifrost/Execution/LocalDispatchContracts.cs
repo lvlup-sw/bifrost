@@ -22,6 +22,9 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
     /// <summary>Optional lower ceiling on total queued work for a tenant when admitting batch work.</summary>
     public int? BatchPendingPerTenant { get; init; }
 
+    /// <summary>Uses immediate priority admission with pool-wide class watermarks on an explicitly ranked pool.</summary>
+    public LocalPriorityAdmissionPolicy? PriorityAdmission { get; init; }
+
     /// <summary>The deployment's limits for an individual fairness key within a tenant.</summary>
     public LocalFairnessKeyLimits? FairnessKey { get; init; }
 
@@ -34,6 +37,21 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
 
     /// <summary>Opt-in hosted policy for the pool's active slots.</summary>
     public LocalAutoscalingPolicy? Autoscaling { get; init; }
+}
+
+/// <summary>Rejects a class at or above its fraction of total pending pool capacity.</summary>
+/// <param name="Batch">Fraction available to batch work.</param>
+/// <param name="Default">Fraction available to ordinary work.</param>
+/// <param name="Interactive">Fraction available to interactive work.</param>
+public sealed record LocalPriorityAdmissionPolicy(double Batch = 0.90, double Default = 0.95, double Interactive = 1.0)
+{
+    internal void Validate()
+    {
+        if (!(this.Batch > 0 && this.Batch <= this.Default && this.Default <= this.Interactive && this.Interactive <= 1))
+        {
+            throw new ArgumentException("Priority watermarks must increase from batch to interactive within (0, 1].");
+        }
+    }
 }
 
 /// <summary>Configures backlog-based scaling for a compiled local pool.</summary>
@@ -144,6 +162,9 @@ public enum LocalAdmissionOutcome
 
     /// <summary>The selected fairness key has no pending capacity within the tenant.</summary>
     FairnessKeyFull,
+
+    /// <summary>The pending pool reached the admission ceiling for this class.</summary>
+    WatermarkExceeded,
 }
 
 /// <summary>The local admission result and typed execution ticket when accepted.</summary>

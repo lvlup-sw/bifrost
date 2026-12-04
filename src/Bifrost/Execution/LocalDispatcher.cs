@@ -197,7 +197,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     /// <summary>Waits for a pending slot until the request deadline, cancellation or pool shutdown.</summary>
     /// <remarks>Each pool can hold up to its configured pending capacity in waiting producers.
-    /// Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
+    /// Pools with explicit priority admission always return immediately. Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
     public async ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
@@ -348,6 +348,16 @@ public sealed class LocalDispatcher : IAsyncDisposable
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {
             throw new ArgumentException($"Pool '{pool.Key}' is missing valid deployment limits.", nameof(limits));
+        }
+
+        if (configured.PriorityAdmission is { } priority)
+        {
+            if (pool.Ordering is not (PoolOrdering.PoolWidePriority or PoolOrdering.TenantRotationRelaxedPriority) || pool.FairnessKey is not null)
+            {
+                throw new ArgumentException("Priority admission requires explicit exact or relaxed priority ordering without a fairness key.", nameof(limits));
+            }
+
+            priority.Validate();
         }
 
         bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;

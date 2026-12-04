@@ -164,7 +164,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
             {
                 return Reject(ticket.Outcome switch
                 {
-                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull => JobStartFailure.Full,
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull or LocalAdmissionOutcome.WatermarkExceeded => JobStartFailure.Full,
                     LocalAdmissionOutcome.Stopped => JobStartFailure.Unsupported,
                     _ => JobStartFailure.InvalidRequest,
                 });
