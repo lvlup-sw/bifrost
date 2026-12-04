@@ -99,6 +99,29 @@ public sealed partial class TransportTests
         var deniedRerun = await issue.IssueAsync(jobKey, failed.WorkId, Guid.NewGuid(), new(1, "absence unproven"));
         await Assert.That(deniedRerun.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
+        local.SetPoolConcurrencyTarget("shared", 0);
+        var bounded = CreateWork("tenant-a", "decision-bounds");
+        var cancelId = Guid.NewGuid();
+        var maximum = new string('é', 512);
+        var stop = new BifrostWorkStopClient(http);
+        foreach (var invalid in new[] { maximum + "a", "embedded\0nul" })
+        {
+            Assert.Throws<ArgumentException>(() => local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, "producer", invalid)));
+            await Assert.ThrowsAsync<ArgumentException>(() => stop.RequestStopAsync(jobKey, bounded.WorkId, cancelId, invalid));
+        }
+
+        foreach (var actor in new[] { new string('é', 257), "actor\0name" })
+        {
+            Assert.Throws<ArgumentException>(() => local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, actor, "reason")));
+        }
+
+        await Assert.That(local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, "producer", maximum))!.Decision!.ActionId)
+            .IsEqualTo(cancelId);
+        await Assert.That((await stop.RequestStopAsync(jobKey, bounded.WorkId, cancelId, maximum)).Audit!.DecisionReason).IsEqualTo(maximum);
+        var rerunId = Guid.NewGuid();
+        Assert.Throws<ArgumentException>(() => local.TryRerunStoppedWork("shared", "tenant-a", bounded.WorkId, new(rerunId, 2, "producer", maximum + "a")));
+        await Assert.That((await issue.IssueAsync(jobKey, bounded.WorkId, rerunId, new(1, maximum))).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+
         (Guid WorkId, Guid InvocationId) CreateWork(string tenant, string key)
         {
             var request = new LocalDispatchRequest<ExportInput>(tenant, Guid.NewGuid(), new(key), start.AddMinutes(5), new(key, 1))

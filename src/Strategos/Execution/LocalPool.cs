@@ -1,3 +1,5 @@
+using System.Text;
+
 using Strategos.Services;
 
 namespace Strategos.Execution;
@@ -201,9 +203,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         ArgumentNullException.ThrowIfNull(decision);
         ArgumentException.ThrowIfNullOrWhiteSpace(decision.Actor);
         ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
-        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Length > 512 || decision.Reason.Length > 1024)
+        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Contains('\0') || decision.Reason.Contains('\0') ||
+            Encoding.UTF8.GetByteCount(decision.Actor) > 512 || Encoding.UTF8.GetByteCount(decision.Reason) > 1024)
         {
-            throw new ArgumentException("A cancellation needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
+            throw new ArgumentException("A work decision needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
         }
     }
 
