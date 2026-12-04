@@ -1,0 +1,44 @@
+{
+  "scaling": {
+    "title": "Xeon 8573C: current queue scaling",
+    "alt": "Current queue scaling on Xeon 8573C",
+    "description": "Four workload panels compare relaxed MultiQueue, synchronized BCL, and best-observed scanning with four runs per point.",
+    "caption": "Four sweeps; min–max error bars. Mixed workloads count dequeue attempts. Shading: threads above 64."
+  },
+  "buffering": {
+    "title": "Buffering under contention",
+    "alt": "Buffering under contention",
+    "description": "Four workload panels compare buffer capacities zero and sixteen on the current implementation.",
+    "caption": "Current implementation, stickiness 1. Four runs per point; min–max error bars. Shading: threads above 64."
+  },
+  "stickiness": {
+    "title": "Stickiness in the low-thread regime",
+    "alt": "Stickiness in the low-thread regime",
+    "description": "Four workload panels show stickiness levels one, two, four, and eight at one and two threads.",
+    "caption": "Current unbuffered implementation. Four runs per point; min–max error bars. Orange horizontal lines: mean BCL baselines. Dashes identify two threads."
+  },
+  "speedup": {
+    "title": "Speedup over the synchronized BCL baseline",
+    "alt": "Speedup over synchronized BCL",
+    "description": "Four panels show same-run relaxed-to-locked speedup ratios, with parity marked at one.",
+    "caption": "Paired ratios, n=4, min–max spread. Dashed line = parity; shading = threads above 64."
+  },
+  "doubling": {
+    "title": "Per-doubling scaling",
+    "alt": "Per-doubling scaling",
+    "description": "Bars show the observed throughput multiplier for each doubling of thread count in the uniform mixed workload.",
+    "caption": "Current relaxed queue. Four paired run ratios per step; min–max error bars. The 64 → 128 step oversubscribes."
+  },
+  "pair-latency": {
+    "title": "Value-element pair latency",
+    "alt": "Value-element pair latency",
+    "description": "Fixed-population int-element pair latency compares relaxed MultiQueue with the synchronized BCL baseline across two independent ShortRun jobs.",
+    "caption": "Two independent ShortRun jobs. Error bars span the two reported means; they are not confidence intervals."
+  },
+  "buffered-latency": {
+    "title": "Buffering and fixed-population pair latency",
+    "alt": "Buffering and pair latency",
+    "description": "Separate value and reference element panels compare zero and sixteen-entry buffers across all four populations.",
+    "caption": "Two independent ShortRun jobs per case. Error bars span reported means, not confidence intervals."
+  }
+}
