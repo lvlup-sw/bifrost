@@ -47,6 +47,13 @@
             "minLength": 1,
             "pattern": "^sha256:[0-9a-f]{64}$",
             "description": "Digest of the unit as Remit stores it: `sha256:` and 64 lowercase hex digits."
+        },
+        "supersedes": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitReferenceV1.json"
+            },
+            "description": "The units of an earlier workflow that this unit replaces, as unit\nreferences. Omitted when it replaces none. The same links are also\n`supersedes` links in `DesignUnitLinkV1`."
         }
     },
     "required": [

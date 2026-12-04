@@ -80,6 +80,14 @@ public sealed record DesignTaskUnitV1 : DesignUnitV1, IJsonOnDeserialized, IJson
     public string Digest { get; init; } = default!;
 
     /// <summary>
+    /// The units of an earlier workflow that this unit replaces, as unit
+    /// references. Omitted when it replaces none. The same links are also
+    /// `supersedes` links in `DesignUnitLinkV1`.
+    /// </summary>
+    [JsonPropertyName("supersedes")]
+    public IReadOnlyList<string>? Supersedes { get; init; }
+
+    /// <summary>
     /// The repository paths that the task touches, relative to the repository
     /// root. The same paths are also `touches` links in `DesignUnitLinkV1`.
     /// </summary>
@@ -118,6 +126,7 @@ public sealed record DesignTaskUnitV1 : DesignUnitV1, IJsonOnDeserialized, IJson
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Feature, "DesignTaskUnitV1.feature", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Id, "DesignTaskUnitV1.id", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Title, "DesignTaskUnitV1.title", required: true);
+        global::Strategos.Contracts.ContractJsonValidation.RequireElementMinLength(Supersedes, 1, "DesignTaskUnitV1.supersedes");
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(Touches, "DesignTaskUnitV1.touches");
     }
 }

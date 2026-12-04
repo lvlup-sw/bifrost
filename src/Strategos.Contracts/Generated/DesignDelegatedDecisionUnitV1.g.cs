@@ -117,8 +117,9 @@ public sealed record DesignDelegatedDecisionUnitV1 : DesignUnitV1, IJsonOnDeseri
     public int Round { get; init; }
 
     /// <summary>
-    /// The units of an earlier workflow that this decision replaces, as unit
-    /// references. Omitted when it replaces none.
+    /// The units of an earlier workflow that this unit replaces, as unit
+    /// references. Omitted when it replaces none. The same links are also
+    /// `supersedes` links in `DesignUnitLinkV1`.
     /// </summary>
     [JsonPropertyName("supersedes")]
     public IReadOnlyList<string>? Supersedes { get; init; }

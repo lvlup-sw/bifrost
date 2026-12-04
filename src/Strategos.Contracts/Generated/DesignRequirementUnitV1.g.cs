@@ -79,6 +79,14 @@ public sealed record DesignRequirementUnitV1 : DesignUnitV1, IJsonOnDeserialized
     [JsonRequired]
     public string Digest { get; init; } = default!;
 
+    /// <summary>
+    /// The units of an earlier workflow that this unit replaces, as unit
+    /// references. Omitted when it replaces none. The same links are also
+    /// `supersedes` links in `DesignUnitLinkV1`.
+    /// </summary>
+    [JsonPropertyName("supersedes")]
+    public IReadOnlyList<string>? Supersedes { get; init; }
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 
@@ -109,5 +117,6 @@ public sealed record DesignRequirementUnitV1 : DesignUnitV1, IJsonOnDeserialized
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Feature, "DesignRequirementUnitV1.feature", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Id, "DesignRequirementUnitV1.id", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Title, "DesignRequirementUnitV1.title", required: true);
+        global::Strategos.Contracts.ContractJsonValidation.RequireElementMinLength(Supersedes, 1, "DesignRequirementUnitV1.supersedes");
     }
 }

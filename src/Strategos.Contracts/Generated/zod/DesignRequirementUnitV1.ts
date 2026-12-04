@@ -6,6 +6,8 @@
 
 import { z } from "zod";
 
+import { DesignUnitReferenceV1Schema } from "./DesignUnitReferenceV1.js";
+
 export const DesignRequirementUnitV1Schema = z.strictObject({
     "kind": z.literal("requirement"),
     "reference": z.string().min(1).regex(new RegExp("^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$")),
@@ -15,6 +17,7 @@ export const DesignRequirementUnitV1Schema = z.strictObject({
     "title": z.string().min(1).regex(new RegExp("\\S")),
     "text": z.string(),
     "digest": z.string().min(1).regex(new RegExp("^sha256:[0-9a-f]{64}$")),
+    "supersedes": z.array(DesignUnitReferenceV1Schema).optional(),
   });
 
 export type DesignRequirementUnitV1 = z.infer<typeof DesignRequirementUnitV1Schema>;

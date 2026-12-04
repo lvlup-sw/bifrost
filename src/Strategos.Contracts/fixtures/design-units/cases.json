@@ -115,6 +115,28 @@
     "rule": "A requirement result has no integration tip when the capsule has no integration."
   },
   {
+    "name": "requirement-supersedes",
+    "base": "DesignUnitV1/requirement.json",
+    "set": {
+      "/supersedes": [
+        "ask#DR-4@1"
+      ]
+    },
+    "valid": true,
+    "rule": "A requirement can supersede a unit of an earlier workflow (DR-2)."
+  },
+  {
+    "name": "task-supersedes",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/supersedes": [
+        "ask#T-2@1"
+      ]
+    },
+    "valid": true,
+    "rule": "A task can supersede a unit of an earlier workflow (DR-2)."
+  },
+  {
     "name": "requirement-touches-files",
     "base": "DesignUnitV1/requirement.json",
     "set": {
@@ -514,6 +536,17 @@
     },
     "valid": false,
     "rule": "A stream id is not blank."
+  },
+  {
+    "name": "section-with-supersedes",
+    "base": "DesignUnitV1/section.json",
+    "set": {
+      "/supersedes": [
+        "ask#problem@1"
+      ]
+    },
+    "valid": false,
+    "rule": "Only a requirement, a task or a decision has supersedes."
   },
   {
     "name": "reference-without-version",

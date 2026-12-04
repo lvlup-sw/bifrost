@@ -83,7 +83,7 @@
             "items": {
                 "$ref": "DesignUnitReferenceV1.json"
             },
-            "description": "The units of an earlier workflow that this decision replaces, as unit\nreferences. Omitted when it replaces none."
+            "description": "The units of an earlier workflow that this unit replaces, as unit\nreferences. Omitted when it replaces none. The same links are also\n`supersedes` links in `DesignUnitLinkV1`."
         },
         "check": {
             "$ref": "DesignDecisionCheckV1.json",

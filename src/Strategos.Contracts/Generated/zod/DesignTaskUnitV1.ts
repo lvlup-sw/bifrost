@@ -7,6 +7,7 @@
 import { z } from "zod";
 
 import { DesignRepositoryPathV1Schema } from "./DesignRepositoryPathV1.js";
+import { DesignUnitReferenceV1Schema } from "./DesignUnitReferenceV1.js";
 
 export const DesignTaskUnitV1Schema = z.strictObject({
     "kind": z.literal("task"),
@@ -17,6 +18,7 @@ export const DesignTaskUnitV1Schema = z.strictObject({
     "title": z.string().min(1).regex(new RegExp("\\S")),
     "text": z.string(),
     "digest": z.string().min(1).regex(new RegExp("^sha256:[0-9a-f]{64}$")),
+    "supersedes": z.array(DesignUnitReferenceV1Schema).optional(),
     "touches": z.array(DesignRepositoryPathV1Schema),
   });
 

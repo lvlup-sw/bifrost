@@ -87,6 +87,20 @@ alias DesignUnitCommon = {
 };
 
 /**
+ * The `supersedes` link that DR-2 gives a requirement, a task and a decision.
+ * Spread into each of those arms, so the field has one shape on every kind
+ * that has it. A section has no `supersedes`.
+ */
+alias DesignUnitSupersedes = {
+  /**
+   * The units of an earlier workflow that this unit replaces, as unit
+   * references. Omitted when it replaces none. The same links are also
+   * `supersedes` links in `DesignUnitLinkV1`.
+   */
+  supersedes?: DesignUnitReferenceV1[];
+};
+
+/**
  * Fields that every decision carries, whatever its status (DR-2). Spread into
  * the three decision arms of `DesignUnitV1`.
  */
@@ -113,11 +127,7 @@ alias DesignDecisionCommon = {
   @maxValue(2)
   round: int32;
 
-  /**
-   * The units of an earlier workflow that this decision replaces, as unit
-   * references. Omitted when it replaces none.
-   */
-  supersedes?: DesignUnitReferenceV1[];
+  ...DesignUnitSupersedes;
 
   /** The check that can make the decision `verified` (DR-10). Omitted when the decision has none. */
   check?: DesignDecisionCheckV1;
@@ -129,6 +139,7 @@ model DesignRequirementUnitV1 {
   /** The unit is a requirement. */
   kind: "requirement";
   ...DesignUnitCommon;
+  ...DesignUnitSupersedes;
 }
 
 /** A task of the design. Only a task touches files. */
@@ -137,6 +148,7 @@ model DesignTaskUnitV1 {
   /** The unit is a task. */
   kind: "task";
   ...DesignUnitCommon;
+  ...DesignUnitSupersedes;
 
   /**
    * The repository paths that the task touches, relative to the repository
