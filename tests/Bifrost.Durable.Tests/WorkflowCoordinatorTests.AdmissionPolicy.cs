@@ -53,8 +53,12 @@ public sealed partial class WorkflowCoordinatorTests
         http.DefaultRequestHeaders.Authorization = new("Bearer", "duplicate-subject-fixture");
         await PostAsync(ToWire(rejected), HttpStatusCode.Forbidden);
         await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
-        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "mismatched-sub-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Forbidden);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "raw-sub-fixture");
         await PostAsync(ToWire(rejected), HttpStatusCode.Accepted);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
         await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNotNull();
         minimum = 1;
         var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(9), Inputs(DateTimeOffset.UtcNow.AddMilliseconds(450))))!;
