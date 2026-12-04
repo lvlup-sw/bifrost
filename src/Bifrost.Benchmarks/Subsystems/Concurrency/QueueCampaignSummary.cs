@@ -46,6 +46,7 @@ internal static class QueueCampaignSummary
 
                         fields[token[..separator]] = token[(separator + 1)..];
                     }
+
                     var key = string.Join(" ", labels.Select(label => label + "=" + fields[label]));
                     if (!groups.TryGetValue(key, out var versions))
                     {
