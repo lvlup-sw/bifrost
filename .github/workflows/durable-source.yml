@@ -177,4 +177,7 @@ jobs:
           bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
           STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
             bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit"
-          bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
+          role="bifrost_schema_dml_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
+          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN"
+          STRATEGOS_DEPENDENCY_TEST_DML_CONN="$STRATEGOS_ALLOCATION_TEST_CONN;Username=$role" \
+            bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"

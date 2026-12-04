@@ -61,6 +61,8 @@ public sealed partial class TransportTests
         using var viewer = Http(app, "lookup-only");
         var jobKey = new JobKeyV1("local-proof", "export", 1);
         var client = new BifrostClient(http);
+        var deniedStop = await new BifrostClient(viewer).Operations.Stops.RequestStopAsync(jobKey, first.WorkId, Guid.NewGuid(), "ungranted");
+        await Assert.That(deniedStop.Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         var initial = (await client.FindStatusByWorkIdAsync(jobKey, first.WorkId))!;
         await Assert.That(initial.Receipt.InvocationId).IsEqualTo(first.InvocationId.ToString("N"));
         await Assert.That(initial.Receipt.Generation).IsEqualTo(3L);
@@ -76,11 +78,11 @@ public sealed partial class TransportTests
         await Assert.That(scoped!.Items.Length).IsEqualTo(2);
         var decision = Guid.NewGuid();
         await BifrostOperatorParity.CheckAsync(http, viewer, jobKey, "tenant-a", "shared", start, first.WorkId, last.WorkId, decision, 2);
-        await Assert.That(await new BifrostWorkActionAuditClient(viewer).GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
-        var issue = new BifrostEffectFreeRerunClient(http);
+        await Assert.That(await new BifrostClient(viewer).Inspection.ActionAudit.GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
+        var issue = client.Operations.Reruns;
         var childId = await BifrostOperatorParity.ReplaceUnstartedAsync(http, jobKey, first.WorkId);
         await Assert.That(local.FindWork("shared", "tenant-a", childId)!.EffectId).IsEqualTo(first.InvocationId);
-        var lineage = (await new BifrostWorkRerunLineageClient(http).FindRerunLineageAsync(jobKey, childId))!;
+        var lineage = (await client.Inspection.RerunLineage.FindRerunLineageAsync(jobKey, childId))!;
         await Assert.That(lineage.RootWorkId).IsEqualTo(first.WorkId);
         var firstPage = (await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId, 0, 1))!;
         await Assert.That(firstPage.NextAfter).IsEqualTo(1L);
@@ -103,7 +105,7 @@ public sealed partial class TransportTests
         var bounded = CreateWork("tenant-a", "decision-bounds");
         var cancelId = Guid.NewGuid();
         var maximum = new string('é', 512);
-        var stop = new BifrostWorkStopClient(http);
+        var stop = client.Operations.Stops;
         foreach (var invalid in new[] { maximum + "a", "embedded\0nul" })
         {
             Assert.Throws<ArgumentException>(() => local.StopQueuedWork("shared", "tenant-a", bounded.WorkId, new(cancelId, 1, "producer", invalid)));

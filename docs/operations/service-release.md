@@ -13,3 +13,34 @@ The controller admits release tags on the first-parent history of main. It certi
 A retry resumes matching registry objects and draft release assets. Conflicting objects, a changed tag or missing provenance stop the release. The former GitHub Packages transition release at `contracts-v0.17.0` remains on its original tag. The public npm wire packages continue independently.
 
 The repository cutover controller dispatches `operation=probe` on protected main for each publisher. That job exchanges credentials and returns without publishing. Real releases require a certified tag and repository variable `BIFROST_UNIFIED_PUBLISH_ENABLED=true`. The controller supplies the pinned pipeline ID in `BIFROST_RELEASE_PIPELINE_ID` and a read-only Buildkite credential in `BUILDKITE_RELEASE_READ_TOKEN`. Registry enrollment and post-merge qualification are tracked in [Bifrost legacy #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).
+
+## Migrating a portable calendar
+
+The legacy portable definition coalesces missed occurrences by default. Set
+`.OnMissed(MissedOccurrencePolicy.Coalesce)` on its replacement. A new
+declaration defaults to `Skip`. For the old replay behavior select
+`.OnMissed(MissedOccurrencePolicy.Replay, replayLimit: 100)`. A sweep can span
+multiple bounded wake transactions. The limit counts late positions and the
+currently due position is still eligible.
+
+Use the recorded UTC registration anchor for repeating intervals. The first
+nominal fire is one interval after that anchor. Translate a relative one-shot
+delay to its originally resolved absolute instant. Preserve the recorded
+admission window and late threshold. The former portable defaults were five
+minutes and sixty seconds respectively. Keep the original deployment's
+minimum cadence when accepting replacement declarations. The former default
+was fifteen seconds. Use a reviewed portable handover for existing jittered
+intervals and zoned cron schedules. It preserves the old seed and clock
+transition policy. A newly declared New York calendar skips a nonexistent
+spring time; an adopted portable calendar can fire at the DST transition.
+
+For local scheduler push, register a host-owned `LocalScheduleEventLog` with
+bounded capacity and follow `Observe(scope, after, cancellationToken)`. Keep
+the returned cursor for each subscriber. A slow reader sees `LostHistory`
+after eviction. Read occurrence history through `IWorkflowScheduleHistory` to
+recover retained delivery statuses. Read the active schedule for its next due
+time. Registration, replacement, pause, resume, removal, manual triggers,
+missed counts and occurrence statuses are separate notices. A delivered
+occurrence means admission succeeded. Its subsequent handler result belongs
+to the work receipt. Service-wide scheduler faults use `ObserveFaults` and
+carry the exception type. The event log lives in the local host process.

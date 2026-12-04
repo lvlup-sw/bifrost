@@ -5,6 +5,7 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Npgsql;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution;
@@ -73,11 +74,12 @@ internal static class NamedDependencies
             DependencyQuota = job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
         }).ToArray();
-        IHost Dispatcher(DurableJobRoute[] configured)
+        var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
-                options.UseStrategosDurableWorkflow(database, partition + "doc", partition + "msg", partition + "queue", role);
+                options.UseStrategosDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
                 options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "producer"));
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
@@ -115,9 +117,19 @@ internal static class NamedDependencies
             submitted.Add((job, Guid.Parse(result.Receipt.WorkId), value));
         }
 
+        using (var owner = Dispatcher(routes, database))
+        {
+            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            if (restricted is not null)
+            {
+                await VerifyOwnerUpgradeAsync(owner, database, restricted, partition, () => Dispatcher(routes), ct);
+            }
+        }
+
+        var interruptedWake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid interruptedLaunch = Guid.Empty;
         using (var original = Dispatcher(routes))
         {
-            await original.Services.MigrateStrategosWorkflowStorageAsync(ct);
             await original.StartAsync(ct);
             await using var scope = original.Services.CreateAsyncScope();
             var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
@@ -137,9 +149,36 @@ internal static class NamedDependencies
             await SubmitAsync(client, burst, 6);
             await StartedAsync(5);
             await StartedAsync(6);
+            provider.BeforeLookup = async (request, pollToken) =>
+            {
+                if (request.Input.GetInt32() == 3)
+                {
+                    interruptedLaunch = request.LaunchId;
+                    interruptedWake.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, pollToken);
+                }
+            };
+            await interruptedWake.Task.WaitAsync(ct);
             await original.StopAsync(ct);
         }
 
+        provider.BeforeLookup = null;
+        await using var inspection = new NpgsqlConnection(database);
+        await inspection.OpenAsync(ct);
+        await using var interrupted = new NpgsqlCommand($"""
+            SELECT data->>'DependencyWakeLease', (data->>'DependencyWakeUntil')::timestamptz
+            FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1 AND (data->>'DependencyHeld')::boolean
+            """, inspection);
+        interrupted.Parameters.AddWithValue(interruptedLaunch);
+        string previousLease;
+        await using (var reader = await interrupted.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct) || reader.IsDBNull(0) || reader.IsDBNull(1))
+            {
+                throw new InvalidOperationException("Shutdown did not interrupt a committed claim-only wake.");
+            }
+            previousLease = reader.GetString(0);
+        }
         var conflicting = routes.Select(route => route.Job.Name == "burst"
             ? route with { DependencyQuota = new(4, 3, 0.25m) } : route).ToArray();
         using (var mismatched = Dispatcher(conflicting))
@@ -154,7 +193,13 @@ internal static class NamedDependencies
             }
         }
 
-        using var replacement = Dispatcher(routes);
+        using (var administrator = Dispatcher(conflicting, database))
+        {
+            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+        }
+
+        using var replacement = Dispatcher(conflicting);
         await replacement.StartAsync(ct);
         await using var next = replacement.Services.CreateAsyncScope();
         var recovered = next.ServiceProvider.GetRequiredService<IJobClient>();
@@ -165,7 +210,29 @@ internal static class NamedDependencies
             throw new InvalidOperationException("Restart replenished the dependency burst or released a retained permit.");
         }
 
+        await using var takeover = new NpgsqlCommand($"SELECT data->>'DependencyWakeLease' FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1", inspection);
+        takeover.Parameters.AddWithValue(interruptedLaunch);
+        while (await takeover.ExecuteScalarAsync(ct) as string == previousLease)
+        {
+            await Task.Delay(40, ct);
+        }
         resume.TrySetResult();
+        await StartedAsync(2);
+        // Hold the same named-resource lock used by an administrative transaction. The poller must
+        // yield the busy route before it prevents the unrelated route from obtaining global capacity.
+        await using (var locked = await inspection.BeginTransactionAsync(ct))
+        {
+            await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('renderer', 76332))", inspection, locked);
+            await gate.ExecuteNonQueryAsync(ct);
+            await SubmitAsync(recovered, retained, 8);
+            await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM strategos_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
+            claimed.Parameters.AddWithValue(submitted[^1].Work);
+            while (await claimed.ExecuteScalarAsync(ct) is not true) await Task.Delay(30, ct);
+            await SubmitAsync(recovered, claimOnly, 9);
+            await StartedAsync(9);
+            if (seen.ContainsKey(8)) throw new InvalidOperationException("Busy named resource launched before its lock was available.");
+            await locked.RollbackAsync(ct);
+        }
         foreach (var (job, id, input) in submitted)
         {
             while ((await recovered.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded)
@@ -180,6 +247,67 @@ internal static class NamedDependencies
         }
         await replacement.StopAsync(ct);
         await worker.StopAsync(ct);
-        Console.WriteLine("PASS named dependency independence, claim-only parking, retained permit, burst and database-time refill across host restart.");
+        Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
     }
+
+    private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,
+        Func<IHost> createRuntime, CancellationToken ct)
+    {
+        var role = new NpgsqlConnectionStringBuilder(restricted).Username!;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(role, "^bifrost_schema_dml_[0-9_]+$"))
+        {
+            throw new InvalidOperationException("Use the disposable schema test's restricted identity.");
+        }
+
+        var schemas = new[] { partition + "doc", partition + "msg", partition + "queue", "strategos_allocation" };
+        await using var admin = new NpgsqlConnection(database);
+        await admin.OpenAsync(ct);
+        async Task GrantAsync()
+        {
+            foreach (var schema in schemas)
+            {
+                await using var grant = new NpgsqlCommand($"""
+                    GRANT USAGE ON SCHEMA {schema} TO {role};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
+                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+                    """, admin);
+                await grant.ExecuteNonQueryAsync(ct);
+            }
+            await using var history = new NpgsqlCommand($"GRANT USAGE ON SCHEMA bifrost_allocator_history TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA bifrost_allocator_history TO {role}; REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", admin);
+            await history.ExecuteNonQueryAsync(ct);
+        }
+
+        var table = partition + "doc.mt_doc_workflowdependencybucket";
+        // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
+        await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
+        {
+            await remove.ExecuteNonQueryAsync(ct);
+        }
+        await GrantAsync();
+        using (var old = createRuntime())
+        {
+            try
+            {
+                await old.StartAsync(ct);
+                throw new InvalidOperationException("Named-resource listeners started without the quota table.");
+            }
+            catch (Exception error) when (MissingTable(error))
+            {
+            }
+        }
+        await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await GrantAsync();
+        await using var runtime = new NpgsqlConnection(restricted);
+        await runtime.OpenAsync(ct);
+        await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, '{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
+        if (await check.ExecuteScalarAsync(ct) is not true)
+        {
+            throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
+        }
+        Console.WriteLine("PASS missing quota table prevented host startup, migration owner upgraded document storage, and runtime has DML-only grants.");
+    }
+
+    private static bool MissingTable(Exception error) =>
+        error is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } ||
+        (error.InnerException is { } inner && MissingTable(inner));
 }

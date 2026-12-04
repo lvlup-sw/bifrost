@@ -33,7 +33,7 @@ internal static class CalendarMath
     {
         if (preserveCronosTransitions)
         {
-            return expression.GetNextOccurrence(after, zone);
+            return expression.GetNextOccurrence(after, zone)?.ToUniversalTime();
         }
 
         var wall = new DateTimeOffset(TimeZoneInfo.ConvertTime(after, zone).DateTime, TimeSpan.Zero);

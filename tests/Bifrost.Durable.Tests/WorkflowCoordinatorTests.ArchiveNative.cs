@@ -33,18 +33,18 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task CheckNativeAndArchiveAsync(HttpClient http, BifrostClient client, RetainedBifrostWork archived)
     {
-        var jobs = new JobClient(client, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
+        var jobs = client.Jobs(new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() });
         var accepted = (JobStartResult.Accepted)await jobs.StartJobAsync(Invoice, 7, "new-invoice");
         var id = Guid.Parse(accepted.Receipt.WorkId);
-        var status = (await client.FindStatusByWorkIdAsync(Invoice.Key, id))!;
+        var status = (await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id))!;
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
-        var stop = new BifrostWorkStopClient(http);
+        var stop = client.Operations.Stops;
         var decision = Guid.NewGuid();
         var recorded = await stop.RequestStopAsync(Invoice.Key, id, decision, status.Revision, "operator cancelled");
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(await stop.RequestStopAsync(Invoice.Key, id, decision, status.Revision, "operator cancelled")).IsEqualTo(recorded);
         await Assert.That((await client.GetStatusAsync(Invoice.Key, id))!.State).IsEqualTo(JobStateV1.Cancelled);
-        var rerun = new BifrostEffectFreeRerunClient(http);
+        var rerun = client.Operations.Reruns;
         var replayId = Guid.NewGuid();
         var action = new JobEffectFreeRerunRequestV1(1, "original attempt was cancelled before execution");
         var replacement = await rerun.IssueAsync(Invoice.Key, id, replayId, action);
@@ -57,15 +57,15 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
         await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Receipt).IsNull();
-        var historical = (await client.ReadArchivedHistoryAsync("tenant-test", archived))!;
+        var historical = (await client.Inspection.ReadArchivedHistoryAsync("tenant-test", archived))!;
         await Assert.That(historical.RerunUnavailableReason).Contains("verified native work receipt");
-        await Assert.That(await client.ReadArchivedActionAsync("tenant-test", archived, archivedAction)).IsNull();
-        await Assert.That(await client.FindStatusByWorkIdAsync(Invoice.Key, archived.WorkId)).IsNull();
-        await Assert.That(await client.ReadArchivedHistoryAsync("tenant-test", archived with { WorkId = id })).IsNull();
+        await Assert.That(await client.Inspection.ReadArchivedActionAsync("tenant-test", archived, archivedAction)).IsNull();
+        await Assert.That(await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, archived.WorkId)).IsNull();
+        await Assert.That(await client.Inspection.ReadArchivedHistoryAsync("tenant-test", archived with { WorkId = id })).IsNull();
 
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
-        await Assert.That(await client.FindStatusByWorkIdAsync(Invoice.Key, id)).IsNull();
-        await Assert.That(await client.ReadArchivedHistoryAsync("tenant-other", archived)).IsNull();
+        await Assert.That(await client.Inspection.FindStatusByWorkIdAsync(Invoice.Key, id)).IsNull();
+        await Assert.That(await client.Inspection.ReadArchivedHistoryAsync("tenant-other", archived)).IsNull();
         http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
     }
 

@@ -14,23 +14,23 @@ internal static class BifrostOperatorParity
     {
         var client = new BifrostClient(authorized);
         var scope = new JobPoolSearchV1(1, job, tenant, pool, start, start.AddMinutes(1), 1, JobStateV1.Pending);
-        var page = (await client.SearchPoolAsync(scope))!;
+        var page = (await client.Inspection.SearchPoolAsync(scope))!;
         await Assert.That(page.Items.Single().Receipt.WorkId).IsEqualTo(last.ToString("N"));
         await Assert.That(page.Cursor).IsNotNull();
-        var next = (await client.SearchPoolAsync(scope with { Cursor = page.Cursor }))!;
+        var next = (await client.Inspection.SearchPoolAsync(scope with { Cursor = page.Cursor }))!;
         await Assert.That(next.Items.Single().Receipt.WorkId).IsEqualTo(first.ToString("N"));
         await Assert.That(next.Cursor).IsNull();
-        var status = (await client.FindStatusByWorkIdAsync(job, first))!;
+        var status = (await client.Inspection.FindStatusByWorkIdAsync(job, first))!;
         await Assert.That(status.Receipt.TenantId).IsEqualTo(tenant);
         await Assert.That(status.State).IsEqualTo(JobStateV1.Pending);
         await Assert.That(status.Revision).IsEqualTo(0L);
-        var before = (await client.ReadTenantCountsAsync(job, tenant, pool))!;
+        var before = (await client.Inspection.ReadTenantCountsAsync(job, tenant, pool))!;
         await Assert.That(before.AdmittedPending).IsEqualTo(2L);
         await Assert.That(before.ReservedPending).IsEqualTo(reservedPending);
-        var forbidden = await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(denied).ReadTenantCountsAsync(job, tenant, pool));
+        var forbidden = await Assert.ThrowsAsync<HttpRequestException>(() => new BifrostClient(denied).Inspection.ReadTenantCountsAsync(job, tenant, pool));
         await Assert.That(forbidden!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
 
-        var stop = new BifrostWorkStopClient(authorized);
+        var stop = client.Operations.Stops;
         await Assert.That((await stop.RequestStopAsync(job, first, cancelId, 4, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         var result = await stop.RequestStopAsync(job, first, cancelId, status.Revision, "queued cancellation");
         await Assert.That(result.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
@@ -39,15 +39,15 @@ internal static class BifrostOperatorParity
         await Assert.That((await stop.RequestStopAsync(job, first, cancelId, status.Revision + 1, "queued cancellation")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         await Assert.That(await stop.RequestStopAsync(job, first, cancelId, "queued cancellation")).IsEqualTo(result);
         await Assert.That((await stop.RequestStopAsync(job, first, cancelId, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        var audit = await new BifrostWorkActionAuditClient(authorized).GetActionAuditAsync(job, first, cancelId);
+        var audit = await client.Inspection.ActionAudit.GetActionAuditAsync(job, first, cancelId);
         await Assert.That(audit).IsEqualTo(result.Audit);
         await Assert.That(audit!.DecisionReason).IsEqualTo("queued cancellation");
-        var history = await client.FindOutcomeHistoryByWorkIdAsync(job, first);
+        var history = await client.Inspection.FindOutcomeHistoryByWorkIdAsync(job, first);
         await Assert.That(history!.Entries.Single().Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
-        var after = (await client.ReadTenantCountsAsync(job, tenant, pool))!;
+        var after = (await client.Inspection.ReadTenantCountsAsync(job, tenant, pool))!;
         await Assert.That(after.Cancelled).IsEqualTo(1L);
         await Assert.That(after.AdmittedPending).IsEqualTo(1L);
-        var cancelled = (await client.SearchPoolAsync(scope with { State = JobStateV1.Cancelled }))!;
+        var cancelled = (await client.Inspection.SearchPoolAsync(scope with { State = JobStateV1.Cancelled }))!;
         await Assert.That(cancelled.Items.Single().Receipt).IsEqualTo(status.Receipt);
     }
 

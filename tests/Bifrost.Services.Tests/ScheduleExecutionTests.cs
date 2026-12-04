@@ -301,10 +301,17 @@ public sealed class ScheduleExecutionTests
             await Assert.That(receipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
             await Assert.That(receipt.WorkId).IsNotNull();
 
+            var paused = await operations.ChangeLifecycleAsync(scope, new(1, 0), ScheduleControl.Pause);
+            await Assert.That(paused.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
+            await Assert.That(paused.State!.Wake).IsNull();
+            await Assert.That((await operations.ReadOccurrenceAsync(scope, id))!.WorkId).IsEqualTo(receipt.WorkId);
+            var resumed = await operations.ChangeLifecycleAsync(scope, new(1, paused.State!.Revision), ScheduleControl.Resume);
+            await Assert.That(resumed.Outcome).IsEqualTo(ScheduleControlOutcome.Updated);
+            await Assert.That(resumed.State!.NextAt).IsEqualTo(due);
             var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
             var filler = dispatcher.TryDispatch(typedJob, new(scope.Tenant, Guid.NewGuid(), new("filler"), due, "queued"));
             await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
-            var second = await operations.TriggerAsync(scope, new(1, 0), "while-full", now);
+            var second = await operations.TriggerAsync(scope, new(1, resumed.State!.Revision), "while-full", now);
             var health = host.Services.GetRequiredService<LocalScheduleHealth>();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             while (health.Read().RecentOffers < 2)
@@ -392,6 +399,86 @@ public sealed class ScheduleExecutionTests
         var final = expired.Through;
         await Assert.That(await journal.RegisterAsync(replacement, ct)).IsEqualTo(ScheduleRegistrationOutcome.Duplicate);
         await Assert.That(log.Read(spec.Scope, final).Items).IsEmpty();
+    }
+
+    [Test]
+    public async Task ScopedCalendarStreamsDeliverMissesToIndependentReadersAndReleaseCanceledReaders()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var spec = Spec(now, CadenceDefinition.Every(TimeSpan.FromSeconds(1)));
+        using var log = new LocalScheduleEventLog(4);
+        var journal = new InMemoryWorkflowScheduleJournal(new(), null, new FakeTimeProvider(now), log);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = timeout.Token;
+        await journal.RegisterAsync(spec, ct);
+        var cursor = log.Read(spec.Scope).Through;
+        await using var fast = log.Observe(spec.Scope, cursor, ct).GetAsyncEnumerator();
+        await using var slow = log.Observe(spec.Scope, cursor, ct).GetAsyncEnumerator();
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await using var canceled = log.Observe(spec.Scope, cursor, cancel.Token).GetAsyncEnumerator();
+        var fastNext = fast.MoveNextAsync().AsTask();
+        var canceledNext = canceled.MoveNextAsync().AsTask();
+        await cancel.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => canceledNext.WaitAsync(ct));
+
+        var wake = (await journal.ReadDueAsync(spec.Scope.Service, now.AddSeconds(5), 1, ct)).Single();
+        await journal.ReconcileAsync(wake, now.AddSeconds(5), ct);
+        await Assert.That(await fastNext.WaitAsync(ct)).IsTrue();
+        var missed = fast.Current.Items.Single(entry => entry.Change == LocalScheduleChange.Missed);
+        await Assert.That(missed.MissedCount).IsEqualTo(4L);
+        await Assert.That(missed.MissedPolicy).IsEqualTo(MissedOccurrencePolicy.Coalesce);
+        var fastMutation = fast.MoveNextAsync().AsTask();
+        await journal.ChangeLifecycleAsync(spec.Scope, new(1, 0), ScheduleControl.Pause, ct);
+        await Assert.That(await fastMutation.WaitAsync(ct)).IsTrue();
+        await Assert.That(fast.Current.Items.Any(entry => entry.Change == LocalScheduleChange.Paused)).IsTrue();
+        var paused = (await journal.ReadScheduleAsync(spec.Scope, ct))!;
+        await journal.ChangeLifecycleAsync(spec.Scope, new(1, paused.Revision), ScheduleControl.Resume, ct);
+        await Assert.That(await slow.MoveNextAsync().AsTask().WaitAsync(ct)).IsTrue();
+        await Assert.That(slow.Current.LostHistory).IsTrue();
+        await Assert.That(slow.Current.Items.TakeLast(2).Select(entry => entry.Change).SequenceEqual(
+            [LocalScheduleChange.Paused, LocalScheduleChange.Resumed])).IsTrue();
+        var tail = log.Read(spec.Scope).Through;
+        await using var stopping = log.Observe(spec.Scope, tail, ct).GetAsyncEnumerator();
+        var end = stopping.MoveNextAsync().AsTask();
+        log.Dispose();
+        await Assert.That(await end.WaitAsync(ct)).IsFalse();
+    }
+
+    [Test]
+    public async Task LocalRelayRecoversACanceledLeaseAndIgnoresLostOfferResponses()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var spec = Spec(now, CadenceDefinition.Once(now));
+        var journal = new InMemoryWorkflowScheduleJournal();
+        await journal.RegisterAsync(spec);
+        var wake = (await journal.ReadDueAsync(spec.Scope.Service, now, 1)).Single();
+        await journal.ReconcileAsync(wake, now);
+        var lease = TimeSpan.FromSeconds(1);
+        var first = (await journal.ClaimAsync(spec.Scope.Service, now, lease))!;
+        var offers = new List<string>();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            Task.FromResult(journal.OfferLocal(first, now, lease, Admit, cancelled.Token)));
+        await Assert.That(offers).IsEmpty();
+
+        var again = (await journal.ClaimAsync(spec.Scope.Service, now + lease, lease))!;
+        await Assert.That(again.Occurrence.Id).IsEqualTo(first.Occurrence.Id);
+        await Assert.That(again.Token).IsNotEqualTo(first.Token);
+        await Assert.That(journal.OfferLocal(first, now + lease, lease, Admit)).IsFalse();
+        // Drop the successful return value to simulate a caller losing the acknowledgement.
+        _ = journal.OfferLocal(again, now + lease, lease, Admit);
+        await Assert.That(journal.OfferLocal(again, now + lease, lease, Admit)).IsFalse();
+        await Assert.That(await journal.ClaimAsync(spec.Scope.Service, now + lease + lease, lease)).IsNull();
+        await Assert.That(offers.Single()).IsEqualTo(first.Occurrence.Id);
+        var record = await journal.ReadOccurrenceAsync(spec.Scope, first.Occurrence.Id);
+        await Assert.That(record!.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+
+        ScheduleSettlement Admit(WorkflowOccurrence occurrence)
+        {
+            offers.Add(occurrence.Id);
+            return ScheduleSettlement.Delivered;
+        }
     }
 
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
