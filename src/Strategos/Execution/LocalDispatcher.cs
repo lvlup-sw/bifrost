@@ -238,6 +238,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
         await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
     }
 
+    internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>
+        Task.WhenAll(this.pools.Values.Select(pool => pool.WaitForIdleAsync(cancellationToken)));
+
     internal void EvaluatePoolAutoscaling(string pool) => this.RequirePool(pool).EvaluateAutoscaling();
 
     private LocalPool RequirePool(string pool)

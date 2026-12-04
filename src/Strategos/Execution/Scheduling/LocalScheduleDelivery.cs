@@ -118,6 +118,27 @@ public sealed class LocalScheduleDelivery(
     private readonly TimeProvider clock = clock ?? TimeProvider.System;
     private readonly WorkflowScheduleRunner runner = new(journal, clock);
 
+    private readonly SemaphoreSlim pass = new(1, 1);
+
+    internal TimeProvider Clock => this.clock;
+
+    internal async Task DrainDueAsync(CancellationToken cancellationToken)
+    {
+        bool more;
+        do
+        {
+            while (await this.RunDueAsync(64, null, cancellationToken).ConfigureAwait(false))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            await dispatcher.WaitForIdleAsync(cancellationToken).ConfigureAwait(false);
+            // A finishing handler can trigger another occurrence before it goes idle.
+            more = await this.RunDueAsync(64, null, cancellationToken).ConfigureAwait(false);
+        }
+        while (more);
+    }
+
     /// <summary>Reconciles and offers a bounded batch for this service.</summary>
     public Task RunDueAsync(int limit, CancellationToken cancellationToken = default) =>
         this.RunDueAsync(limit, null, cancellationToken);
@@ -125,7 +146,20 @@ public sealed class LocalScheduleDelivery(
     internal Task RunDueForHostAsync(int limit, LocalScheduleHealth health, CancellationToken cancellationToken) =>
         this.RunDueAsync(limit, health, cancellationToken);
 
-    private async Task RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    private async Task<bool> RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
+    {
+        await this.pass.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return await this.RunPassAsync(limit, health, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            this.pass.Release();
+        }
+    }
+
+    private async Task<bool> RunPassAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         await this.runner.WakeDueAsync(bindings.Service, limit, cancellationToken).ConfigureAwait(false);
@@ -135,7 +169,8 @@ public sealed class LocalScheduleDelivery(
                 .ConfigureAwait(false);
             if (claim is null)
             {
-                return;
+                return index > 0 || (await journal.ReadDueAsync(bindings.Service, this.clock.GetUtcNow(), 1, cancellationToken)
+                    .ConfigureAwait(false)).Count > 0;
             }
 
             try
@@ -164,5 +199,7 @@ public sealed class LocalScheduleDelivery(
                 throw;
             }
         }
+
+        return true;
     }
 }

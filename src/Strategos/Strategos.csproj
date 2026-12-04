@@ -17,6 +17,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+    <InternalsVisibleTo Include="Strategos.Testing" />
   </ItemGroup>
 
   <!--

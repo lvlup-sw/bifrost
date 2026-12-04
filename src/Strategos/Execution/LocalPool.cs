@@ -14,6 +14,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly long clockOrigin = clock.GetTimestamp();
 
+    private TaskCompletionSource? idle;
     private long admissionSequence;
     private int pending;
     private int blocked;
@@ -317,6 +318,21 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    internal Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        lock (this.gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this.pending == 0 && this.active == 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            this.idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return this.idle.Task.WaitAsync(cancellationToken);
+        }
+    }
+
     internal ValueTask Stop()
     {
         lock (this.gate)
@@ -454,9 +470,14 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     private void SignalDrained()
     {
-        if (this.stopped && this.active == 0 && this.pending == 0)
+        if (this.active == 0 && this.pending == 0)
         {
-            this.drained.TrySetResult();
+            this.idle?.TrySetResult();
+            this.idle = null;
+            if (this.stopped)
+            {
+                this.drained.TrySetResult();
+            }
         }
     }
 
