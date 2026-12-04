@@ -32,7 +32,8 @@ internal static class HttpIngress
         Require(await client.StartJobAsync(job, -1, "invalid", ct) == invalid && await direct.StartJobAsync(job, -1, "invalid", ct) == invalid,
             "HTTP and DI validate the same input");
 
-        using var broken = Connect(app, new LoseAcceptedResponse(), "fixture");
+        var loss = new LoseAcceptedResponse();
+        using var broken = Connect(app, loss, "fixture");
         try
         {
             await new JobClient(new BifrostClient(broken), WorkerJson.Default.Options).StartJobAsync(job, 6, "two", ct);
@@ -44,6 +45,16 @@ internal static class HttpIngress
         }
 
         var replay = (JobStartResult.Accepted)await client.RecoverAsync(job, "two", ct);
+        Require(loss.StatusLocation is not null, "newly accepted work has a status location");
+        using var located = await http.GetAsync(loss.StatusLocation, ct);
+        located.EnsureSuccessStatusCode();
+        var locatedStatus = WireJson.Deserialize<JobStatusV1>(await located.Content.ReadAsByteArrayAsync(ct));
+        Require(locatedStatus.Receipt == replay.Receipt, "Location resolves to the exact committed work receipt");
+        Require(await client.StartJobAsync(job, 8, "saturated", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Full } &&
+            await client.RecoverAsync(job, "saturated", ct) is JobStartResult.Rejected { Reason: JobStartFailure.NotFound },
+            "saturated HTTP admission leaves no receipt");
+        Require(await client.RecoverAsync(job, "invalid", ct) is JobStartResult.Rejected { Reason: JobStartFailure.NotFound },
+            "invalid input leaves no receipt");
         Require(replay.Replayed && replay.Receipt.OperationKey == "two" && replay == await direct.RecoverAsync(job, "two", ct), "lost response recovery");
         Require(await client.StartJobAsync(job, 6, "two", ct) == replay && await direct.StartJobAsync(job, 6, "two", ct) == replay, "full-capacity replay");
         Require(await client.StartJobAsync(job, 8, "two", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Conflict }, "HTTP payload conflict");
@@ -100,11 +111,13 @@ internal static class HttpIngress
 
     private sealed class LoseAcceptedResponse() : DelegatingHandler(new HttpClientHandler())
     {
+        internal Uri? StatusLocation { get; private set; }
         internal const string Marker = "The committed first response was lost.";
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             using var response = await base.SendAsync(request, cancellationToken);
             Require(response.StatusCode == HttpStatusCode.Accepted, $"Expected 202 before dropping response, got {response.StatusCode}.");
+            StatusLocation = response.Headers.Location;
             throw new IOException(Marker);
         }
     }
