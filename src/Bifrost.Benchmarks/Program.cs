@@ -22,13 +22,17 @@ public static class Program
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
     public static async Task Main(string[] args)
     {
-        if (args is [("--summarize-cpq-paired" or "--summarize-queue-confirmation") and var summary, var directory])
+        if (args is [("--summarize-cpq-paired" or "--summarize-queue-confirmation" or "--summarize-queue-targeted" or "--summarize-queue-residual") and var summary, var directory])
         {
             try
             {
                 if (summary == "--summarize-cpq-paired")
                 {
                     PairedQueueSummary.Write(directory, Console.Out);
+                }
+                else if (summary is "--summarize-queue-targeted" or "--summarize-queue-residual")
+                {
+                    QueueCampaignSummary.Write(directory, Console.Out, targeted: summary == "--summarize-queue-targeted");
                 }
                 else
                 {

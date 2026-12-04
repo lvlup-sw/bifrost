@@ -100,7 +100,7 @@ internal static partial class QueueConfirmationSummary
         }
     }
 
-    private static void WriteNumber(Utf8JsonWriter writer, string? key, double value)
+    internal static void WriteNumber(Utf8JsonWriter writer, string? key, double value)
     {
         if (key is not null)
         {
@@ -108,7 +108,14 @@ internal static partial class QueueConfirmationSummary
         }
 
         var text = value.ToString("R", CultureInfo.InvariantCulture).ToLowerInvariant();
-        if (!text.Contains('.') && !text.Contains('e'))
+        if (Math.Abs(value) >= 1e16 && !text.Contains('e'))
+        {
+            var digits = text.TrimStart('-');
+            var significant = digits.TrimEnd('0');
+            var mantissa = significant.Length == 1 ? significant : significant.Insert(1, ".");
+            text = (double.IsNegative(value) ? "-" : "") + mantissa + "e+" + (digits.Length - 1).ToString(CultureInfo.InvariantCulture);
+        }
+        else if (!text.Contains('.') && !text.Contains('e'))
         {
             text += ".0";
         }

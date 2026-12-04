@@ -320,3 +320,11 @@ For the historical latency, profile and unbuffered confirmation measurements, us
 ```sh
 dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-confirmation /tmp/queue-confirmation
 ```
+
+The targeted and residual queue reports read the original per-process text format and write
+the mean, median, range, observations and relative throughput to the corresponding report.
+
+```sh
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-targeted /tmp/queue-targeted
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-residual /tmp/queue-residual
+```
