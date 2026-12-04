@@ -282,6 +282,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             AdmissionStatus.Accepted => Result(RemoteJobAdmissionDisposition.Admitted, request, decision.Receipt!),
             AdmissionStatus.Duplicate => Result(RemoteJobAdmissionDisposition.Existing, request, decision.Receipt!),
             AdmissionStatus.Expired => new(RemoteJobAdmissionDisposition.DeadlineElapsed),
+            AdmissionStatus.ReplayWindowTooLong => new(RemoteJobAdmissionDisposition.ReplayWindowTooLong),
             AdmissionStatus.Superseded or AdmissionStatus.Pruned or AdmissionStatus.Conflict => new(RemoteJobAdmissionDisposition.Conflict),
             AdmissionStatus.Full or AdmissionStatus.PendingOverloaded => new(RemoteJobAdmissionDisposition.Full),
             _ => new(RemoteJobAdmissionDisposition.NotFound),

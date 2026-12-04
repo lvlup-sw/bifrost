@@ -201,6 +201,10 @@ public sealed class DurableDispatchRoutes
                 resolved.Add((route.GraphDigest, route.Job), binding);
             }
 
+            if (route.Limits.MaximumAdmissionWindow is { } window && (window < TimeSpan.FromMicroseconds(1) ||
+                (route.Limits.ReceiptRetention is { } retained && window > retained)))
+                throw new ArgumentException("A bounded admission window must be positive and covered by receipt retention.", nameof(routes));
+
             if (route.Limits.ReceiptRetention is { } retention)
             {
                 ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
@@ -246,6 +250,9 @@ public sealed class DurableDispatchRoutes
 
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
+            if (physical.Select(route => route.Limits.MaximumAdmissionWindow).Distinct().Skip(1).Any())
+                throw new ArgumentException("Routes sharing a physical pool must agree on the maximum admission window.", nameof(routes));
+
             var policies = physical.Select(route =>
                 (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, route.Limits.FirstInFirstOut, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())

@@ -187,6 +187,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             ArgumentOutOfRangeException.ThrowIfLessThan(retention, TimeSpan.FromMicroseconds(1));
         }
 
+        if (limits.MaximumAdmissionWindow is { } window)
+            ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
+
         var fingerprint = Fingerprint(request);
         var generation = await LockGenerationAsync(transaction, request.Tenant, request.Scope, cancellationToken)
             .ConfigureAwait(false);
@@ -231,7 +234,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             """
             SELECT count(*) < $3 AND count(*) FILTER (WHERE tenant = $2) < $4 AND
                        ($6 IS NULL OR count(*) FILTER (WHERE tenant = $2 AND fairness_key = $6) < $7),
-                   clock_timestamp() >= $5, clock_timestamp() > $8
+                   clock_timestamp() >= $5, clock_timestamp() > $8,
+                   $9 IS NOT NULL AND ($5 - clock_timestamp()) > $9
             FROM strategos_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             """,
@@ -239,6 +243,8 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
         AddFairnessKey(capacity, request.FairnessKey);
         capacity.Parameters.AddWithValue(limits.FairnessKey?.Concurrency ?? 0);
         capacity.Parameters.AddWithValue(request.LatestExternalAdmission);
+        capacity.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Interval, (object?)limits.MaximumAdmissionWindow ?? DBNull.Value);
+        bool tooLong;
         bool expired;
         bool invalidPolicy;
         bool available;
@@ -248,7 +254,10 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             expired = reader.GetBoolean(1);
             invalidPolicy = reader.GetBoolean(2);
             available = reader.GetBoolean(0);
+            tooLong = reader.GetBoolean(3);
         }
+
+        if (tooLong) return new(AdmissionStatus.ReplayWindowTooLong);
 
         if (expired || invalidPolicy)
         {

@@ -44,6 +44,9 @@ public readonly record struct AllocationLimits(int Pool, int PerTenant)
     /// <summary>Gets the receipt and payload replay period after admission. Omit to retain them indefinitely.</summary>
     public TimeSpan? ReceiptRetention { get; init; }
 
+    /// <summary>Optional upper bound on a new request's remaining admission window. Established receipts replay first.</summary>
+    public TimeSpan? MaximumAdmissionWindow { get; init; }
+
     /// <summary>The pending and active limits for one projected key within its tenant.</summary>
     public DurableFairnessLimits? FairnessKey { get; init; }
 
@@ -122,6 +125,9 @@ public enum AdmissionStatus
 
     /// <summary>The requested external lifetime cannot be represented at the database admission time.</summary>
     InvalidPolicy,
+
+    /// <summary>The request extends past the pool's configured replay guarantee.</summary>
+    ReplayWindowTooLong,
 }
 
 /// <summary>An immutable, retained reference to an allocation.</summary>

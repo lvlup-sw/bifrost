@@ -121,6 +121,8 @@ public sealed class DurableDispatcher(
             return result;
         }
 
+        if (result.Status == AdmissionStatus.ReplayWindowTooLong) return result;
+
         if (result.Status == AdmissionStatus.Full)
         {
             await this.DeferAsync(context, document, message, pausedRetry ?? Deferral, cancellationToken).ConfigureAwait(false);

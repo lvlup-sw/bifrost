@@ -20,7 +20,8 @@ public sealed partial class WorkflowCoordinatorTests
         var key = new JobKeyV1(compiled.Dispatcher.Header.ServiceKey, declared.Key.Name, declared.Key.Version);
         int minimum = 1;
         var input = RemoteJobInput.Create(key, declared.InputSchema, FixtureFairnessJson.Default.Int32, value => value >= minimum);
-        await using var fixture = await Fixture.StartAsync(service: compiled, typedInput: input);
+        await using var fixture = await Fixture.StartAsync(service: compiled, typedInput: input,
+            allocationLimits: new(4, 4) { MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
         var direct = fixture.TypedAdmission(key);
         var run = fixture.NewRun();
         var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
@@ -44,9 +45,34 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await direct.SubmitAsync(producer with { ActorId = "denied" }, request)).Receipt).IsNull();
         await CompareAsync(request with { Input = Json(28) }, RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
 
+        minimum = 1;
+        var rejected = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(-1), window))!;
+        await CompareAsync(ToWire(rejected), RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        minimum = -1;
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "duplicate-subject-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Forbidden);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Accepted);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNotNull();
+        minimum = 1;
+        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(9), Inputs(DateTimeOffset.UtcNow.AddMilliseconds(450))))!;
+        await Task.Delay(550);
+        await PostAsync(ToWire(expired), HttpStatusCode.Gone);
+        await Assert.That(await fixture.FindReceiptAsync(expired)).IsNull();
+        var far = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(10), Inputs(DateTimeOffset.UtcNow.AddHours(2))))!;
+        await PostAsync(ToWire(far), HttpStatusCode.UnprocessableEntity);
+        await Assert.That(await fixture.FindReceiptAsync(far)).IsNull();
+
         async Task CompareAsync(JobRequestV1 candidate, RemoteJobAdmissionDisposition disposition, HttpStatusCode status)
         {
             await Assert.That((await direct.SubmitAsync(producer, candidate)).Disposition).IsEqualTo(disposition);
+            await PostAsync(candidate, status);
+        }
+
+        async Task PostAsync(JobRequestV1 candidate, HttpStatusCode status)
+        {
             using var submit = new HttpRequestMessage(HttpMethod.Post, "bifrost/v1/jobs");
             submit.Content = new ByteArrayContent(WireJson.Serialize(candidate));
             submit.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");

@@ -21,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             string? actor = this.Request.Headers.Authorization.ToString() switch
             {
-                "Bearer producer-fixture" or "Bearer other-tenant-fixture" => "producer",
+                "Bearer producer-fixture" or "Bearer duplicate-subject-fixture" or "Bearer other-tenant-fixture" => "producer",
                 "Bearer other-actor-fixture" => "different-actor",
                 "Bearer submit-only-fixture" => "submit-only",
                 "Bearer operator-fixture" => "operator",
@@ -36,6 +36,8 @@ public sealed partial class WorkflowCoordinatorTests
             var identity = new ClaimsIdentity(
                 [new(JobHttpClaimsResolver.TenantClaim, tenant), new(ClaimTypes.NameIdentifier, actor)],
                 this.Scheme.Name);
+            if (this.Request.Headers.Authorization.ToString() == "Bearer duplicate-subject-fixture")
+                identity.AddClaim(new Claim(ClaimTypes.NameIdentifier, actor));
             return Task.FromResult(AuthenticateResult.Success(new(new(identity), this.Scheme.Name)));
         }
     }
