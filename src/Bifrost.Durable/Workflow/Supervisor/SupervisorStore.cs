@@ -65,6 +65,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     return (SupervisorDisposition.LeaseLost, null);
                 }
 
+                if (visit.Route.Dependency is { } dependency && dependency != limits.Budget)
+                {
+                    throw new InvalidOperationException("This supervisor does not own the provider permits for this visit.");
+                }
+
                 var intent = visit.Visit.Intent;
                 if (intent.Run.ActivationId is not { } activation || intent.Executable is not { } executable ||
                     intent.Job != executable.Job)
@@ -145,7 +150,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
-                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch, IngressActor = visit.Origin?.Actor ?? run?.IngressActor };
+                    limits.LaunchSpend)
+                {
+                    RecoveryEpoch = recoveryEpoch,
+                    IngressActor = visit.Origin?.Actor ?? run?.IngressActor,
+                    WorkId = claim.WorkId,
+                    OperationKey = intent.OperationKey,
+                };
                 var declared = effectPlan?.Describe(request);
                 var single = declared is { Count: 1 } ? declared.Single() : null;
                 if (visit.EffectTransfer is { } transfer && single != transfer.Intent)
