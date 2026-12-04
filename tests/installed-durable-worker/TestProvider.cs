@@ -11,14 +11,16 @@ internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? rec
     private readonly Lock gate = new();
     private readonly Dictionary<Guid, Launch> launches = [];
     public Func<SupervisedClaim, Guid, CancellationToken, Task<bool>> Verify { get; set; } = null!;
+    public Func<IsolatedWorkerRequest, CancellationToken, Task>? BeforeLookup { get; set; }
     public int Starts { get { lock (gate) return launches.Count; } }
 
-    public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid id, CancellationToken ct)
+    public async ValueTask<IsolatedWorkerObservation> LookupAsync(Guid id, CancellationToken ct)
     {
-        lock (gate)
-        {
-            return ValueTask.FromResult(launches.TryGetValue(id, out var launch) ? Observe(launch) : new(IsolatedWorkerState.Missing));
-        }
+        Launch? launch;
+        lock (gate) launches.TryGetValue(id, out launch);
+        if (launch is null) return new(IsolatedWorkerState.Missing);
+        if (BeforeLookup is { } before) await before(launch.Request, ct);
+        return Observe(launch);
     }
 
     public async ValueTask<IsolatedWorkerObservation> StartAsync(IsolatedWorkerRequest request, SupervisedClaim claim, CancellationToken ct)

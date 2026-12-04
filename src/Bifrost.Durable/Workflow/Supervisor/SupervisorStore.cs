@@ -111,15 +111,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (last is not null && (last.RetryAt is null || last.RetryAt > now))
                 {
-                    if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && !last.DependencyHeld &&
+                    if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && last.ReleaseDependencyWhileParked &&
                         now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == recoveryEpoch)
                     {
-                        if (!await ReserveDependencyAsync(context, visit.Route, ct).ConfigureAwait(false))
+                        if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
+                            !await ReserveDependencyAsync(context, visit.Route, ct, last.Id).ConfigureAwait(false))
                         {
                             return (SupervisorDisposition.Throttled, last);
                         }
 
-                        last = last with { DependencyHeld = true };
+                        last = last with { DependencyHeld = true, DependencyWakeLease = claim.LeaseId, DependencyWakeUntil = now + limits.HeartbeatLease };
                         context.Documents.Store(last);
                     }
 
@@ -491,35 +492,30 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         });
     }
 
-    private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, CancellationToken ct)
+    private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, CancellationToken ct, Guid? existingLaunch = null)
     {
         var key = route.Dependency!;
-        var quota = route.DependencyQuota!;
-        await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))",
-            context.Transaction.Connection, context.Transaction);
-        mutex.Parameters.AddWithValue(key);
-        await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-
+        var declared = route.DependencyQuota!;
+        await DurableDependencyAdministration.LockAsync(context.Transaction, key, ct).ConfigureAwait(false);
         var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
         var bucket = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
-            ?? new(key, quota, quota.Burst, now);
-        bucket.RequireQuota(quota);
-
-        var elapsed = Math.Max(0, (now - bucket.RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;
-        var tokens = bucket.Tokens;
-        if (elapsed > 0)
+            ?? new(key, declared, declared.Burst, now);
+        if (!bucket.OperatorAdjusted)
         {
-            tokens = quota.StartsPerSecond >= (quota.Burst - tokens) / elapsed
-                ? quota.Burst : tokens + elapsed * quota.StartsPerSecond;
+            bucket.RequireQuota(declared);
         }
 
+        var quota = bucket.Quota;
+        var tokens = bucket.TokensAt(now);
         if (tokens < 1)
         {
             return false;
         }
 
+        Guid excluded = existingLaunch ?? Guid.Empty;
         var occupied = await context.Documents.Query<WorkflowSupervisorLaunch>().CountAsync(item =>
-            item.Phase != SupervisorLaunchPhase.Closed && ((item.DependencyKey == key && item.DependencyHeld) ||
+            item.Id != excluded && item.Phase != SupervisorLaunchPhase.Closed && ((item.DependencyKey == key && item.DependencyHeld &&
+                (item.DependencyWakeUntil == null || item.DependencyWakeUntil > now)) ||
                 (item.DependencyKey == null && item.Budget == key)), ct).ConfigureAwait(false);
         if (occupied >= quota.MaximumConcurrent)
         {

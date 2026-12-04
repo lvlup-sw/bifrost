@@ -28,6 +28,10 @@ internal sealed record WorkflowSupervisorLaunch(
 
     public bool DependencyHeld { get; init; }
 
+    public Guid? DependencyWakeLease { get; init; }
+
+    public DateTimeOffset? DependencyWakeUntil { get; init; }
+
     internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
 }
 
@@ -36,6 +40,15 @@ internal sealed record WorkflowSupervisorBudget(
 
 internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuota Quota, decimal Tokens, DateTimeOffset RefilledAt)
 {
+    public bool OperatorAdjusted { get; init; }
+
+    internal decimal TokensAt(DateTimeOffset now)
+    {
+        var elapsed = Math.Max(0, (now - RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;
+        return elapsed == 0 ? Tokens : Quota.StartsPerSecond >= (Quota.Burst - Tokens) / elapsed
+            ? Quota.Burst : Tokens + elapsed * Quota.StartsPerSecond;
+    }
+
     internal void RequireQuota(DurableDependencyQuota configured)
     {
         if (Quota != configured)
