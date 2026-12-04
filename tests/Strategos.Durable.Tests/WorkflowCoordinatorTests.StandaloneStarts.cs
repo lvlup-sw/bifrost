@@ -36,14 +36,21 @@ public sealed partial class WorkflowCoordinatorTests
         }
 
         ReceiptV1 receipt;
-        await using (var writer = await Fixture.StartAsync(service: compiled, allocationLimits: new(1, 1), configureProducer: Configure, providerSchema: schema))
+        var loss = new ProducerResponseLoss();
+        await using (var writer = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema, transactionObserver: loss))
         {
             await using var first = writer.OpenEffectScope();
             var store = first.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
+            loss.At = TransactionMoment.BeforeCommit;
+            await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
+            var missing = await store.RecoverAsync(caller, new(1, key, request.DeliveryKey), default);
+            await Assert.That(((JobStartResult.Rejected)missing).Reason).IsEqualTo(JobStartFailure.NotFound);
             var starts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.StartAsync(caller, request, default).AsTask()));
             var accepted = starts.Cast<JobStartResult.Accepted>().ToArray();
             await Assert.That(accepted.Count(a => !a.Replayed)).IsEqualTo(1);
             receipt = accepted[0].Receipt;
+            loss.At = TransactionMoment.AfterCommit;
+            await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
             await Assert.That(accepted.All(a => a.Receipt == receipt)).IsTrue();
             var invalid = (JobStartResult.Rejected)await store.StartAsync(caller, request with { DeliveryKey = "bad", Input = Json(-1) }, default);
             await Assert.That(invalid.Reason).IsEqualTo(JobStartFailure.InvalidRequest);
@@ -51,7 +58,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(full.Reason).IsEqualTo(JobStartFailure.Full);
         }
 
-        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(1, 1), configureProducer: Configure, providerSchema: schema,
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMilliseconds(1) }, configureProducer: Configure, providerSchema: schema,
             workerInference: JsonSerializer.SerializeToElement(new { rotated = true }));
         await using var restarted = fixture.OpenEffectScope();
         var recovered = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
@@ -73,6 +80,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await recovered.GetStatusAsync(caller, key, work, default))!.State).IsEqualTo(JobStateV1.Succeeded);
         await Assert.That((await results.GetResultAsync(caller, key, work, default))!.Result.GetInt32()).IsEqualTo(34);
         await Assert.That(await results.GetResultAsync(caller with { TenantId = "foreign" }, key, work, default)).IsNull();
+        await Assert.That(await fixture.PruneReceiptAsync(caller.TenantId, work)).IsTrue();
+        await Assert.That(((JobStartResult.Rejected)await recovered.RecoverAsync(caller, lookup, default)).Reason).IsEqualTo(JobStartFailure.Expired);
+        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Expired);
+        await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
+        policy.Read = false;
+        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
         policy.Allowed = false;
         await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
         await Assert.That(await recovered.GetStatusAsync(caller, key, work, default)).IsNull();
@@ -146,12 +159,30 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 17, "head-a")).Reason).IsEqualTo(JobStartFailure.Forbidden);
     }
 
+    private sealed class ProducerResponseLoss : ITransactionObserver
+    {
+        public TransactionMoment? At { get; set; }
+
+        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            if (checkpoint.Transaction == ExecutionTransaction.Request && checkpoint.Moment == this.At)
+            {
+                this.At = null;
+                throw new FixtureFault();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
     private sealed class ProducerPolicy : IJobStartPolicy, IDurableWorkflowStartPolicy
     {
         public bool Allowed { get; set; } = true;
 
+        public bool Read { get; set; } = true;
+
         public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation, CancellationToken ct) =>
-            ValueTask.FromResult(this.Allowed ? JobStartAccess.Allowed : JobStartAccess.Forbidden);
+            ValueTask.FromResult(this.Allowed && (operation == JobStartOperation.Start || this.Read) ? JobStartAccess.Allowed : JobStartAccess.Forbidden);
 
         public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow, string schema,
             JsonElement state, string delivery, CancellationToken ct) => ValueTask.FromResult(new DurableWorkflowStartGrant(

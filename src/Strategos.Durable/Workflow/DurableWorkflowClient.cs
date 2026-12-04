@@ -73,7 +73,7 @@ public sealed partial class DurableCoordinator
     {
         var delivery = DurableStandaloneJobStore.DeliveryId(principal.TenantId, "workflow", job, deliveryKey);
         var scope = grant.Scope ?? $"workflow-start-{delivery:N}";
-        if (scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal))
+        if (scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal) || scope.StartsWith("standalone-", StringComparison.Ordinal))
         {
             return Task.FromResult<WorkflowStartResult>(new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest));
         }
@@ -94,6 +94,7 @@ public sealed partial class DurableCoordinator
                 {
                     var prior = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(saved.Run), token).ConfigureAwait(false);
                     return prior?.ProducerOrigin == origin && saved.Run.Tenant == principal.TenantId && saved.Run.Workflow == key &&
+                        saved.Run.Scope == scope && saved.Run.Generation == grant.Generation &&
                         saved.Service == job.Service && JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(prior.InitialState), state)
                         ? new WorkflowStartResult.Accepted(Receipt(saved.Run, saved.Service, prior.FirstInvocation), true)
                         : new WorkflowStartResult.Rejected(JobStartFailure.Conflict);

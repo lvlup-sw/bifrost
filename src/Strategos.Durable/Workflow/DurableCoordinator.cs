@@ -78,9 +78,9 @@ public sealed partial class DurableCoordinator(
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(inputs);
         ArgumentException.ThrowIfNullOrWhiteSpace(run.Scope);
-        if (run.Scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal))
+        if (run.Scope.StartsWith(ChildScopePrefix, StringComparison.Ordinal) || run.Scope.StartsWith("standalone-", StringComparison.Ordinal))
         {
-            throw new ArgumentException("Child scopes can only be created through a parent workflow.", nameof(run));
+            throw new ArgumentException("The requested scope is reserved for carrier-issued work.", nameof(run));
         }
 
         if (initialState.ValueKind == JsonValueKind.Undefined)

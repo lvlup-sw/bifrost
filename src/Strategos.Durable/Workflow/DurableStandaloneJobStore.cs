@@ -19,7 +19,7 @@ public sealed record StandaloneOrigin(JobStartKeyV1 Key, string Actor, string Ac
 public sealed class DurableStandaloneJobStore(
     WorkflowTransactions transactions, PostgresAllocator allocator, WorkflowActivationCatalog activations,
     DurableDispatchRoutes routes, IJobStartPolicy policy, IEnumerable<RemoteJobInput> inputs, IDocumentStore documents,
-    NpgsqlDataSource database, DurableProducerCatalog catalog, TimeSpan admissionWindow) : IStandaloneJobStore, IStandaloneJobResults
+    NpgsqlDataSource database, DurableProducerCatalog catalog, DurableDispatcher dispatcher, TimeSpan admissionWindow) : IStandaloneJobStore, IStandaloneJobResults
 {
     private readonly Dictionary<JobKeyV1, RemoteJobInput> inputs = inputs.ToDictionary(input => input.Job);
 
@@ -46,6 +46,7 @@ public sealed class DurableStandaloneJobStore(
             return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         }
 
+        var replayDenied = await this.DenialAsync(principal, start.Job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false);
         var key = new JobStartKeyV1(1, start.Job, start.DeliveryKey);
         var id = DeliveryId(principal.TenantId, "job", start.Job, start.DeliveryKey);
         string scope = $"standalone-{id:N}";
@@ -58,6 +59,11 @@ public sealed class DurableStandaloneJobStore(
                     var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(id, ct).ConfigureAwait(false);
                     if (prior is not null)
                     {
+                        if (replayDenied is not null)
+                        {
+                            return replayDenied;
+                        }
+
                         if (prior.Origin?.Key != key || prior.Visit.Intent.Run.Tenant != principal.TenantId ||
                             prior.Visit.Intent.InputSchema != start.InputSchema ||
                             !JsonElement.DeepEquals(JsonSerializer.Deserialize<JsonElement>(prior.Visit.Intent.InputBytes.AsSpan()), start.Input))
@@ -98,7 +104,8 @@ public sealed class DurableStandaloneJobStore(
                         throw new AdmissionRejected(recorded == IntentStatus.PendingOverloaded ? JobStartFailure.Full : JobStartFailure.Conflict);
                     }
 
-                    var admitted = await allocator.AdmitWorkflowAsync(context.Transaction, allocation, visit.Route.Limits, ct).ConfigureAwait(false);
+                    var wake = new DurableAdmissionMessage(intent.Address);
+                    var admitted = await dispatcher.AdmitCoreAsync(context, wake, null, ct, visit with { PendingReserved = true }).ConfigureAwait(false);
                     if (admitted.Receipt is not { } receipt)
                     {
                         throw new AdmissionRejected(admitted.Status switch
@@ -109,7 +116,8 @@ public sealed class DurableStandaloneJobStore(
                         });
                     }
 
-                    context.Documents.Insert(visit with { Visit = visit.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId } });
+                    // Re-drive the original persisted admission through the durable dispatcher after commit.
+                    await context.Outbox.SendAsync(wake).ConfigureAwait(false);
                     await context.ObserveWriteAsync("standalone-admission", ct).ConfigureAwait(false);
                     return new JobStartResult.Accepted(DurableRemoteJobAdmission.Receipt(start.Job, intent, receipt), false);
                 }, cancellationToken).ConfigureAwait(false);

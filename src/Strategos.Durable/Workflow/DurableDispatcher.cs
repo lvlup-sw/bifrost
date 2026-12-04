@@ -39,13 +39,14 @@ public sealed class DurableDispatcher(
             (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken));
     }
 
-    private async Task<AdmissionResult> AdmitCoreAsync(
-        WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? pausedRetry, CancellationToken cancellationToken)
+    internal async Task<AdmissionResult> AdmitCoreAsync(
+        WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? pausedRetry, CancellationToken cancellationToken,
+        WorkflowVisitDocument? staged = null)
     {
         var address = message.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
             cancellationToken).ConfigureAwait(false);
-        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken).ConfigureAwait(false);
+        var document = staged ?? await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken).ConfigureAwait(false);
         if (document?.Visit.Intent.Address != address)
         {
             return new(AdmissionStatus.UnknownInvocation);

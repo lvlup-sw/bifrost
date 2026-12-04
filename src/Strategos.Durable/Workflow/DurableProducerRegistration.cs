@@ -21,10 +21,12 @@ public static class DurableProducerRegistration
         services.AddSingleton(new DurableProducerCatalog(jobs));
         var window = admissionWindow ?? TimeSpan.FromMinutes(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
+        services.TryAddScoped<DurableDispatcher>();
         services.TryAddScoped(sp => new DurableStandaloneJobStore(sp.GetRequiredService<WorkflowTransactions>(),
             sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
             sp.GetRequiredService<DurableDispatchRoutes>(), sp.GetRequiredService<IJobStartPolicy>(),
-            sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(), window));
+            sp.GetServices<RemoteJobInput>(), sp.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(sp), sp.GetRequiredService<DurableProducerCatalog>(),
+            sp.GetRequiredService<DurableDispatcher>(), window));
         services.TryAddScoped<IStandaloneJobStore>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         services.TryAddScoped<IStandaloneJobResults>(sp => sp.GetRequiredService<DurableStandaloneJobStore>());
         services.TryAddScoped<IJobCapabilities, DurableJobCapabilities>();
