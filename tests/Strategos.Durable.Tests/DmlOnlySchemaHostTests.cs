@@ -11,6 +11,8 @@ using Strategos.Durable.Workflow;
 using TUnit.Core;
 
 using Wolverine;
+using Wolverine.Postgresql;
+using Wolverine.Postgresql.Transport;
 
 namespace Strategos.Durable.Tests;
 
@@ -91,6 +93,7 @@ public sealed class DmlOnlySchemaHostTests
         options.Durability.Mode = DurabilityMode.Solo;
         options.UseStrategosWorkflowPostgresql(connection, "schema_test_docs", "schema_test_messages", "schema_test_queues",
             documents => documents.Schema.For<WorkflowTransactionVisit>());
+        options.ListenToPostgresqlQueue("schema_test_ingress").UseDurableInbox();
     }).Build();
 
     internal sealed class InstalledSchemaFixtureAttribute() : SkipAttribute("Run scripts/ci/schema-migrations.sh to provision the isolated schema fixture.")

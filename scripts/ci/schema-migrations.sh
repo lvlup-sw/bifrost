@@ -53,6 +53,12 @@ BIFROST_SCHEMA_WORKLOAD_SYSTEM="$same_system" reject run_tool apply catalog 2026
 for store in allocator effects scheduler control catalog runner; do
     target=$(target_for "$store")
     case "$store" in
+        allocator)
+            run_tool apply allocator 20261204000002_AllocationAndRetention
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==12' >/dev/null
+            run_tool apply allocator "$target"
+            reject run_tool apply allocator 20261204000002_AllocationAndRetention
+            ;;
         runner)
             run_tool apply "$store" "$target" & first=$!
             run_tool apply "$store" "$target"
@@ -127,6 +133,11 @@ create "$candidate_db"
 # A failing transaction after legacy adoption must roll back both EF history and the forward DDL.
 sql "$candidate_db" < "$fixtures/allocator/20261204000002_AllocationAndRetention.sql"
 target=$(target_for allocator)
+seed_intent "$candidate_db"
+sql "$candidate_db" -c "SET session_replication_role=replica; DELETE FROM strategos_allocation.generation"
+reject run_tool apply allocator "$target"
+[[ $(sql "$candidate_db" -c "SELECT to_regclass('bifrost_allocator_history.history') IS NULL") == t ]]
+sql "$candidate_db" -c "INSERT INTO strategos_allocation.generation VALUES('tenant','scope',1)"
 sql "$candidate_db" <<'SQL'
 CREATE FUNCTION public.interrupt_upgrade() RETURNS event_trigger LANGUAGE plpgsql AS $$
 BEGIN IF EXISTS(SELECT 1 FROM pg_event_trigger_ddl_commands() WHERE object_identity = 'strategos_allocation.workflow_pending')
@@ -150,7 +161,7 @@ sql postgres -c "CREATE ROLE $test_role LOGIN PASSWORD '$suffix'"
 sql "$candidate_db" -c "GRANT USAGE ON SCHEMA strategos_allocation,bifrost_allocator_history TO $test_role; GRANT SELECT ON ALL TABLES IN SCHEMA strategos_allocation,bifrost_allocator_history TO $test_role; GRANT INSERT,UPDATE ON strategos_allocation.generation TO $test_role"
 # Later user/password keywords select the DML-only login regardless of the operator login above.
 BIFROST_SCHEMA_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" "$SCHEMA_TEST_TOOL" status allocator | jq -e '.Plan.State=="current"'
-sql "$candidate_db" -c "SET ROLE $test_role; INSERT INTO strategos_allocation.generation VALUES('tenant','scope',1)"
+sql "$candidate_db" -c "SET ROLE $test_role; INSERT INTO strategos_allocation.generation VALUES('runtime','scope',1)"
 echo "Verified concurrent apply, drift, invalid histories, atomic retry and DML-only access."
 SCHEMA_TEST_OWNER_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
 SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" \

@@ -35,10 +35,12 @@ public static class SchemaMigrator
     {
         ArgumentNullException.ThrowIfNull(tx);
         var connection = tx.Connection ?? throw new InvalidOperationException("An open transaction is required.");
-        var latest = store.History[^1].Id;
-        if (target is not null && target != latest)
+        var steps = store.History;
+        var requested = target ?? steps[^1].Id;
+        int end = Array.FindIndex(steps, step => step.Id == requested) + 1;
+        if (end == 0)
         {
-            throw new InvalidOperationException($"The installed target for {store.Name} is {latest}.");
+            throw new InvalidOperationException($"The installed {store.Name} artifact has no migration named {requested}.");
         }
 
         // READ COMMITTED takes a fresh snapshot once any competing operator has committed.
@@ -59,7 +61,6 @@ public static class SchemaMigrator
         var migrations = context.GetService<IMigrationsAssembly>();
         var generator = context.GetService<IMigrationsSqlGenerator>();
         var history = context.GetService<IHistoryRepository>();
-        var steps = store.History;
         if (!steps.Select(step => step.Id).SequenceEqual(migrations.Migrations.Keys))
         {
             throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
@@ -73,10 +74,20 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"EF history contradicts the installed {store.Name} schema.");
         }
 
+        if (known > end)
+        {
+            throw new InvalidOperationException($"Store {store.Name} is already newer than {requested}.");
+        }
+
+        if (recorded is null && known > 0)
+        {
+            await LegacyStoreData.VerifyAsync(tx, store, known, ct).ConfigureAwait(false);
+        }
+
         var adopt = steps.Skip(applied.Length).Take(known - applied.Length).Select(step => step.Id).ToArray();
-        var pending = steps.Skip(known).Select(step => step.Id).ToArray();
-        var state = pending.Length + adopt.Length == 0 ? "current" : known == 0 ? "empty" : "legacy";
-        var plan = new SchemaPlan(store.Name, state, latest, adopt, pending);
+        var pending = steps.Skip(known).Take(end - known).Select(step => step.Id).ToArray();
+        var state = pending.Length + adopt.Length == 0 ? "current" : known == 0 ? "empty" : recorded is null ? "legacy" : "pending";
+        var plan = new SchemaPlan(store.Name, state, requested, adopt, pending);
         if (target is null || state == "current")
         {
             return plan;
@@ -88,7 +99,7 @@ public static class SchemaMigrator
             await RecordAsync(tx, history, id, ct).ConfigureAwait(false);
         }
 
-        for (int i = known; i < steps.Length; i++)
+        for (int i = known; i < end; i++)
         {
             var id = steps[i].Id;
             var migration = migrations.CreateMigration(migrations.Migrations[id], context.Database.ProviderName!);
