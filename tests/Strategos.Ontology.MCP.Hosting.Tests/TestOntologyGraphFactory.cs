@@ -35,6 +35,8 @@ public sealed record TestPositionOrder(string Id, string Tenant, string Owner, T
 
 public sealed record TestPositionPeer(string Id, string Tenant, string Owner, TestPosition From, TestPosition To, string Note);
 
+public sealed record AlternatePositionPeer(string Id, TestPosition From, TestPosition To);
+
 public sealed record TestTradeExecutionRequest
 {
     public string Symbol { get; init; } = "";
@@ -92,6 +94,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.HasMany<TestPositionOrder>("PositionOrderEdges");
             obj.HasMany<PageDocument>("Documents");
             obj.HasMany<TestPositionPeer>("PeerEdges");
+            obj.HasMany<AlternatePositionPeer>("AlternatePeerEdges");
             obj.Action("execute_trade")
                 .Description("Execute a trade on the position")
                 .Accepts<TestTradeExecutionRequest>()
@@ -139,6 +142,12 @@ public sealed class TestTradingDomainOntology : DomainOntology
             association.Key(edge => edge.Id);
             association.Between(edge => edge.From).And(edge => edge.To);
             association.Property(edge => edge.Note);
+        });
+
+        builder.Association<AlternatePositionPeer>("AlternatePositionPeer", association =>
+        {
+            association.Key(edge => edge.Id);
+            association.Between(edge => edge.From).And(edge => edge.To);
         });
     }
 }

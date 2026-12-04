@@ -227,6 +227,7 @@ public sealed partial class ProviderBoundDispatchTests
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var rows = new InMemoryObjectSetProvider(graph, new FixtureEmbedding());
         await SeedScopedRowsAsync(rows);
+        await SeedAssociationsAsync(rows);
         await VerifyScopedCatalogAsync(graph, rows, searchMode);
         await VerifyScopedRankedLinksAsync(graph, rows, rows, searchMode);
     }
@@ -521,7 +522,7 @@ public sealed partial class ProviderBoundDispatchTests
     }
 
     private static async Task VerifyScopedCatalogAsync(
-        OntologyGraph graph, IObjectSetProvider rows, KnowledgeSearchMode searchMode = KnowledgeSearchMode.Lexical, bool associations = false)
+        OntologyGraph graph, IObjectSetProvider rows, KnowledgeSearchMode searchMode)
     {
         var mutations = new RecordingDispatcher();
         var authority = new AuthorityAuthorizationActionDispatcher(mutations, graph);
@@ -560,32 +561,25 @@ public sealed partial class ProviderBoundDispatchTests
         try
         {
             var tools = await client.ListToolsAsync();
-            string[] expected = associations ? ["ontology_query", "ontology_action", "ontology_traverse"] : ["ontology_query", "ontology_action"];
+            string[] expected = ["ontology_query", "ontology_action", "ontology_traverse"];
             await Assert.That(tools.Select(tool => tool.Name)).IsEquivalentTo(expected);
             var queryTool = tools.Single(tool => tool.Name == "ontology_query");
             await Assert.That(queryTool.Description).Contains("Symbol == 'AAPL'").And.Contains("Amount > 0").And.Contains("&& or ||");
             await Assert.That(queryTool.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsTrue();
-            if (associations)
-            {
-                var associationContinuation = await VerifyAssociationReadsAsync(client, visibility);
-                var associationCaller = current;
-                currentGrants.Revoked = "advanced";
-                await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
-                currentGrants.Revoked = null;
-                current = ScopedPrincipal("north", "second", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
-                current = Principal("south", "read", "act", "advanced");
-                await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
-                current = associationCaller;
-            }
-            else
-            {
-                await Assert.ThrowsAsync<McpProtocolException>(
-                    () => client.CallToolAsync("ontology_traverse", AssociationArgs()).AsTask());
-            }
+
+            var associationContinuation = await VerifyAssociationReadsAsync(client, visibility);
+            var associationCaller = current;
+            currentGrants.Revoked = "advanced";
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
+            currentGrants.Revoked = null;
+            current = ScopedPrincipal("north", "second", "read", "act", "advanced");
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
+            current = Principal("south", "read", "act", "advanced");
+            await Assert.ThrowsAsync<McpProtocolException>(
+                () => client.CallToolAsync("ontology_traverse", associationContinuation).AsTask());
+            current = associationCaller;
 
             await Assert.ThrowsAsync<McpProtocolException>(
                 () => client.CallToolAsync("ontology_validate", new Dictionary<string, object?>()).AsTask());

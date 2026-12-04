@@ -18,13 +18,13 @@ namespace Strategos.Ontology.ObjectSets;
 /// <see cref="Seed{T}"/> is not thread-safe. Seed all items before querying,
 /// or synchronize access externally if seeding concurrently.
 /// The DR-2 relation store (relate/unrelate and traversal reads) IS safe to call
-/// concurrently — every access to a per-key <c>List&lt;RelationRow&gt;</c> is
+/// concurrently — every access to a per-key relation list is
 /// serialized by a single internal gate, so concurrent relate/unrelate stays
 /// idempotent and traversal never enumerates a list mid-mutation.
 /// When an <see cref="IEmbeddingProvider"/> is supplied, <see cref="ExecuteSimilarityAsync{T}"/>
 /// uses real cosine similarity against stored embeddings instead of keyword scoring.
 /// </remarks>
-public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider
+public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWriter, IKnowledgeSearchProvider, IScopedAssociationReadProvider
 {
     // Partitioned by ontology descriptor name (string), NOT by CLR type. A
     // single CLR type may be registered under multiple descriptors (e.g.
@@ -44,7 +44,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
     // endpoints related to that source under that link. The raw store is
     // insertion-ordered, but the READ path (GetRelations) never exposes that
     // order — it sorts ordinal-by-TargetId so replay is deterministic (INV-7).
-    private readonly ConcurrentDictionary<(string SrcDescriptor, string SrcId, string LinkName), List<RelationRow>> _relations = new();
+    private readonly ConcurrentDictionary<(string SrcDescriptor, string SrcId, string LinkName), List<StoredRelation>> _relations = new();
     private readonly IEmbeddingProvider? _embeddingProvider;
     private readonly InMemoryExpressionEvaluator? _evaluator;
 
@@ -220,7 +220,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         ct.ThrowIfCancellationRequested();
 
         // Plain (unattributed) DR-2 relate: no association object backs the row.
-        WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId: null);
+        WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId: null, associationDescriptor: null);
         return Task.CompletedTask;
     }
 
@@ -282,6 +282,11 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Attributed writes retain the edge descriptor as well as its id so scoped
+    /// traversal can resolve the exact association partition. The relation and
+    /// its association object are published under the same gate.
+    /// </remarks>
     public async Task RelateAsync<TRel>(
         string srcDescriptor,
         string srcId,
@@ -314,24 +319,23 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         // (no per-call reflection on the instance type, INV-8).
         var associationObjectId = ProjectAssociationId(associationDescriptor, association);
 
-        // Write the row first; it dedups on (TargetDescriptor, TargetId,
-        // AssociationObjectId). Only store the association object when the row was
-        // ACTUALLY new — repeating the same attributed relate must not stack
-        // duplicate association objects behind a single deduped row (FIX-C),
-        // because the symmetric unrelate removes exactly one row + one object and
-        // a duplicate would dangle.
-        var rowAdded = WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId);
-        if (rowAdded)
+        Task store = Task.CompletedTask;
+        lock (_relationsGate)
         {
-            await StoreAsync(associationDescriptor, association, ct);
+            if (WriteRelationRow(srcDescriptor, srcId, linkName, tgtDescriptor, tgtId, associationObjectId, associationDescriptor))
+            {
+                store = StoreAsync(associationDescriptor, association, ct);
+            }
         }
+
+        await store;
     }
 
     /// <summary>
     /// Shared relate-row write path for both the plain and attributed
     /// <c>RelateAsync</c> overloads. Performs eager endpoint validation, the
     /// self-loop policy check, and idempotent row insertion. The duplicate key
-    /// is (TargetDescriptor, TargetId, AssociationObjectId): a plain relate
+    /// is (TargetDescriptor, TargetId, AssociationDescriptor, AssociationObjectId): a plain relate
     /// (null association id) collapses to one row per endpoint pair, while an
     /// attributed relate coexists with a plain row for the same endpoints when it
     /// carries a distinct association object (it never replaces the plain row).
@@ -347,18 +351,12 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
         string linkName,
         string tgtDescriptor,
         string tgtId,
-        string? associationObjectId)
+        string? associationObjectId,
+        string? associationDescriptor)
     {
-        // EAGER endpoint validation (DR-8): both endpoints must correspond to a
-        // stored instance BEFORE any row is written, so a failed relate never
-        // leaves a dangling row. This in-memory posture is the contract the
-        // future Npgsql provider mirrors via foreign-key constraints.
         ValidateEndpointExists(srcDescriptor, srcId);
         ValidateEndpointExists(tgtDescriptor, tgtId);
 
-        // Self-loop policy (DR-8): relating an instance to itself is rejected
-        // unless the source descriptor's link declares AllowsSelfLoop. Runtime
-        // check only; analyzer promotion is a later task.
         if (string.Equals(srcDescriptor, tgtDescriptor, StringComparison.Ordinal)
             && string.Equals(srcId, tgtId, StringComparison.Ordinal)
             && !SelfLoopAllowed(srcDescriptor, linkName))
@@ -368,23 +366,19 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         lock (_relationsGate)
         {
-            var rows = _relations.GetOrAdd((srcDescriptor, srcId, linkName), _ => new List<RelationRow>());
+            var rows = _relations.GetOrAdd((srcDescriptor, srcId, linkName), _ => new List<StoredRelation>());
 
-            // Idempotent: relating the same (src, link, tgt, associationObjectId)
-            // twice yields one row. The DR-4 AssociationObjectId participates in the
-            // duplicate key so an attributed relate is distinguishable from a plain
-            // one over the same endpoint pair. The check-then-add must be atomic, so
-            // it runs under the gate.
             var alreadyRelated = rows.Any(r =>
-                r.TargetDescriptor == tgtDescriptor
-                && r.TargetId == tgtId
-                && r.AssociationObjectId == associationObjectId);
+                r.Row.TargetDescriptor == tgtDescriptor
+                && r.Row.TargetId == tgtId
+                && r.Row.AssociationObjectId == associationObjectId
+                && r.AssociationDescriptor == associationDescriptor);
             if (alreadyRelated)
             {
                 return false;
             }
 
-            rows.Add(new RelationRow(tgtDescriptor, tgtId, associationObjectId));
+            rows.Add(new StoredRelation(new RelationRow(tgtDescriptor, tgtId, associationObjectId), associationDescriptor));
             return true;
         }
     }
@@ -435,9 +429,9 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 // for the same endpoint pair survives — it is removed via the
                 // attributed UnrelateAsync overload, which also cleans up the object.
                 rows.RemoveAll(r =>
-                    r.TargetDescriptor == tgtDescriptor
-                    && r.TargetId == tgtId
-                    && r.AssociationObjectId is null);
+                    r.Row.TargetDescriptor == tgtDescriptor
+                    && r.Row.TargetId == tgtId
+                    && r.Row.AssociationObjectId is null);
             }
         }
 
@@ -466,9 +460,10 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
                 // row and any sibling attributed rows (different association ids) for
                 // the same endpoint pair are left intact.
                 removed = rows.RemoveAll(r =>
-                    r.TargetDescriptor == tgtDescriptor
-                    && r.TargetId == tgtId
-                    && r.AssociationObjectId == associationId);
+                    r.Row.TargetDescriptor == tgtDescriptor
+                    && r.Row.TargetId == tgtId
+                    && r.Row.AssociationObjectId == associationId
+                    && r.AssociationDescriptor == associationDescriptor);
             }
 
             // Conditional cleanup (FIX-D): only delete the stored association object
@@ -479,7 +474,7 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             // unrelate naming a wrong (src, link, tgt) tuple removes nothing, so
             // deleting the object would dangle the surviving correct row; likewise, if
             // another row still points at the same association object, it must survive.
-            if (removed > 0 && !AnyRowReferencesAssociation(associationId))
+            if (removed > 0 && !AnyRowReferencesAssociation(associationDescriptor, associationId))
             {
                 RemoveStoredInstance(associationDescriptor, associationId);
             }
@@ -489,23 +484,19 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
     }
 
     /// <summary>
-    /// True when any relation row in any partition still references
-    /// <paramref name="associationId"/> via its
-    /// <see cref="RelationRow.AssociationObjectId"/>. Guards the attributed-unrelate
-    /// cleanup (FIX-D) so a shared association object is not deleted while a row
-    /// still points at it.
+    /// Reports whether any relation row still references the association under
+    /// the exact descriptor and id before attributed unrelate removes the object.
     /// </summary>
-    private bool AnyRowReferencesAssociation(string associationId)
+    private bool AnyRowReferencesAssociation(string associationDescriptor, string associationId)
     {
-        // Re-entrant: callers already hold _relationsGate (attributed UnrelateAsync).
-        // Taking it here too keeps this scan safe if it is ever called standalone.
         lock (_relationsGate)
         {
             foreach (var partition in _relations.Values)
             {
                 foreach (var row in partition)
                 {
-                    if (string.Equals(row.AssociationObjectId, associationId, StringComparison.Ordinal))
+                    if (row.AssociationDescriptor == associationDescriptor
+                        && string.Equals(row.Row.AssociationObjectId, associationId, StringComparison.Ordinal))
                     {
                         return true;
                     }
@@ -584,6 +575,8 @@ public sealed class InMemoryObjectSetProvider : IObjectSetProvider, IObjectSetWr
             // Sort to a fresh list under the gate so the snapshot is taken without a
             // concurrent relate/unrelate mutating the backing list mid-enumeration.
             return rows
+                .Select(r => r.Row)
+                .Distinct()
                 .OrderBy(r => r.TargetId, StringComparer.Ordinal)
                 .ToList();
         }

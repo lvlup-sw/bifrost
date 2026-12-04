@@ -9,6 +9,8 @@ namespace Strategos.Ontology.Knowledge;
 
 internal interface IScopedAssociationReadProvider
 {
+    bool SupportsAssociationReads => true;
+
     Task<IReadOnlyList<ScopedAssociationRow>> ReadAssociationAsync<TEdge, TTarget>(
         ScopedAssociationRead read, int limit, int offset, CancellationToken ct)
         where TEdge : class where TTarget : class;
@@ -28,7 +30,7 @@ public sealed partial class KnowledgeQuery
     private delegate Task<IReadOnlyList<ScopedAssociationRow>> AssociationRead(
         KnowledgeScope scope, ScopedAssociationPath path, int limit, int offset, CancellationToken ct);
 
-    internal bool SupportsAssociationReads => _provider is IScopedAssociationReadProvider;
+    internal bool SupportsAssociationReads => _provider is IScopedAssociationReadProvider { SupportsAssociationReads: true };
 
     [RequiresDynamicCode("Runtime ontology descriptors require closing generic scoped queries.")]
     [RequiresUnreferencedCode("Runtime ontology descriptors require closing generic scoped queries.")]

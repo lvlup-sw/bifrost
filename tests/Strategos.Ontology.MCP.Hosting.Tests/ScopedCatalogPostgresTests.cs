@@ -42,14 +42,14 @@ public sealed partial class ProviderBoundDispatchTests
             await store.EnsureAllSchemasAsync();
             var rows = provider.GetRequiredService<IObjectSetWriter>();
             await SeedScopedRowsAsync(rows);
-            await SeedAssociationsAsync(rows);
+            await SeedAssociationsAsync(rows, includeHistoricalSeed: true);
             await using var expire = source.CreateCommand($"""
                 UPDATE "{schema}".test_position_order SET valid_from = now() - interval '2 days', valid_to = now() - interval '1 day'
                 WHERE data->>'Id' = 'expired-edge';
                 """);
             await expire.ExecuteNonQueryAsync();
             var graph = provider.GetRequiredService<OntologyGraph>();
-            await VerifyScopedCatalogAsync(graph, store, KnowledgeSearchMode.Hybrid, associations: true);
+            await VerifyScopedCatalogAsync(graph, store, KnowledgeSearchMode.Hybrid);
             await VerifyScopedRankedLinksAsync(graph, store, rows, KnowledgeSearchMode.Hybrid);
             await VerifySharedCursorCatalogAsync(graph, store);
         }
@@ -65,19 +65,25 @@ public sealed partial class ProviderBoundDispatchTests
         ["objectType"] = "TestPosition", ["objectId"] = sourceId, ["domain"] = "trading", ["linkName"] = "PositionOrderEdges",
     };
 
-    private static async Task SeedAssociationsAsync(IObjectSetWriter rows)
+    private static async Task SeedAssociationsAsync(IObjectSetWriter rows, bool includeHistoricalSeed = false)
     {
         await AddAsync("P-1", "ORDER-ALLOWED", "visible-a", "north", "reviewer");
         await AddAsync("P-1", "ORDER-WRONG-ROOT", "visible-b", "north", "reviewer");
         await AddAsync("P-1", await AddTargetAsync("TENANT-EDGE"), "hidden-edge-tenant", "south", "reviewer");
         await AddAsync("P-1", await AddTargetAsync("ACTOR-EDGE"), "hidden-edge-actor", "north", "second");
-        await AddAsync("P-1", await AddTargetAsync("EXPIRED-EDGE"), "expired-edge", "north", "reviewer");
+        if (includeHistoricalSeed)
+        {
+            await AddAsync("P-1", await AddTargetAsync("EXPIRED-EDGE"), "expired-edge", "north", "reviewer");
+        }
+
         await AddAsync("P-1", "ORDER-WRONG-ACTOR", "hidden-target", "north", "reviewer");
         await AddAsync("P-3", "ORDER-ALLOWED", "hidden-source", "north", "reviewer");
         await AddPeerAsync("P-1", "P-4", "visible-first");
         await AddPeerAsync("P-4", "P-1", "visible-final");
         await AddPeerAsync("P-1", "P-2", "hidden-intermediate");
         await AddPeerAsync("P-2", "P-4", "hidden-final");
+        await rows.RelateAsync("TestPosition", "P-4", "AlternatePeerEdges", "TestPosition", "P-1", "AlternatePositionPeer",
+            new AlternatePositionPeer("visible-first", new TestPosition { Id = "P-4" }, new TestPosition { Id = "P-1" }));
         for (var i = 0; i < 101; i++)
         {
             await AddAsync("P-4", await AddTargetAsync($"PAGE-{i}"), $"page-{i}", "north", "reviewer");

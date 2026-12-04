@@ -95,7 +95,8 @@ authorizer on the same authoritative grant store.
 The pgvector provider supports `ontology_traverse` when the host grants it and
 the ontology declares a link to the exact reified association. Knowledge applies
 the live scope to the source, every association row and every endpoint in one
-query before paging. The read uses the current valid association rows. The
+query before paging. PostgreSQL reads currently valid association rows. The
+graph-backed memory provider reads its active attributed relations. The
 association and both endpoints need visibility rules. Repeated hops require both
 roles to use the same descriptor. Pass the issued `nextCursor` with the same
 anchor, link, direction, depth, edge filter, and authenticated scope. These
