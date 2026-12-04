@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
 
 using Bifrost.AspNetCore;
 using Bifrost.Client;
@@ -19,6 +20,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 using Strategos.Wolverine;
 
@@ -34,9 +36,27 @@ public sealed partial class WorkflowCoordinatorTests
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled);
         var run = fixture.NewRun();
-        var intent = (await fixture.Coordinator.StartAsync(run, Json(23), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
-        var request = ToWire(intent);
-        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct);
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, issueRun: run);
+        using var lostStart = new LostWorkflowStartReply();
+        using var issuer = new HttpClient(lostStart) { BaseAddress = new Uri(app.Urls.Single()) };
+        var startBody = "23"u8.ToArray();
+        issuer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
+        var deniedStart = await Assert.ThrowsAsync<HttpRequestException>(
+            () => WorkflowJobProducer.IssueAsync(issuer, "/workflows/start", startBody, ct));
+        await Assert.That(deniedStart!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(0L);
+
+        issuer.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+        await Assert.ThrowsAsync<ArgumentException>(
+            () => WorkflowJobProducer.IssueAsync(issuer, "//different.invalid/workflows/start", startBody, ct));
+        await Assert.ThrowsAsync<HttpRequestException>(
+            () => WorkflowJobProducer.IssueAsync(issuer, "/workflows/start", startBody, ct));
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(1L);
+        var request = await WorkflowJobProducer.IssueAsync(issuer, "/workflows/start", startBody, ct);
+        var intent = (await fixture.ReadVisitAsync(Guid.ParseExact(request.InvocationId, "N")))!.Visit.Intent;
+        byte[] issued = WireJson.Serialize(request);
+        await Assert.That(issued.SequenceEqual(WireJson.Serialize(ToWire(intent)))).IsTrue();
+        await Assert.That(issued.SequenceEqual(lostStart.DroppedRequest!)).IsTrue();
 
         var scratch = Directory.CreateTempSubdirectory("strategos-sqlite-outbox-");
         string sqlite = new SqliteConnectionStringBuilder
@@ -99,7 +119,8 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct,
-        Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null, bool enablePoolSearch = true)
+        Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null, bool enablePoolSearch = true,
+        WorkflowRunIdentity? issueRun = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -138,6 +159,15 @@ public sealed partial class WorkflowCoordinatorTests
             }
         }
 
+        const string startPolicy = "producer-workflow-start";
+        if (issueRun is not null)
+        {
+            builder.Services.AddBifrostWorkflowHttpIngress().AddAuthorization(options =>
+                options.AddPolicy(startPolicy, policy => policy.RequireAssertion(context =>
+                    context.Resource is WorkflowHttpStartResource resource &&
+                    resource.Principal.ActorId == "producer" && resource.Run == issueRun)));
+        }
+
         var app = builder.Build();
         if (beforeAdmission is not null)
         {
@@ -147,6 +177,24 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
+        if (issueRun is not null)
+        {
+            var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+            app.MapPost("/workflows/start", async (HttpContext context, JsonElement state) =>
+            {
+                try
+                {
+                    var request = await context.IssueBifrostWorkflowJobAsync(startPolicy, issueRun, state, inputs,
+                        fixture.Coordinator.IssueWorkflowJobAsync);
+                    return request is null ? Results.NoContent() : Results.Bytes(WireJson.Serialize(request), "application/json");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    return Results.Forbid();
+                }
+            }).RequireAuthorization();
+        }
+
         try
         {
             await app.StartAsync(ct);
@@ -203,6 +251,29 @@ public sealed partial class WorkflowCoordinatorTests
                 [new(JobHttpClaimsResolver.TenantClaim, tenant), new(ClaimTypes.NameIdentifier, actor)],
                 this.Scheme.Name);
             return Task.FromResult(AuthenticateResult.Success(new(new(identity), this.Scheme.Name)));
+        }
+    }
+
+    private sealed class LostWorkflowStartReply() : DelegatingHandler(new SocketsHttpHandler { AllowAutoRedirect = false })
+    {
+        private int successfulReplies;
+
+        internal byte[]? DroppedRequest { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var reply = await base.SendAsync(request, ct);
+            if (reply.IsSuccessStatusCode && Interlocked.Increment(ref this.successfulReplies) == 1)
+            {
+                using (reply)
+                {
+                    this.DroppedRequest = await reply.Content.ReadAsByteArrayAsync(ct);
+                }
+
+                throw new HttpRequestException("The fixture dropped the committed start reply.");
+            }
+
+            return reply;
         }
     }
 

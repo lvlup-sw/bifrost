@@ -9,7 +9,15 @@ dotnet run --project samples/Strategos.Wolverine -- run producer.sqlite http://l
 
 Use the complete `JobRequestV1` JSON for the issued visit. The producer keeps the original operation key, deadline, tenant, and input together in the SQLite business row and outgoing message. It records a work ID only after the client reads a matching receipt. Use the same database on restart to resume outstanding deliveries. To keep the producer running after a new enqueue, add `--foreground`.
 
-The service remains responsible for workflow ingress, visit identity, and authorization. This sample covers the standalone preview producer and admission recovery.
+## Start a compiled workflow
+
+Use `originate` when the application exposes an authenticated start route that returns an issued job.
+
+```bash
+dotnet run --project samples/Strategos.Wolverine -- originate producer.sqlite http://localhost:5000 /workflows/start workflow-input.json --foreground
+```
+
+The application defines the request format, verifies permission for the tenant, workflow, scope and generation, and binds its start route to `IssueBifrostWorkflowJobAsync` and the coordinator's `IssueWorkflowJobAsync`. Use a stable workflow identity and activation inputs for retries. If the start reply is lost or the producer exits before committing to SQLite, repeat the same start with the same authenticated actor and input. The coordinator replays the original issued visit, and the producer commits it to the outbox.
 
 ## Approved invoice tracking
 

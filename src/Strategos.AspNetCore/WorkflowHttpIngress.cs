@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text.Json;
 
+using Bifrost.Contracts;
+
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
@@ -24,9 +26,24 @@ public static class WorkflowHttpIngress
     /// <remarks>Use the application policy for this workflow resource. The endpoint owns input validation and
     /// translates an authorization failure to an HTTP response. Bind the durable coordinator's authenticated start method.</remarks>
     /// <exception cref="UnauthorizedAccessException">The caller or the requested workflow is outside the policy.</exception>
-    public static async Task<DispatchIntent?> StartBifrostWorkflowAsync(this HttpContext context, string policy,
+    public static Task<DispatchIntent?> StartBifrostWorkflowAsync(this HttpContext context, string policy,
         WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
         Func<RemoteJobPrincipal, WorkflowRunIdentity, JsonElement, WorkflowActivationInputs, CancellationToken, Task<DispatchIntent?>> start)
+        => StartAuthorizedAsync(context, policy, run, initialState, inputs, start);
+
+    /// <summary>Authorizes an exact workflow start and returns the issued first job for an external producer.</summary>
+    /// <remarks>The application owns the route, body validation and policy. Bind the durable coordinator's
+    /// authenticated issuance method. Starts whose first dispatch belongs to a child scope can return no job.</remarks>
+    /// <exception cref="UnauthorizedAccessException">The caller or the requested workflow is outside the policy.</exception>
+    public static Task<JobRequestV1?> IssueBifrostWorkflowJobAsync(this HttpContext context, string policy,
+        WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
+        Func<RemoteJobPrincipal, WorkflowRunIdentity, JsonElement, WorkflowActivationInputs, CancellationToken, Task<JobRequestV1?>> start)
+        => StartAuthorizedAsync(context, policy, run, initialState, inputs, start);
+
+    private static async Task<TResult?> StartAuthorizedAsync<TResult>(HttpContext context, string policy,
+        WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
+        Func<RemoteJobPrincipal, WorkflowRunIdentity, JsonElement, WorkflowActivationInputs, CancellationToken, Task<TResult?>> start)
+        where TResult : class
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(policy);

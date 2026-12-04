@@ -1,6 +1,8 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
+using Bifrost.Contracts;
+
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
 using Strategos.Execution;
@@ -40,6 +42,24 @@ public sealed partial class DurableCoordinator(
         }
 
         return this.StartAuthorizedAsync(run, initialState, inputs, principal.ActorId, cancellationToken);
+    }
+
+    /// <summary>Starts or replays the authenticated workflow and returns its exact first job when issued in that workflow scope.</summary>
+    public async Task<JobRequestV1?> IssueWorkflowJobAsync(
+        RemoteJobPrincipal principal, WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
+        CancellationToken cancellationToken = default)
+    {
+        var intent = await this.StartAuthenticatedAsync(principal, run, initialState, inputs, cancellationToken)
+            .ConfigureAwait(false);
+        if (intent is null || intent.Run with { ActivationId = run.ActivationId } != run)
+        {
+            return null;
+        }
+
+        using var payload = JsonDocument.Parse(intent.InputBytes.ToArray());
+        return new JobRequestV1(1, new JobKeyV1(activations.Current.Manifest.Service, intent.Job.Name, intent.Job.Version),
+            intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey, intent.Run.Generation,
+            intent.InputSchema, payload.RootElement.Clone(), intent.AdmissionDeadline);
     }
 
     private Task<DispatchIntent?> StartAuthorizedAsync(
