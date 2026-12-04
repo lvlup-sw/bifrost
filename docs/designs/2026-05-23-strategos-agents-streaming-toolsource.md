@@ -1,6 +1,6 @@
 # Strategos.Agents — streaming responses + in-process tool sources
 
-**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/strategos/issues/89), [#90](https://github.com/lvlup-sw/strategos/issues/90); closes [#91](https://github.com/lvlup-sw/strategos/issues/91)
+**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/bifrost/issues/89), [#90](https://github.com/lvlup-sw/bifrost/issues/90); closes [#91](https://github.com/lvlup-sw/bifrost/issues/91)
 
 ## Problem Statement
 
@@ -264,7 +264,7 @@ Three sub-variants for #90, all rejected in favor of the unified clean break:
 
 ## References
 
-- Issues: [#89 streaming](https://github.com/lvlup-sw/strategos/issues/89), [#90 tools-as-AIFunctions](https://github.com/lvlup-sw/strategos/issues/90), [#91 Mcp cadence](https://github.com/lvlup-sw/strategos/issues/91)
+- Issues: [#89 streaming](https://github.com/lvlup-sw/bifrost/issues/89), [#90 tools-as-AIFunctions](https://github.com/lvlup-sw/bifrost/issues/90), [#91 Mcp cadence](https://github.com/lvlup-sw/bifrost/issues/91)
 - Predecessor design: [MEAI 10.5 adoption (2026-05-17)](2026-05-17-strategos-agents-meai-10-5.md)
 - MEAI 10.5: <https://devblogs.microsoft.com/dotnet/announcing-microsoft-extensions-ai-10-5/>
 - Strategos invariants: [[INV-1]] (durability), [[INV-3]] (MCP latest spec), [[INV-4]] (concrete nomenclature), [[INV-5]] (stable diagnostic IDs), [[INV-6]] (sealed-by-default), [[INV-7]] (immutable state)

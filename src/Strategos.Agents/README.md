@@ -143,8 +143,8 @@ services.AddStrategosAgents()
 
 ## Documentation
 
-- **[Agent Selection Guide](https://lvlup-sw.github.io/strategos/guide/agents)** - Configuring agents in workflows
-- **[Agents API Reference](https://lvlup-sw.github.io/strategos/reference/api/agents)** - Complete API documentation
+- **[Agent Selection Guide](https://lvlup-sw.github.io/bifrost/guide/agents)** - Configuring agents in workflows
+- **[Agents API Reference](https://lvlup-sw.github.io/bifrost/reference/api/agents)** - Complete API documentation
 
 ## License
 

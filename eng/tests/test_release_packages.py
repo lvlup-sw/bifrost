@@ -16,7 +16,7 @@ class ReleasePackagesTests(unittest.TestCase):
         version = "1.2.3-beta.1"
         package_id = "LevelUp.Bifrost"
         nuspec = f'''<package><metadata><id>{package_id}</id><version>{version}</version>
-            <license>Apache-2.0</license><repository url="https://github.com/lvlup-sw/strategos" commit="{commit}" />
+            <license>Apache-2.0</license><repository url="https://github.com/lvlup-sw/bifrost" commit="{commit}" />
             </metadata></package>'''
         filename = packages.archive_name(package_id, "nuget", version)
         with tempfile.TemporaryDirectory() as folder:

@@ -55,7 +55,7 @@ The catalog holds 43 codes. Some identifiers are gaps, and the gaps stay gaps: a
 
 Some codes cannot be suppressed. `<NoWarn>`, `.editorconfig` severities and `#pragma warning disable` do not silence them. A proof that a workflow refuses is not a style preference.
 
-Read [the AGWF reference](https://lvlup-sw.github.io/strategos/reference/diagnostics/agwf-agsr/) for each code, its cause and its remedy.
+Read [the AGWF reference](https://lvlup-sw.github.io/bifrost/reference/diagnostics/agwf-agsr/) for each code, its cause and its remedy.
 
 ## Related packages
 

@@ -18,4 +18,4 @@ services.AddSingleton<IVectorSearchAdapter, InMemoryVectorSearchAdapter>();
 
 ## Documentation
 
-- **[RAG API Reference](https://lvlup-sw.github.io/strategos/reference/api/rag)** - Complete API documentation
+- **[RAG API Reference](https://lvlup-sw.github.io/bifrost/reference/api/rag)** - Complete API documentation

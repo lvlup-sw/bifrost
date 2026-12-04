@@ -51,7 +51,7 @@ public sealed class DriftLabelTests
             };
             psi.ArgumentList.Add(PayloadScriptPath);
             psi.ArgumentList.Add("--diff-url");
-            psi.ArgumentList.Add("https://github.com/lvlup-sw/strategos/compare/v0.0.0...deadbeef");
+            psi.ArgumentList.Add("https://github.com/lvlup-sw/bifrost/compare/v0.0.0...deadbeef");
             psi.Environment["PATH"] = augmentedPath;
             psi.Environment["EXARCHOS_ISSUES_PAT"] = "label-test-fake-token";
             psi.Environment["GH_CALL_LOG"] = callLogPath;

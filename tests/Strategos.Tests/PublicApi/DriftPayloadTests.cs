@@ -66,14 +66,14 @@ public sealed class DriftPayloadTests
             env: null,
             "--dry-run",
             "--diff-url",
-            "https://github.com/lvlup-sw/strategos/compare/v2.7.0...abc1234");
+            "https://github.com/lvlup-sw/bifrost/compare/v2.7.0...abc1234");
 
         await Assert.That(exit).IsEqualTo(0);
         await Assert.That(stdout).Contains("gh issue create");
         await Assert.That(stdout).Contains("--repo lvlup-sw/exarchos");
         await Assert.That(stdout).Contains("--label cross-product:strategos");
         await Assert.That(stdout)
-            .Contains("https://github.com/lvlup-sw/strategos/compare/v2.7.0...abc1234");
+            .Contains("https://github.com/lvlup-sw/bifrost/compare/v2.7.0...abc1234");
     }
 
     [Test]
@@ -83,7 +83,7 @@ public sealed class DriftPayloadTests
         var (exit, stdout, stderr) = await RunPayloadScriptAsync(
             env: new Dictionary<string, string> { ["EXARCHOS_ISSUES_PAT"] = string.Empty },
             "--diff-url",
-            "https://github.com/lvlup-sw/strategos/compare/v2.7.0...abc1234");
+            "https://github.com/lvlup-sw/bifrost/compare/v2.7.0...abc1234");
 
         await Assert.That(exit).IsEqualTo(0);
         await Assert.That(stdout + stderr).Contains("PAT");

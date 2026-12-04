@@ -329,26 +329,13 @@ public sealed class CodegenGuardTests
         var packScript = await File.ReadAllTextAsync(packPath);
         var contractsPack = packScript[packScript.IndexOf("  strategos-contracts)", StringComparison.Ordinal)..];
 
-        var tagBinding = yaml.IndexOf("git rev-list -n 1", StringComparison.Ordinal);
-        var publishedBaseline = yaml.IndexOf("api.nuget.org/v3-flatcontainer", StringComparison.Ordinal);
-        var pack = yaml.IndexOf("eng/release/pack.sh strategos-contracts", StringComparison.Ordinal);
-        var verifyManifest = yaml.IndexOf("eng/release/packages.py verify", StringComparison.Ordinal);
-        var npmIntegrity = yaml.IndexOf("openssl dgst -sha512 -binary", StringComparison.Ordinal);
-        var npmPublish = yaml.IndexOf("--access public --registry", StringComparison.Ordinal);
-        var transition = yaml.IndexOf("--access restricted --registry", StringComparison.Ordinal);
-        var push = yaml.IndexOf("dotnet nuget push", StringComparison.Ordinal);
-
-        await Assert.That(tagBinding >= 0).IsTrue();
-        await Assert.That(publishedBaseline > tagBinding).IsTrue();
-        await Assert.That(pack > publishedBaseline).IsTrue();
-        await Assert.That(verifyManifest > pack).IsTrue();
-        await Assert.That(npmIntegrity > verifyManifest).IsTrue();
-        await Assert.That(npmPublish > npmIntegrity).IsTrue();
-        await Assert.That(transition > npmPublish).IsTrue();
-        await Assert.That(push > transition).IsTrue();
-        await Assert.That(yaml).Contains("github.ref_name == 'contracts-v0.17.0'");
-        await Assert.That(yaml).Contains("--provenance");
+        await Assert.That(yaml).Contains("needs: verify");
+        await Assert.That(yaml).Contains("profile: strategos-contracts");
+        await Assert.That(yaml).Contains("needs.verify.outputs.artifact-id");
+        await Assert.That(yaml).Contains("permissions: {}");
+        await Assert.That(yaml).DoesNotContain("packages: write");
         await Assert.That(yaml).DoesNotContain("npm pack");
+        await Assert.That(yaml).Contains("persist-credentials: false");
 
         var lockedRestore = contractsPack.IndexOf("npm --prefix src/Strategos.Contracts ci", StringComparison.Ordinal);
         var regenerate = contractsPack.IndexOf("contracts-codegen.sh", StringComparison.Ordinal);
@@ -369,66 +356,5 @@ public sealed class CodegenGuardTests
         await Assert.That(corpus > tests).IsTrue();
         await Assert.That(dotnetPack > corpus).IsTrue();
         await Assert.That(npmPack > dotnetPack).IsTrue();
-        await Assert.That(yaml.Contains("--skip-duplicate", StringComparison.Ordinal)).IsFalse()
-            .Because("a duplicate push must not turn different local package bytes into a green release.");
-        await Assert.That(yaml).Contains(
-            "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1");
-        // Least privilege, pinned EXACTLY rather than by the absence of one scope.
-        // The workflow gained `packages: write` when it began publishing the
-        // Zod/TypeScript package to GitHub Packages (exarchos#1901). Pinning the whole
-        // set means the next scope added has to be justified here too — which the old
-        // "does not contain packages: write" line could not do for any other scope.
-        await Assert.That(WorkflowPermissionScopes(yaml)).IsEquivalentTo(new[]
-        {
-            "id-token: write",
-            "contents: write",
-            "packages: write",
-        }).Because("every token scope this release workflow requests is accounted for.");
-        await Assert.That(yaml).Contains("persist-credentials: false");
-    }
-
-    /// <summary>
-    /// Reads the top-level <c>permissions:</c> block of a workflow as a list of
-    /// <c>scope: level</c> entries, with comments and blank lines removed.
-    /// </summary>
-    private static string[] WorkflowPermissionScopes(string yaml)
-    {
-        var lines = yaml.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
-        var scopes = new List<string>();
-        var inside = false;
-
-        foreach (var line in lines)
-        {
-            if (line.StartsWith("permissions:", StringComparison.Ordinal))
-            {
-                inside = true;
-                continue;
-            }
-
-            if (!inside)
-            {
-                continue;
-            }
-
-            // The block ends at the first line that is not indented.
-            if (line.Length > 0 && !char.IsWhiteSpace(line[0]))
-            {
-                break;
-            }
-
-            var entry = line.Trim();
-            var comment = entry.IndexOf('#', StringComparison.Ordinal);
-            if (comment >= 0)
-            {
-                entry = entry[..comment].Trim();
-            }
-
-            if (entry.Length > 0)
-            {
-                scopes.Add(entry);
-            }
-        }
-
-        return [.. scopes];
     }
 }

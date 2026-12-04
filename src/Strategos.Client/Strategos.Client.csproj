@@ -3,8 +3,8 @@
     <PackageId>LevelUp.Bifrost.Client</PackageId>
     <Description>Typed HTTP client for Bifrost service jobs.</Description>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/lvlup-sw/strategos</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/lvlup-sw/strategos</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>

@@ -1,4 +1,4 @@
--- Source: lvlup-sw/bifrost cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Inbox.sql and Parity_Scheduling.sql.
+-- Source: lvlup-sw/bifrost-legacy cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Inbox.sql and Parity_Scheduling.sql.
 CREATE SCHEMA bifrost_v3_handover_fixture;
 CREATE TABLE bifrost_v3_handover_fixture.runtime_namespace (
     singleton boolean PRIMARY KEY CHECK (singleton),

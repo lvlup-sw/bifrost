@@ -82,7 +82,7 @@ bash scripts/pack-to-local-feed.sh ./local-feed && bash scripts/verify-basileus-
 ### Docs site
 
 ```bash
-cd docs && npm ci && npm run dev     # npm run build for the production build; published at https://lvlup-sw.github.io/strategos/
+cd docs && npm ci && npm run dev     # npm run build for the production build; published at https://lvlup-sw.github.io/bifrost/
 ```
 
 Content lives under `docs/src/content/docs/` (Starlight content collections). `docs/diagnostics/agwf.md` is generated from the AGWF catalog — do not hand-edit it, and do not move it (the codegen guard keys on the path).

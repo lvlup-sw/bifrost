@@ -48,7 +48,7 @@ public sealed class DriftDryRunTests
             };
             psi.ArgumentList.Add(PayloadScriptPath);
             psi.ArgumentList.Add("--diff-url");
-            psi.ArgumentList.Add("https://github.com/lvlup-sw/strategos/compare/v0.0.0...deadbeef");
+            psi.ArgumentList.Add("https://github.com/lvlup-sw/bifrost/compare/v0.0.0...deadbeef");
             psi.Environment["PATH"] = augmentedPath;
             // Non-empty fake PAT → script takes the gh branch; the shim never
             // authenticates, so no live token is involved.

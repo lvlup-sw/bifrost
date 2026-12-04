@@ -111,8 +111,8 @@ var affected = query.GetAffectedProperties("Position", "Quantity");
 
 ## Documentation
 
-- **[Platform Architecture — Ontology Layer](https://lvlup-sw.github.io/strategos/reference/platform-architecture#4-strategos-library)**
-- **[API Reference](https://lvlup-sw.github.io/strategos/reference/api/ontology)**
+- **[Platform Architecture — Ontology Layer](https://lvlup-sw.github.io/bifrost/reference/platform-architecture#4-strategos-library)**
+- **[API Reference](https://lvlup-sw.github.io/bifrost/reference/api/ontology)**
 
 ## License
 

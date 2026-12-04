@@ -53,9 +53,9 @@ public static partial class ProcessOrderWorkflow
 
 ## Documentation
 
-- **[Getting Started Guide](https://lvlup-sw.github.io/strategos/guide/)** - Installation and first workflow
-- **[Workflow API Reference](https://lvlup-sw.github.io/strategos/reference/api/workflow)** - Complete API documentation
-- **[Examples](https://lvlup-sw.github.io/strategos/examples/)** - Real-world workflow patterns
+- **[Getting Started Guide](https://lvlup-sw.github.io/bifrost/guide/)** - Installation and first workflow
+- **[Workflow API Reference](https://lvlup-sw.github.io/bifrost/reference/api/workflow)** - Complete API documentation
+- **[Examples](https://lvlup-sw.github.io/bifrost/examples/)** - Real-world workflow patterns
 
 ## License
 

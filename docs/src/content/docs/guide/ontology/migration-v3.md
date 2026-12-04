@@ -36,7 +36,7 @@ strategy-compiler contract layer: `LevelUp.Strategos.Contracts` 0.4.0,
 `GateClass` / `GateDeclaration`, execution-profile metadata, JSON workflow
 import through `AdditionalFiles`, and the export-only workflow wire contract.
 That release is not re-documented here. Read the
-[2.10.0 section of the CHANGELOG](https://github.com/lvlup-sw/strategos/blob/main/CHANGELOG.md#2100---2026-08-07)
+[2.10.0 section of the CHANGELOG](https://github.com/lvlup-sw/bifrost/blob/main/CHANGELOG.md#2100---2026-08-07)
 first, then continue with this page.
 
 **Ontology-only consumers** (`LevelUp.Strategos.Ontology*` without the

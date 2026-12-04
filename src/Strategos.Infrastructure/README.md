@@ -93,8 +93,8 @@ services.AddStrategosInfrastructure(options =>
 
 ## Documentation
 
-- **[Infrastructure API Reference](https://lvlup-sw.github.io/strategos/reference/api/infrastructure)** - Complete API documentation
-- **[Configuration Guide](https://lvlup-sw.github.io/strategos/reference/configuration)** - Configuration options
+- **[Infrastructure API Reference](https://lvlup-sw.github.io/bifrost/reference/api/infrastructure)** - Complete API documentation
+- **[Configuration Guide](https://lvlup-sw.github.io/bifrost/reference/configuration)** - Configuration options
 
 ## License
 

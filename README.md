@@ -2,7 +2,7 @@
 
 [![NuGet](https://img.shields.io/nuget/v/LevelUp.Strategos.svg)](https://www.nuget.org/packages/LevelUp.Strategos)
 [![Contracts on npm](https://img.shields.io/npm/v/%40lvlup-sw%2Fstrategos-contracts)](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/lvlup-sw/strategos/ci.yml?branch=main)](https://github.com/lvlup-sw/strategos/actions)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/ci.yml?branch=main)](https://github.com/lvlup-sw/bifrost/actions)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
 Strategos compiles and runs durable agentic workflows on .NET. Its shared
@@ -50,7 +50,7 @@ dotnet run --project samples/ContentPipeline
 The other samples cover [adaptive model routing](samples/MultiModelRouter/)
 and [bounded coding loops](samples/AgenticCoder/). A durable host uses
 PostgreSQL for Marten persistence. See the
-[workflow guide](https://lvlup-sw.github.io/strategos/guide/first-workflow/)
+[workflow guide](https://lvlup-sw.github.io/bifrost/guide/first-workflow/)
 for state, step implementations, and host setup.
 
 ## Consume the shared contracts
@@ -94,12 +94,12 @@ compatibility rules, and release details.
 
 ## Release highlights
 
-- **[Strategos 3.0.0](https://github.com/lvlup-sw/strategos/releases/tag/v3.0.0)**
+- **[Strategos 3.0.0](https://github.com/lvlup-sw/bifrost/releases/tag/v3.0.0)**
   adds cross-assembly checks for workflow-bound ontology actions and defines
   the shared workflow kernel, including authority and content-hash fields.
   Existing .NET consumers should read the
   [3.0 migration guide](docs/src/content/docs/guide/ontology/migration-v3.md).
-- **[Contracts 0.17.0](https://github.com/lvlup-sw/strategos/releases/tag/contracts-v0.17.0)**
+- **[Contracts 0.17.0](https://github.com/lvlup-sw/bifrost/releases/tag/contracts-v0.17.0)**
   publishes the TypeScript package to public npm with provenance and includes
   `AGWF050` in the shared diagnostic catalog. The generator that reports
   `AGWF050` for conflicting fork lanes landed on `main` after 3.0.0.
@@ -116,8 +116,8 @@ compatibility rules, and release details.
 `LevelUp.Strategos.Rag` is deprecated. Use `LevelUp.Strategos.Ontology` for new
 retrieval integrations.
 
-[Documentation](https://lvlup-sw.github.io/strategos/) ·
-[Ontology guide](https://lvlup-sw.github.io/strategos/guide/ontology/) ·
+[Documentation](https://lvlup-sw.github.io/bifrost/) ·
+[Ontology guide](https://lvlup-sw.github.io/bifrost/guide/ontology/) ·
 [Changelog](CHANGELOG.md)
 
 ## License

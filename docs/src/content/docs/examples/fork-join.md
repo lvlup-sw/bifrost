@@ -553,6 +553,6 @@ Only run certain analyses based on company type:
 
 ## Related
 
-- [Basic Workflow](/strategos/examples/basic-workflow/) - Sequential steps without parallelism
-- [Branching Pattern](/strategos/examples/branching/) - Exclusive routing (one path, not all)
-- [Iterative Refinement Pattern](/strategos/examples/iterative-refinement/) - Loops for quality improvement
+- [Basic Workflow](/bifrost/examples/basic-workflow/) - Sequential steps without parallelism
+- [Branching Pattern](/bifrost/examples/branching/) - Exclusive routing (one path, not all)
+- [Iterative Refinement Pattern](/bifrost/examples/iterative-refinement/) - Loops for quality improvement

@@ -512,7 +512,7 @@ Sequencing constraint: **Strategos 2.6.0 must ship before Basileus can start.** 
 
 - ADR: Exarchos ↔ Basileus Coordination Architecture — §§2.2, 2.8, 2.12, 9.8, 9.9
 - Research: Data Shape → Query Performance and Relevance — §§2.1, 2.4, 2.6, 3.1, 4.2, 5.4
-- [Design: Ingest Ontology From Source](/strategos/reference/2026-04-19-ingest-ontology-from-source/) — §§4.4, 4.4.2 (metadata + pgvector HNSW)
+- [Design: Ingest Ontology From Source](/bifrost/reference/2026-04-19-ingest-ontology-from-source/) — §§4.4, 4.4.2 (metadata + pgvector HNSW)
 - Research: Ontology Ingestion Cost Analysis — cost envelope
 - Data Fabric & Ontology Context — three-phase context assembly
 - [`IReranker` interface](../../shared/Basileus.AgentHost.Abstractions/DataFabric/IReranker.cs) — existing contract

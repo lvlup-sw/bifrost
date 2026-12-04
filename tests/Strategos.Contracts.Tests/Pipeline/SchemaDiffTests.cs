@@ -915,7 +915,7 @@ public class SchemaDiffTests
             "publish-contracts.yml");
         var workflow = await File.ReadAllTextAsync(workflowPath);
 
-        await Assert.That(workflow).Contains("eng/release/pack.sh strategos-contracts");
+        await Assert.That(workflow).Contains("profile: strategos-contracts");
         var packScriptPath = Path.Combine(RepoLayout.RepoRoot, "eng", "release", "pack.sh");
         var pack = await File.ReadAllTextAsync(packScriptPath);
         await Assert.That(pack).Contains("scripts/contracts-schema-diff.mjs");

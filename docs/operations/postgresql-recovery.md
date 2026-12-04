@@ -162,4 +162,4 @@ python3 eng/recovery/inventory_assembly_rehearsal.py --image "$CACHED_POSTGRES_1
   --output "$NEW_ASSEMBLY_FIXTURE_DIRECTORY"
 ```
 
-The assembly fixture compares a protected database and physical restore against a separate PostgreSQL catalog. The deployment supplies its durable provider witnesses, real object and key storage, application reference readers and ingress reconciliation authority. Verify those adapters and the candidate worker credential fence before opening ingress. Record deployment-equivalent proof in [Bifrost #218](https://github.com/lvlup-sw/bifrost/issues/218).
+The assembly fixture compares a protected database and physical restore against a separate PostgreSQL catalog. The deployment supplies its durable provider witnesses, real object and key storage, application reference readers and ingress reconciliation authority. Verify those adapters and the candidate worker credential fence before opening ingress. Record deployment-equivalent proof in [Bifrost #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).

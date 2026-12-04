@@ -1,0 +1,119 @@
+name: Publish Bifrost Contracts
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Probe the configured registry authority or publish a certified tag
+        type: choice
+        options: [publish, probe]
+        default: publish
+        required: true
+      tag:
+        description: Certified release tag
+        type: string
+      commit:
+        description: Certified source commit
+        type: string
+      buildkite_build_number:
+        description: Protected release build number
+        type: string
+      buildkite_build_id:
+        description: Protected release build UUID
+        type: string
+      manifest_sha256:
+        description: Certified handoff SHA-256
+        type: string
+
+permissions: {}
+concurrency:
+  group: bifrost-bifrost-contracts-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_COMMIT: ${{ inputs.commit }}
+
+jobs:
+  registry-authority-probe:
+    name: registry-authority-probe
+    if: >-
+      inputs.operation == 'probe' && github.repository_id == '1128754495' &&
+      github.repository == 'lvlup-sw/bifrost' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: bifrost-unified-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-probe
+        with:
+          profile: bifrost-contracts
+          nuget-user: ${{ vars.NUGET_USER }}
+
+  verify:
+    if: >-
+      inputs.operation == 'publish' && github.repository_id == '1128754495' &&
+      github.repository == 'lvlup-sw/bifrost' && github.ref_type == 'tag' &&
+      vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.proof.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: proof
+        uses: ./.github/actions/release-verify
+        with:
+          profile: bifrost-contracts
+        env:
+          RELEASE_BUILD_NUMBER: ${{ inputs.buildkite_build_number }}
+          RELEASE_BUILD_ID: ${{ inputs.buildkite_build_id }}
+          RELEASE_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          BIFROST_RELEASE_PIPELINE_ID: ${{ vars.BIFROST_RELEASE_PIPELINE_ID }}
+          BUILDKITE_RELEASE_READ_TOKEN: ${{ secrets.BUILDKITE_RELEASE_READ_TOKEN }}
+
+  publish:
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' && inputs.operation == 'publish' &&
+      github.repository_id == '1128754495' && github.repository == 'lvlup-sw/bifrost' &&
+      github.ref_type == 'tag' && vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: bifrost-unified-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-publish
+        with:
+          profile: bifrost-contracts
+          artifact-id: ${{ needs.verify.outputs.artifact-id }}
+          nuget-user: ${{ vars.NUGET_USER }}
+
+  release:
+    needs: [verify, publish]
+    if: vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-finish
+        with:
+          artifact-id: ${{ needs.verify.outputs.artifact-id }}
+        env:
+          GH_TOKEN: ${{ github.token }}

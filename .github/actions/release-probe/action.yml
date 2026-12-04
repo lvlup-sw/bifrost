@@ -1,0 +1,19 @@
+name: Check trusted publisher bindings
+description: Exchange short-lived identities without publishing any archive.
+inputs:
+  profile:
+    description: Certified release profile
+    required: true
+  nuget-user:
+    description: NuGet trusted publisher account
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+      with:
+        user: ${{ inputs.nuget-user }}
+    - shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: python3 -I eng/release/probe-publisher.py "$PROFILE"

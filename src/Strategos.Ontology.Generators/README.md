@@ -33,7 +33,7 @@ Since 3.0 every action carries a declared contract: a subject, its requirements,
 
 Some codes cannot be suppressed. `<NoWarn>`, `.editorconfig` severities and `#pragma warning disable` do not silence them. The graph refuses them again when it freezes, so an application that disables analyzers does not admit them either.
 
-Read [the AONT 200-series reference](https://lvlup-sw.github.io/strategos/reference/diagnostics/aont-200-series/) for each code, its cause and its remedy.
+Read [the AONT 200-series reference](https://lvlup-sw.github.io/bifrost/reference/diagnostics/aont-200-series/) for each code, its cause and its remedy.
 
 ## Related packages
 

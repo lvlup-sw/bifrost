@@ -107,5 +107,5 @@ The defaults (`512` / `64`) work for `text-embedding-3-small` at 1536 dimensions
 
 ## Where to go next
 
-- [Similarity Search](/strategos/guide/ontology/similarity-search/) — query the chunks you just ingested.
-- [Polyglot Descriptors](/strategos/guide/ontology/polyglot-descriptors/) — for ingestion from non-.NET sources.
+- [Similarity Search](/bifrost/guide/ontology/similarity-search/) — query the chunks you just ingested.
+- [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/) — for ingestion from non-.NET sources.

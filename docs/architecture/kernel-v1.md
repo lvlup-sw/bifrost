@@ -1,9 +1,9 @@
 # The workflow-definition kernel, v1
 
 **Status:** frozen in `LevelUp.Strategos.Contracts` **0.13.0**.
-**Issues:** [#193](https://github.com/lvlup-sw/strategos/issues/193) (the kernel),
-[#209](https://github.com/lvlup-sw/strategos/issues/209) (stage a, this document),
-[#204](https://github.com/lvlup-sw/strategos/issues/204) (the first machine-checked consumer).
+**Issues:** [#193](https://github.com/lvlup-sw/bifrost/issues/193) (the kernel),
+[#209](https://github.com/lvlup-sw/bifrost/issues/209) (stage a, this document),
+[#204](https://github.com/lvlup-sw/bifrost/issues/204) (the first machine-checked consumer).
 
 The kernel is the language-neutral surface every consumer of the Exarchos semantic workflow
 plane shares. This document records the two things the schema itself cannot say: which
@@ -48,7 +48,7 @@ carrying the meaning.
 The kernel's `edges[] { from, to, kind }` therefore stays a **projection** of `transitions[]`
 and `forkPoints[].joinStepId`, not a new collection. Referential integrity across those edges
 is declared as an authoring rule and emitted (see
-[#219](https://github.com/lvlup-sw/strategos/issues/219)), not hand-written by each consumer.
+[#219](https://github.com/lvlup-sw/bifrost/issues/219)), not hand-written by each consumer.
 
 ## Carried, not proved
 
@@ -105,7 +105,7 @@ model wrapper is the cheaper freeze.
 
 ## The proof manifest
 
-`ProofCatalogV1` is the portable manifest [#204](https://github.com/lvlup-sw/strategos/issues/204)
+`ProofCatalogV1` is the portable manifest [#204](https://github.com/lvlup-sw/bifrost/issues/204)
 emits from one assembly and reads from a referencing one, so a binding whose declarations live
 in a referenced package can still be machine-checked. It is frozen here, with the types it
 composes, so #204 is emission, consumption and proof with no further Contracts change.

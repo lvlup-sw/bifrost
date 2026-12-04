@@ -252,7 +252,7 @@ expression. Unknown discriminators are rejected.
 
 ## 6. Comparison with Nirenburg & Raskin Analysis
 
-This analysis complements the [Nirenburg & Raskin theoretical grounding](/strategos/reference/ontology-theoretical-grounding/). The two sources address different aspects of our ontology layer:
+This analysis complements the [Nirenburg & Raskin theoretical grounding](/bifrost/reference/ontology-theoretical-grounding/). The two sources address different aspects of our ontology layer:
 
 | Aspect | N&R (2004) | Zhou et al. (2025) |
 |--------|-----------|-------------------|
@@ -297,6 +297,6 @@ The N&R analysis identifies *structural* gaps in our ontology model (hierarchy, 
 
 All files in `docs/reference/ontology-to-tools-compilation/`:
 
-- [main-paper.md](/strategos/reference/ontology-to-tools-compilation/main-paper/) — Sections 1-6
-- [supplementary.md](/strategos/reference/ontology-to-tools-compilation/supplementary/) — Background, methods, prompts, traces
-- [references.md](/strategos/reference/ontology-to-tools-compilation/references/) — Bibliography
+- [main-paper.md](/bifrost/reference/ontology-to-tools-compilation/main-paper/) — Sections 1-6
+- [supplementary.md](/bifrost/reference/ontology-to-tools-compilation/supplementary/) — Background, methods, prompts, traces
+- [references.md](/bifrost/reference/ontology-to-tools-compilation/references/) — Bibliography

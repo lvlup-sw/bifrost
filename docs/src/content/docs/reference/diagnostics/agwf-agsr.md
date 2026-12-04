@@ -74,7 +74,7 @@ whether some consumer will supply the workflow, so a binding nothing ever declar
 never proved by anyone. A leaf application says it is the last compilation with
 `<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`, and a
 deferral there is an error. See
-[cross-assembly binding proof](https://github.com/lvlup-sw/strategos/blob/main/docs/architecture/cross-assembly-proof.md)
+[cross-assembly binding proof](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/cross-assembly-proof.md)
 for the manifest, its refusals, and adoption.
 
 The refinement rule is contravariant in requirements and covariant in

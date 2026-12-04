@@ -2,8 +2,8 @@
 
 **Status.** Design — approved for planning.
 **Milestone.** Ontology 2.6.0 — Hybrid Retrieval Seams.
-**Umbrella issue.** [#47](https://github.com/lvlup-sw/strategos/issues/47).
-**Sub-issues.** [#56 (DR-1)](https://github.com/lvlup-sw/strategos/issues/56), [#57 (DR-2)](https://github.com/lvlup-sw/strategos/issues/57), [#58 (DR-3)](https://github.com/lvlup-sw/strategos/issues/58).
+**Umbrella issue.** [#47](https://github.com/lvlup-sw/bifrost/issues/47).
+**Sub-issues.** [#56 (DR-1)](https://github.com/lvlup-sw/bifrost/issues/56), [#57 (DR-2)](https://github.com/lvlup-sw/bifrost/issues/57), [#58 (DR-3)](https://github.com/lvlup-sw/bifrost/issues/58).
 **Predecessor.** Ontology 2.5.0 — Dispatch Guarantees + Polyglot Ingestion + MCP 2025-11-25 + Starlight docs. Released; tag pushed; merge-queue clear.
 **Successor.** Strategos 2.7.0 — Convergence (TypeSpec parity, IWorkflowBuilder PublicAPI baseline).
 
@@ -657,6 +657,6 @@ Score-aware fusion consuming `BmSaturationThreshold`; reranker/cross-encoder lay
 - **Bruch, Gai, Ingber (2024).** *An Analysis of Fusion Functions for Hybrid Retrieval.* ACM TOIS (arXiv:2210.11934).
 - **Qdrant DBSF.** `qdrant_client/hybrid/fusion.py::distribution_based_score_fusion`, Qdrant 1.11+.
 - **Elasticsearch wRRF.** *Weighted Reciprocal Rank Fusion in Elasticsearch* (Search Labs, 2025-09-15).
-- **Umbrella issue.** [strategos#47](https://github.com/lvlup-sw/strategos/issues/47).
-- **Sub-issues.** [#56](https://github.com/lvlup-sw/strategos/issues/56), [#57](https://github.com/lvlup-sw/strategos/issues/57), [#58](https://github.com/lvlup-sw/strategos/issues/58).
+- **Umbrella issue.** [strategos#47](https://github.com/lvlup-sw/bifrost/issues/47).
+- **Sub-issues.** [#56](https://github.com/lvlup-sw/bifrost/issues/56), [#57](https://github.com/lvlup-sw/bifrost/issues/57), [#58](https://github.com/lvlup-sw/bifrost/issues/58).
 - **Predecessor design.** `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`, `docs/designs/2026-05-10-ontology-2-5-0-polyglot-ingestion.md`.

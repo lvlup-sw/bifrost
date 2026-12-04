@@ -54,7 +54,7 @@ Layout rules: `src/` holds product projects only, and every test project lives u
 - **Authentication**: Not applicable (library, not service)
 - **Secrets Management**: No secrets stored in repository
 - **External APIs**: Library consumers configure LLM providers via Microsoft.Extensions.AI
-- **NuGet Publishing**: GitHub Actions trusted publishing (OIDC via `NuGet/login@v1`); short-lived nuget.org keys. The two policies (`publish.yml`, `publish-contracts.yml`, environment `nuget-publish`) went live with `contracts-v0.12.0` and `v3.0.0-rc.1` on 2026-09-09 and the long-lived `NUGET_API_KEY` secret was deleted afterwards. Repo var `NUGET_USER` is the nuget.org username of the person who *created* the two Trusted Publishing policies (`rsalus`), not the `lvlup` organization that owns the packages and the policies; the token exchange is a 401 otherwise.
+- **NuGet publishing**: The unified release uses GitHub OIDC and the account named in repository variable `NUGET_USER`. The three package publisher workflows consume the protected Buildkite handoff in the `bifrost-unified-publish` environment. See `docs/operations/service-release.md` for package ownership and replay.
 
 ## Known Tech Debt
 

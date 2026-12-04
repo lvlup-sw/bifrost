@@ -82,7 +82,7 @@ def inspect_nuget(path, symbols):
         if not symbols:
             require(metadata.findtext("{*}license") == "Apache-2.0", f"Wrong license in {path.name}")
         repo = metadata.find("{*}repository")
-        require(repo is not None and repo.get("url", "").removesuffix(".git") == "https://github.com/lvlup-sw/strategos",
+        require(repo is not None and repo.get("url", "").removesuffix(".git") == "https://github.com/lvlup-sw/bifrost",
                 f"Wrong repository in {path.name}")
         return metadata.findtext("{*}id"), metadata.findtext("{*}version"), repo.get("commit")
 
@@ -95,7 +95,7 @@ def inspect_npm(path):
         with archive.extractfile(manifests[0]) as manifest:
             metadata = read_json(manifest.read())
         url = metadata.get("repository", {}).get("url", "").removeprefix("git+").removesuffix(".git")
-        require(metadata.get("license") == "Apache-2.0" and url == "https://github.com/lvlup-sw/strategos",
+        require(metadata.get("license") == "Apache-2.0" and url == "https://github.com/lvlup-sw/bifrost",
                 f"Wrong npm license or repository in {path.name}")
         return metadata.get("name"), metadata.get("version"), None
 

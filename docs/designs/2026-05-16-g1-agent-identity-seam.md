@@ -4,7 +4,7 @@
 **Feature ID:** `g1-agent-identity-seam`
 **Slice:** v2.7.0 Slice (D) — pins `Strategos.Identity.Abstractions 2.7.0-preview.1`
 **Status:** Design — pending plan-review
-**Tracking:** epic [#71](https://github.com/lvlup-sw/strategos/issues/71); supersedes sub-issues [#67](https://github.com/lvlup-sw/strategos/issues/67) / [#68](https://github.com/lvlup-sw/strategos/issues/68) / [#69](https://github.com/lvlup-sw/strategos/issues/69) (saga-emit work is no longer required)
+**Tracking:** epic [#71](https://github.com/lvlup-sw/bifrost/issues/71); supersedes sub-issues [#67](https://github.com/lvlup-sw/bifrost/issues/67) / [#68](https://github.com/lvlup-sw/bifrost/issues/68) / [#69](https://github.com/lvlup-sw/bifrost/issues/69) (saga-emit work is no longer required)
 **Consumer:** lvlup-sw/basileus PR #184 — to be re-cut as SPIFFE adapter
 
 ---
@@ -64,7 +64,7 @@ A new netstandard2.0 package shipping the ports plus header constants. Versioned
 - `dotnet pack` produces `Strategos.Identity.Abstractions.2.7.0-preview.1.nupkg`
 - Package has zero references to `Basileus.*`
 - All public types XML-documented with `<summary>` blocks
-- PublicAPI baseline tracked per [#51](https://github.com/lvlup-sw/strategos/issues/51) protocol
+- PublicAPI baseline tracked per [#51](https://github.com/lvlup-sw/bifrost/issues/51) protocol
 
 ### DR-2 — `WorkflowIdentity` and `AgentIdentity` sealed records
 
@@ -198,7 +198,7 @@ Basileus PR #184 is re-cut to:
 
 ### DR-10 — Release: `Strategos.Identity.Abstractions 2.7.0-preview.1`
 
-Per [#70](https://github.com/lvlup-sw/strategos/issues/70) protocol, but with revised scope:
+Per [#70](https://github.com/lvlup-sw/bifrost/issues/70) protocol, but with revised scope:
 
 - CHANGELOG `## [2.7.0-preview.1]` section describes:
   - New package `Strategos.Identity.Abstractions` debuts at 2.7.0-preview.1
@@ -206,7 +206,7 @@ Per [#70](https://github.com/lvlup-sw/strategos/issues/70) protocol, but with re
   - No breaking changes to existing 2.6.0 surface
 - Bump `LevelUp.Strategos`, `LevelUp.Strategos.Generators` to 2.7.0-preview.1
 - Tag `v2.7.0-preview.1`
-- Comment on [#70](https://github.com/lvlup-sw/strategos/issues/70) with the nuget.org URL once published
+- Comment on [#70](https://github.com/lvlup-sw/bifrost/issues/70) with the nuget.org URL once published
 
 **Acceptance criteria:**
 - Three packages published: `LevelUp.Strategos.2.7.0-preview.1`, `LevelUp.Strategos.Generators.2.7.0-preview.1`, `LevelUp.Strategos.Identity.Abstractions.2.7.0-preview.1`
@@ -281,9 +281,9 @@ The decisive factor was Wolverine's published header-propagation primitive — i
 
 ## 11. Out of scope (deferred)
 
-- **G3 ProvenanceEnvelope** ([#61](https://github.com/lvlup-sw/strategos/issues/61)) — provenance envelope contracts build on top of this seam; the natural shape is additional `x-strategos-provenance-*` headers using the same Wolverine propagation policy
-- **G5 SubagentSpawn OBO** ([#62](https://github.com/lvlup-sw/strategos/issues/62)) — token exchange uses agent identity but happens on the basileus side
-- **G4 PartitionablePair** ([#60](https://github.com/lvlup-sw/strategos/issues/60)) — independent
+- **G3 ProvenanceEnvelope** ([#61](https://github.com/lvlup-sw/bifrost/issues/61)) — provenance envelope contracts build on top of this seam; the natural shape is additional `x-strategos-provenance-*` headers using the same Wolverine propagation policy
+- **G5 SubagentSpawn OBO** ([#62](https://github.com/lvlup-sw/bifrost/issues/62)) — token exchange uses agent identity but happens on the basileus side
+- **G4 PartitionablePair** ([#60](https://github.com/lvlup-sw/bifrost/issues/60)) — independent
 - **Phase 1 SPIRE swap** — basileus-internal adapter change; zero Strategos work
 - **`Strategos.Identity` default accessor implementation** — may ship in 2.7.0 GA; preview.1 ships abstractions only and basileus provides its own accessor impl
 
@@ -308,4 +308,4 @@ The decisive factor was Wolverine's published header-propagation primitive — i
 
 ---
 
-**Provenance:** Phase 1 understanding driven by [#71](https://github.com/lvlup-sw/strategos/issues/71) and the basileus G1 Phase 0 design. Phase 2 exploration evaluated four options (name-string emit, empty marker, port abstractions + saga emit, AsyncLocal ambient context) and discovered the Wolverine-canonical envelope-header pattern via official Wolverine docs `header-propagation.md`. Phase 3 (this document) commits to envelope-header storage with Strategos-owned ports.
+**Provenance:** Phase 1 understanding driven by [#71](https://github.com/lvlup-sw/bifrost/issues/71) and the basileus G1 Phase 0 design. Phase 2 exploration evaluated four options (name-string emit, empty marker, port abstractions + saga emit, AsyncLocal ambient context) and discovered the Wolverine-canonical envelope-header pattern via official Wolverine docs `header-propagation.md`. Phase 3 (this document) commits to envelope-header storage with Strategos-owned ports.

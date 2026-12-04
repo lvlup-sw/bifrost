@@ -1,0 +1,25 @@
+name: Verify certified release
+description: Fetch the exact protected Buildkite handoff and upload its inspected bytes.
+inputs:
+  profile:
+    required: true
+    description: Certified release profile
+outputs:
+  artifact-id:
+    description: Immutable GitHub Actions artifact
+    value: ${{ steps.upload.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: python3 eng/release/handoff.py "$PROFILE" certified
+    - id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: certified-${{ github.run_attempt }}
+        path: certified/
+        if-no-files-found: error
+        retention-days: 14
+        compression-level: 0

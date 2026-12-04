@@ -17,7 +17,7 @@ We are bundling a VitePress → Starlight migration into the same PR. Starlight 
 
 - Land #23 with a comprehensive Ontology section covering every 2.5.0 surface (polyglot descriptors, `IOntologySource`, AONT200, validation, read-only dispatch, MCP `_meta`, graph versioning).
 - Migrate the docs site from VitePress 1.5.0 to Astro + Starlight in the same PR.
-- Preserve every existing URL under `https://lvlup-sw.github.io/strategos/` modulo trailing-slash policy (see §5).
+- Preserve every existing URL under `https://lvlup-sw.github.io/bifrost/` modulo trailing-slash policy (see §5).
 - Preserve the existing GitHub Pages deployment workflow with the smallest possible diff.
 - Render AONT001 through AONT200-series as a single browsable diagnostics index, the way users actually look them up (search by code).
 
@@ -72,7 +72,7 @@ import starlight from '@astrojs/starlight'
 
 export default defineConfig({
   site: 'https://lvlup-sw.github.io',
-  base: '/strategos/',
+  base: '/bifrost/',
   trailingSlash: 'always',  // see decision below
   integrations: [
     starlight({
@@ -88,7 +88,7 @@ export default defineConfig({
         // Astro project root is `docs/`, so the path it appends is
         // `src/content/docs/<page>.md`). The baseUrl must therefore end
         // at `/docs/` so the final URL is the repo-root path to the file.
-        baseUrl: 'https://github.com/lvlup-sw/strategos/edit/main/docs/',
+        baseUrl: 'https://github.com/lvlup-sw/bifrost/edit/main/docs/',
       },
       pagefind: true,
       sidebar: [

@@ -7,7 +7,7 @@ description: Deterministic AI agent workflows for .NET — a fluent DSL for buil
 
 **Deterministic AI Agent Workflows.** A fluent DSL for building auditable, reproducible AI agent workflows in .NET.
 
-[Get Started](/strategos/guide/) · [Why Agentic?](/strategos/learn/)
+[Get Started](/bifrost/guide/) · [Why Agentic?](/bifrost/learn/)
 
 ## What you get
 
@@ -24,4 +24,4 @@ Real-world sample applications demonstrating core capabilities:
 - **Multi-Model Router** — Intelligent LLM selection that learns. Thompson sampling.
 - **Agentic Coder** — Plan, Code, Test, Iterate. Loops + checkpoints.
 
-[View all samples](/strategos/examples/)
+[View all samples](/bifrost/examples/)

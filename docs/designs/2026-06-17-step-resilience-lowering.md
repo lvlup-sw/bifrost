@@ -1,6 +1,6 @@
 # Step Resilience Lowering — retry / timeout / compensation / confidence
 
-**Date:** 2026-06-17 · **Epic:** [#135](https://github.com/lvlup-sw/strategos/issues/135) · **Type:** bug (non-functional shipped feature) · **Scope:** core engine (`Strategos.Generators`), not edge-layer
+**Date:** 2026-06-17 · **Epic:** [#135](https://github.com/lvlup-sw/bifrost/issues/135) · **Type:** bug (non-functional shipped feature) · **Scope:** core engine (`Strategos.Generators`), not edge-layer
 **Workflow:** `step-resilience-lowering` · **Invariant catalog:** `/strategos-design-invariants` (INV-1…INV-8) · **Research:** [`../research/2026-06-16-dsl-step-resilience-lowering-gap.md`](../research/2026-06-16-dsl-step-resilience-lowering-gap.md)
 **Wolverine/Marten claims are grounded in primary docs — every emit mechanism is cited inline (see [Sources](#sources)).**
 

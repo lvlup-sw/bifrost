@@ -216,7 +216,7 @@ dotnet test --solution strategos.slnx
 
 We welcome documentation improvements! The docs site is built with Astro + Starlight (`@astrojs/starlight`).
 
-- **[Documentation Site](https://lvlup-sw.github.io/strategos/)** - Live documentation
+- **[Documentation Site](https://lvlup-sw.github.io/bifrost/)** - Live documentation
 - **[Docs Contributing Guide](docs/contributing.md)** - Style guidelines and local setup
 
 To contribute documentation:

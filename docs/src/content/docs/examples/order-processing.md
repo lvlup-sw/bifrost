@@ -851,6 +851,6 @@ public record ProcessOrderFailed(Guid WorkflowId, string ErrorCode, string Error
 
 ## Related Documentation
 
-- [Basic Workflow Example](/strategos/examples/basic-workflow/) - Simpler linear workflow introduction
-- [Branching Example](/strategos/examples/branching/) - Conditional execution paths
+- [Basic Workflow Example](/bifrost/examples/basic-workflow/) - Simpler linear workflow introduction
+- [Branching Example](/bifrost/examples/branching/) - Conditional execution paths
 - [State Management](/guide/state-management) - Deep dive on state patterns

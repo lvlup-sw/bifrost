@@ -1,4 +1,4 @@
--- Source: lvlup-sw/bifrost cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Inbox.sql and Parity_Scheduling.sql.
+-- Source: lvlup-sw/bifrost-legacy cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Inbox.sql and Parity_Scheduling.sql.
 
 CREATE TABLE bifrost_v3_handover_fixture.pool (
     name text COLLATE "C" PRIMARY KEY CHECK (octet_length(name) BETWEEN 1 AND 128),
@@ -161,7 +161,7 @@ CREATE TABLE bifrost_v3_handover_fixture.occurrence_receipt_pin (
 CREATE INDEX occurrence_receipt_work_idx ON bifrost_v3_handover_fixture.occurrence_receipt_pin (work_id)
     WHERE work_id IS NOT NULL;
 
--- Source: lvlup-sw/bifrost cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Dispatch.sql and Parity_ExternalWait.sql.
+-- Source: lvlup-sw/bifrost-legacy cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Dispatch.sql and Parity_ExternalWait.sql.
 CREATE TABLE bifrost_v3_handover_fixture.scheduled_admission_rejection (
     occurrence_id text COLLATE "C" PRIMARY KEY,
     pool text COLLATE "C" NOT NULL,

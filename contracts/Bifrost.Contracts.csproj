@@ -4,8 +4,8 @@
     <PackageId>LevelUp.Bifrost.Contracts</PackageId>
     <Version>0.1.0</Version>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/lvlup-sw/strategos</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/lvlup-sw/strategos</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>workflow;wire-contracts;json-schema;bifrost</PackageTags>
     <MinVerSkip>true</MinVerSkip>

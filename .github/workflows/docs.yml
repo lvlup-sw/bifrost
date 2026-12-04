@@ -46,6 +46,7 @@ jobs:
           path: docs/dist
 
   deploy:
+    if: github.repository_id == '1128754495' && github.repository == 'lvlup-sw/bifrost'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

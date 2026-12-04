@@ -1,6 +1,6 @@
 # Strategos.Agents — Microsoft.Extensions.AI 10.5 adoption
 
-**Date:** 2026-05-17 · **Milestone:** [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/strategos/milestone/3) · **Tracks:** [#45](https://github.com/lvlup-sw/strategos/issues/45)
+**Date:** 2026-05-17 · **Milestone:** [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/bifrost/milestone/3) · **Tracks:** [#45](https://github.com/lvlup-sw/bifrost/issues/45)
 
 ## Problem Statement
 
@@ -271,8 +271,8 @@ Estimated 15–18 TDD tasks. Detailed ordering, dependencies, and test-list goes
 
 ## References
 
-- Issue: [#45 — Adopt Microsoft.Extensions.AI 10.5 capabilities in Strategos.Agents](https://github.com/lvlup-sw/strategos/issues/45)
-- Milestone: [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/strategos/milestone/3)
+- Issue: [#45 — Adopt Microsoft.Extensions.AI 10.5 capabilities in Strategos.Agents](https://github.com/lvlup-sw/bifrost/issues/45)
+- Milestone: [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/bifrost/milestone/3)
 - Predecessor design: [G1 agent-identity seam (2026-05-16)](2026-05-16-g1-agent-identity-seam.md) — orthogonal seam at the saga layer
 - MEAI 10.5 release notes: <https://devblogs.microsoft.com/dotnet/announcing-microsoft-extensions-ai-10-5/>
 - Function invocation guidance: <https://learn.microsoft.com/dotnet/ai/quickstarts/use-function-calling>
