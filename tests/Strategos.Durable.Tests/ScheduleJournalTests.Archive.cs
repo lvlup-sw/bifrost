@@ -180,7 +180,7 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseStrategosWorkflowPostgresql(source.ConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
                 options.Services.AddStrategosPostgresSchedules();
             }).Build();
         }

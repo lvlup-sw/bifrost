@@ -57,7 +57,7 @@ public sealed partial class ScheduleJournalTests
         }).UseWolverine(options =>
         {
             options.Discovery.DisableConventionalDiscovery();
-            options.UseStrategosWorkflowPostgresql(source.ConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+            options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
             options.Services.AddSingleton<TimeProvider>(clock);
             options.Services.AddSingleton(session);
             options.Services.AddStrategosPostgresSchedules();

@@ -23,7 +23,6 @@ public sealed partial class ScheduleJournalTests
     [Arguments(true)]
     public async Task CompiledCustomCadenceUsesTheSameVersionAndSpacingAfterReopening(bool postgres)
     {
-        await using var source = DataSource();
         var anchor = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow.AddMinutes(10));
         var scope = new ScheduleScope($"cadence-{Guid.NewGuid():N}", "tenant", "report");
         var service = Service.Create(scope.Service);
@@ -97,7 +96,7 @@ public sealed partial class ScheduleJournalTests
                 return Host.CreateDefaultBuilder().UseWolverine(options =>
                 {
                     options.Discovery.DisableConventionalDiscovery();
-                    options.UseStrategosWorkflowPostgresql(source.ConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                    options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
                     options.Services.AddStrategosPostgresSchedules();
                     options.Services.AddStrategosScheduleCadence(_ => new MinuteCadence(version, faultySpacing));
                 }).Build();

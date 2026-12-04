@@ -22,7 +22,6 @@ public sealed partial class ScheduleJournalTests
     [Arguments(true)]
     public async Task RegisteredScheduleHistoryKeepsScopedReceiptsAcrossReplacementAndRemoval(bool postgres)
     {
-        await using var source = DataSource();
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow.AddMinutes(10));
@@ -129,7 +128,7 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseStrategosWorkflowPostgresql(source.ConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
                 options.Services.AddStrategosPostgresSchedules();
             }).Build();
         }

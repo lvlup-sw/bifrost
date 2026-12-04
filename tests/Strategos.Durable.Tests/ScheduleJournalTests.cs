@@ -811,8 +811,9 @@ public sealed partial class ScheduleJournalTests
                 new("project", [PlatformSchemas.Occurrence], "job-input")),
             Digest, now.AddMinutes(-1), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
 
-    private static NpgsqlDataSource DataSource() =>
-        NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
+    private static string AllocationConnectionString => Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!;
+
+    private static NpgsqlDataSource DataSource() => NpgsqlDataSource.Create(AllocationConnectionString);
 
     private static async Task<object?> ReadScalarAsync(NpgsqlDataSource source, string sql, object parameter)
     {
