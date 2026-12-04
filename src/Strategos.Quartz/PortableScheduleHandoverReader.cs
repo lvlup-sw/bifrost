@@ -19,8 +19,12 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
     private readonly NpgsqlDataSource source = source ?? throw new ArgumentNullException(nameof(source));
 
     /// <summary>Observes the original persisted schedule and checks it entirely in memory against the supplied target.</summary>
-    public async Task<PortableScheduleHandoverCheck> CheckAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
-        WorkflowSchedule target, CancellationToken cancellationToken = default)
+    public Task<PortableScheduleHandoverCheck> CheckAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
+        WorkflowSchedule target, CancellationToken cancellationToken = default) =>
+        this.CheckAsync(identity, settings, target, null, cancellationToken);
+
+    internal async Task<PortableScheduleHandoverCheck> CheckAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
+        WorkflowSchedule target, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
     {
         PortableScheduleSourceIdentity.Validate(identity);
         ArgumentNullException.ThrowIfNull(settings);
@@ -38,7 +42,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         PortableScheduleObservation? observation;
         try
         {
-            observation = await this.ObserveAsync(identity, cancellationToken).ConfigureAwait(false);
+            observation = await this.ObserveAsync(identity, transaction, cancellationToken).ConfigureAwait(false);
         }
         catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.InvalidSchemaName or PostgresErrorCodes.UndefinedTable
             or PostgresErrorCodes.UndefinedColumn)
@@ -228,10 +232,11 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         return range;
     }
 
-    private async Task<PortableScheduleObservation?> ObserveAsync(PortableScheduleSource identity, CancellationToken cancellationToken)
+    private async Task<PortableScheduleObservation?> ObserveAsync(PortableScheduleSource identity, NpgsqlTransaction? transaction,
+        CancellationToken cancellationToken)
     {
         string schema = identity.RuntimeNamespace;
-        await using var command = this.source.CreateCommand($"""
+        string sql = $"""
             SELECT s.lifecycle, s.anchor_at, s.jitter_seed, s.wake_revision, s.nominal_at, s.due_at, s.ordinal,
                 CASE WHEN octet_length(s.late_range::text) <= 8192 THEN s.late_range::text END, r.pool,
                 CASE WHEN octet_length(r.definition::text) <= {MaxDefinitionBytes} THEN r.definition::text END,
@@ -247,7 +252,8 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
                 AND runtime.provider COLLATE pg_catalog."C" = 'postgresql' AND scheduler.provider COLLATE pg_catalog."C" = 'postgresql'
                 AND s.generation = $5 AND s.version = $6
             LIMIT 2
-            """);
+            """;
+        await using var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);
         command.Parameters.AddWithValue(identity.RuntimeNamespace);
         command.Parameters.AddWithValue(identity.RuntimeGeneration);
         command.Parameters.AddWithValue(identity.Tenant);

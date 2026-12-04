@@ -64,3 +64,11 @@ automatic rows, and the remaining inbox hash alone cannot identify their schedul
 receipts can also survive the inbox work and its receipt. Use the result to reconcile retained evidence
 and record gaps. Physical publisher fencing, complete historical delivery, effects, and authorization
 to switch traffic require independent evidence.
+
+Use `PortableScheduleHandoverSnapshotReader.CaptureAsync` when the comparison and delivery
+observations must agree at one source point. It reads the exact live timing, a bounded horizon of
+retained immutable revisions, and current-revision deliveries from the beginning in one read-only
+repeatable-read transaction. `Truncated` means the requested bound excluded revisions or deliveries.
+Do not extend that snapshot with a later standalone delivery page. The revision horizon identifies
+older retained revisions for separate reconciliation. A later capture can observe a new wake,
+new deliveries, or retention after the first snapshot.

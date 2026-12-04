@@ -10,8 +10,12 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
     private readonly NpgsqlDataSource source = source ?? throw new ArgumentNullException(nameof(source));
 
     /// <summary>Reads a bounded page for one immutable source revision, including compacted manual receipts.</summary>
-    public async Task<PortableScheduleDeliveryPage> ReadAsync(PortableScheduleSource identity, PortableScheduleDeliveryCursor? after = null,
-        int limit = 100, CancellationToken cancellationToken = default)
+    public Task<PortableScheduleDeliveryPage> ReadAsync(PortableScheduleSource identity, PortableScheduleDeliveryCursor? after = null,
+        int limit = 100, CancellationToken cancellationToken = default) =>
+        this.ReadAsync(identity, after, limit, null, cancellationToken);
+
+    internal async Task<PortableScheduleDeliveryPage> ReadAsync(PortableScheduleSource identity, PortableScheduleDeliveryCursor? after,
+        int limit, NpgsqlTransaction? transaction, CancellationToken cancellationToken)
     {
         PortableScheduleSourceIdentity.Validate(identity);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
@@ -23,7 +27,7 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
 
         try
         {
-            await using var command = this.CreateRead(identity, after?.OccurrenceId ?? string.Empty, limit + 1);
+            await using var command = this.CreateRead(identity, after?.OccurrenceId ?? string.Empty, limit + 1, transaction);
             await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false) || !reader.GetBoolean(0))
             {
@@ -120,10 +124,10 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
         };
     }
 
-    private NpgsqlCommand CreateRead(PortableScheduleSource identity, string after, int take)
+    private NpgsqlCommand CreateRead(PortableScheduleSource identity, string after, int take, NpgsqlTransaction? transaction)
     {
         string schema = identity.RuntimeNamespace;
-        var command = this.source.CreateCommand($"""
+        string sql = $"""
             WITH binding AS (
                 SELECT 1 FROM "{schema}".runtime_namespace rt
                 JOIN "{schema}".schedule_namespace sn ON sn.singleton AND sn.runtime_generation = rt.generation
@@ -167,7 +171,8 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                 AND w.pool COLLATE pg_catalog."C" = r.pool AND w.source = 1 AND w.request_id COLLATE pg_catalog."C" = r.request_id
                 AND w.last_admit_at IS NOT DISTINCT FROM r.last_admit_at
             ORDER BY q.occurrence_id COLLATE pg_catalog."C" LIMIT $8
-            """);
+            """;
+        var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);
         command.Parameters.AddWithValue(schema);
         command.Parameters.AddWithValue(identity.RuntimeGeneration);
         command.Parameters.AddWithValue(identity.Tenant);
