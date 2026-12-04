@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 using Npgsql;
@@ -15,17 +14,24 @@ namespace Strategos.Quartz;
 /// A matching clock grants no publisher authority and leaves delivery and receipt reconciliation to the source owner.</remarks>
 public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
 {
-    private const string Prefix = "bifrost_v3_";
     private const int MaxDefinitionBytes = 1_048_576;
     private const int SourceReplayLimit = 100;
-    private static readonly Encoding IdentityEncoding = new UTF8Encoding(false, true);
     private readonly NpgsqlDataSource source = source ?? throw new ArgumentNullException(nameof(source));
 
     /// <summary>Observes the original persisted schedule and checks it entirely in memory against the supplied target.</summary>
     public async Task<PortableScheduleHandoverCheck> CheckAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
         WorkflowSchedule target, CancellationToken cancellationToken = default)
     {
-        ValidateSource(identity, settings);
+        PortableScheduleSourceIdentity.Validate(identity);
+        ArgumentNullException.ThrowIfNull(settings);
+        foreach (var value in new[] { settings.MinimumCadence, settings.LateThreshold, settings.DefaultAdmissionWindow })
+        {
+            if (value < TimeSpan.FromMicroseconds(1) || !WholeMicroseconds(value))
+            {
+                throw new ArgumentException("Supply the original positive scheduler settings in whole microseconds.", nameof(settings));
+            }
+        }
+
         ArgumentNullException.ThrowIfNull(target);
         var result = new PortableScheduleHandoverCheck(identity, settings, target, null,
             PortableScheduleCompatibility.Unresolved, "A unique observation of the authorized portable runtime and exact schedule revision was unavailable.");
@@ -68,7 +74,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         try
         {
             var initial = ScheduleOccurrenceCalculator.Initialize(target);
-            result = result with { TargetInitialDueAt = initial.NextAt, SourceOccurrenceId = AutomaticId(identity, cursor.NominalAt) };
+            result = result with { TargetInitialDueAt = initial.NextAt, SourceOccurrenceId = PortableScheduleSourceIdentity.OccurrenceId(identity, cursor.NominalAt) };
             return Compare(result, observation, cursor, initial.Schedule);
         }
         catch (Exception e) when (e is KeyNotFoundException or InvalidOperationException or FormatException or ArgumentException or OverflowException or JsonException)
@@ -204,53 +210,6 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
 
     private static bool Canonical(DateTimeOffset instant) =>
         instant.Offset == TimeSpan.Zero && instant.UtcTicks % TimeSpan.TicksPerMicrosecond == 0;
-
-    private static string AutomaticId(PortableScheduleSource identity, DateTimeOffset nominal)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        AppendIdentityPart(hash, "bifrost/schedule/automatic/1");
-        AppendIdentityPart(hash, identity.RuntimeNamespace);
-        AppendIdentityPart(hash, identity.Tenant);
-        AppendIdentityPart(hash, identity.ScheduleId);
-        Span<byte> suffix = stackalloc byte[24];
-        identity.Generation.TryWriteBytes(suffix, bigEndian: true, out _);
-        BinaryPrimitives.WriteInt64BigEndian(suffix[16..], nominal.UtcTicks);
-        hash.AppendData(suffix);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
-
-    private static void AppendIdentityPart(IncrementalHash hash, string value)
-    {
-        byte[] bytes = IdentityEncoding.GetBytes(value);
-        Span<byte> length = stackalloc byte[4];
-        BinaryPrimitives.WriteInt32BigEndian(length, bytes.Length);
-        hash.AppendData(length);
-        hash.AppendData(bytes);
-    }
-
-    private static void ValidateSource(PortableScheduleSource identity, PortableScheduleSourceSettings settings)
-    {
-        ArgumentNullException.ThrowIfNull(identity);
-        ArgumentNullException.ThrowIfNull(settings);
-        LegacyQuartzBridgeSchema.ValidateIdentity(identity.Tenant, 256, nameof(identity.Tenant));
-        LegacyQuartzBridgeSchema.ValidateIdentity(identity.ScheduleId, 256, nameof(identity.ScheduleId));
-        if (identity.RuntimeNamespace is not { Length: > 11 and <= 63 } schema || !schema.StartsWith(Prefix, StringComparison.Ordinal) ||
-            schema.AsSpan(Prefix.Length).ContainsAnyExcept("abcdefghijklmnopqrstuvwxyz0123456789_"))
-        {
-            throw new ArgumentException("Name the original portable Bifrost PostgreSQL schema.", nameof(identity));
-        }
-
-        ArgumentOutOfRangeException.ThrowIfEqual(identity.RuntimeGeneration, Guid.Empty);
-        ArgumentOutOfRangeException.ThrowIfEqual(identity.Generation, Guid.Empty);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(identity.Version);
-        foreach (var value in new[] { settings.MinimumCadence, settings.LateThreshold, settings.DefaultAdmissionWindow })
-        {
-            if (value < TimeSpan.FromMicroseconds(1) || !WholeMicroseconds(value))
-            {
-                throw new ArgumentException("Supply the original positive scheduler settings in whole microseconds.", nameof(settings));
-            }
-        }
-    }
 
     private static PortableScheduleLateRange? ReadLateRange(NpgsqlDataReader reader)
     {

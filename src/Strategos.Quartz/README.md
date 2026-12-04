@@ -50,3 +50,17 @@ effects, and writer fencing with the source owner. Nonzero seed timing is incomp
 native identity hash. Ongoing late scans and cron or registered cadence equivalence need additional
 evidence. `NoSourceWake` preserves the observed lack of a wake for a finished or removed source.
 The reader has no cutover or import operation.
+
+For delivery reconciliation, call `PortableScheduleDeliveryReader.ReadAsync` for each authorized
+immutable source revision. The reader pages retained automatic and manual occurrences together with
+compacted manual receipts. Each page observes the source journal, accepted or rejected pins, and
+inbox receipts and work in one PostgreSQL snapshot. Pending journal state and a pinned admission are
+reported separately because the inbox can admit work before the relay settles its occurrence.
+The reader verifies the exact occurrence ID, scheduled-source receipt, work identity and original
+deadline before reporting them as matched.
+
+A later page can observe settlement or retention changes. The original scheduler can delete settled
+automatic rows, and the remaining inbox hash alone cannot identify their schedule. Retained manual
+receipts can also survive the inbox work and its receipt. Use the result to reconcile retained evidence
+and record gaps. Physical publisher fencing, complete historical delivery, effects, and authorization
+to switch traffic require independent evidence.
