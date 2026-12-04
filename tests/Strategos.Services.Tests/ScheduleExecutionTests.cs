@@ -252,21 +252,17 @@ public sealed class ScheduleExecutionTests
             var filler = dispatcher.TryDispatch(typedJob, new(scope.Tenant, Guid.NewGuid(), new("filler"), due, "queued"));
             await Assert.That(filler.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
             var second = await operations.TriggerAsync(scope, new(1, 0), "while-full", now);
-            var delivery = host.Services.GetRequiredService<LocalScheduleDelivery>();
+            var health = host.Services.GetRequiredService<LocalScheduleHealth>();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-            while (true)
+            while (health.Read().RecentOffers < 2)
             {
-                await delivery.RunDueAsync(1, limit.Token);
-                var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId!, limit.Token))!;
-                if (refused.Status != WorkflowOccurrenceStatus.Pending)
-                {
-                    await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
-                    await Assert.That(refused.WorkId).IsNull();
-                    break;
-                }
-
                 await Task.Delay(TimeSpan.FromMilliseconds(10), limit.Token);
             }
+
+            var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId!, limit.Token))!;
+            await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+            await Assert.That(refused.WorkId).IsNull();
+            await Assert.That(health.Read()).IsEqualTo(new LocalScheduleHealthSnapshot(LocalScheduleHealthState.Running, 2, 1));
         }
         finally
         {

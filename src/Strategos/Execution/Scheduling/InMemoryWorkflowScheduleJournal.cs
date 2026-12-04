@@ -225,10 +225,10 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         Func<WorkflowOccurrence, ScheduleSettlement> offer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(offer);
-        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null), cancellationToken);
+        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null), cancellationToken) is not null;
     }
 
-    internal bool OfferLocal(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
+    internal ScheduleSettlement? OfferLocal(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
         Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId)> offer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
@@ -237,23 +237,23 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         ArgumentOutOfRangeException.ThrowIfLessThan(retryDelay.Ticks, TimeSpan.TicksPerMicrosecond, nameof(retryDelay));
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         WorkflowOccurrenceStatus status;
-        bool offered;
+        ScheduleSettlement? result = null;
         lock (this.gate)
         {
             var delivery = this.FindLiveDelivery(claim, now);
             if (delivery is null)
             {
-                return false;
+                return null;
             }
 
-            offered = delivery.Occurrence.AdmissionDeadline > now;
-            if (offered)
+            if (delivery.Occurrence.AdmissionDeadline > now)
             {
-                var (result, workId) = offer(delivery.Occurrence);
-                DateTimeOffset? retry = result == ScheduleSettlement.Deferred ? now + retryDelay : null;
-                Settle(delivery, result, ScheduleDeliveryRules.RetryAt(result, now, retry));
+                var (settlement, workId) = offer(delivery.Occurrence);
+                result = settlement;
+                DateTimeOffset? retry = settlement == ScheduleSettlement.Deferred ? now + retryDelay : null;
+                Settle(delivery, settlement, ScheduleDeliveryRules.RetryAt(settlement, now, retry));
                 delivery.WorkId = workId;
-                if (result == ScheduleSettlement.Delivered && workId is not null)
+                if (settlement == ScheduleSettlement.Delivered && workId is not null)
                 {
                     delivery.DeliveredAt = now;
                 }
@@ -267,7 +267,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         }
 
         WorkflowScheduleRunner.RecordSettlement(status, 1, now - claim.Occurrence.NominalAt);
-        return offered;
+        return result;
     }
 
     /// <inheritdoc />

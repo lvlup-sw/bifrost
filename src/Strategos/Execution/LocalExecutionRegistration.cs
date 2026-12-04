@@ -121,6 +121,9 @@ public static partial class LocalExecutionRegistration
             services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<IWorkflowScheduleArchive>(provider => provider.GetRequiredService<InMemoryWorkflowScheduleJournal>());
             services.AddSingleton<LocalScheduleDelivery>();
+            services.AddSingleton(provider => new LocalScheduleHealth(
+                provider.GetService<LocalScheduleRestartPolicy>() is null
+                    ? TimeProvider.System : provider.GetService<TimeProvider>() ?? TimeProvider.System));
             services.AddHostedService<LocalScheduleHost>();
         }
 
@@ -128,59 +131,72 @@ public static partial class LocalExecutionRegistration
     }
 
     private sealed partial class LocalScheduleHost(LocalScheduleDelivery delivery, ILogger<LocalScheduleHost> logger,
-        LocalScheduleRestartPolicy? restart = null, TimeProvider? timeProvider = null) : BackgroundService
+        LocalScheduleHealth health, LocalScheduleRestartPolicy? restart = null) : BackgroundService
     {
         protected override async Task ExecuteAsync(CancellationToken stoppingToken)
         {
-            var clock = restart is null ? TimeProvider.System : timeProvider ?? TimeProvider.System;
-            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1), clock);
+            var clock = health.Clock;
+            using var timer = new PeriodicTimer(LocalScheduleHealth.PollingInterval, clock);
             var restarts = new Queue<long>();
-            while (!stoppingToken.IsCancellationRequested)
+            try
             {
-                try
+                while (!stoppingToken.IsCancellationRequested)
                 {
-                    await delivery.RunDueAsync(32, stoppingToken).ConfigureAwait(false);
-                }
-                catch (Exception error) when (!stoppingToken.IsCancellationRequested)
-                {
-                    string errorType = error.GetType().Name;
-                    if (restart is not null)
+                    var waiting = LocalScheduleHealthState.Running;
+                    health.Transition(waiting);
+                    try
                     {
-                        var now = clock.GetTimestamp();
-                        while (restarts.TryPeek(out long prior) && clock.GetElapsedTime(prior, now) > restart.Window)
+                        await delivery.RunDueForHostAsync(32, health, stoppingToken).ConfigureAwait(false);
+                    }
+                    catch (Exception error) when (!stoppingToken.IsCancellationRequested)
+                    {
+                        waiting = LocalScheduleHealthState.Retrying;
+                        string errorType = error.GetType().Name;
+                        if (restart is not null)
                         {
-                            restarts.Dequeue();
-                        }
+                            var now = clock.GetTimestamp();
+                            while (restarts.TryPeek(out long prior) && clock.GetElapsedTime(prior, now) > restart.Window)
+                            {
+                                restarts.Dequeue();
+                            }
 
-                        if (restarts.Count == restart.MaxRestartsInWindow)
-                        {
-                            LogScheduleStopped(logger, errorType, restart.MaxRestartsInWindow);
-                            return;
-                        }
+                            if (restarts.Count == restart.MaxRestartsInWindow)
+                            {
+                                health.Transition(LocalScheduleHealthState.Faulted);
+                                LogScheduleStopped(logger, errorType, restart.MaxRestartsInWindow);
+                                return;
+                            }
 
-                        restarts.Enqueue(now);
-                        LogScheduleRetry(logger, errorType);
-                        if (restarts.Count == 1)
-                        {
-                            continue;
-                        }
+                            restarts.Enqueue(now);
+                            LogScheduleRetry(logger, errorType);
+                            if (restarts.Count == 1)
+                            {
+                                continue;
+                            }
 
-                        if (restart.Backoff > TimeSpan.Zero)
+                            if (restart.Backoff > TimeSpan.Zero)
+                            {
+                                health.Transition(waiting, restart.Backoff);
+                                await Task.Delay(restart.Backoff, clock, stoppingToken).ConfigureAwait(false);
+                                continue;
+                            }
+                        }
+                        else
                         {
-                            await Task.Delay(restart.Backoff, clock, stoppingToken).ConfigureAwait(false);
-                            continue;
+                            LogScheduleRetry(logger, errorType);
                         }
                     }
-                    else
+
+                    health.Transition(waiting, LocalScheduleHealth.PollingInterval);
+                    if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
                     {
-                        LogScheduleRetry(logger, errorType);
+                        return;
                     }
                 }
-
-                if (!await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
-                {
-                    return;
-                }
+            }
+            finally
+            {
+                health.Transition(LocalScheduleHealthState.Stopped);
             }
         }
 

@@ -57,24 +57,30 @@ public sealed class LocalScheduleRestartTests
         await using var owner = (IAsyncDisposable)host;
         var scope = new ScheduleScope("restart-proof", "tenant", "scheduled-report");
         var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
+        var health = host.Services.GetRequiredService<LocalScheduleHealth>();
+        await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Starting);
         await journal.RegisterAsync(new(scope, compiled.Dispatcher.Schedules.Single(), compiled.Digest, anchor,
             TimeSpan.Zero, TimeSpan.FromMinutes(3)), ct);
         await host.StartAsync(ct);
         await clock.Armed.WaitAsync(ct);
         await Assert.That(cadence.Faults).IsEqualTo(2);
+        await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Retrying);
         if (stopEarly)
         {
             await host.StopAsync(ct);
             clock.Advance(backoff);
             await Assert.That(cadence.Faults).IsEqualTo(2);
             await Assert.That(logger.Stopped.IsCompleted).IsFalse();
+            await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Stopped);
             return;
         }
 
         clock.Advance(backoff - TimeSpan.FromSeconds(1));
         await Assert.That(cadence.Faults).IsEqualTo(2);
+        await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Retrying);
         clock.Advance(TimeSpan.FromSeconds(1));
         await logger.Stopped.WaitAsync(ct);
+        await Assert.That(health.Read().State).IsEqualTo(LocalScheduleHealthState.Faulted);
         clock.Advance(TimeSpan.FromMinutes(1));
         await Assert.That(cadence.Faults).IsEqualTo(3);
         var history = host.Services.GetRequiredService<IWorkflowScheduleHistory>();

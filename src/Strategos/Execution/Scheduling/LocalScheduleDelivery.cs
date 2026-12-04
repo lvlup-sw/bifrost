@@ -115,7 +115,13 @@ public sealed class LocalScheduleDelivery(
     private readonly WorkflowScheduleRunner runner = new(journal, clock);
 
     /// <summary>Reconciles and offers a bounded batch for this service.</summary>
-    public async Task RunDueAsync(int limit, CancellationToken cancellationToken = default)
+    public Task RunDueAsync(int limit, CancellationToken cancellationToken = default) =>
+        this.RunDueAsync(limit, null, cancellationToken);
+
+    internal Task RunDueForHostAsync(int limit, LocalScheduleHealth health, CancellationToken cancellationToken) =>
+        this.RunDueAsync(limit, health, cancellationToken);
+
+    private async Task RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
         await this.runner.WakeDueAsync(bindings.Service, limit, cancellationToken).ConfigureAwait(false);
@@ -128,16 +134,31 @@ public sealed class LocalScheduleDelivery(
                 return;
             }
 
-            var binding = bindings.Resolve(claim.Occurrence);
-            if (binding is null)
+            try
             {
-                await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken)
-                    .ConfigureAwait(false);
-                continue;
-            }
+                var binding = bindings.Resolve(claim.Occurrence);
+                if (binding is null)
+                {
+                    if (await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken)
+                        .ConfigureAwait(false))
+                    {
+                        health?.RecordOffer(success: false);
+                    }
 
-            var offer = binding.Prepare(claim.Occurrence, dispatcher);
-            journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), _ => offer(), cancellationToken);
+                    continue;
+                }
+
+                var offer = binding.Prepare(claim.Occurrence, dispatcher);
+                if (journal.OfferLocal(claim, this.clock.GetUtcNow(), TimeSpan.FromSeconds(1), _ => offer(), cancellationToken) is { } settlement)
+                {
+                    health?.RecordOffer(settlement == ScheduleSettlement.Delivered);
+                }
+            }
+            catch (Exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                health?.RecordOffer(success: false);
+                throw;
+            }
         }
     }
 }
