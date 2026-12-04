@@ -21,12 +21,12 @@ for (const name of await readdir(schemaRoot)) {
   if (name.endsWith(".json")) ajv.addSchema(JSON.parse(await readFile(path.join(schemaRoot, name), "utf8")));
 }
 
-const modules = new Map();
-for (const root of ROOTS) {
-  modules.set(root, await import(pathToFileURL(path.join(projectRoot, "dist", `${root}.js`))));
-}
-
 const cases = await loadCorpus();
+// The four roots, and the model of each published document that a case takes as its base.
+const modules = new Map();
+for (const model of new Set([...ROOTS, ...cases.map(test => test.model)])) {
+  modules.set(model, await import(pathToFileURL(path.join(projectRoot, "dist", `${model}.js`))));
+}
 const results = [];
 let rejected = 0;
 for (const test of cases) {

@@ -791,5 +791,69 @@
       "/verification/0/failedLeaf"
     ],
     "rule": "An optional member is absent, never null. C# reads an explicit null as absent and does not write it."
+  },
+  {
+    "name": "lifecycle-transition-without-guard",
+    "base": "lifecycle.json",
+    "unset": [
+      "/transitions/0/guard"
+    ],
+    "valid": false,
+    "rule": "Each transition of the lifecycle table has a guard."
+  },
+  {
+    "name": "lifecycle-guard-unknown-kind",
+    "base": "lifecycle.json",
+    "set": {
+      "/transitions/0/guard/kind": "always"
+    },
+    "valid": false,
+    "rule": "A guard is a predicate of the closed action-predicate language; an unknown kind is invalid."
+  },
+  {
+    "name": "lifecycle-without-facts",
+    "base": "lifecycle.json",
+    "unset": [
+      "/facts"
+    ],
+    "valid": false,
+    "rule": "The lifecycle table declares the facts that its guards read."
+  },
+  {
+    "name": "lifecycle-empty-facts",
+    "base": "lifecycle.json",
+    "set": {
+      "/facts": []
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "The fact list has at least one entry. The C# emitter does not lower minItems."
+  },
+  {
+    "name": "lifecycle-fact-without-kind",
+    "base": "lifecycle.json",
+    "unset": [
+      "/facts/0/scalarKind"
+    ],
+    "valid": false,
+    "rule": "A fact has a name and a scalar kind."
+  },
+  {
+    "name": "lifecycle-fact-extra-field",
+    "base": "lifecycle.json",
+    "set": {
+      "/facts/0/meaning": "The prepared row is the first row that pins this unit"
+    },
+    "valid": false,
+    "rule": "A fact has name and scalarKind only. The README and the doc of the fact list give the meaning."
+  },
+  {
+    "name": "lifecycle-fact-decimal-kind",
+    "base": "lifecycle.json",
+    "set": {
+      "/facts/0/scalarKind": "decimal"
+    },
+    "valid": true,
+    "rule": "The schema takes any ActionPredicateScalarKindV1 for a fact. The published table uses only boolean and integer, and its checks require that."
   }
 ]

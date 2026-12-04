@@ -1,10 +1,13 @@
 // The design unit corpus: one example per arm of the four DR-3 roots, and the
-// variants that cases.json derives from them. The .NET test and the Node
-// verifier both read this output, so the two arms judge the same documents.
+// variants that cases.json derives from them or from a published data document
+// under design-units/ (the lifecycle table, as `lifecycle.json`). The .NET test
+// and the Node verifier both read this output, so the two arms judge the same
+// documents.
 import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import path from "node:path";
+import { DATA_MODULES } from "./published-data.mjs";
 
 export const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const corpusRoot = path.join(projectRoot, "fixtures", "design-units");
@@ -72,8 +75,24 @@ export async function loadExamples() {
   return examples;
 }
 
+/**
+ * The published data documents under design-units/ that a case can take as its
+ * base, keyed by their path under design-units/, with their root model.
+ */
+export async function loadPublishedBases() {
+  const bases = new Map();
+  for (const data of DATA_MODULES.filter(entry => entry.published?.startsWith("design-units/"))) {
+    bases.set(data.published.slice("design-units/".length), {
+      model: data.model,
+      document: JSON.parse(await readFile(path.join(projectRoot, data.source), "utf8")),
+    });
+  }
+  return bases;
+}
+
 export async function loadCorpus() {
   const examples = await loadExamples();
+  const published = await loadPublishedBases();
 
   // Every example is valid on every arm, and is its own case.
   const cases = [...examples].map(([key, document]) => ({
@@ -96,12 +115,12 @@ export async function loadCorpus() {
     if (test.csharpDrops !== undefined && (test.csharp !== "accepts" || !Array.isArray(test.csharpDrops))) {
       throw new Error(`${test.name}: csharpDrops lists the members that C# accepts and then omits on write`);
     }
-    const base = examples.get(test.base);
+    const base = examples.get(test.base) ?? published.get(test.base)?.document;
     if (base === undefined) throw new Error(`${test.name}: unknown base ${test.base}`);
     const document = applyCase(base, test);
     cases.push({
       name: test.name,
-      model: test.base.split("/")[0],
+      model: examples.has(test.base) ? test.base.split("/")[0] : published.get(test.base).model,
       valid: test.valid,
       csharpValid: test.valid || test.csharp === "accepts",
       rule: test.rule,
