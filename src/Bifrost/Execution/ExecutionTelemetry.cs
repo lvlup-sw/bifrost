@@ -17,6 +17,7 @@ internal static class ExecutionTelemetry
     private static long succeeded;
     private static long failed;
     private static long cancelled;
+    private static long abandoned;
     private static long captured;
     private static long captureErrors;
     private static long deadLetterDepth;
@@ -39,7 +40,7 @@ internal static class ExecutionTelemetry
         Meter.CreateObservableCounter("bifrost.orchestrator.outcomes", ReadOutcomes, "{item}");
         Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.captured", () => Interlocked.Read(ref captured), "{item}");
         Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.evictions", () => Interlocked.Read(ref evictions), "{item}");
-        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.notifications_dropped", () => Interlocked.Read(ref droppedNotifications), "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.notifications_dropped", () => Interlocked.Read(ref droppedNotifications), "{notification}");
     }
 
     internal static void CaptureDeadLetter() => Interlocked.Increment(ref captured);
@@ -57,6 +58,7 @@ internal static class ExecutionTelemetry
         Succeeded,
         Failed,
         Canceled,
+        Abandoned,
     }
 
     // Measurement callbacks cannot undo an accepted queue entry.
@@ -111,6 +113,9 @@ internal static class ExecutionTelemetry
             case Terminal.Failed:
                 Interlocked.Increment(ref failed);
                 break;
+            case Terminal.Abandoned:
+                Interlocked.Increment(ref abandoned);
+                break;
             case Terminal.Canceled:
                 Interlocked.Increment(ref cancelled);
                 break;
@@ -133,6 +138,7 @@ internal static class ExecutionTelemetry
     [
         new(Interlocked.Read(ref succeeded), new KeyValuePair<string, object?>("outcome", nameof(Terminal.Succeeded))),
         new(Interlocked.Read(ref failed), new KeyValuePair<string, object?>("outcome", nameof(Terminal.Failed))),
+        new(Interlocked.Read(ref abandoned), new KeyValuePair<string, object?>("outcome", nameof(Terminal.Abandoned))),
         new(Interlocked.Read(ref cancelled), new KeyValuePair<string, object?>("outcome", nameof(Terminal.Canceled))),
     ];
 }

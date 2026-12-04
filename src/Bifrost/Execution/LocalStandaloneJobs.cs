@@ -236,7 +236,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
             {
                 LocalWorkState.Pending => JobStateV1.Pending,
                 LocalWorkState.Running => JobStateV1.Running,
-                LocalWorkState.Cancelled => JobStateV1.Cancelled,
+                LocalWorkState.Cancelled or LocalWorkState.Abandoned => JobStateV1.Cancelled,
                 LocalWorkState.Failed => JobStateV1.Failed,
                 LocalWorkState.Succeeded => JobStateV1.Succeeded,
                 _ => entry.Completion.IsCompletedSuccessfully ? JobStateV1.Succeeded :

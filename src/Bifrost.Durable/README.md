@@ -85,3 +85,9 @@ transaction, including decision replay. Use that transaction to serialize mutabl
 with the decision. An applied receipt can confirm success with the pinned typed result. A verified
 exclusion can confirm failure. An unknown observation keeps the effect open. Each decision binds
 a case revision and an action ID. Audit reads require a separate grant.
+
+### Named dependency quotas
+
+Declare a job dependency with `RequiresDependency("renderer")`. Configure the corresponding `DurableJobRoute.DependencyQuota` with maximum concurrent operations, burst capacity and starts per second. Each dependency shares one PostgreSQL-backed quota across its jobs, pools and tenant scopes within the same workflow document store. Distinct dependency names progress independently within the dispatcher's global CPU, provider, tenant and spend ceilings. The burst starts full and refills on database time. A lost launch response reuses the same reservation.
+
+By default a parked external operation retains its named permit. For a dependency that limits active claims, set `ReleaseDependencyWhileParked` on that route. The next provider observation must reacquire one named permit and rate token. The supervisor continues to track the original external launch and its global spend/provider commitment through a confirmed stop or terminal result. Routes sharing one dependency must agree on capacity, burst and refill rate. Existing registrations that use the supervisor budget name as their single dependency continue to use the deployed supervisor limits.

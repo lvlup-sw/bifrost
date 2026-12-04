@@ -270,6 +270,11 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// increases or the dispatcher drains.</remarks>
     public void SetPoolConcurrencyTarget(string pool, int target) => this.RequirePool(pool).SetConcurrencyTarget(target);
 
+    /// <summary>Abandons queued admissions, signals active handlers and waits for those handlers to exit.</summary>
+    /// <remarks>Cancelling the wait leaves the abort in progress. Repeated calls join the same termination.</remarks>
+    public Task AbortAsync(CancellationToken cancellationToken = default) =>
+        Task.WhenAll(this.pools.Values.Select(pool => pool.AbortAsync())).WaitAsync(cancellationToken);
+
     /// <summary>Stops admitting new work and waits for previously accepted attempts to settle.</summary>
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()

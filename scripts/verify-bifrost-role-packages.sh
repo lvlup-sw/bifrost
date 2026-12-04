@@ -12,6 +12,7 @@ pilot_commit=
 if [[ ${2:-} == --pilots ]]; then
   : "${BIFROST_PACKAGED_ORDER_EXPORT_CONN:?Set a disposable Order Export database}"
   : "${BIFROST_PACKAGED_PR_ASSURANCE_CONN:?Set a disposable PR Assurance database}"
+  : "${STRATEGOS_ALLOCATION_TEST_CONN:?Set a disposable Quartz scheduler database}"
   pilot_commit=$(git -C "$repository" rev-parse HEAD)
 fi
 probe=$(mktemp -d)
@@ -34,9 +35,20 @@ if [[ -n ${BIFROST_NATIVE_RID:-} ]]; then
   "$probe/native/Consumer"
 fi
 
-for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents Bifrost.Knowledge Bifrost.Mcp; do
+for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents Bifrost.Knowledge Bifrost.Mcp Bifrost.Testing Bifrost.AspNetCore Bifrost.Quartz; do
   dotnet restore "$probe/$role/Consumer.csproj" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
-  dotnet run --project "$probe/$role/Consumer.csproj" -c Release --no-restore
+  minimum=()
+  case "$role" in
+    Bifrost.Testing) minimum=(-- --minimum-expected-tests 8) ;;
+    Bifrost.AspNetCore) minimum=(-- --minimum-expected-tests 1) ;;
+    Bifrost.Quartz)
+      if [[ -n ${STRATEGOS_ALLOCATION_TEST_CONN:-} ]]; then
+        minimum=(-- --minimum-expected-tests 4)
+      else
+        minimum=(-- --minimum-expected-tests 2)
+      fi ;;
+  esac
+  dotnet run --project "$probe/$role/Consumer.csproj" -c Release --no-restore "${minimum[@]}"
 done
 
 if [[ -n $pilot_commit ]]; then

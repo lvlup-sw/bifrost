@@ -48,7 +48,7 @@ public sealed record LocalWorkNotification(DateTimeOffset At, string Tenant, Ver
     internal bool PayloadCaptureFailed { get; init; }
 
     /// <summary>The stage that produced this terminal event.</summary>
-    public LocalTerminalStage Stage => Admission == LocalAdmissionOutcome.Stopped ? LocalTerminalStage.Shutdown :
+    public LocalTerminalStage Stage => Admission == LocalAdmissionOutcome.Stopped || State == LocalWorkState.Abandoned ? LocalTerminalStage.Shutdown :
         Admission != LocalAdmissionOutcome.Accepted ? LocalTerminalStage.Admission :
         State is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled
             ? AttemptCount == 0 ? LocalTerminalStage.Queue : LocalTerminalStage.Handler : LocalTerminalStage.None;

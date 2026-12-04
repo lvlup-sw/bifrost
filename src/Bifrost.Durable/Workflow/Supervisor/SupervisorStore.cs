@@ -65,7 +65,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     return (SupervisorDisposition.LeaseLost, null);
                 }
 
-                if (visit.Route.Dependency is { } dependency && dependency != limits.Budget)
+                if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
                 {
                     throw new InvalidOperationException("This supervisor does not own the provider permits for this visit.");
                 }
@@ -80,7 +80,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var last = await context.Documents.Query<WorkflowSupervisorLaunch>()
                     .Where(entry => entry.WorkId == claim.WorkId).OrderByDescending(entry => entry.Number).FirstOrDefaultAsync(ct)
                     .ConfigureAwait(false);
-                if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget))
+                if (last is not null && (last.Request.Address != claim.Address || last.Budget != limits.Budget ||
+                    (last.DependencyKey is not null && last.DependencyKey != visit.Route.Dependency)))
                 {
                     throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
                 }
@@ -110,6 +111,18 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 if (last is not null && (last.RetryAt is null || last.RetryAt > now))
                 {
+                    if (last.Phase == SupervisorLaunchPhase.ExternalWait && last.DependencyKey is not null && !last.DependencyHeld &&
+                        now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == recoveryEpoch)
+                    {
+                        if (!await ReserveDependencyAsync(context, visit.Route, ct).ConfigureAwait(false))
+                        {
+                            return (SupervisorDisposition.Throttled, last);
+                        }
+
+                        last = last with { DependencyHeld = true };
+                        context.Documents.Store(last);
+                    }
+
                     return (SupervisorDisposition.Waiting, last);
                 }
 
@@ -130,6 +143,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     {
                         return (SupervisorDisposition.Throttled, last);
                     }
+                }
+
+                if (visit.Route.DependencyQuota is not null && !await ReserveDependencyAsync(context, visit.Route, ct).ConfigureAwait(false))
+                {
+                    return (SupervisorDisposition.Throttled, last);
                 }
 
                 Guid id = Guid.NewGuid();
@@ -170,7 +188,12 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(visit.Origin?.ActivationManifest ?? run!.ActivationManifest, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
-                    InheritedWaitUntil: last?.ExternalDeadline);
+                    InheritedWaitUntil: last?.ExternalDeadline)
+                {
+                    DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
+                    DependencyHeld = visit.Route.DependencyQuota is not null,
+                    ReleaseDependencyWhileParked = visit.Route.ReleaseDependencyWhileParked,
+                };
                 await RecordSupervisorStateAsync(context.Transaction, launch, ct).ConfigureAwait(false);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
@@ -325,6 +348,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var waiting = launch with
                 {
                     Phase = SupervisorLaunchPhase.ExternalWait,
+                    DependencyHeld = launch.DependencyHeld && !launch.ReleaseDependencyWhileParked,
                     WaitUntil = until,
                     RecheckAt = recheckAt,
                     WaitReason = reason,
@@ -332,6 +356,10 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 };
                 await RecordSupervisorStateAsync(context.Transaction, waiting, ct).ConfigureAwait(false);
                 context.Documents.Store(waiting);
+            }
+            else if (launch.DependencyHeld && launch.ReleaseDependencyWhileParked)
+            {
+                context.Documents.Store(launch with { DependencyHeld = false });
             }
 
             await context.ObserveWriteAsync("supervisor-external-wait", ct).ConfigureAwait(false);
@@ -453,7 +481,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         }
 
         bool externalWait = launch.Phase == SupervisorLaunchPhase.ExternalWait;
-        context.Documents.Store(closed);
+        context.Documents.Store(closed with { DependencyHeld = false });
         context.Documents.Store(budget with
         {
             Cpu = budget.Cpu - (externalWait ? 0 : 1),
@@ -461,6 +489,45 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             Waits = budget.Waits - (externalWait ? 1 : 0),
             Spend = budget.Spend - launch.Request.SpendLimit + actualSpend,
         });
+    }
+
+    private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, CancellationToken ct)
+    {
+        var key = route.Dependency!;
+        var quota = route.DependencyQuota!;
+        await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))",
+            context.Transaction.Connection, context.Transaction);
+        mutex.Parameters.AddWithValue(key);
+        await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+
+        var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
+        var bucket = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
+            ?? new(key, quota, quota.Burst, now);
+        bucket.RequireQuota(quota);
+
+        var elapsed = Math.Max(0, (now - bucket.RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;
+        var tokens = bucket.Tokens;
+        if (elapsed > 0)
+        {
+            tokens = quota.StartsPerSecond >= (quota.Burst - tokens) / elapsed
+                ? quota.Burst : tokens + elapsed * quota.StartsPerSecond;
+        }
+
+        if (tokens < 1)
+        {
+            return false;
+        }
+
+        var occupied = await context.Documents.Query<WorkflowSupervisorLaunch>().CountAsync(item =>
+            item.Phase != SupervisorLaunchPhase.Closed && ((item.DependencyKey == key && item.DependencyHeld) ||
+                (item.DependencyKey == null && item.Budget == key)), ct).ConfigureAwait(false);
+        if (occupied >= quota.MaximumConcurrent)
+        {
+            return false;
+        }
+
+        context.Documents.Store(bucket with { Tokens = tokens - 1, RefilledAt = now > bucket.RefilledAt ? now : bucket.RefilledAt });
+        return true;
     }
 
     private async Task<WorkflowSupervisorBudget> LockBudgetAsync(WorkflowTransactionContext context, CancellationToken ct)

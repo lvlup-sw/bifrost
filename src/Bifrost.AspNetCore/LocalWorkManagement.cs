@@ -80,7 +80,7 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
 
         var counts = dispatcher.ReadWorkCounts(physicalPool, principal.TenantId);
         return ValueTask.FromResult<JobTenantCountsV1?>(new(1, job, principal.TenantId, physicalPool, counts.Pending, counts.Pending,
-            counts.Running, 0, counts.Succeeded, counts.Failed, counts.Cancelled, 0, Waiting: 0, RetryScheduled: 0, RetryDue: 0, Unclassified: 0));
+            counts.Running, 0, counts.Succeeded, counts.Failed, counts.Cancelled + counts.Abandoned, 0, Waiting: 0, RetryScheduled: 0, RetryDue: 0, Unclassified: 0));
     }
 
     public ValueTask<JobOutcomeHistoryV1?> FindOutcomeHistoryAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
@@ -171,7 +171,7 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
             LocalWorkState.Running => JobStateV1.Running,
             LocalWorkState.Succeeded => JobStateV1.Succeeded,
             LocalWorkState.Failed => JobStateV1.Failed,
-            LocalWorkState.Cancelled => JobStateV1.Cancelled,
+            LocalWorkState.Cancelled or LocalWorkState.Abandoned => JobStateV1.Cancelled,
             _ => throw new InvalidOperationException("Unknown local work state."),
         };
         return new(1, Receipt(job, work), state, Outcome(work.Current.State).HasValue ? (work.Replacement is null ? 1 : 2) : 0);
@@ -181,7 +181,7 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
     {
         LocalWorkState.Succeeded => OutcomeKindV1.Succeeded,
         LocalWorkState.Failed => OutcomeKindV1.Failed,
-        LocalWorkState.Cancelled => OutcomeKindV1.Cancelled,
+        LocalWorkState.Cancelled or LocalWorkState.Abandoned => OutcomeKindV1.Cancelled,
         _ => null,
     };
 

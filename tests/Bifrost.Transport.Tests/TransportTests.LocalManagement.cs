@@ -122,6 +122,17 @@ public sealed partial class TransportTests
         Assert.Throws<ArgumentException>(() => local.TryRerunStoppedWork("shared", "tenant-a", bounded.WorkId, new(rerunId, 2, "producer", maximum + "a")));
         await Assert.That((await issue.IssueAsync(jobKey, bounded.WorkId, rerunId, new(1, maximum))).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
 
+        var abandoned = CreateWork("tenant-a", "host-abort");
+        var beforeAbort = (await client.ReadTenantCountsAsync(jobKey, "tenant-a", "shared"))!;
+        await local.AbortAsync();
+        await Assert.That((await client.FindStatusByWorkIdAsync(jobKey, abandoned.WorkId))!.State).IsEqualTo(JobStateV1.Cancelled);
+        var cancelled = (await client.SearchPoolAsync(query with { State = JobStateV1.Cancelled, Limit = 100, Cursor = null }))!;
+        await Assert.That(cancelled.Items.Any(item => Guid.Parse(item.Receipt.WorkId) == abandoned.WorkId)).IsTrue();
+        await Assert.That((await client.ReadTenantCountsAsync(jobKey, "tenant-a", "shared"))!.Cancelled)
+            .IsGreaterThan(beforeAbort.Cancelled);
+        await Assert.That((await issue.IssueAsync(jobKey, abandoned.WorkId, Guid.NewGuid(), new(1, "no operator decision"))).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
+
         (Guid WorkId, Guid InvocationId) CreateWork(string tenant, string key)
         {
             var request = new LocalDispatchRequest<ExportInput>(tenant, Guid.NewGuid(), new(key), start.AddMinutes(5), new(key, 1))

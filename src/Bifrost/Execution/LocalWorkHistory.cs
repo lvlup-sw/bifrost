@@ -16,6 +16,8 @@ public enum LocalWorkState
     Failed,
     /// <summary>The caller or an operator cancelled the attempt.</summary>
     Cancelled,
+    /// <summary>The host aborted an accepted request before its handler started.</summary>
+    Abandoned,
 }
 
 /// <summary>A committed transition in a process-local work history.</summary>
@@ -45,7 +47,11 @@ public sealed record LocalWorkSnapshot(Guid WorkId, Guid EffectId, string Tenant
 public sealed record LocalWorkOrigin(Guid InvocationId, string Operation, DateTimeOffset Deadline, string? Scope, long Generation);
 
 /// <summary>Counts retained records in the native states for a single tenant.</summary>
-public sealed record LocalWorkCounts(long Pending, long Running, long Succeeded, long Failed, long Cancelled);
+public sealed record LocalWorkCounts(long Pending, long Running, long Succeeded, long Failed, long Cancelled)
+{
+    /// <summary>Accepted work abandoned before the handler ran.</summary>
+    public long Abandoned { get; init; }
+}
 
 /// <summary>The parent and original root work identities of a local rerun.</summary>
 public sealed record LocalWorkLineage(Guid Parent, Guid Root);
@@ -78,7 +84,14 @@ public sealed record LocalWorkDecision(Guid ActionId, long ExpectedRevision, str
 
 /// <summary>Searches one tenant's retained local work in reverse admission order.</summary>
 public sealed record LocalWorkQuery(VersionedKey? Job = null, PoolWorkClass? Class = null, LocalWorkState? State = null,
-    DateTimeOffset? From = null, DateTimeOffset? Before = null);
+    DateTimeOffset? From = null, DateTimeOffset? Before = null)
+{
+    /// <summary>Includes host-abandoned admissions in a protocol-level cancellation query.</summary>
+    public bool IncludeAbandonedWithCancelled { get; init; }
+
+    internal bool MatchesState(LocalWorkState state) => State is null || State == state ||
+        (IncludeAbandonedWithCancelled && State == LocalWorkState.Cancelled && state == LocalWorkState.Abandoned);
+}
 
 /// <summary>A continuation bound to the originating pool, tenant and query.</summary>
 public sealed class LocalWorkCursor
@@ -127,7 +140,7 @@ internal sealed class LocalWorkHistory(int terminalLimit)
     {
         var item = this.items[workId];
         this.items[workId] = item with { History = item.History.Add(new(item.Current.Revision + 1, state, now)) };
-        if (state is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled)
+        if (state is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled or LocalWorkState.Abandoned)
         {
             this.terminal.Enqueue(workId);
             if (this.terminal.Count > terminalLimit)
@@ -146,7 +159,7 @@ internal sealed class LocalWorkHistory(int terminalLimit)
     {
         var counts = this.items.Values.Where(item => item.Tenant == tenant).CountBy(item => item.Current.State).ToDictionary();
         return new(counts.GetValueOrDefault(LocalWorkState.Pending), counts.GetValueOrDefault(LocalWorkState.Running),
-            counts.GetValueOrDefault(LocalWorkState.Succeeded), counts.GetValueOrDefault(LocalWorkState.Failed), counts.GetValueOrDefault(LocalWorkState.Cancelled));
+            counts.GetValueOrDefault(LocalWorkState.Succeeded), counts.GetValueOrDefault(LocalWorkState.Failed), counts.GetValueOrDefault(LocalWorkState.Cancelled)) { Abandoned = counts.GetValueOrDefault(LocalWorkState.Abandoned) };
     }
 
     internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
@@ -164,7 +177,7 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 
         var hits = this.items.Values.Where(item => item.Tenant == tenant && item.Job == query.Job &&
             (scope is null || (item.Origin?.Scope == scope && item.Origin.Generation == generation)) &&
-            (query.Class is null || item.Class == query.Class) && (query.State is null || item.Current.State == query.State) &&
+            (query.Class is null || item.Class == query.Class) && query.MatchesState(item.Current.State) &&
             (query.From is null || item.History[0].At >= query.From) && (query.Before is null || item.History[0].At < query.Before));
         if (position is not null)
         {
@@ -190,7 +203,7 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 
         var hits = this.items.Values.Where(item => item.Tenant == tenant &&
             (cursor is null || item.AdmissionSequence < cursor.BeforeSequence) && (query.Job is null || item.Job == query.Job) &&
-            (query.Class is null || item.Class == query.Class) && (query.State is null || item.Current.State == query.State) &&
+            (query.Class is null || item.Class == query.Class) && query.MatchesState(item.Current.State) &&
             (!query.From.HasValue || item.History[0].At >= query.From) && (!query.Before.HasValue || item.History[0].At < query.Before))
             .OrderByDescending(item => item.AdmissionSequence).Take(limit + 1).ToArray();
         return hits.Length <= limit ? new(hits, null) : new(hits[..limit], new(this, tenant, query, hits[limit - 1].AdmissionSequence));

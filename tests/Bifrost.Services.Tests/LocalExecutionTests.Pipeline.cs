@@ -258,13 +258,14 @@ public sealed partial class LocalExecutionTests
             "orchestrator.items.deadlettered", "bifrost.orchestrator.rejected", "orchestrator.queue.pending",
             "bifrost.orchestrator.queue.ready", "bifrost.orchestrator.queue.blocked", "bifrost.orchestrator.outcomes",
             "bifrost.orchestrator.deadletter.captured", "bifrost.orchestrator.deadletter.capture_errors",
-            "bifrost.orchestrator.deadletter.evictions", "bifrost.orchestrator.deadletter.notifications_dropped",
+            "bifrost.orchestrator.deadletter.evictions",
             "orchestrator.dlq.depth",
         })
         {
             await Assert.That(units[name]).IsEqualTo("{item}");
         }
 
+        await Assert.That(units["bifrost.orchestrator.deadletter.notifications_dropped"]).IsEqualTo("{notification}");
         await Assert.That(units["bifrost.orchestrator.handler.attempts"]).IsEqualTo("{attempt}");
         await Assert.That(units["orchestrator.workers.active"]).IsEqualTo("{worker}");
         await Assert.That(units["orchestrator.processing.duration"]).IsEqualTo("ms");

@@ -77,7 +77,7 @@ internal sealed partial class LocalWorkManagement
             return new([], null);
         }
 
-        var query = new LocalWorkQuery(new VersionedKey(job.Job, (int)job.Version), workClass, native, from, before);
+        var query = new LocalWorkQuery(new VersionedKey(job.Job, (int)job.Version), workClass, native, from, before) { IncludeAbandonedWithCancelled = true };
         var hits = new List<JobStatusV1>(limit);
         for (int scanned = 0; scanned < 512; scanned += 64)
         {
