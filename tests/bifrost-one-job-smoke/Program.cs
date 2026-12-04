@@ -1,9 +1,9 @@
-using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Strategos.Execution;
-using Strategos.Services;
+
+await CheckCatalogAsync();
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant-a", "producer"));
@@ -49,38 +49,43 @@ if (await jobs.GetResultAsync(exact, Guid.Parse(first.WorkId), timeout.Token) is
 }
 
 await host.StopAsync();
-Console.WriteLine("Standalone start, concurrent replay, recovery, conflict, input schema and status passed.");
+Console.WriteLine("Root-only producer passed start, concurrent replay, recovery, conflict, schema checks, status, result and worker catalog preflight.");
 
-[Service("fresh-service")]
-internal static partial class Echo
+
+static async Task CheckCatalogAsync()
 {
-    public static void Define(ServiceBuilder service)
+    var builder = Host.CreateApplicationBuilder();
+    builder.Services.AddSingleton<IJobStartPolicy, SamplePolicy>();
+    builder.Services.AddBifrost(Echo.CompiledService, SampleJson.Default.Options).UseLocalExecution();
+    using var missing = builder.Build();
+    try
     {
-        var pool = service.Pool("echoes").PerTenantConcurrency(1);
-        service.Job("echo", 1, new Schema<EchoRequest>("echo.input.v1"), new Schema<string>("echo.output.v1"))
-            .In(pool).Handler("echo.run").Recovery(JobRecovery.Idempotent);
+        await missing.StartAsync();
+        throw new Exception("An incomplete worker catalog started.");
+    }
+    catch (InvalidOperationException failure) when (failure.Message.Contains("echo@1", StringComparison.Ordinal))
+    {
+    }
+
+    var services = new ServiceCollection();
+    var catalog = services.AddBifrost(Echo.CompiledService, SampleJson.Default.Options).UseLocalExecution();
+    var echo = Echo.Jobs.EchoV1;
+    catalog.Bind(echo, (_, input, _, _) => ValueTask.FromResult(input.Text));
+    try
+    {
+        catalog.Bind(echo, (_, input, _, _) => ValueTask.FromResult(input.Text));
+        throw new Exception("Duplicate worker registration succeeded.");
+    }
+    catch (InvalidOperationException failure) when (failure.Message.Contains("already has a handler", StringComparison.Ordinal))
+    {
+    }
+
+    try
+    {
+        catalog.Bind(echo with { ResultSchema = "stale.output.v0" }, (_, input, _, _) => ValueTask.FromResult(input.Text));
+        throw new Exception("A mismatched result schema was bound.");
+    }
+    catch (ArgumentException failure) when (failure.ParamName == "job")
+    {
     }
 }
-
-internal sealed record EchoRequest(string Text);
-
-internal sealed class EchoHandler
-{
-    internal ValueTask<string> HandleAsync(EchoRequest request, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return ValueTask.FromResult(request.Text);
-    }
-}
-
-internal sealed class SamplePolicy : IJobStartPolicy
-{
-    public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
-        CancellationToken cancellationToken) => ValueTask.FromResult(
-        principal == new RemoteJobPrincipal("tenant-a", "producer") && job == Echo.Jobs.EchoV1.Key
-            ? JobStartAccess.Allowed : JobStartAccess.Concealed);
-}
-
-[JsonSerializable(typeof(EchoRequest))]
-[JsonSerializable(typeof(string))]
-internal partial class SampleJson : JsonSerializerContext;

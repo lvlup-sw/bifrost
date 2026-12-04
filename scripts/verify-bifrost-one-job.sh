@@ -17,16 +17,62 @@ version=${name#LevelUp.Bifrost.}
 version=${version%.nupkg}
 hosting=$(sed -n 's/.*Include="Microsoft.Extensions.Hosting" Version="\([^"]*\)".*/\1/p' "$repo/Directory.Packages.props")
 probe=$(mktemp -d)
-trap 'rm -rf -- "$probe"' EXIT
-cp "$repo/tests/bifrost-one-job-smoke/Program.cs" "$probe"
-cp "$repo/tests/bifrost-one-job-smoke/Consumer.csproj.in" "$probe/Consumer.csproj"
-cp "$repo/tests/bifrost-primitive-roles/NuGet.Config" "$probe"
-cd "$probe"
+host_pid=
+cleanup() {
+    if [[ -n "$host_pid" ]]; then
+        kill -TERM "$host_pid" 2>/dev/null || true
+        wait "$host_pid" 2>/dev/null || true
+    fi
+    rm -rf -- "$probe"
+}
+trap cleanup EXIT
+
+fixture="$repo/tests/bifrost-one-job-smoke"
 props=(-p:BifrostPackageVersion="$version" -p:HostingPackageVersion="$hosting")
-dotnet restore Consumer.csproj --configfile NuGet.Config --packages "$probe/packages" "${props[@]}"
-for package in "$probe"/packages/levelup.*/*/*.nupkg; do
-    archive=$(find "$BIFROST_PRIMITIVE_FEED" -maxdepth 1 -iname "${package##*/}" -print -quit)
-    cmp -- "$archive" "$package"
+build_consumer() {
+    local directory=$1
+    local project=$2
+    cp "$repo/tests/bifrost-primitive-roles/NuGet.Config" "$directory"
+    (
+        cd "$directory"
+        dotnet restore "$project.csproj" --configfile NuGet.Config --packages "$directory/packages" "${props[@]}"
+        for package in "$directory"/packages/levelup.*/*/*.nupkg; do
+            archive=$(find "$BIFROST_PRIMITIVE_FEED" -maxdepth 1 -iname "${package##*/}" -print -quit)
+            cmp -- "$archive" "$package"
+        done
+        dotnet build "$project.csproj" --no-restore -m:1 -c Release "${props[@]}"
+    )
+}
+
+mkdir "$probe"/{root,host,client}
+cp "$fixture"/{Program,Echo}.cs "$probe/root"
+cp "$fixture/Consumer.csproj.in" "$probe/root/Consumer.csproj"
+build_consumer "$probe/root" Consumer
+dotnet "$probe/root/bin/Release/net10.0/Consumer.dll"
+
+cp "$fixture/Echo.cs" "$fixture/HttpHost/Program.cs" "$probe/host"
+cp "$fixture/HttpHost/Host.csproj.in" "$probe/host/Host.csproj"
+build_consumer "$probe/host" Host
+cp "$fixture/HttpClient/Program.cs" "$probe/client"
+cp "$fixture/HttpClient/Client.csproj.in" "$probe/client/Client.csproj"
+build_consumer "$probe/client" Client
+client_roles=("$probe/client"/packages/levelup.*)
+if (( ${#client_roles[@]} != 2 )) || [[ ! -d "$probe/client/packages/levelup.bifrost.client" || ! -d "$probe/client/packages/levelup.bifrost.contracts" ]]; then
+    echo "The HTTP-only client restored unexpected product roles." >&2
+    exit 1
+fi
+dotnet "$probe/host/bin/Release/net10.0/Host.dll" "$probe/address" &
+host_pid=$!
+for attempt in {1..200}; do
+    if [[ -s "$probe/address" ]]; then break; fi
+    kill -0 "$host_pid" || exit 1
+    sleep 0.1
 done
-dotnet build --no-restore -m:1 -c Release "${props[@]}"
-dotnet bin/Release/net10.0/Consumer.dll
+if [[ ! -s "$probe/address" ]]; then
+    echo "The installed HTTP host did not bind a loopback listener." >&2
+    exit 1
+fi
+dotnet "$probe/client/bin/Release/net10.0/Client.dll" "$(<"$probe/address")"
+kill -TERM "$host_pid"
+wait "$host_pid"
+host_pid=
