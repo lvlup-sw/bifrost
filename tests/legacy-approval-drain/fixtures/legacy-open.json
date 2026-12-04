@@ -1,0 +1,52 @@
+{
+  "approvals": null,
+  "generation": [
+    {
+      "active_generation": 1,
+      "generation_scope": "approval-race",
+      "tenant": "team-a"
+    }
+  ],
+  "intents": null,
+  "outcomes": null,
+  "runs": [
+    {
+      "Activation": null,
+      "AdmissionOverloadId": null,
+      "AdmissionOverloadPool": null,
+      "CursorId": "4b291fa2-21ac-463b-a4cf-50eb1e800645",
+      "FirstInvocation": null,
+      "Id": "c625e9fd-f879-f1aa-9db5-a8bf972694ba",
+      "InitialState": {
+        "Advances": 0,
+        "Deadline": "2026-12-04T10:33:20.9164794+00:00",
+        "Operation": "report",
+        "Proof": null
+      },
+      "LastTerminalInvocation": null,
+      "LoopIterations": {},
+      "NextNode": "gate",
+      "ParentCallId": null,
+      "Revision": 1,
+      "Run": {
+        "ActivationId": null,
+        "Generation": 1,
+        "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+        "Scope": "approval-race",
+        "Tenant": "team-a",
+        "Workflow": {
+          "Name": "approval-flow",
+          "Version": 1
+        }
+      },
+      "State": {
+        "Advances": 0,
+        "Deadline": "2026-12-04T10:33:20.9164794+00:00",
+        "Operation": "report",
+        "Proof": null
+      },
+      "TerminalOutcome": null
+    }
+  ],
+  "visits": null
+}
