@@ -127,6 +127,16 @@ internal sealed class SagaStepDispatchBindingEmitter : ISagaComponentEmitter
         sb.AppendLine("    /// <summary>Gets or sets the step names bound to outstanding failure claims.</summary>");
         sb.AppendLine("    public Dictionary<Guid, string> LegacyFailureClaims { get; set; } = new();");
         sb.AppendLine();
+        sb.AppendLine("    private Guid MintLegacyFailureClaim(string failedStepName)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        var claimId = Guid.NewGuid();");
+        sb.AppendLine("        LegacyFailureClaims.Clear();");
+        sb.AppendLine("        ActiveStepExecutions.Clear();");
+        sb.AppendLine("        PendingStepStarts?.Clear();");
+        sb.AppendLine("        LegacyFailureClaims[claimId] = failedStepName;");
+        sb.AppendLine("        return claimId;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
         sb.AppendLine($"    private bool TryClaimLegacyFailure(Trigger{model.PascalName}FailureHandlerCommand cmd)");
         sb.AppendLine("    {");
         sb.AppendLine("        if (cmd.WorkflowId != WorkflowId");

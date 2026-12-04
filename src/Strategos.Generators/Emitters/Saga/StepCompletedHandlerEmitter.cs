@@ -586,11 +586,6 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"{indent}    \"Workflow {{WorkflowId}} entered Failed phase, routing to failure handler\",");
         sb.AppendLine($"{indent}    WorkflowId);");
         sb.AppendLine();
-        sb.AppendLine($"{indent}var failureClaimId = Guid.NewGuid();");
-        sb.AppendLine($"{indent}LegacyFailureClaims.Clear();");
-        sb.AppendLine($"{indent}ActiveStepExecutions.Clear();");
-        sb.AppendLine($"{indent}PendingStepStarts?.Clear();");
-        sb.AppendLine($"{indent}LegacyFailureClaims[failureClaimId] = \"{failedStepName}\";");
         sb.AppendLine($"{indent}yield return new {triggerCommand}(");
         sb.AppendLine($"{indent}    WorkflowId,");
         sb.AppendLine($"{indent}    \"{failedStepName}\",");
@@ -598,7 +593,7 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"{indent}    \"StateTransitionFailure\",");
         sb.AppendLine($"{indent}    null)");
         sb.AppendLine($"{indent}{{");
-        sb.AppendLine($"{indent}    FailureClaimId = failureClaimId,");
+        sb.AppendLine($"{indent}    FailureClaimId = MintLegacyFailureClaim(\"{failedStepName}\"),");
         sb.AppendLine($"{indent}}};");
         sb.AppendLine($"{indent}yield break;");
     }
