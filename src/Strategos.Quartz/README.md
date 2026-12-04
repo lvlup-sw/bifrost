@@ -33,3 +33,20 @@ Legacy Quartz removes the outbox row after acknowledging an unbounded receipt. S
 Use `LegacyQuartzBridgeMaintenance` with a separately authorized legacy database connection and the original scheduler, tenant and pool. Pass a rejected occurrence from the reader and the authenticated operator's actor and reason to `CloseReviewAsync`. It retains the same decision on exact replay. A different decision, scope or occurrence identity cannot replace it.
 
 `CompactAsync` previews by default. It returns a bounded list of original occurrence markers ordered by admission cutoff and row ID. An explicit write clears only the payload fields of eligible settled rows at or after their recorded cutoff. The original occurrence identity, review decision and work ID remain. Pending delivery, open or ambiguous reviews, future cutoffs and unbounded receipts stay retained. The legacy resource owner supplies the scope, database permissions and operational authorization. Legacy migration and writer handover remain separate operations.
+
+## Compare a portable Bifrost schedule before handover
+
+Use `PortableScheduleHandoverReader.CheckAsync` with a read-only connection to the original
+`bifrost_v3_*` PostgreSQL schema. Supply its authorized runtime and schedule revision, the effective
+source clock settings, and the exact target `WorkflowSchedule` prepared by the compiled deployment.
+The check observes one source row and immutable definition together. Its result retains the original
+generation, seed, wake revision, cursor, partial late scan, and current automatic occurrence ID when
+available. It also shows the target's fresh initial due time so an operator can distinguish it from
+the original next due time.
+
+`EquivalentTiming` covers a verified zero-amplitude interval or one-shot and its checked timing
+policies. The result leaves handler and input mapping, existing delivery and manual receipts, external
+effects, and writer fencing with the source owner. Nonzero seed timing is incompatible with the
+native identity hash. Ongoing late scans and cron or registered cadence equivalence need additional
+evidence. `NoSourceWake` preserves the observed lack of a wake for a finished or removed source.
+The reader has no cutover or import operation.
