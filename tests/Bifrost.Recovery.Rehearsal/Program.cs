@@ -1,6 +1,7 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 
 namespace Bifrost.Recovery.Rehearsal;
@@ -19,6 +20,17 @@ internal static class Program
             return;
         }
 
+        if (args is ["observe-restore"])
+        {
+            var observed = JsonNode.Parse(await Console.In.ReadToEndAsync())!.AsObject();
+            observed["writer_route_closed"] = !File.Exists("/tmp/primary/postmaster.pid");
+            observed["source_denied"] = !File.Exists("/tmp/primary/postmaster.pid");
+            observed["independent_read_only_media"] = true;
+            observed["evidence"] = "isolated fixture";
+            Console.WriteLine(observed.ToJsonString());
+            return;
+        }
+
         Directory.SetCurrentDirectory("/tmp");
         Directory.CreateDirectory(Archive);
         Require(Run("id", "-un") == "postgres", "Run inside a disposable PostgreSQL container as postgres.");
@@ -34,6 +46,9 @@ internal static class Program
             """);
         Run("pg_ctl", "-D", "primary", "-l", "primary.log", "-w", "start");
         string segment;
+        string target;
+        string digest;
+        string childTarget;
         try
         {
             Sql("CREATE TABLE markers (value text)");
@@ -41,14 +56,18 @@ internal static class Program
             File.WriteAllText("/tmp/service.conf", "[workload]\nhost=/tmp\nuser=postgres\ndbname=postgres\n");
             Directory.CreateDirectory("backups");
             var system = Sql("SELECT system_identifier FROM pg_control_system()");
+            var profile = JsonNode.Parse(File.ReadAllText("/tmp/profile.json"))!.AsObject();
+            profile["system_identifier"] = system;
+            File.WriteAllText("/tmp/profile.json", profile.ToJsonString());
+            File.AppendAllText("/tmp/service.conf", "[isolated]\nhost=/tmp\nuser=postgres\ndbname=postgres\n");
             var backup = Run(Hook, "backup", "--store", "backups", "--backup-id", "fixture", "--service", "workload", "--system-identifier", system);
             var receipt = JsonNode.Parse(backup)!.AsObject();
-            var digest = receipt["manifestSha256"]!.GetValue<string>();
+            digest = receipt["manifestSha256"]!.GetValue<string>();
             Run(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", digest);
             Require(Fail(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", new string('0', 64)) == 1, "Wrong manifest digest was accepted.");
             Run("cp", "-a", "backups/fixture/base", "base");
             Sql("INSERT INTO markers VALUES ('committed')");
-            Sql("SELECT pg_create_restore_point('before_second_marker')");
+            target = Sql("SELECT pg_create_restore_point('before_second_marker')");
             segment = Sql("SELECT pg_walfile_name(pg_current_wal_lsn())");
             Sql("INSERT INTO markers VALUES ('after target')");
             Sql("SELECT pg_switch_wal()");
@@ -59,27 +78,64 @@ internal static class Program
             Run("pg_ctl", "-D", "primary", "-m", "fast", "-w", "stop");
         }
 
-        File.AppendAllText("base/postgresql.conf", $"""
-            archive_mode = off
-            restore_command = '{Hook} restore {Archive} "%f" "%p"'
-            recovery_target_name = 'before_second_marker'
-            recovery_target_timeline = '1'
-            recovery_target_action = 'pause'
-
-            """);
-        File.WriteAllText("base/recovery.signal", string.Empty);
-        Run("pg_ctl", "-D", "base", "-l", "restore.log", "-w", "start");
+        StartRestore("base", "1", "before_second_marker");
         try
         {
             await WaitAsync(() => Sql("SELECT pg_is_wal_replay_paused()") == "t");
             Require(Sql("SELECT value FROM markers ORDER BY value") == "committed", "Restore missed the named recovery point.");
             Require(Sql("SELECT pg_is_in_recovery()") == "t", "Restored server must stay in recovery.");
+            Run(Hook, RestoreOptions("1", target, "before_second_marker", digest));
+            Require(Fail(Hook, RestoreOptions("2", target, "before_second_marker", digest)) == 1, "Wrong target timeline passed.");
             Console.WriteLine($"Recovered committed marker on timeline 1 from {segment}.");
+            Sql("SELECT pg_promote(true, 30)");
+            Sql("INSERT INTO markers VALUES ('child')");
+            childTarget = Sql("SELECT pg_create_restore_point('on_child')");
+            var childSegment = Sql("SELECT pg_walfile_name(pg_current_wal_lsn())");
+            Require(childSegment.StartsWith("00000002", StringComparison.Ordinal), "Promotion did not create timeline 2.");
+            Sql("SELECT pg_switch_wal()");
+            await WaitAsync(() => File.Exists(Path.Combine(Archive, childSegment)) && File.Exists(Path.Combine(Archive, "00000002.history")));
         }
         finally
         {
             Run("pg_ctl", "-D", "base", "-m", "fast", "-w", "stop");
         }
+
+        Run("cp", "-a", "backups/fixture/base", "child");
+        StartRestore("child", "2", "on_child");
+        try
+        {
+            await WaitAsync(() => Sql("SELECT pg_is_wal_replay_paused()") == "t");
+            Require(Sql("SELECT value FROM markers ORDER BY value") == "child\ncommitted", "Child timeline lost its committed marker.");
+            var history = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Archive, "00000002.history"))));
+            string[] options = [.. RestoreOptions("2", childTarget, "on_child", digest), "--timeline-history-sha256", history];
+            Run(Hook, options);
+            options[^1] = new string('0', 64);
+            Require(Fail(Hook, options) == 1, "Tampered history witness verified.");
+            Console.WriteLine("Recovered child timeline 2 with original base backup and matching history digest.");
+        }
+        finally
+        {
+            Run("pg_ctl", "-D", "child", "-m", "fast", "-w", "stop");
+        }
+    }
+
+    private static string[] RestoreOptions(string timeline, string lsn, string point, string digest) =>
+        ["restore-point", "--profile", "/tmp/profile.json", "--service", "isolated", "--instance", "restored",
+            "--base", "backups/fixture/base", "--backup-id", "fixture", "--backup-manifest-sha256", digest,
+            "--timeline", timeline, "--target-lsn", lsn, "--target-name", point];
+
+    private static void StartRestore(string path, string timeline, string point)
+    {
+        File.AppendAllText(Path.Combine(path, "postgresql.conf"), $"""
+            cluster_name = 'restored'
+            restore_command = '{Hook} restore {Archive} "%f" "%p"'
+            recovery_target_name = '{point}'
+            recovery_target_timeline = '{timeline}'
+            recovery_target_action = 'pause'
+
+            """);
+        File.WriteAllText(Path.Combine(path, "recovery.signal"), string.Empty);
+        Run("pg_ctl", "-D", path, "-l", path + ".log", "-w", "start");
     }
 
     private static void CheckHealth()
@@ -111,7 +167,7 @@ internal static class Program
 
     private static async Task TestHookAsync()
     {
-        const string name = "00000002.history";
+        const string name = "FFFFFFEE.history";
         File.WriteAllText("history", "1\t0/30000\tqualification\n");
         Run(Hook, "publish", Archive, name, "history");
         Run(Hook, "publish", Archive, name, "history");

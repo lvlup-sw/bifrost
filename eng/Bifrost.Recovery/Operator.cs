@@ -43,6 +43,9 @@ internal static partial class Operator
                     Fields(options.Keys, ["base", "backup-id", "system-identifier", "manifest-sha256"]);
                     result = await VerifyBackupAsync(options["base"], options["backup-id"], options["system-identifier"], options["manifest-sha256"]);
                     break;
+                case "restore-point":
+                    result = await RestorePoint.VerifyAsync(options);
+                    break;
                 case "health":
                     Fields(options.Keys, ["profile", "timeline", "max-point-age-seconds", "min-retention-remaining-seconds"]);
                     result = await HealthAsync(options);
@@ -86,7 +89,7 @@ internal static partial class Operator
     internal static JsonObject Parse(string json) => JsonNode.Parse(json, documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false })?.AsObject()
         ?? throw new InvalidDataException("Expected JSON object.");
 
-    private static async Task<string> ExecuteAsync(string program, IEnumerable<string> args, int seconds, string? input = null)
+    internal static async Task<string> ExecuteAsync(string program, IEnumerable<string> args, int seconds, string? input = null)
     {
         var start = new ProcessStartInfo(program) { RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true };
         foreach (var arg in args)

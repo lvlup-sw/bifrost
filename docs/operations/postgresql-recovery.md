@@ -78,7 +78,7 @@ Run the base backup using a dedicated replication service pointing to the same c
 ```sh
 /opt/bifrost/bifrost-recovery backup --store "$BASE_MOUNT" --backup-id "$BACKUP_ID" \
   --service "$REPLICATION_SERVICE" --system-identifier "$SYSTEM_IDENTIFIER"
-python3 eng/recovery/restore_point.py --profile "$RECOVERY_PROFILE" --service "$RESTORE_SERVICE" \
+/opt/bifrost/bifrost-recovery restore-point --profile "$RECOVERY_PROFILE" --service "$RESTORE_SERVICE" \
   --instance "$RESTORE_INSTANCE" --base "$RESTORE_BASE_PATH" --backup-id "$BACKUP_ID" \
   --backup-manifest-sha256 "$BACKUP_MANIFEST_SHA256" --timeline "$RESTORE_TIMELINE" \
   --target-lsn "$RESTORE_LSN" --target-name "$RESTORE_POINT"
