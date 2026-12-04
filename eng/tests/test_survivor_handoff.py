@@ -10,6 +10,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "release"))
 from handoff import passed_jobs, verify
+from packages import canonical
 from publish import matches_nuget
 
 
@@ -36,6 +37,46 @@ class SurvivorHandoffTests(unittest.TestCase):
         jobs[2]["retried"] = True
         with self.assertRaisesRegex(ValueError, "Missing release jobs"):
             passed_jobs(*args)
+
+    def test_handoff_replays_only_the_manifest_and_archives_from_the_certified_jobs(self):
+        commit, tag = "a" * 40, "v3.0.0"
+        ids = [f"00000000-0000-4000-8000-{i:012d}" for i in range(6)]
+        build_id, pipeline_id, admission, pack, handoff, suite = ids
+        keys = ("release-admission", "release-pack", "release-handoff", "unit")
+        jobs = [dict(type="script", step_key=k, id=jid, state="passed", exit_status=0, soft_failed=False)
+                for k, jid in zip(keys, (admission, pack, handoff, suite))]
+        build = dict(id=build_id, number=7, commit=commit, branch=tag, source="webhook", state="passed",
+                     pipeline=dict(id=pipeline_id, slug="strategos-release"), jobs=jobs)
+        filename = "product.nupkg"
+        archive = b"certified archive bytes"
+        expected_digest = hashlib.sha256(archive).hexdigest()
+        record = {"packages": [{"file": filename, "sha256": expected_digest}]}
+        manifest = canonical(dict(schema="lvlup-strategos-release-manifest/v1", repository="lvlup-sw/bifrost",
+            repository_id=1128754495, tag=tag, tag_object=commit, commit=commit, version="3.0.0", profile="product",
+            release_class="stable", buildkite=dict(organization="lvlup-sw", pipeline_slug="strategos-release",
+                pipeline_id=pipeline_id, build_id=build_id, build_number=7, pack_job_id=pack, handoff_job_id=handoff),
+            certification=[dict(suite="unit", job_id=suite)], packages=record["packages"]))
+        env = dict(RELEASE_TAG=tag, RELEASE_COMMIT=commit, RELEASE_BUILD_NUMBER="7", RELEASE_BUILD_ID=build_id,
+                   BIFROST_RELEASE_PIPELINE_ID=pipeline_id, GITHUB_REPOSITORY="lvlup-sw/bifrost",
+                   GITHUB_REPOSITORY_ID="1128754495", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/tags/"+tag,
+                   GITHUB_SHA=commit, RELEASE_MANIFEST_SHA256=hashlib.sha256(manifest).hexdigest(), BUILDKITE_RELEASE_READ_TOKEN="test")
+        files = {(handoff, "strategos-release-manifest.json"): manifest, (pack, filename): archive,
+                 (pack, "strategos-packages.json"): canonical(record)}
+        def reinspect(directory, *_):
+            digest = hashlib.sha256((directory / filename).read_bytes()).hexdigest()
+            return {"packages": [{"file": filename, "sha256": digest}]}
+        with tempfile.TemporaryDirectory() as temp, patch("handoff.git", return_value=commit), patch("handoff.Build") as factory, \
+                patch("handoff.expected_files", return_value=[filename]), patch("handoff.snapshot", side_effect=reinspect):
+            client = factory.return_value
+            client.get.return_value = canonical(build)
+            client.artifacts.side_effect = lambda job, names: {n: n for n in names if (job, n) in files}
+            client.download.side_effect = lambda job, name, _: files[(job, name)]
+            target = Path(temp) / "ok"
+            verify("product", target, env)
+            self.assertEqual((target / filename).read_bytes(), archive)
+            files[(pack, filename)] = b"other archive bytes"
+            with self.assertRaisesRegex(ValueError, "Packed bytes differ"):
+                verify("product", Path(temp) / "substituted", env)
 
     def test_signed_registry_replay_must_authenticate_the_certified_unsigned_digest(self):
         stream = io.BytesIO()
