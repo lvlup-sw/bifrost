@@ -173,6 +173,7 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         };
     }
 
+    // Scope legacy writer cleanup to unrelated calendars while preserving existing application policies.
     private static async Task<bool> FenceCleanupAsync(PortableScheduleTransfer transfer, string sourceKey, NpgsqlTransaction tx, CancellationToken ct)
     {
         if (transfer.PreviousWriterRoles.IsEmpty)
@@ -188,7 +189,6 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             return false;
         }
 
-        // Never activate dormant application policies or widen an existing row-security configuration.
         await using var shape = new NpgsqlCommand("""
             SELECT c.relrowsecurity, EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid),
                 format('tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L', $2::text, $3::text),
@@ -228,8 +228,6 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             await baseline.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
-        // The old trimmer's SELECT chooses rows globally before its bounded DELETE. Hide the
-        // transferred scope from those writers, including their SET ROLE and inherited grants.
         await using var policy = new NpgsqlCommand($"""
             CREATE POLICY "cleanup_{sourceKey[..48]}" ON "{schema}".occurrence AS RESTRICTIVE FOR SELECT USING (
                 {unrelated} OR NOT EXISTS (

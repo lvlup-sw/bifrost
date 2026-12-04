@@ -8,6 +8,7 @@ namespace Strategos.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
+    // Covers a writer holding an older snapshot and reapplying the original v8 transfer receipt.
     [Test]
     [QuartzPostgresRequired]
     public async Task PortableTransferFencesOldWritersAndImportsTheAuthorizedCursorAndManualKeys()
@@ -109,10 +110,8 @@ public sealed partial class QuartzWakeTests
             }
             catch (PostgresException staleError) when (staleError.SqlState == PostgresErrorCodes.CheckViolation)
             {
-                // A writer already holding a pre-policy snapshot can reach the immutable-row trigger.
             }
 
-            // Reapply an original version-eight receipt to an already secured table with an application policy.
             await RunFixtureSqlAsync(database, """
                 DO $upgrade$ DECLARE name text; BEGIN
                     SELECT polname INTO STRICT name FROM pg_policy WHERE polrelid='bifrost_v3_handover_fixture.occurrence'::regclass

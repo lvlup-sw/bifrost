@@ -69,6 +69,7 @@ internal sealed partial class SupervisorPollingService(
     }
 
     // The allocator row remains eligible when its independent recovery scope is cleared.
+    // A throttled contender yields its polling slot so a due launch can release the permit.
     private async Task TickAsync(CancellationToken cancellationToken)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -80,8 +81,6 @@ internal sealed partial class SupervisorPollingService(
             try
             {
                 var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
-                // Let the finite lease expire when no launch reservation was obtained. A due parked
-                // launch may own the very permit this claim needs, even with one polling slot.
                 if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
                     or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled)
                 {
