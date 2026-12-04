@@ -217,6 +217,22 @@ internal static class NamedDependencies
             await Task.Delay(40, ct);
         }
         resume.TrySetResult();
+        await StartedAsync(2);
+        // Hold the same named-resource lock used by an administrative transaction. The poller must
+        // yield the busy route before it prevents the unrelated route from obtaining global capacity.
+        await using (var locked = await inspection.BeginTransactionAsync(ct))
+        {
+            await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('renderer', 76332))", inspection, locked);
+            await gate.ExecuteNonQueryAsync(ct);
+            await SubmitAsync(recovered, retained, 8);
+            await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM strategos_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
+            claimed.Parameters.AddWithValue(submitted[^1].Work);
+            while (await claimed.ExecuteScalarAsync(ct) is not true) await Task.Delay(30, ct);
+            await SubmitAsync(recovered, claimOnly, 9);
+            await StartedAsync(9);
+            if (seen.ContainsKey(8)) throw new InvalidOperationException("Busy named resource launched before its lock was available.");
+            await locked.RollbackAsync(ct);
+        }
         foreach (var (job, id, input) in submitted)
         {
             while ((await recovered.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded)
@@ -231,7 +247,7 @@ internal static class NamedDependencies
         }
         await replacement.StopAsync(ct);
         await worker.StopAsync(ct);
-        Console.WriteLine("PASS named dependency independence, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
+        Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
     }
 
     private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,

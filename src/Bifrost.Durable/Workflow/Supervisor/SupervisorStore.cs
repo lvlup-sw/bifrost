@@ -496,7 +496,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
     {
         var key = route.Dependency!;
         var declared = route.DependencyQuota!;
-        await DurableDependencyAdministration.LockAsync(context.Transaction, key, ct).ConfigureAwait(false);
+        if (!await DurableDependencyAdministration.TryLockAsync(context.Transaction, key, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
         var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
         var bucket = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
             ?? new(key, declared, declared.Burst, now);

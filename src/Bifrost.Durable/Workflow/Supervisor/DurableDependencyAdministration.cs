@@ -29,7 +29,8 @@ public static class DurableDependencyAdministration
         var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
         await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, ct) =>
         {
-            await LockAsync(context.Transaction, key, ct).ConfigureAwait(false);
+            await using var mutex = Mutex(context.Transaction, key, wait: true);
+            await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
             var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
                 ?? new(key, replacement, replacement.Burst, now);
@@ -49,11 +50,19 @@ public static class DurableDependencyAdministration
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    internal static async Task LockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
+    internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
     {
-        await using var mutex = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))",
+        await using var mutex = Mutex(transaction, key, wait: false);
+        return await mutex.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
+    private static NpgsqlCommand Mutex(NpgsqlTransaction transaction, string key, bool wait)
+    {
+        var command = new NpgsqlCommand(wait
+            ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))"
+            : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))",
             transaction.Connection, transaction);
-        mutex.Parameters.AddWithValue(key);
-        await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        command.Parameters.AddWithValue(key);
+        return command;
     }
 }
