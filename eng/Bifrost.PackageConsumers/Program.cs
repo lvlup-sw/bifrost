@@ -1,0 +1,177 @@
+// Copyright (c) Levelup Software. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Xml.Linq;
+
+namespace Bifrost.PackageConsumers;
+
+internal static class Program
+{
+    private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents"];
+    private static readonly string[] Pilots = ["OrderExport", "Strategos.PrAssurance"];
+    private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts", "LevelUp.Strategos.Generators"];
+    private static readonly string[] Forbidden =
+    [
+        "Npgsql", "Marten", "Wolverine", "Quartz", "LevelUp.Bifrost.Durable", "LevelUp.Strategos.Ontology",
+        "LevelUp.Bifrost.Knowledge", "LevelUp.Bifrost.Mcp", "ModelContextProtocol",
+    ];
+
+    private static int Main(string[] args)
+    {
+        if (args is not [("prepare" or "check") and var action, var archives, var probe, var repository, var pilotCommit])
+        {
+            Console.Error.WriteLine("Usage: prepare|check ARCHIVE_DIRECTORY PROBE_DIRECTORY REPOSITORY PILOT_COMMIT");
+            return 2;
+        }
+
+        var packages = ReadPackages(archives);
+        if (action == "check")
+        {
+            foreach (var role in Roles)
+            {
+                Check(role, Path.Combine(probe, role), packages, probe, pilot: false);
+            }
+
+            if (pilotCommit.Length > 0)
+            {
+                foreach (var pilot in Pilots)
+                {
+                    Check(pilot, Path.Combine(probe, "samples", pilot), packages, probe, pilot: true);
+                }
+            }
+
+            return 0;
+        }
+
+        var versions = XDocument.Load(Path.Combine(repository, "Directory.Packages.props"));
+        string Version(string id) => (string)versions.Descendants("PackageVersion").Single(e => (string?)e.Attribute("Include") == id).Attribute("Version")!;
+        const string container = "Microsoft.Extensions.DependencyInjection";
+        foreach (var role in Roles)
+        {
+            var folder = Directory.CreateDirectory(Path.Combine(probe, role)).FullName;
+            var package = "LevelUp." + role;
+            var source = role switch
+            {
+                "Bifrost" => "bifrost-native-smoke",
+                "Bifrost.Client" => "bifrost-client-smoke",
+                "Bifrost.Durable" => "bifrost-durable-admission-smoke",
+                _ => null,
+            };
+            File.WriteAllText(Path.Combine(folder, "Program.cs"), source == null ? "_ = typeof(Strategos.Agents.Workers.AgentAuthority);" :
+                File.ReadAllText(Path.Combine(repository, "tests", source, "Program.cs")));
+            var project = new XElement("Project", new XAttribute("Sdk", "Microsoft.NET.Sdk"),
+                new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("OutputType", "Exe"),
+                    new XElement("StrategosServiceRole", "Worker"), new XElement("TreatWarningsAsErrors", true)),
+                new XElement("ItemGroup", Reference(package, packages[package].Version),
+                    role is "Bifrost" or "Bifrost.Durable" ? Reference(container, Version(container)) : null,
+                    new XElement("CompilerVisibleProperty", new XAttribute("Include", "StrategosServiceRole"))));
+            project.Save(Path.Combine(folder, "Consumer.csproj"));
+        }
+
+        if (pilotCommit.Length > 0)
+        {
+            foreach (var package in PilotPackages)
+            {
+                Require(packages[package].Commit == pilotCommit, $"{package} has the wrong pilot commit.");
+            }
+
+            foreach (var pilot in Pilots)
+            {
+                var path = Path.Combine(probe, "samples", pilot, pilot + ".csproj");
+                var project = XElement.Load(path);
+                project.Add(new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("ImplicitUsings", "enable"),
+                    new XElement("Nullable", "enable"), new XElement("TreatWarningsAsErrors", true)));
+                project.Elements("ItemGroup").Elements("ProjectReference").Remove();
+                foreach (var reference in project.Elements("ItemGroup").Elements("PackageReference").Where(e => (string?)e.Attribute("Include") == "Microsoft.Extensions.Hosting"))
+                {
+                    reference.SetAttributeValue("Version", "[" + Version("Microsoft.Extensions.Hosting") + "]");
+                }
+
+                project.Add(new XElement("ItemGroup", PilotPackages.Take(2).Select(p => Reference(p, packages[p].Version))));
+                project.Save(path);
+            }
+        }
+
+        var dependencySource = Environment.GetEnvironmentVariable("STRATEGOS_ROLE_DEPENDENCY_SOURCE") ?? "https://api.nuget.org/v3/index.json";
+        new XElement("configuration",
+            new XElement("packageSources", new XElement("clear"), Source("candidate", archives), Source("dependency", dependencySource)),
+            new XElement("packageSourceMapping", new XElement("packageSource", new XAttribute("key", "candidate"), packages.Keys.Select(Pattern)),
+                new XElement("packageSource", new XAttribute("key", "dependency"), Pattern("*")))).Save(Path.Combine(probe, "NuGet.Config"));
+        return 0;
+    }
+
+    private static XElement Reference(string name, string version) => new("PackageReference", new XAttribute("Include", name), new XAttribute("Version", "[" + version + "]"));
+
+    private static XElement Source(string name, string value) => new("add", new XAttribute("key", name), new XAttribute("value", value));
+
+    private static XElement Pattern(string pattern) => new("package", new XAttribute("pattern", pattern));
+
+    private static Dictionary<string, Package> ReadPackages(string archives)
+    {
+        var packages = new Dictionary<string, Package>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in Directory.EnumerateFiles(archives, "*.nupkg").Order(StringComparer.Ordinal))
+        {
+            using var zip = ZipFile.OpenRead(path);
+            using var spec = zip.Entries.Single(e => e.FullName.EndsWith(".nuspec", StringComparison.Ordinal) && e.FullName == e.Name).Open();
+            var root = XElement.Load(spec);
+            var ns = root.Name.Namespace;
+            var meta = root.Element(ns + "metadata")!;
+            packages.Add((string)meta.Element(ns + "id")!, new Package((string)meta.Element(ns + "version")!, (string?)meta.Element(ns + "repository")?.Attribute("commit"), path));
+        }
+
+        return packages;
+    }
+
+    private static void Check(string role, string directory, Dictionary<string, Package> packages, string probe, bool pilot)
+    {
+        using var doc = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(directory, "obj", "project.assets.json")));
+        var closure = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var library in doc.RootElement.GetProperty("libraries").EnumerateObject())
+        {
+            var identity = library.Name.Split('/', 2);
+            Require(library.Value.GetProperty("type").GetString() == "package", $"{role} depends on an unpackaged project: {library.Name}");
+            closure.Add(identity[0]);
+            if (packages.TryGetValue(identity[0], out var candidate))
+            {
+                Require(identity[1] == candidate.Version, $"{role} restored a different version of {identity[0]}.");
+                var cached = Path.Combine(probe, "packages", library.Value.GetProperty("path").GetString()!, library.Name.Replace('/', '.').ToLowerInvariant() + ".nupkg");
+                using var original = File.OpenRead(candidate.Path);
+                using var restored = File.OpenRead(cached);
+                Require(SHA256.HashData(original).AsSpan().SequenceEqual(SHA256.HashData(restored)), $"{role} restored different bytes for {library.Name}.");
+            }
+        }
+
+        if (pilot)
+        {
+            Require(closure.IsSupersetOf(PilotPackages), $"{role} omitted required packages.");
+        }
+        else if (role == "Bifrost.Durable")
+        {
+            var frameworks = doc.RootElement.GetProperty("targets").EnumerateObject().SelectMany(t => t.Value.EnumerateObject())
+                .Where(t => t.Value.TryGetProperty("frameworkReferences", out _)).SelectMany(t => t.Value.GetProperty("frameworkReferences").EnumerateArray());
+            Require(!closure.Contains("LevelUp.Bifrost.AspNetCore") && frameworks.All(f => f.GetString() != "Microsoft.AspNetCore.App"), "Worker-only package depends on ASP.NET Core.");
+        }
+        else
+        {
+            Require(closure.All(p => !Forbidden.Any(f => p.StartsWith(f, StringComparison.OrdinalIgnoreCase))), $"{role} restores an unrelated role.");
+            if (role == "Bifrost.Client")
+            {
+                Require(closure.SetEquals(["LevelUp.Bifrost.Client", "LevelUp.Bifrost.Contracts"]), "Client package closure changed.");
+            }
+        }
+
+        Console.WriteLine($"{role}: {closure.Count} verified package identities");
+    }
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidDataException(message);
+        }
+    }
+
+    private sealed record Package(string Version, string? Commit, string Path);
+}
