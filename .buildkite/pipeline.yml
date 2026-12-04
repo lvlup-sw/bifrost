@@ -123,14 +123,13 @@ steps:
 
   - label: "DBSF parity"
     key: dbsf
-    command: python3 scripts/regenerate-dbsf-oracle.py --check
+    command: dotnet run -c Release --project eng/Bifrost.DbsfOracle -- --check
     agents: { queue: pr-small }
     timeout_in_minutes: 5
     if_changed:
       - "src/Strategos.Ontology/**"
       - "tests/Strategos.Ontology.Tests/**"
-      - "scripts/regenerate-dbsf-oracle.py"
-      - "scripts/requirements.txt"
+      - "eng/Bifrost.DbsfOracle/**"
 
   - label: "Docs site"
     key: docs

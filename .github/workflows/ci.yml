@@ -237,13 +237,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Python
-        uses: actions/setup-python@v7
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
         with:
-          python-version: '3.11'
+          dotnet-version: '10.0.x'
 
-      - name: Install qdrant-client (pinned)
-        run: python3 -m pip install -r scripts/requirements.txt
-
-      - name: Verify DBSF oracle matches real qdrant
-        run: python3 scripts/regenerate-dbsf-oracle.py --check
+      - name: Verify DBSF reference scores and oracle bytes
+        run: dotnet run -c Release --project eng/Bifrost.DbsfOracle -- --check
