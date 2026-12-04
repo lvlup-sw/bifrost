@@ -40,6 +40,7 @@ export interface ArchivedWorkHistoryV1 {
   readonly workRevision: SequenceNumber;
   readonly historyExpired: boolean;
   readonly events: ReadonlyArray<ArchivedWorkEventV1>;
+  readonly rerunUnavailableReason?: string;
 }
 
 export interface ArchivedWorkPageV1 {
@@ -106,6 +107,7 @@ export interface DispatchConflictV2 {
   readonly operationKey: Identifier;
   readonly generation: SequenceNumber;
 }
+
 export type EffectObservationKindV1 = "applied" | "provenNotApplied" | "unknown";
 
 export interface EffectObservationV1 {
@@ -148,7 +150,9 @@ export interface EffectReviewReceiptV1 {
   readonly caseRevision: SequenceNumber;
   readonly workRevision?: SequenceNumber;
 }
+
 export type EffectReviewResolutionV1 = "confirmResult" | "confirmNotApplied";
+
 export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
 
 export type Identifier = string;
@@ -696,6 +700,10 @@ export const schemaDocuments = {
           "$ref": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkEventV1.json"
         },
         "maxItems": 200
+      },
+      "rerunUnavailableReason": {
+        "type": "string",
+        "description": "The missing migration evidence that prevents a replacement from this original record."
       }
     },
     "required": [

@@ -45,7 +45,8 @@ public sealed record ArchivedWorkHistoryV1(
     string WorkId,
     long WorkRevision,
     bool HistoryExpired,
-    ArchivedWorkEventV1[] Events);
+    ArchivedWorkEventV1[] Events,
+    string? RerunUnavailableReason = null);
 
 /// <summary>Original work identities from a bounded discovery query, ordered by acceptance time and ID.</summary>
 public sealed record ArchivedWorkPageV1(

@@ -71,7 +71,8 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await client.SearchArchivedWorkAsync(query with { WorkClass = 1 }))!.Items).IsEmpty();
 
             var first = await client.ReadArchivedHistoryAsync("tenant-test", work, limit: 1);
-            await Assert.That(first!.Events.Single().Revision).IsEqualTo(1L);
+            await Assert.That(first!.RerunUnavailableReason).Contains("verified native work receipt");
+            await Assert.That(first.Events.Single().Revision).IsEqualTo(1L);
             var next = await client.ReadArchivedHistoryAsync("tenant-test", work, first.Events[0].Revision);
             var entry = next!.Events.Single();
             await Assert.That(entry.Revision).IsEqualTo(2L);

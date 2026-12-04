@@ -6,6 +6,7 @@ namespace Bifrost.AspNetCore;
 
 internal sealed partial class LocalWorkManagement
 {
+    /// <remarks>A queued item's first local revision is admission. Its wire outcome revision is still zero.</remarks>
     public ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, Guid decisionId,
         string reason, CancellationToken cancellationToken = default)
     {
@@ -15,7 +16,6 @@ internal sealed partial class LocalWorkManagement
             return ValueTask.FromResult(new RemoteJobWorkStop(RemoteJobWorkStopStatus.NotFound));
         }
 
-        // A queued local item's first revision is its admission. The wire outcome revision is still zero.
         var decision = new LocalWorkDecision(decisionId, 1, principal.ActorId, reason);
         var work = dispatcher.StopQueuedWork(found.Pool, principal.TenantId, workId, decision);
         return ValueTask.FromResult(work?.Decision == decision

@@ -31,6 +31,10 @@
         "$ref": "#/$defs/ArchivedWorkEventV1"
       },
       "maxItems": 200
+    },
+    "rerunUnavailableReason": {
+      "type": "string",
+      "description": "The missing migration evidence that prevents a replacement from this original record."
     }
   },
   "required": [

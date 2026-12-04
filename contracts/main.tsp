@@ -478,6 +478,8 @@ model ArchivedWorkHistoryV1 {
   historyExpired: boolean;
   @maxItems(200)
   events: ArchivedWorkEventV1[];
+  @doc("The missing migration evidence that prevents a replacement from this original record.")
+  rerunUnavailableReason?: string;
 }
 
 @doc("The original audited action, including its committed decision and resulting work revision.")

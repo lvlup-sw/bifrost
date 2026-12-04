@@ -108,7 +108,8 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         }
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
 
-        return new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), revision, expired, [.. events]);
+        return new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), revision, expired, [.. events],
+            "The original journal does not establish a pinned native executable, effect plan and replay horizon. A replacement requires the verified native work receipt.");
     }
 
     /// <summary>Reads the exact scope and original committed receipt for an operator action.</summary>

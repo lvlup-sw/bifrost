@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bifrost 0.7.3 migration
+
+The unified producer APIs use a versioned job, tenant and work ID for operations.
+The host derives the actor and tenant from its authenticated principal.
+
+| 0.7.3 operation | Unified client operation |
+| --- | --- |
+| Submit and recover a receipt | `BifrostClient.SubmitAsync` and `FindReceiptAsync` |
+| Search a pool, including work in review | `SearchPoolAsync` with a state filter, or `SearchPoolByClassAsync` |
+| Read work status, outcomes and attempts | `FindStatusByWorkIdAsync`, `FindOutcomeHistoryByWorkIdAsync` and `FindAttemptHistoryV2ByWorkIdAsync` |
+| Request cancellation | `BifrostWorkStopClient.RequestStopAsync` with a stable decision ID |
+| Resolve a reviewed external effect | Use the effect review endpoint with the case revision and authoritative observation |
+| Rerun and follow a replacement | `BifrostEffectFreeRerunClient.IssueAsync` or `BifrostClient.IssueExternalRerunAsync`, then `BifrostWorkRerunLineageClient.FindRerunLineageAsync` |
+| Audit a decision | `BifrostWorkActionAuditClient.GetActionAuditAsync` or the effect case's audit endpoint |
+| Count a tenant's work in a physical pool | `ReadTenantCountsAsync` |
+| Find an original inbox or portable work ID | `SearchArchivedWorkAsync`, `ReadArchivedHistoryAsync` and `ReadArchivedActionAsync` |
+
+Continue an archive page with its original cursor. A replacement requires a native receipt and the original executable and effect evidence.
+The [HTTP host guide](src/Strategos.AspNetCore/README.md) lists the grants and registrations for each operation.
+
 ### Security
 
 - Ontology queries require a registered object type. The MCP query tool resolves the type
