@@ -102,3 +102,13 @@ calendar, and applies PostgreSQL constraints to stale writer attempts in the jou
 Repeated application of the same approved decision returns its original disposition as a duplicate.
 Unknown timing, incomplete evidence, active old deliveries or an occupied target leave the transfer
 unapplied. Cross-database handovers require independent durable fencing at each database.
+
+
+Supply the complete original writer role inventory in `PreviousWriterRoles`. The installer checks
+those PostgreSQL roles and their reachable memberships. A writer who can remove the source fence,
+rewrite the destination tables or create replacement objects must have those capabilities withdrawn
+before handover. The approval authority independently binds the database identity, the complete set
+of credentials and their continued exclusion from privileged access. It accounts for external or
+security-definer capabilities beyond PostgreSQL role and table grants. The bounded preview can be
+truncated. During apply the installer checks all retained revisions and delivery pages under the
+writer locks. Independent destination evidence covers rows already removed by compaction.
