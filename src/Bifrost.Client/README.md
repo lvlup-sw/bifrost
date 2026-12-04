@@ -2,6 +2,14 @@
 
 Create `BifrostClient` with an authenticated `HttpClient`. Use `client.Jobs(jsonOptions)` to start or recover typed jobs, `client.Inspection` to read capabilities, native or archived history, and `client.Operations` for stop, rerun and effect decisions. Each request uses that same authenticated transport. The host checks the grant for the requested operation. Preserve the original request, operation key, and deadline when retrying. After an ambiguous response the client looks up the exact retained receipt once.
 
+Call `client.Inspection.GetCapabilitiesAsync(job)` before offering optional actions. The reply describes the host. Each operator request still requires its own grant for the job and tenant.
+
+| Carrier | Receipts and history | Operator actions |
+| --- | --- | --- |
+| Local | Retained in memory for the configured lifetime. Restart ends the receipt history. | Managed tracking can enable stop and effect-free rerun. |
+| PostgreSQL | Retained across restart according to the active route. Outcome and attempt histories have separate cursors. | The host enables stop, effect-free rerun, external rerun and effect review independently. A status-only host advertises `Management = false`. |
+| Historical archive | Read the migrated work ID and its original history through the archive inspection APIs. | Use the action supported by the historical record. Incomplete external-effect evidence can require operator review. |
+
 Use `FindStatusAsync(originalRequest)` to read state for a retained admission from a host that authorizes status. The response pairs the original receipt with the current state and outcome revision. All unfinished states have revision zero. Pool and scope search accept waiting, scheduled retry, due retry, and unclassified as state filters. The call does not admit work.
 
 Use `FindStatusByWorkIdAsync(job, workId)` when an application retains the allocated ID and exact versioned job key. This sends a read-only authenticated request. The host uses the current caller's tenant and permission to inspect the original visit. Missing, pruned, and inaccessible work return null.

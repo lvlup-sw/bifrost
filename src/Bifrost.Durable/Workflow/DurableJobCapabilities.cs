@@ -70,7 +70,11 @@ internal sealed class DurableJobCapabilities(
         }
 
         bool supervised = registered.IsService(typeof(AttemptSupervisor));
+        bool management = registered.IsService(typeof(IRemoteRevisionCheckedJobWorkStop)) ||
+            registered.IsService(typeof(IRemoteJobEffectFreeRerun)) ||
+            registered.IsService(typeof(IRemoteJobExternalRerun)) ||
+            registered.IsService(typeof(IRemoteEffectReview));
         return new(true, route.Limits.ReceiptRetention ?? TimeSpan.MaxValue, supervised, supervised,
-            registered.IsService(typeof(PostgresWorkflowScheduleJournal)), registered.IsService(typeof(IRemoteJobStatusByWorkId)));
+            registered.IsService(typeof(PostgresWorkflowScheduleJournal)), management);
     }
 }
