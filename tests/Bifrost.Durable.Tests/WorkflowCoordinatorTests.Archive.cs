@@ -54,6 +54,7 @@ public sealed partial class WorkflowCoordinatorTests
             app.MapBifrostArchivedWork();
             app.MapBifrostJobHttp();
             app.MapBifrostWorkStop();
+            app.MapBifrostEffectFreeReruns();
             await app.StartAsync();
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");

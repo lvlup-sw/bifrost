@@ -42,18 +42,20 @@ public sealed class BifrostServiceBuilder
     private readonly Dictionary<JobKeyV1, LocalStartBinding> bindings = [];
     private readonly Lock gate = new();
     private IReadOnlyDictionary<JobKeyV1, LocalStartBinding>? frozen;
-    private readonly JsonSerializerOptions serializers;
 
     internal BifrostServiceBuilder(IServiceCollection services, CompiledService service, JsonSerializerOptions serializers)
     {
         this.Services = services;
         this.Service = service;
-        this.serializers = serializers;
+        this.Serializers = serializers;
     }
 
     public IServiceCollection Services { get; }
 
     public CompiledService Service { get; }
+
+    /// <summary>The application serializer metadata shared by producer and carrier registrations.</summary>
+    public JsonSerializerOptions Serializers { get; }
 
     /// <summary>Starts the normal in-process dispatcher and validates every worker binding before accepting work.</summary>
     public BifrostServiceBuilder UseLocalExecution(IReadOnlyDictionary<string, LocalPoolLimits>? limits = null,
@@ -95,7 +97,7 @@ public sealed class BifrostServiceBuilder
         this.Services.AddScoped<LocalStandaloneJobs>();
         this.Services.AddScoped<IStandaloneJobResults>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
-        this.Services.AddBifrostJobClient(this.serializers);
+        this.Services.AddBifrostJobClient(this.Serializers);
         this.Services.AddScoped<IStandaloneJobCapabilities>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IJobCapabilities, ScopedJobCapabilities>();
         return this;
@@ -142,8 +144,8 @@ public sealed class BifrostServiceBuilder
         }
 
         var binding = new LocalStartBinding<TRequest, TResult>(new(declaration.Key, new(job.InputSchema), new(job.ResultSchema)),
-            route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest)),
-            (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry);
+            route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.Serializers.GetTypeInfo(typeof(TRequest)),
+            (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry);
         lock (this.gate)
         {
             if (this.frozen is not null || !this.bindings.TryAdd(job.Key, binding))

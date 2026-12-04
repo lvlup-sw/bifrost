@@ -6,6 +6,7 @@
 
 using BenchmarkDotNet.Running;
 
+using Strategos.Benchmarks.Subsystems.Concurrency;
 using Strategos.Benchmarks.Subsystems.Scheduling;
 
 namespace Strategos.Benchmarks;
@@ -21,6 +22,22 @@ public static class Program
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
     public static async Task Main(string[] args)
     {
+        if (args is ["--summarize-cpq-paired", var directory])
+        {
+            try
+            {
+                PairedQueueSummary.Write(directory, Console.Out);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                or FormatException or OverflowException or KeyNotFoundException or Microsoft.VisualBasic.FileIO.MalformedLineException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+            }
+
+            return;
+        }
+
         if (args is ["--schedule-overhead"])
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));

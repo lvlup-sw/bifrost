@@ -82,7 +82,10 @@ public sealed record LocalWorkerSnapshot(DateTimeOffset At, int Target, bool Acc
 
 /// <summary>A stable slot identity, its active work and cumulative measurements across consecutive assignments.</summary>
 public sealed record LocalWorkerRegistration(Guid WorkerId, Guid? WorkId, bool Retiring, long Completed, long Failed,
-    long Attempts, TimeSpan ProcessingTime);
+    long Attempts, TimeSpan ProcessingTime)
+{
+    internal bool ExplicitRetirement { get; init; }
+}
 
 /// <summary>Reports a target change. Active attempts above the new target drain normally.</summary>
 public sealed record LocalScalingNotification(DateTimeOffset At, int PreviousTarget, int Target,
@@ -324,11 +327,35 @@ public sealed class LocalPoolObserver
         }
     }
 
+    internal bool TryRetireWorker(Guid workerId)
+    {
+        lock (this.gate)
+        {
+            if (!this.workers.TryGetValue(workerId, out var slot) || slot.Retiring)
+            {
+                return false;
+            }
+
+            if (slot.WorkId is null)
+            {
+                this.workers.Remove(workerId);
+            }
+            else
+            {
+                this.workers[workerId] = slot with { Retiring = true, ExplicitRetirement = true };
+            }
+
+            return true;
+        }
+    }
+
     private void ResizeWorkers(int target)
     {
         this.workerTarget = target;
-        int excess = this.workers.Count - target;
-        foreach (var slot in this.workers.Values.OrderBy(worker => worker.WorkId.HasValue).ToArray())
+        var adjustable = this.workers.Values.Where(worker => !worker.ExplicitRetirement)
+            .OrderBy(worker => worker.WorkId.HasValue).ToArray();
+        int excess = adjustable.Length - target;
+        foreach (var slot in adjustable)
         {
             if (excess > 0)
             {

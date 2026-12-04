@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="Strategos.Benchmarks.Tests" />
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="BenchmarkDotNet.Diagnostics.Windows"

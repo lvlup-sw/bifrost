@@ -79,6 +79,7 @@ using Bifrost.Concurrency;
 
 Console.WriteLine("Bifrost.Concurrency AOT smoke — starting.");
 QueueConsumer.VerifyBoundedContention();
+InstalledSurface.Verify();
 
 var queue = ConcurrentPriorityQueue<object, long>.Create(new() { BufferCapacity = 16 });
 

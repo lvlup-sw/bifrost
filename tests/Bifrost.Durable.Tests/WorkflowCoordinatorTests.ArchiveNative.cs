@@ -44,6 +44,22 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(recorded.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
         await Assert.That(await stop.RequestStopAsync(Invoice.Key, id, decision, status.Revision, "operator cancelled")).IsEqualTo(recorded);
         await Assert.That((await client.GetStatusAsync(Invoice.Key, id))!.State).IsEqualTo(JobStateV1.Cancelled);
+        var rerun = new BifrostEffectFreeRerunClient(http);
+        var replayId = Guid.NewGuid();
+        var action = new JobEffectFreeRerunRequestV1(1, "original attempt was cancelled before execution");
+        var replacement = await rerun.IssueAsync(Invoice.Key, id, replayId, action);
+        await Assert.That(replacement.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+        await Assert.That((await rerun.IssueAsync(Invoice.Key, id, replayId, action)).Receipt).IsEqualTo(replacement.Receipt);
+        await Assert.That((await rerun.IssueAsync(Invoice.Key, id, replayId, action with { Reason = "changed reason" })).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
+
+        var archivedAction = Guid.NewGuid();
+        await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Status)
+            .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
+        await Assert.That((await rerun.IssueAsync(Invoice.Key, archived.WorkId, archivedAction, action)).Receipt).IsNull();
+        var historical = (await client.ReadArchivedHistoryAsync("tenant-test", archived))!;
+        await Assert.That(historical.RerunUnavailableReason).Contains("verified native work receipt");
+        await Assert.That(await client.ReadArchivedActionAsync("tenant-test", archived, archivedAction)).IsNull();
         await Assert.That(await client.FindStatusByWorkIdAsync(Invoice.Key, archived.WorkId)).IsNull();
         await Assert.That(await client.ReadArchivedHistoryAsync("tenant-test", archived with { WorkId = id })).IsNull();
 

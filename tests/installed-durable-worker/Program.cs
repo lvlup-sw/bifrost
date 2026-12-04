@@ -15,14 +15,10 @@ using Strategos.Services;
 using Strategos.Services.Compilation;
 using Wolverine;
 
-var dependency = "renderer-" + Guid.NewGuid().ToString("N");
-var definition = Service.Create("installed-one-job");
-var pool = definition.Pool("logical");
-var number = new Schema<int>("number");
-definition.Job("double", 1, number, number).In(pool).Handler("double.execute").RequiresDependency(dependency);
-var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+const string dependency = InstalledRenderer.Dependency;
+var compiled = InstalledRenderer.CompiledService;
 var worker = compiled.Worker.Jobs.Single();
-var job = new JobHandle<int, int>(new(compiled.Worker.Header.ServiceKey, worker.Key.Name, worker.Key.Version), worker.InputSchema, worker.ResultSchema);
+var job = InstalledRenderer.Jobs.DoubleV1;
 var bindings = new EmptyBindings();
 var executable = new ActivatedJobExecutable(worker.Key, worker.Handler.Id, EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest);
 var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest, [], [], [executable], JsonSerializer.SerializeToElement(new { }));
@@ -54,11 +50,10 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
         options.UseStrategosDurableWorkflow(database, store + "doc", store + "msg", store + "queue", role);
         options.Services.AddScoped(_ => caller);
         options.Services.AddSingleton<IJobStartPolicy, Grant>();
-        options.Services.AddSingleton(RemoteJobInput.Create(job.Key, job.InputSchema, WorkerJson.Default.Int32, value => value >= 0));
-        options.Services.AddSingleton(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)));
-        options.Services.AddSingleton(new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]));
-        options.Services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
-        options.Services.AddBifrostJobClient(WorkerJson.Default.Options);
+        options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
+            .UseDurableExecution(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
+                new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]))
+            .BindInput(job, value => value >= 0);
         if (supervise)
         {
             options.Services.AddSingleton(new SupervisorLimits(supervisionBudget ?? dependency, 1, 1, 20, 2, 1, TimeSpan.FromSeconds(35),
