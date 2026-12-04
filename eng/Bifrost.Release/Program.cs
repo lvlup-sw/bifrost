@@ -26,6 +26,18 @@ internal static partial class Program
         {
             switch (args)
             {
+                case ["probe", var probeProfile]:
+                    Probe(new ReleaseIO(), probeProfile);
+                    return 0;
+                case ["handoff", var handoffProfile, var target]:
+                    Handoff(new ReleaseIO(), handoffProfile, target);
+                    return 0;
+                case ["publish", var publishProfile, var source]:
+                    Publish(new ReleaseIO(), publishProfile, source);
+                    return 0;
+                case ["finish", var assets]:
+                    Finish(new ReleaseIO(), assets);
+                    return 0;
                 case ["latest-stable", var index]:
                     Console.WriteLine(LatestStable(index));
                     return 0;

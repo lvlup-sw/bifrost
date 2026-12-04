@@ -61,6 +61,7 @@ internal static class Program
                 string[] options = ["--profile", profile.Name, "--tag", tag, "--directory", temp.FullName, "--commit", Revision];
                 Require(Release.Program.Main(["record", .. options]) == 0, "Record failed.");
                 Require(Release.Program.Main(["verify", .. options]) == 0, "Certified archives failed verification.");
+                SurvivorChecks.Verify(profile.Name, tag, temp);
                 Require(Release.Program.Main(["record", .. options]) == 1, "Record overwrote a certified manifest.");
                 using (var archive = ZipFile.Open(first!, ZipArchiveMode.Update))
                 {

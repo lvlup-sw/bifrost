@@ -36,4 +36,4 @@ runs:
       env:
         PROFILE: ${{ inputs.profile }}
         NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
-      run: python3 eng/release/publish.py "$PROFILE" certified
+      run: dotnet run --project eng/Bifrost.Release -c Release -- publish "$PROFILE" certified
