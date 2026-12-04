@@ -66,6 +66,7 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> fairness;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableExternalWorkBinding> externalWork;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableDependencyBinding> dependencies;
+    private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableSubmissionBinding> submissions;
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
@@ -90,8 +91,17 @@ public sealed class DurableDispatchRoutes
     /// <summary>Registers trusted dispatcher projections for deployment-enrolled physical resources.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
         IEnumerable<DurableFairnessBinding> fairness, IEnumerable<DurableExternalWorkBinding> externalWork,
-        IEnumerable<DurableDependencyBinding> dependencies)
+        IEnumerable<DurableDependencyBinding> dependencies) : this(manifests, routes, fairness, externalWork, dependencies, [])
     {
+    }
+
+    /// <summary>Registers per-submission projections owned by the dispatcher deployment.</summary>
+    public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
+        IEnumerable<DurableFairnessBinding> fairness, IEnumerable<DurableExternalWorkBinding> externalWork,
+        IEnumerable<DurableDependencyBinding> dependencies, IEnumerable<DurableSubmissionBinding> submissions)
+    {
+        ArgumentNullException.ThrowIfNull(submissions);
+        this.submissions = submissions.ToFrozenDictionary(binding => (binding.GraphDigest, binding.Job));
         ArgumentNullException.ThrowIfNull(dependencies);
         this.dependencies = dependencies.ToDictionary(binding => (binding.GraphDigest, binding.Job)).ToFrozenDictionary();
         ArgumentNullException.ThrowIfNull(manifests);
@@ -260,6 +270,13 @@ public sealed class DurableDispatchRoutes
             }
         }
 
+        foreach (var binding in this.submissions.Values)
+        {
+            if (!this.routes.ContainsKey((binding.GraphDigest, binding.Job)) ||
+                !binding.Matches(jobs[binding.GraphDigest].Service, jobs[binding.GraphDigest].Jobs[binding.Job].InputSchema))
+                throw new ArgumentException("A submission binding must match its registered service, graph, version and codec.", nameof(submissions));
+        }
+
         this.fairness = resolved.ToFrozenDictionary();
     }
 
@@ -296,7 +313,7 @@ public sealed class DurableDispatchRoutes
 
         if (replay is not null)
         {
-            route = route with { LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
+            route = route with { WorkClass = replay.Route.WorkClass, LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
                 DependencyQuota = replay.Route.DependencyQuota, HandlerReentryPolicy = replay.Route.HandlerReentryPolicy,
                 SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
                 ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
@@ -325,13 +342,29 @@ public sealed class DurableDispatchRoutes
         {
             FairnessKey = key,
             ExternalWork = choice,
+            Submission = replay?.Submission,
         };
+    }
+
+    internal StandaloneSubmissionPolicy? SelectSubmission(string graph, VersionedKey job, string resultSchema, ReadOnlySpan<byte> input)
+    {
+        if (!submissions.TryGetValue((graph, job), out var binding)) return null;
+        if (binding.ResultSchema != resultSchema)
+            throw new InvalidOperationException("The trusted submission selector must match the job result contract.");
+        return binding.Select(input) ?? throw new InvalidOperationException("The trusted submission selector must return a policy.");
     }
 
     internal string? ProjectFairnessKey(string graphDigest, VersionedKey job, ReadOnlySpan<byte> input) =>
         this.fairness.GetValueOrDefault((graphDigest, job))?.Select(input);
 
     internal DurableJobRoute? Find(string graphDigest, VersionedKey job) => this.routes.GetValueOrDefault((graphDigest, job));
+
+    // PostgreSQL timestamps have microsecond precision. A first grant must never precede the requested tick.
+    internal static DateTimeOffset CeilingMicrosecond(DateTimeOffset value)
+    {
+        long remainder = value.UtcTicks % TimeSpan.TicksPerMicrosecond;
+        return remainder == 0 ? value.ToUniversalTime() : value.ToUniversalTime().AddTicks(TimeSpan.TicksPerMicrosecond - remainder);
+    }
 
     internal static AllocationRequest Request(WorkflowVisitDocument document)
     {
@@ -344,6 +377,7 @@ public sealed class DurableDispatchRoutes
                 ? new DateTimeOffset(Math.Max(0, DateTimeOffset.MaxValue.UtcTicks - external.Lifetime.Ticks), TimeSpan.Zero)
                 : DateTimeOffset.MaxValue,
             WorkClass = document.Route.AllocationClass,
+            FirstGrantAfter = document.Submission?.NotBefore is { } due ? CeilingMicrosecond(due) : null,
         };
     }
 }

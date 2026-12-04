@@ -172,11 +172,11 @@ public sealed class AttemptSupervisor
     public async Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
     {
         ValidateClaim(claim);
-        var (disposition, launch, expiredUnstarted) = await this.store.BeginAsync(claim, cancellationToken).ConfigureAwait(false);
-        if (expiredUnstarted)
+        var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken).ConfigureAwait(false);
+        if (beforeLaunchOutcome is not null)
         {
             var result = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
-                new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"), cancellationToken: cancellationToken)
+                beforeLaunchOutcome, cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
             return new(result.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
                 ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost);

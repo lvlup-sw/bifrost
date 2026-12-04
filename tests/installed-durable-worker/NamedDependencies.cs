@@ -24,7 +24,7 @@ public static partial class DependencyJobs
         var number = new Schema<int>("number");
         service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
         service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
-        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute");
+        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
         service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
         service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
     }
@@ -46,6 +46,7 @@ internal static class NamedDependencies
         var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
             [], [], executables, JsonSerializer.SerializeToElement(new { }));
         var seen = new ConcurrentDictionary<int, long>();
+        var submitted = new ConcurrentDictionary<int, DurableSubmittedWork>();
         var heldByInput = new Dictionary<int, TaskCompletionSource>
         {
             [7000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -59,6 +60,7 @@ internal static class NamedDependencies
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async ValueTask<int> Execute(IServiceProvider services, int input, JobAttemptContext attempt, CancellationToken token)
         {
+            if (attempt.SubmittedWork is { } original) submitted[input] = original;
             if (!seen.TryAdd(input, Stopwatch.GetTimestamp()) || attempt.WorkId == Guid.Empty)
             {
                 throw new InvalidOperationException("The worker started a duplicate or unidentified job.");
@@ -98,7 +100,7 @@ internal static class NamedDependencies
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
         var tenant = new AsyncLocal<string?>();
-        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null)
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
@@ -107,7 +109,7 @@ internal static class NamedDependencies
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource]))
+                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource], submission is null ? [] : [submission]))
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
                 if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
@@ -381,6 +383,10 @@ internal static class NamedDependencies
         await PerVisitExternalPolicy.VerifyAsync(database, partition, compiled.Digest, retained,
             (selector, run) => Dispatcher(visits, database, run ? null : false, selector), StartedAsync,
             seen.ContainsKey, value => heldByInput[value].TrySetResult(), ct);
+        partition = "s" + Guid.NewGuid().ToString("N");
+        await SubmissionPolicyProof.VerifyAsync(database, partition, compiled.Digest, plain,
+            binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
+            submitted, seen.ContainsKey, ct);
         partition = "k" + Guid.NewGuid().ToString("N");
         var dynamicRoutes = visits.Select(route => route with { Pool = partition,
             DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();

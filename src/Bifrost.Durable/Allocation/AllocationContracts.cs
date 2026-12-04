@@ -15,6 +15,9 @@ public sealed record AllocationRequest(
     string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
     string Payload, DateTimeOffset Deadline)
 {
+    /// <summary>The earliest trusted database time for the first execution grant, independent of admission.</summary>
+    public DateTimeOffset? FirstGrantAfter { get; init; }
+
     // A persisted external deadline must fit the native DateTimeOffset and PostgreSQL timestamp carriers.
     internal DateTimeOffset LatestExternalAdmission { get; init; } = DateTimeOffset.MaxValue;
 

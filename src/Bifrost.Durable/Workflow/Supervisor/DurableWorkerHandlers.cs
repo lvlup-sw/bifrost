@@ -162,6 +162,7 @@ public sealed class DurableWorkerHandlers
         var context = new JobAttemptContext(request.Address.Tenant, request.Address.InvocationId, request.LaunchId,
             request.EffectId, new(request.OperationKey))
         {
+            SubmittedWork = request.SubmittedWork,
             WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable, DurableProgress = request.DurableProgress, PreviousYield = request.PreviousYield,
         };
         return handler.Invoke(context, request.Input, cancellationToken);

@@ -51,7 +51,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         return claim;
     }
 
-    internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, bool ExpiredUnstarted = false)
+    internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, AllocationOutcome? BeforeLaunchOutcome = null)
     {
         internal string? BusyDependency { get; init; }
     }
@@ -116,9 +116,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
                 }
 
+                if (visit.Submission is { ReplayExpiredClaims: false } &&
+                    await HasExpiredGrantAsync(context.Transaction, claim, ct).ConfigureAwait(false))
+                {
+                    // An existing external launch keeps its reservations until the retirement supervisor confirms termination.
+                    return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"));
+                }
+
                 if (last is null && now >= visit.ExternalDeadline)
                 {
-                    return new(SupervisorDisposition.Waiting, null, ExpiredUnstarted: true);
+                    return new(SupervisorDisposition.Waiting, null, BeforeLaunchOutcome: new(AllocationOutcomeKind.Failed, Reason: "DeadlineElapsed"));
                 }
 
                 if (last is { Number: > 1, InheritedWaitUntil: null })
@@ -239,6 +246,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
                     limits.LaunchSpend)
                 {
+                    SubmittedWork = visit.Submission is { } submission && visit.Origin is { } origin
+                        ? new(claim.Address.Tenant, visit.FairnessKey, origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
+                            visit.Route.AllocationClass, submission.Deadline, submission.NotBefore, visit.Route.Dependency,
+                            intent.AuthoredRetry?.MaxAttempts ?? 1, submission.ReplayExpiredClaims,
+                            visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false) : null,
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,
@@ -347,6 +359,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             if (!starting) return true;
             if (launch.Phase != SupervisorLaunchPhase.Reserved || now >= launch.Request.ExecutionDeadline || now >= launch.ExternalDeadline ||
                 launch.Request.RecoveryEpoch != recoveryEpoch) return false;
+            if (launch.Request.SubmittedWork is { ReplayExpiredClaims: false } &&
+                await HasExpiredGrantAsync(context.Transaction, claim, ct).ConfigureAwait(false)) return false;
             if (launch.Request.PreviousYield is not { } id) return true;
             var previous = await context.Documents.LoadAsync<WorkflowSupervisorLaunch>(id, ct).ConfigureAwait(false);
             if (previous is not { Phase: SupervisorLaunchPhase.Closed, Outcome: AllocationOutcomeKind.Succeeded } ||
@@ -356,6 +370,16 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
             return now is not null && now < launch.Request.ExecutionDeadline && !(now >= launch.ExternalDeadline);
         }, cancellationToken);
+
+    private static async Task<bool> HasExpiredGrantAsync(NpgsqlTransaction tx, SupervisedClaim claim, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("""
+            SELECT EXISTS(SELECT FROM strategos_allocation.attempt_event WHERE tenant=$1 AND work_id=$2 AND kind=2)
+            """, tx.Connection, tx);
+        command.Parameters.AddWithValue(claim.Address.Tenant);
+        command.Parameters.AddWithValue(claim.WorkId);
+        return (bool)(await command.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
+    }
 
     private async ValueTask<bool> CanResumeAsync(WorkflowTransactionContext context, SupervisedClaim claim, WorkflowSupervisorLaunch prior,
         string? binding, DateTimeOffset now, CancellationToken ct) =>

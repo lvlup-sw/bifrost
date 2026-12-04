@@ -38,6 +38,7 @@ public sealed partial class PostgresAllocator
                 SELECT i.lease_id AS prior_lease, timing.now
                 FROM strategos_allocation.intent i CROSS JOIN timing
                 WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
+                    AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= timing.now)
                     AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
                     AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
             ), claimed AS (

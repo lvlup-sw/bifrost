@@ -26,6 +26,7 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                 JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
+                    AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())
                     AND (i.work_id IS NOT NULL OR (i.deadline > statement_timestamp() AND EXISTS (
                         SELECT 1 FROM strategos_allocation.workflow_pending p WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id)))
                     AND (i.lease_expires_at > statement_timestamp() OR (

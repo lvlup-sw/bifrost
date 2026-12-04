@@ -43,6 +43,8 @@ internal partial class Intent
 
     public string? FairnessKey { get; set; }
 
+    public DateTime? FirstGrantAfter { get; set; }
+
     public DateTime? ExternalRecheckAt { get; set; }
 
     public bool? SupervisorWaiting { get; set; }

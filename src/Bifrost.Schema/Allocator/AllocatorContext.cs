@@ -187,6 +187,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Scope)
                 .UseCollation("C")
                 .HasColumnName("scope");
+            entity.Property(e => e.FirstGrantAfter).HasColumnName("first_grant_after");
             entity.Property(e => e.SupervisorRetryAt).HasColumnName("supervisor_retry_at");
             entity.Property(e => e.SupervisorWaiting).HasColumnName("supervisor_waiting");
             entity.Property(e => e.WorkId)

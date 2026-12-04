@@ -141,13 +141,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             transaction,
             """
             INSERT INTO strategos_allocation.intent
-                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                (tenant, invocation_id, scope, generation, pool, operation_key, request_fingerprint, payload, deadline, fairness_key, first_grant_after)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
             ON CONFLICT DO NOTHING
             """,
             request.Tenant, request.InvocationId, request.Scope, request.Generation, request.Pool, request.OperationKey,
             fingerprint, request.Payload, request.Deadline.ToUniversalTime());
         AddFairnessKey(command, request.FairnessKey);
+        command.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)request.FirstGrantAfter?.ToUniversalTime() ?? DBNull.Value);
         if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
         {
             await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId.ToString("N"), "intent", cancellationToken)
@@ -372,7 +373,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             SELECT invocation_id, work_id, admitted_at,
                    invocation_id = $2 AND scope = $3 AND generation = $4 AND pool = $5
                        AND operation_key = $6 AND request_fingerprint = $7 AND deadline = $8
-                       AND fairness_key IS NOT DISTINCT FROM $9,
+                       AND fairness_key IS NOT DISTINCT FROM $9 AND first_grant_after IS NOT DISTINCT FROM $10,
                 pruned_at IS NOT NULL
             FROM strategos_allocation.intent
             WHERE tenant = $1 AND (invocation_id = $2 OR (scope = $3 AND pool = $5 AND operation_key = $6))
@@ -382,6 +383,7 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             request.Tenant, request.InvocationId, request.Scope, request.Generation, request.Pool, request.OperationKey,
             fingerprint, request.Deadline.ToUniversalTime());
         AddFairnessKey(command, request.FairnessKey);
+        command.Parameters.AddWithValue(NpgsqlDbType.TimestampTz, (object?)request.FirstGrantAfter?.ToUniversalTime() ?? DBNull.Value);
         await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
         {

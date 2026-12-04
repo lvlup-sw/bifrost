@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
     case "$store" in
         allocator)
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==13' >/dev/null
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==14' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -138,8 +138,15 @@ run_tool apply allocator 20261204000014_LeaseProvenance
 [[ $(sql "$candidate_db" -c 'SELECT count(*) FROM bifrost_allocator_history.history') == 13 ]]
 SCHEMA_TEST_EF14_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
     dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Strategos.Durable.Tests.dll" --treenode-filter '/*/*/VirtualPrioritySchemaUpgradeTests/*'
-assert_current allocator
 [[ $(sql "$candidate_db" -c 'SELECT max(version) FROM strategos_allocation.migration') == 15 ]]
+# EF15 may contain an admitted item, a completed receipt and a virtual-time pending row.
+sql "$candidate_db" -c "UPDATE strategos_allocation.workflow_pending SET virtual_time=4123"
+run_tool apply allocator 20261204000016_FirstGrantEligibility
+assert_current allocator
+[[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT virtual_time=4123 FROM strategos_allocation.workflow_pending WHERE tenant='old-tenant'") == t ]]
+[[ $(sql "$candidate_db" -c "SELECT work_id IS NOT NULL AND outcome_kind IS NOT NULL FROM strategos_allocation.intent WHERE tenant='old-tenant' AND operation_key='accepted'") == t ]]
+echo "Preserved populated EF14 to EF15 and EF15 to EF16 receipt, grant history and ranked queue"
 drop "$candidate_db"
 create "$candidate_db"
 sql "$candidate_db" < "$fixtures/runner/20261204000001_InitialRunner.sql"
