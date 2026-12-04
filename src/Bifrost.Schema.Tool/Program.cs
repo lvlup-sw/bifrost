@@ -4,9 +4,9 @@ using Bifrost.Schema;
 
 using Npgsql;
 
-if (args is not (["status" or "plan", _] or ["apply", _, _] or ["verify-approval-drain", _, _, _, _]))
+if (args is not (["status" or "plan", _] or ["apply", _, _] or ["verify-approval-drain", _, _, _, _] or ["verify-dependency-drain", _, _, _, _, _]))
 {
-    Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION or bifrost-schema verify-approval-drain DOCUMENT_SCHEMA RUN_ID APPROVAL_ID GRAPH_DIGEST");
+    Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION or bifrost-schema verify-approval-drain DOCUMENT_SCHEMA RUN_ID APPROVAL_ID GRAPH_DIGEST or bifrost-schema verify-dependency-drain SOURCE_SCHEMA KEY MAXIMUM BURST STARTS_PER_SECOND");
     return 64;
 }
 
@@ -27,6 +27,13 @@ try
     };
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(cancel.Token).ConfigureAwait(false);
+    if (args[0] == "verify-dependency-drain")
+    {
+        var receipt = await LegacyDependencyDrain.VerifyAsync(connection, args[1], args[2], args[3], args[4], args[5], cancel.Token);
+        Console.WriteLine(JsonSerializer.Serialize(receipt));
+        return 0;
+    }
+
     if (args[0] == "verify-approval-drain")
     {
         if (!Guid.TryParseExact(args[2], "D", out var run) || !Guid.TryParseExact(args[3], "D", out var cursor))

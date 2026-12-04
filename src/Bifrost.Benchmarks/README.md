@@ -350,3 +350,18 @@ For the independent stripe diagnostic, build the historical stripe harness into
 `--run-queue-stripe DIRECTORY`. It compares value and reference payloads in alternating
 processes with tiering disabled. Use `--summarize-queue-stripe DIRECTORY` to regenerate
 the report from previously captured `stripe-diagnostic/*.txt` files.
+
+To reconstruct historical diagnostic binaries, pass the original source checkout and a
+fresh benchmark directory to `--build-queue-jit REPOSITORY DIRECTORY`. Put the earlier
+source in `before/`, the two validation binaries in `current/` and `final/`, and the
+recorded stripe harness in `stripe-harness/`. The command builds both profile and stripe
+harnesses, then records full-optimization JIT disassembly outside timed runs.
+`--build-unbuffered-queue REPOSITORY DIRECTORY` rebuilds the original five unbuffered
+variants from `before/` and the archived experiment patches, verifying each source fingerprint.
+
+On macOS, use `--capture-native-queue DIRECTORY profile VERSION:SCENARIO ...` to sample
+the selected managed profile processes. The fixed four latency captures use
+`--capture-native-queue DIRECTORY latency [TOOLS_DIRECTORY]`. These commands use macOS
+`sample`, the historical `Profile.dll`, and the pinned `tools/dotnet-trace` and managed
+address-map reader in the original profile investigation's README. Use a fresh
+benchmark directory for each capture.

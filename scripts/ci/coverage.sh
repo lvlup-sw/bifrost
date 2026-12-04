@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Original Bifrost CI receipts use the earlier class roster and per-assembly line and branch floors.
+# Recheck a saved results directory with: dotnet run --project eng/Bifrost.Coverage -- coverage DIRECTORY
+# Check one saved run with: dotnet run --project eng/Bifrost.Coverage -- trx FILE
 # Build once, run every coverage test project, and gate merged line coverage.
 #
 # The gate counts exact Cobertura line counters over the Strategos shipping

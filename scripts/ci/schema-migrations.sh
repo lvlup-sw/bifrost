@@ -68,6 +68,9 @@ for store in allocator effects scheduler control catalog runner; do
     esac
     assert_current "$store"
 done
+create "$template_db"
+bash "$root/tests/legacy-approval-drain/verify-dependencies.sh" "$template_db"
+drop "$template_db"
 bash "$root/tests/legacy-approval-drain/verify.sh" "$candidate_db"
 drop "$candidate_db"
 

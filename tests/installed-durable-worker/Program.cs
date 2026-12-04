@@ -54,8 +54,11 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
             .UseDurableExecution(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
                 new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]))
             .BindInput(job, value => value >= 0);
+        options.Services.AddStrategosDurableRemoteJobAdmission();
+        options.Services.AddScoped<IRemoteWorkflowVisitAccess, OperatorAccess>();
         if (supervise)
         {
+            options.Services.AddStrategosDurableWorkStop<OperatorAccess>();
             options.Services.AddSingleton(new SupervisorLimits(supervisionBudget ?? dependency, 1, 1, 20, 2, 1, TimeSpan.FromSeconds(35),
                 TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(35)) { TenantProviderPermits = 1 });
             options.Services.AddSingleton<IDurableResultReader>(bindings);
@@ -116,7 +119,7 @@ using (var restarted = Build(caller, true))
     Require(replay.Replayed && replay.Receipt == first, "restart recovery");
     var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
     var capabilities = await scope.ServiceProvider.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct);
-    Require(capabilities is { Durable: true, DependencyLimits: true, ExternalWait: true }, "supervised capabilities");
+    Require(capabilities is { Durable: true, DependencyLimits: true, ExternalWait: true, Management: true }, "supervised capabilities");
     while (await supervisor.ReadProviderOccupancyAsync(tenant, ct) is not { Total: 1, Tenant: 1, Waiting: 1, TenantWaiting: 1 })
     {
         await Task.Delay(40, ct);
@@ -186,6 +189,15 @@ sealed class Grant : IJobStartPolicy
 {
     public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation, CancellationToken ct) =>
         ValueTask.FromResult(principal.ActorId == "producer" ? JobStartAccess.Allowed : JobStartAccess.Forbidden);
+}
+
+sealed class OperatorAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowWorkStopAccess
+{
+    public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken ct) =>
+        ValueTask.FromResult(principal.ActorId == "operator" && principal.TenantId == intent.Run.Tenant);
+
+    public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, string reason, CancellationToken ct) =>
+        AllowsAsync(principal, intent, false, ct);
 }
 
 sealed class EmptyBindings : IActivatedContinuationBindings, IDurableResultReader

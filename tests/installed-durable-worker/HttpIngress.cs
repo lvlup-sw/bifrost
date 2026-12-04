@@ -24,8 +24,8 @@ internal static class HttpIngress
         using var http = Connect(app, new HttpClientHandler(), "fixture");
         var transport = new BifrostClient(http);
         var advertised = await transport.GetCapabilitiesAsync(job.Key, ct);
-        Require(advertised is { Durable: true } && advertised == await services.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct),
-            "HTTP and DI advertise the same durable guarantees");
+        Require(advertised is { Durable: true, Management: false, ExternalWait: false, DependencyLimits: false } && advertised == await services.GetRequiredService<IJobCapabilities>().GetCapabilitiesAsync(job.Key, ct),
+            "A status-only host must advertise the same read-only capabilities over HTTP and DI");
         var client = new JobClient(transport, WorkerJson.Default.Options);
         Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult.Accepted(first, true), "HTTP recovers DI receipt");
         var invalid = new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
