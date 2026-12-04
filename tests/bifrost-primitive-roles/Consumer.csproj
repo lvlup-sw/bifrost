@@ -14,6 +14,7 @@
     <PackageReference Include="LevelUp.Bifrost.Quartz" VersionOverride="[$(PrimitiveVersion)]" />
     <PackageReference Include="Microsoft.Extensions.Hosting" />
     <PackageReference Include="TUnit" />
+    <EmbeddedResource Include="scheduler-coalesce-replay.json" LogicalName="scheduler-coalesce-replay.json" />
     <EmbeddedResource Include="Fixtures/*.sql" />
   </ItemGroup>
 </Project>

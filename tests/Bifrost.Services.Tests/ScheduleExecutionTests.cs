@@ -1,5 +1,7 @@
 using System.Diagnostics.Metrics;
 
+using Bifrost.Tests.Systematic;
+
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
@@ -16,6 +18,29 @@ namespace Strategos.Services.Tests;
 public sealed class ScheduleExecutionTests
 {
     private static readonly VersionedKey JobKey = new("report", 1);
+
+    [Test]
+    public async Task HistoricalS2CounterexampleCoalescesTheLatestMissedInterval()
+    {
+        using var fixture = typeof(ScheduleExecutionTests).Assembly.GetManifestResourceStream("scheduler-coalesce-replay.json")!;
+        using var reader = new StreamReader(fixture);
+        var record = ReplayRecord.FromJson(await reader.ReadToEndAsync());
+        await Assert.That(record.Observation).IsEqualTo(new HistoryObservation("S2.latest-missed", "101", "100"));
+        var corrected = record.Replay(history => history.Commands is [{ Kind: "coalesce", Value: > 0 }], (history, _) =>
+        {
+            // The original corpus used 100 ns ticks. Two database microseconds represent each logical tick
+            // so the inclusive checkpoint can be placed strictly after the last due time.
+            var period = TimeSpan.FromMicroseconds(2 * history.Configuration["intervalTicks"]);
+            var anchor = DateTimeOffset.UnixEpoch.AddMicroseconds(2 * history.Configuration["lastTicks"]);
+            var checkpoint = anchor + period * history.Commands[0].Value;
+            var state = ScheduleOccurrenceCalculator.Initialize(Spec(anchor, CadenceDefinition.Every(period)));
+            var plan = ScheduleOccurrenceCalculator.Reconcile(state, checkpoint.AddMicroseconds(1));
+            var actual = plan.Occurrences.Single().NominalAt;
+            var logical = (actual - DateTimeOffset.UnixEpoch).Ticks / (2 * TimeSpan.TicksPerMicrosecond);
+            return new(actual == checkpoint ? "" : "S2.latest-missed", record.Observation.Expected, logical.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        });
+        await Assert.That(corrected).IsEqualTo(new HistoryObservation("", "101", "101"));
+    }
 
     [Test]
     public async Task NewYorkCalendarSkipsTheGapAndUsesOnlyTheEarlierFoldInstant()
