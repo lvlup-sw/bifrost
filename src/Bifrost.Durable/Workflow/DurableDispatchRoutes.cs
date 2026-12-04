@@ -23,7 +23,10 @@ public sealed record DurableDependencyQuota(int MaximumConcurrent, int Burst, de
 /// <summary>One deployment's allocation route for a compiled versioned job.</summary>
 public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, string Pool, AllocationLimits Limits)
 {
-    /// <summary>The logical dependency whose provider permits the supervisor reserves for work on this route.</summary>
+    /// <summary>The compiled portable dependency when a deployment mapped this visit to a physical resource.</summary>
+    public string? LogicalDependency { get; init; }
+
+    /// <summary>The dependency whose provider permits the supervisor reserves for work on this route.</summary>
     public string? Dependency { get; init; }
 
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
@@ -54,6 +57,7 @@ public sealed class DurableDispatchRoutes
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableJobRoute> routes;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> fairness;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableExternalWorkBinding> externalWork;
+    private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableDependencyBinding> dependencies;
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
@@ -71,7 +75,17 @@ public sealed class DurableDispatchRoutes
     /// <summary>Registers trusted per-visit external work selectors alongside physical routes and fairness bindings.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
         IEnumerable<DurableFairnessBinding> fairness, IEnumerable<DurableExternalWorkBinding> externalWork)
+        : this(manifests, routes, fairness, externalWork, [])
     {
+    }
+
+    /// <summary>Registers trusted dispatcher projections for deployment-enrolled physical resources.</summary>
+    public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
+        IEnumerable<DurableFairnessBinding> fairness, IEnumerable<DurableExternalWorkBinding> externalWork,
+        IEnumerable<DurableDependencyBinding> dependencies)
+    {
+        ArgumentNullException.ThrowIfNull(dependencies);
+        this.dependencies = dependencies.ToDictionary(binding => (binding.GraphDigest, binding.Job)).ToFrozenDictionary();
         ArgumentNullException.ThrowIfNull(manifests);
         ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(fairness);
@@ -119,7 +133,7 @@ public sealed class DurableDispatchRoutes
             }
 
             if ((route.DependencyQuota is not null && job.Dependency is null) ||
-                (route.ReleaseDependencyWhileParked && route.DependencyQuota is null))
+                (route.ReleaseDependencyWhileParked && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
             {
                 throw new ArgumentException("A named quota requires a declared dependency and claim-only mode requires its quota.", nameof(routes));
             }
@@ -179,14 +193,32 @@ public sealed class DurableDispatchRoutes
             }
 
             return (route.GraphDigest, route.Job);
-        }, route => route with { Dependency = jobs[route.GraphDigest].Jobs[route.Job].Dependency });
+        }, route => route with { LogicalDependency = null, Dependency = jobs[route.GraphDigest].Jobs[route.Job].Dependency });
 
-        foreach (var resource in this.routes.Values.Where(route => route.Dependency is not null).GroupBy(route => route.Dependency))
+        var quotas = new Dictionary<string, DurableDependencyQuota?>(StringComparer.Ordinal);
+        foreach (var ((graph, job), route) in this.routes)
         {
-            if (resource.Select(route => route.DependencyQuota).Distinct().Skip(1).Any())
+            if (this.dependencies.TryGetValue((graph, job), out var binding))
             {
-                throw new ArgumentException("Routes sharing a dependency must use the same capacity, burst and refill rate.", nameof(routes));
+                if (route.Dependency is null || route.DependencyQuota is not null ||
+                    !binding.Matches(jobs[graph].Service, jobs[graph].Jobs[job].InputSchema))
+                    throw new ArgumentException("A resource binding requires its declared job dependency and supplies its own quotas.", nameof(dependencies));
+                foreach (var (key, quota) in binding.Resources) AddQuota(key, quota);
             }
+            else if (route.Dependency is { } dependency)
+            {
+                AddQuota(dependency, route.DependencyQuota);
+            }
+        }
+
+        if (this.dependencies.Keys.Any(key => !this.routes.ContainsKey(key)))
+            throw new ArgumentException("A resource binding requires its deployed job route.", nameof(dependencies));
+        NamedDependencies = quotas.Where(pair => pair.Value is not null).ToFrozenDictionary(pair => pair.Key, pair => pair.Value!, StringComparer.Ordinal);
+
+        void AddQuota(string key, DurableDependencyQuota? quota)
+        {
+            if (!quotas.TryAdd(key, quota) && quotas[key] != quota)
+                throw new ArgumentException("Routes sharing a dependency must use the same capacity, burst and refill rate.", nameof(routes));
         }
 
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
@@ -209,7 +241,7 @@ public sealed class DurableDispatchRoutes
             if (!this.routes.TryGetValue((binding.GraphDigest, binding.Job), out var route) ||
                 !jobs[binding.GraphDigest].Jobs.TryGetValue(binding.Job, out var job) ||
                 !binding.Matches(jobs[binding.GraphDigest].Service, job.InputSchema) ||
-                (route.Dependency is not null && route.DependencyQuota is null))
+                (route.Dependency is not null && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
             {
                 throw new ArgumentException("An external work selector must match a configured job and its schemas. A declared dependency requires its named quota.", nameof(externalWork));
             }
@@ -229,14 +261,13 @@ public sealed class DurableDispatchRoutes
 
     internal void RequireSupervisorBudget(string budget)
     {
-        if (this.routes.Values.Any(route => route.DependencyQuota is null && route.Dependency is { } dependency && dependency != budget))
+        if (this.routes.Values.Any(route => !this.dependencies.ContainsKey((route.GraphDigest, route.Job)) && route.DependencyQuota is null && route.Dependency is { } dependency && dependency != budget))
         {
             throw new InvalidOperationException("The isolated supervisor budget must match the declared dependency of every route it serves.");
         }
     }
 
-    internal IEnumerable<DurableJobRoute> NamedDependencies => this.routes.Values
-        .Where(route => route.DependencyQuota is not null).DistinctBy(route => route.Dependency, StringComparer.Ordinal);
+    internal FrozenDictionary<string, DurableDependencyQuota> NamedDependencies { get; }
 
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
@@ -248,6 +279,18 @@ public sealed class DurableDispatchRoutes
         if (route.Limits.VirtualPriority is not null && route.WorkClass is null)
         {
             route = route with { WorkClass = WorkflowWorkClass.Default };
+        }
+
+        if (replay is not null)
+        {
+            route = route with { LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
+                DependencyQuota = replay.Route.DependencyQuota, ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
+        }
+        else if (dependencies.TryGetValue((route.GraphDigest, route.Job), out var resource))
+        {
+            if (resource.ResultSchema != intent.ResultSchema)
+                throw new InvalidOperationException("The trusted resource selector references a different job result contract.");
+            route = resource.Select(route, intent.InputBytes.AsSpan());
         }
 
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
