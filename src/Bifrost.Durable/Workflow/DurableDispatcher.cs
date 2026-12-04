@@ -106,6 +106,7 @@ public sealed class DurableDispatcher(
                 context.Documents.Store(document with
                 {
                     Visit = document.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
+                    ExternalDeadline = document.ExternalWork is { } external ? receipt.AdmittedAt.Add(external.Lifetime) : null,
                     WakeAt = null,
                     WakeToken = null,
                 });

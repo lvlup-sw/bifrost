@@ -51,9 +51,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         return claim;
     }
 
-    internal Task<(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch)> BeginAsync(
+    internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, bool ExpiredUnstarted = false);
+
+    internal Task<BeginResult> BeginAsync(
         SupervisedClaim claim, CancellationToken cancellationToken) =>
-        transactions.ExecuteScopedAsync<(SupervisorDisposition, WorkflowSupervisorLaunch?)>(
+        transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
             {
                 var now = await RenewAsync(context, claim, limits.HeartbeatLease, ct).ConfigureAwait(false);
@@ -62,7 +64,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
-                    return (SupervisorDisposition.LeaseLost, null);
+                    return new(SupervisorDisposition.LeaseLost, null);
                 }
 
                 if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
@@ -84,6 +86,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     (last.DependencyKey is not null && last.DependencyKey != visit.Route.Dependency)))
                 {
                     throw new InvalidOperationException("The launch belongs to another workflow visit or budget.");
+                }
+
+                if (last is null && now >= visit.ExternalDeadline)
+                {
+                    return new(SupervisorDisposition.Waiting, null, ExpiredUnstarted: true);
                 }
 
                 if (last is { Number: > 1, InheritedWaitUntil: null })
@@ -117,21 +124,21 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                         if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
                             !await ReserveDependencyAsync(context, visit.Route, now!.Value, ct, last.Id).ConfigureAwait(false))
                         {
-                            return (SupervisorDisposition.Throttled, last);
+                            return new(SupervisorDisposition.Throttled, last);
                         }
 
                         last = last with { DependencyHeld = true, DependencyWakeLease = claim.LeaseId, DependencyWakeUntil = now + limits.HeartbeatLease };
                         context.Documents.Store(last);
                     }
 
-                    return (SupervisorDisposition.Waiting, last);
+                    return new(SupervisorDisposition.Waiting, last);
                 }
 
                 var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
                 if (budget.Cpu >= limits.CpuSlots || budget.Providers >= limits.ProviderPermits ||
                     budget.Spend > limits.SpendLimit - limits.LaunchSpend)
                 {
-                    return (SupervisorDisposition.Throttled, last);
+                    return new(SupervisorDisposition.Throttled, last);
                 }
 
                 if (limits.TenantProviderPermits is { } tenantLimit)
@@ -142,13 +149,13 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                             entry.Phase != SupervisorLaunchPhase.Closed, ct).ConfigureAwait(false);
                     if (held >= tenantLimit)
                     {
-                        return (SupervisorDisposition.Throttled, last);
+                        return new(SupervisorDisposition.Throttled, last);
                     }
                 }
 
                 if (visit.Route.DependencyQuota is not null && !await ReserveDependencyAsync(context, visit.Route, now!.Value, ct).ConfigureAwait(false))
                 {
-                    return (SupervisorDisposition.Throttled, last);
+                    return new(SupervisorDisposition.Throttled, last);
                 }
 
                 Guid id = Guid.NewGuid();
@@ -162,7 +169,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 }
 
                 var executionDeadline = now!.Value.Add(intent.ExecutionTimeout ?? limits.ExecutionTimeout);
-                if (last?.ExternalDeadline is { } originalDeadline && executionDeadline > originalDeadline)
+                var inherited = last?.ExternalDeadline ?? visit.ExternalDeadline;
+                if (inherited is { } originalDeadline && executionDeadline > originalDeadline)
                 {
                     executionDeadline = originalDeadline;
                 }
@@ -189,17 +197,17 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(visit.Origin?.ActivationManifest ?? run!.ActivationManifest, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
-                    InheritedWaitUntil: last?.ExternalDeadline)
+                    InheritedWaitUntil: inherited)
                 {
                     DependencyKey = visit.Route.DependencyQuota is null ? null : visit.Route.Dependency,
                     DependencyHeld = visit.Route.DependencyQuota is not null,
-                    ReleaseDependencyWhileParked = visit.Route.ReleaseDependencyWhileParked,
+                    ReleaseDependencyWhileParked = visit.ExternalWork is { } external ? !external.RetainDependencyPermit : visit.Route.ReleaseDependencyWhileParked,
                 };
                 await RecordSupervisorStateAsync(context.Transaction, launch, ct).ConfigureAwait(false);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
                 await context.ObserveWriteAsync("supervisor-launch-reserved", ct).ConfigureAwait(false);
-                return (SupervisorDisposition.Waiting, launch);
+                return new(SupervisorDisposition.Waiting, launch);
             }, cancellationToken);
 
     private WorkflowEffectIntent? SelectCompensableEffect(IsolatedWorkerRequest request)

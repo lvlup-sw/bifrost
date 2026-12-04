@@ -67,6 +67,12 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
     public string? FairnessKey { get; init; }
 
+    /// <summary>The trusted external policy selected for this visit's original input.</summary>
+    public Bifrost.Core.DispatchExternalWorkOptions? ExternalWork { get; init; }
+
+    /// <summary>The database admission time plus the original external lifetime.</summary>
+    public DateTimeOffset? ExternalDeadline { get; init; }
+
     /// <summary>The original parent and root work of this replacement.</summary>
     public WorkflowWorkLineage? RerunLineage { get; init; }
 

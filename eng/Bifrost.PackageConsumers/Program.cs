@@ -20,9 +20,24 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["revision2-roles", var componentRepository])
+        {
+            try
+            {
+                Console.WriteLine(RevisionTwoRoles.Inspect(componentRepository));
+                return 0;
+            }
+            catch (Exception error) when (error is IOException or InvalidDataException or KeyNotFoundException
+                or ArgumentException or InvalidOperationException or JsonException)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+        }
+
         if (args is not [("prepare" or "check") and var action, var archives, var probe, var repository, var pilotCommit])
         {
-            Console.Error.WriteLine("Usage: prepare|check ARCHIVE_DIRECTORY PROBE_DIRECTORY REPOSITORY PILOT_COMMIT");
+            Console.Error.WriteLine("Usage: revision2-roles RESTORED_ORIGINAL_REPOSITORY | prepare|check ARCHIVE_DIRECTORY PROBE_DIRECTORY REPOSITORY PILOT_COMMIT");
             return 2;
         }
 
