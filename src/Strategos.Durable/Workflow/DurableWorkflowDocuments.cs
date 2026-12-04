@@ -31,6 +31,9 @@ public sealed record WorkflowRunDocument(
     /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
     public string? IngressActor { get; init; }
 
+    /// <summary>The normalized producer delivery, when this run originated through a workflow handle.</summary>
+    public WorkflowProducerOrigin? ProducerOrigin { get; init; }
+
     /// <summary>The exact parent call that created this child workflow, when present.</summary>
     public Guid? ParentCallId { get; init; }
 
@@ -69,6 +72,9 @@ public sealed record WorkflowVisitDocument(
 
     /// <summary>The original journal case authorized for this replacement.</summary>
     public WorkflowEffectTransfer? EffectTransfer { get; init; }
+
+    /// <summary>The immutable producer delivery that issued this standalone visit.</summary>
+    public StandaloneOrigin? Origin { get; init; }
 
     /// <summary>The worker effect identity inherited from the reviewed parent launch.</summary>
     public Guid? InheritedEffectId { get; init; }
@@ -137,6 +143,7 @@ public static class DurableWorkflowDocuments
     {
         ArgumentNullException.ThrowIfNull(options);
         options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowDeliveryDocument>();
         options.Schema.For<WorkflowVisitDocument>();
         options.Schema.For<WorkflowResultDocument>();
         options.Schema.For<WorkflowInferenceEvidenceDocument>();

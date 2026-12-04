@@ -183,9 +183,11 @@ internal sealed record InferenceCompletion(
     internal static bool RequiresEvidence(JsonElement settings, VersionedKey job) =>
         TryGetPin(settings, job, out _);
 
-    internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job)
+    internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
+
+    internal static bool RequiresEvidence(string manifestJson, VersionedKey job)
     {
-        using var manifest = JsonDocument.Parse(run.ActivationManifest);
+        using var manifest = JsonDocument.Parse(manifestJson);
         return TryGet(manifest.RootElement, "settings", out var settings) && RequiresEvidence(settings, job);
     }
 
@@ -223,6 +225,12 @@ internal sealed class PersistedInferenceAuthority : IDurableInferenceAuthority
     {
         var stored = await context.Documents.LoadAsync<WorkflowRunDocument>(
             WorkflowRunDocument.Key(intent.Run), cancellationToken).ConfigureAwait(false);
-        return stored?.Run == intent.Run ? stored.IngressActor : null;
+        if (stored?.Run == intent.Run)
+        {
+            return stored.IngressActor;
+        }
+
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken).ConfigureAwait(false);
+        return visit?.Visit.Intent.Run == intent.Run && visit.Visit.WorkId == workId ? visit.Origin?.Actor : null;
     }
 }

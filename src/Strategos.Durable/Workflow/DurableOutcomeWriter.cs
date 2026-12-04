@@ -116,7 +116,7 @@ public sealed class DurableOutcomeWriter(
 
         var intent = document.Visit.Intent;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && inference is null &&
-            await this.RequiresInferenceAsync(context, intent, ct).ConfigureAwait(false))
+            await this.RequiresInferenceAsync(context, document, ct).ConfigureAwait(false))
         {
             return new(OutcomeStatus.Conflict);
         }
@@ -194,14 +194,27 @@ public sealed class DurableOutcomeWriter(
             await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
         }
 
+        if (document.Origin is not null)
+        {
+            var phase = receipt.Outcome.Kind == AllocationOutcomeKind.ReviewRequired ? DispatchPhase.AwaitingReview : DispatchPhase.Completed;
+            context.Documents.Store(document with { Visit = document.Visit with { Phase = phase, LastOutcomeRevision = receipt.Revision } });
+            return committed;
+        }
+
         await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
         await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
         return committed;
     }
 
     private async ValueTask<bool> RequiresInferenceAsync(
-        WorkflowTransactionContext context, DispatchIntent intent, CancellationToken cancellationToken)
+        WorkflowTransactionContext context, WorkflowVisitDocument visit, CancellationToken cancellationToken)
     {
+        var intent = visit.Visit.Intent;
+        if (visit.Origin is { } origin)
+        {
+            return InferenceCompletion.RequiresEvidence(origin.ActivationManifest, intent.Job);
+        }
+
         if (intent.Run.ActivationId is not { } activationId)
         {
             return false;

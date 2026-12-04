@@ -132,7 +132,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
                 var run = await context.Documents.LoadAsync<WorkflowRunDocument>(
                     WorkflowRunDocument.Key(intent.Run), ct).ConfigureAwait(false);
-                if (run?.Run != intent.Run)
+                if (visit.Origin is null && run?.Run != intent.Run)
                 {
                     throw new InvalidOperationException("Isolated execution requires the original workflow generation.");
                 }
@@ -145,7 +145,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
-                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch, IngressActor = run.IngressActor };
+                    limits.LaunchSpend) { RecoveryEpoch = recoveryEpoch, IngressActor = visit.Origin?.Actor ?? run?.IngressActor };
                 var declared = effectPlan?.Describe(request);
                 var single = declared is { Count: 1 } ? declared.Single() : null;
                 if (visit.EffectTransfer is { } transfer && single != transfer.Intent)
@@ -156,7 +156,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var launch = new WorkflowSupervisorLaunch(id, claim.WorkId, budget.Id, (last?.Number ?? 0) + 1, request,
                     SupervisorLaunchPhase.Reserved, intent.AuthoredRetry?.MaxAttempts ?? 1, intent.AuthoredRetry?.Delay ?? TimeSpan.Zero,
                     CompensableEffect: last is null ? this.SelectCompensableEffect(request) : last.CompensableEffect,
-                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(run, intent.Job), ReservedAt: now,
+                    RequiresInferenceEvidence: InferenceCompletion.RequiresEvidence(visit.Origin?.ActivationManifest ?? run!.ActivationManifest, intent.Job), ReservedAt: now,
                     EffectFreePlan: (last is null || last.EffectFreePlan) && declared is { Count: 0 },
                     PinnedExternalEffect: last is null || last.PinnedExternalEffect == single ? single : null,
                     InheritedWaitUntil: last?.ExternalDeadline);

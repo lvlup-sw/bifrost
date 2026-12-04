@@ -1,0 +1,160 @@
+using System.Text.Json;
+
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Strategos.Builders;
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task StandaloneProducerCommitsOnceAndReadsOnlyItsRetainedFencedResult()
+    {
+        var service = Service.Create("one-job");
+        var pool = service.Pool("logical");
+        var number = new Schema<int>(Schema);
+        service.Job("execute", 1, number, number).In(pool).Handler("durable.execute");
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var job = compiled.Worker.Jobs.First();
+        var key = new JobKeyV1(compiled.Coordinator.Header.ServiceKey, job.Key.Name, job.Key.Version);
+        var policy = new ProducerPolicy();
+        var caller = new RemoteJobPrincipal("standalone-" + Guid.NewGuid().ToString("N"), "author");
+        var request = new JobStartV1(1, key, "delivery", job.InputSchema, Json(17));
+        string schema = "p" + Guid.NewGuid().ToString("N");
+        void Configure(IServiceCollection services)
+        {
+            services.AddSingleton<IJobStartPolicy>(policy);
+            services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32, i => i >= 0));
+            services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
+        }
+
+        ReceiptV1 receipt;
+        await using (var writer = await Fixture.StartAsync(service: compiled, allocationLimits: new(1, 1), configureProducer: Configure, providerSchema: schema))
+        {
+            await using var first = writer.OpenEffectScope();
+            var store = first.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
+            var starts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.StartAsync(caller, request, default).AsTask()));
+            var accepted = starts.Cast<JobStartResult.Accepted>().ToArray();
+            await Assert.That(accepted.Count(a => !a.Replayed)).IsEqualTo(1);
+            receipt = accepted[0].Receipt;
+            await Assert.That(accepted.All(a => a.Receipt == receipt)).IsTrue();
+            var invalid = (JobStartResult.Rejected)await store.StartAsync(caller, request with { DeliveryKey = "bad", Input = Json(-1) }, default);
+            await Assert.That(invalid.Reason).IsEqualTo(JobStartFailure.InvalidRequest);
+            var full = (JobStartResult.Rejected)await store.StartAsync(caller, request with { DeliveryKey = "second" }, default);
+            await Assert.That(full.Reason).IsEqualTo(JobStartFailure.Full);
+        }
+
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(1, 1), configureProducer: Configure, providerSchema: schema,
+            workerInference: JsonSerializer.SerializeToElement(new { rotated = true }));
+        await using var restarted = fixture.OpenEffectScope();
+        var recovered = restarted.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
+        var results = restarted.ServiceProvider.GetRequiredService<IStandaloneJobResults>();
+        var lookup = new JobStartKeyV1(1, key, request.DeliveryKey);
+        await Assert.That(((JobStartResult.Accepted)await recovered.RecoverAsync(caller, lookup, default)).Receipt).IsEqualTo(receipt);
+        var mismatch = (JobStartResult.Rejected)await recovered.StartAsync(caller, request with { Input = Json(18) }, default);
+        await Assert.That(mismatch.Reason).IsEqualTo(JobStartFailure.Conflict);
+        var work = Guid.Parse(receipt.WorkId);
+        var visit = (await fixture.ReadVisitAsync(Guid.Parse(receipt.InvocationId)))!;
+        var lease = (await fixture.ClaimAsync(caller.TenantId, work))!;
+        var success = new AllocationOutcome(AllocationOutcomeKind.Succeeded);
+        var output = new DurableTypedResult(job.ResultSchema, Json(34));
+        var stale = await fixture.Writer.CompleteAsync(visit.Visit.Intent.Address, work, Guid.NewGuid(), success, output);
+        await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
+        await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
+        var outcome = await fixture.Writer.CompleteAsync(visit.Visit.Intent.Address, work, lease.LeaseId, success, output);
+        await Assert.That(outcome.Status).IsEqualTo(OutcomeStatus.Applied);
+        await Assert.That((await recovered.GetStatusAsync(caller, key, work, default))!.State).IsEqualTo(JobStateV1.Succeeded);
+        await Assert.That((await results.GetResultAsync(caller, key, work, default))!.Result.GetInt32()).IsEqualTo(34);
+        await Assert.That(await results.GetResultAsync(caller with { TenantId = "foreign" }, key, work, default)).IsNull();
+        policy.Allowed = false;
+        await Assert.That(await results.GetResultAsync(caller, key, work, default)).IsNull();
+        await Assert.That(await recovered.GetStatusAsync(caller, key, work, default)).IsNull();
+        await Assert.That(((JobStartResult.Rejected)await recovered.StartAsync(caller, request, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
+        await Assert.That(((JobStartResult.Rejected)await recovered.RecoverAsync(caller, lookup, default)).Reason).IsEqualTo(JobStartFailure.Forbidden);
+    }
+
+    [Test]
+    public async Task StandaloneProducerWaitPreservesLaunchAndTenantProviderQuota()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var compiled = Compile();
+        var job = compiled.Worker.Jobs.First();
+        var key = new JobKeyV1(compiled.Coordinator.Header.ServiceKey, job.Key.Name, job.Key.Version);
+        var caller = new RemoteJobPrincipal("wait-" + Guid.NewGuid().ToString("N"), "author");
+        var limits = NewSupervisorLimits() with { TenantProviderPermits = 1 };
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(4, 4), supervisedRunner: runner,
+            supervisedLimits: limits, configureProducer: services =>
+            {
+                services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
+                services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
+                services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
+            });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        await using var scope = fixture.OpenEffectScope();
+        var store = scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>();
+        async Task<SupervisedClaim> Start(RemoteJobPrincipal who, string delivery)
+        {
+            var start = (JobStartResult.Accepted)await store.StartAsync(who, new(1, key, delivery, job.InputSchema, Json(2)), default);
+            var visit = (await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId)))!;
+            return (await supervisor.ClaimAsync(visit.Visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default))!;
+        }
+
+        var first = await Start(caller, "one");
+        var second = await Start(caller, "two");
+        var other = await Start(caller with { TenantId = caller.TenantId + "-other" }, "one");
+        var active = await supervisor.AdvanceAsync(first);
+        runner.Wait(active.LaunchId!.Value);
+        await Assert.That((await supervisor.AdvanceAsync(first)).LaunchId).IsEqualTo(active.LaunchId);
+        await Assert.That((await supervisor.AdvanceAsync(second)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        await Assert.That((await supervisor.AdvanceAsync(other)).LaunchId).IsNotNull();
+        await Assert.That(runner.StartCount).IsEqualTo(2);
+        await Assert.That((await store.GetStatusAsync(caller, key, first.WorkId, default))!.State).IsEqualTo(JobStateV1.Waiting);
+    }
+
+    [Test]
+    public async Task WorkflowHandleIssuesItsApprovedGenerationAndReplaysOriginalDelivery()
+    {
+        var compiled = Compile();
+        var declared = compiled.Coordinator.Workflows.First();
+        var handle = new WorkflowHandle<int>(compiled.Coordinator.Header.ServiceKey, declared.Key.Name, declared.Key.Version, declared.StateSchema);
+        var policy = new ProducerPolicy();
+        string tenant = "flow-" + Guid.NewGuid().ToString("N");
+        await using var fixture = await Fixture.StartAsync(service: compiled, configureProducer: services =>
+        {
+            services.AddSingleton<IDurableWorkflowStartPolicy>(policy);
+            services.AddScoped(_ => new RemoteJobPrincipal(tenant, "author"));
+            services.AddDurableWorkflowStarts(JsonSerializerOptions.Web);
+        });
+        await using var scope = fixture.OpenEffectScope();
+        var client = scope.ServiceProvider.GetRequiredService<IWorkflowClient>();
+        var first = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a");
+        var replay = (WorkflowStartResult.Accepted)await client.StartWorkflowAsync(handle, 17, "head-a");
+        await Assert.That(first.Receipt.FirstInvocation).IsNotNull();
+        await Assert.That(first.Replayed).IsFalse();
+        await Assert.That(replay.Receipt).IsEqualTo(first.Receipt);
+        await Assert.That(replay.Replayed).IsTrue();
+        await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 23, "head-a")).Reason).IsEqualTo(JobStartFailure.Conflict);
+        policy.Allowed = false;
+        await Assert.That(((WorkflowStartResult.Rejected)await client.StartWorkflowAsync(handle, 17, "head-a")).Reason).IsEqualTo(JobStartFailure.Forbidden);
+    }
+
+    private sealed class ProducerPolicy : IJobStartPolicy, IDurableWorkflowStartPolicy
+    {
+        public bool Allowed { get; set; } = true;
+
+        public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation, CancellationToken ct) =>
+            ValueTask.FromResult(this.Allowed ? JobStartAccess.Allowed : JobStartAccess.Forbidden);
+
+        public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow, string schema,
+            JsonElement state, string delivery, CancellationToken ct) => ValueTask.FromResult(new DurableWorkflowStartGrant(
+                this.Allowed ? JobStartAccess.Allowed : JobStartAccess.Forbidden, JsonSerializer.SerializeToElement(DateTimeOffset.UtcNow.AddHours(1))));
+    }
+}

@@ -210,7 +210,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
             ? visit : null;
     }
 
-    private static OutcomeKindV1 ToWireOutcome(AllocationOutcomeKind outcome) => outcome switch
+    internal static OutcomeKindV1 ToWireOutcome(AllocationOutcomeKind outcome) => outcome switch
     {
         AllocationOutcomeKind.Succeeded => OutcomeKindV1.Succeeded,
         AllocationOutcomeKind.Failed => OutcomeKindV1.Failed,
@@ -220,11 +220,11 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         _ => throw new InvalidOperationException("The allocator returned an unknown outcome."),
     };
 
-    private static ReceiptV1 Receipt(JobKeyV1 job, DispatchIntent intent, AllocationReceipt receipt) =>
+    internal static ReceiptV1 Receipt(JobKeyV1 job, DispatchIntent intent, AllocationReceipt receipt) =>
         new(1, job, intent.Run.Tenant, intent.InvocationId.ToString("N"), intent.OperationKey,
             receipt.WorkId.ToString("N"), intent.Run.Generation, receipt.AdmittedAt, intent.AdmissionDeadline);
 
-    private static JobStatusV1 Status(AllocationStatusSnapshot status, ReceiptV1 receipt)
+    internal static JobStatusV1 Status(AllocationStatusSnapshot status, ReceiptV1 receipt)
     {
         var state = status.Outcome switch
         {
@@ -299,7 +299,7 @@ internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents
         }
 
         var visit = await this.LoadVisitAsync(invocationId, ct).ConfigureAwait(false);
-        return visit?.Visit.Intent is { } intent && await this.AllowsVisitAsync(principal, intent, submit, ct).ConfigureAwait(false)
+        return visit is { Origin: null, Visit.Intent: var intent } && await this.AllowsVisitAsync(principal, intent, submit, ct).ConfigureAwait(false)
             ? visit : null;
     }
 

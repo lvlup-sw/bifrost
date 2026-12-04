@@ -113,9 +113,10 @@ public sealed partial class DurableCoordinator(
     // All writers acquire the allocator's generation lock before loading mutable documents.
     private async Task<DispatchIntent?> StartCoreAsync(
         WorkflowTransactionContext context, Guid id, WorkflowRunIdentity requested, JsonElement initialState,
-        WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken)
+        WorkflowActivationInputs inputs, string? ingressActor, CancellationToken cancellationToken, WorkflowProducerOrigin? origin = null,
+        GenerationAdvanceResult? approvedGeneration = null)
     {
-        var advance = await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
+        var advance = approvedGeneration ?? await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
             cancellationToken).ConfigureAwait(false);
         var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken).ConfigureAwait(false);
         if (existing is not null)
@@ -155,6 +156,7 @@ public sealed partial class DurableCoordinator(
             entry.CursorId, entry.Cursor.Iterations)
         {
             IngressActor = ingressActor,
+            ProducerOrigin = origin,
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         });
         await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);

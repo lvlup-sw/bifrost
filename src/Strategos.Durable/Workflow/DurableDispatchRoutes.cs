@@ -76,6 +76,11 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentOutOfRangeException(nameof(routes), "A route has an unknown work class.");
             }
 
+            if (pool.Ordering == PoolOrdering.FirstInFirstOut)
+            {
+                throw new NotSupportedException("The durable PostgreSQL allocator requires tenant rotation. FIFO is unsupported.");
+            }
+
             bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
             if (relaxed != (route.Limits.RelaxedPriority is not null))
             {

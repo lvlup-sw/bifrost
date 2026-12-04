@@ -665,10 +665,11 @@ public sealed partial class WorkflowCoordinatorTests
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
-            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false)
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false,
+            Action<IServiceCollection>? configureProducer = null, string? providerSchema = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
-            string schema = "p" + Guid.NewGuid().ToString("N");
+            string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
             string pool = physicalPool ?? Pool + schema;
             var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
                 keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
@@ -682,6 +683,7 @@ public sealed partial class WorkflowCoordinatorTests
             var fault = new FaultObserver();
             var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
+                configureProducer?.Invoke(options.Services);
                 options.Services.AddSingleton(transactionObserver ?? fault);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 if (!exactEvidence)
