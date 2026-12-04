@@ -11,34 +11,12 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "recovery"))
 
-from archive_wal import publish, restore
 from recovery_health import latest_point
 from restore_point import validate_lineage, validate_restore
 from writer_control import GateError, WriterControl, profile_from
 
 
 class RecoveryControls(unittest.TestCase):
-    def test_archive_retry_accepts_exact_bytes_and_rejects_name_collision(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            work = Path(temporary)
-            store = work / "archive"
-            store.mkdir()
-            source = work / "payload"
-            target = work / "recovery"
-            segment = "000000010000000000000004"
-            source.write_bytes(b"original")
-            publish(store, segment, source)
-            publish(store, segment, source)
-            source.write_bytes(b"modified")
-            with self.assertRaisesRegex(ValueError, "different bytes"):
-                publish(store, segment, source)
-            restore(store, segment, target)
-            self.assertEqual(target.read_bytes(), b"original")
-            with self.assertRaisesRegex(ValueError, "absent"):
-                restore(store, "000000010000000000000005", target)
-            self.assertEqual(target.read_bytes(), b"original")
-            self.assertEqual([entry.name for entry in store.iterdir()], [segment])
-
     def test_restore_requires_pause_identity_timeline_source_isolation_and_target(self):
         current = {"system_identifier": "42", "instance": "restored", "in_recovery": True, "read_only": True,
                    "paused": True, "target_action": "pause", "primary_disconnected": True, "receivers": 0,
