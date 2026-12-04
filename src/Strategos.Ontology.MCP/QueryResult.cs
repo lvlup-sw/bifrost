@@ -15,6 +15,10 @@ public record QueryResult(
     public string? InterfaceName { get; init; }
     public string? Include { get; init; }
 
+    /// <summary>The scoped structural predicate on the selected direct link target.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TargetFilter { get; init; }
+
     /// <summary>One bounded direct link from the single selected source, when requested.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public LinkedObjectPage? LinkedObjects { get; init; }

@@ -63,14 +63,16 @@ public sealed class OntologyServerToolFactoryTests
     }
 
     [Test]
-    public async Task ScopedQueryAloneDeclaresCallerTopK()
+    public async Task ScopedQueryAloneDeclaresCallerTopKAndTargetFilter()
     {
         var graph = TestOntologyGraphFactory.CreateTradingGraph();
         var legacy = OntologyServerToolFactory.CreateServerTools(graph).Single(tool => tool.ProtocolTool.Name == "ontology_query");
         await Assert.That(legacy.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsFalse();
+        await Assert.That(legacy.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("targetFilter", out _)).IsFalse();
 
         var scoped = OntologyServerToolFactory.CreateServerTools(graph, scoped: true).Single(tool => tool.ProtocolTool.Name == "ontology_query");
         await Assert.That(scoped.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("topK", out _)).IsTrue();
+        await Assert.That(scoped.ProtocolTool.InputSchema.GetProperty("properties").TryGetProperty("targetFilter", out _)).IsTrue();
     }
 
     [Test]

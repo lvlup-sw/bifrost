@@ -90,6 +90,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.HasMany<TestOrder>("Orders")
                 .Description("Orders placed against this position");
             obj.HasMany<TestPositionOrder>("PositionOrderEdges");
+            obj.HasMany<PageDocument>("Documents");
             obj.HasMany<TestPositionPeer>("PeerEdges");
             obj.Action("execute_trade")
                 .Description("Execute a trade on the position")

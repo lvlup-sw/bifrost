@@ -18,3 +18,5 @@ Strategos.Ontology.MCP.LinkedObjectPage.Truncated.get -> bool
 Strategos.Ontology.MCP.LinkedObjectPage.Truncated.init -> void
 Strategos.Ontology.MCP.QueryResult.LinkedObjects.get -> Strategos.Ontology.MCP.LinkedObjectPage?
 Strategos.Ontology.MCP.QueryResult.LinkedObjects.init -> void
+Strategos.Ontology.MCP.QueryResult.TargetFilter.get -> string?
+Strategos.Ontology.MCP.QueryResult.TargetFilter.init -> void

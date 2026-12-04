@@ -14,9 +14,11 @@ namespace Strategos.Ontology.MCP.Hosting;
 // The legacy MCP wire adapter still constructs its paging expression. Bound
 // services translate only the approved shape into the typed Knowledge path.
 internal sealed class ScopedInboundObjectSets(
-    OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services, string? interfaceName = null) : IObjectSetProvider
+    OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services,
+    string? interfaceName = null, string? targetFilter = null) : IObjectSetProvider
 {
-    internal ScopedInboundObjectSets WithInterface(string name) => new(graph, knowledge, scope, services, name);
+    internal ScopedInboundObjectSets WithQueryOptions(string? requiredInterface, string? linkTargetFilter) =>
+        new(graph, knowledge, scope, services, requiredInterface, linkTargetFilter);
 
     internal bool SupportsAssociationReads => knowledge.SupportsAssociationReads;
 
@@ -71,12 +73,17 @@ internal sealed class ScopedInboundObjectSets(
         try
         {
             var bounded = await knowledge.ReadByDescriptorAsync(
-                scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct);
+                scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct,
+                targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter));
             return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
         }
-        catch (Exception error) when (interfaceName is not null && error is (UnauthorizedAccessException or NotSupportedException))
+        catch (Exception error) when ((interfaceName is not null || targetFilter is not null)
+            && error is (UnauthorizedAccessException or NotSupportedException))
         {
-            throw new McpProtocolException("Scoped interface narrowing is unavailable for this query.", McpErrorCode.InvalidParams);
+            var message = targetFilter is null
+                ? "Scoped interface narrowing is unavailable for this query."
+                : "Scoped target filtering is unavailable for this query.";
+            throw new McpProtocolException(message, McpErrorCode.InvalidParams);
         }
     }
 

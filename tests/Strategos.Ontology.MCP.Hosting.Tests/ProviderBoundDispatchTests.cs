@@ -505,12 +505,17 @@ public sealed partial class ProviderBoundDispatchTests
             await rows.RelateAsync("TestPosition", "P-4", "Orders", "TestOrder", id);
         }
 
-        await rows.StoreBatchAsync("PageDocument", Enumerable.Range(0, 105)
+        var documents = Enumerable.Range(0, 105)
             .Select(index => new PageDocument($"page-{index:D3}", "north", "reviewer", "primary"))
-            .Append(new PageDocument("page-other-tenant", "south", "reviewer", "primary"))
-            .Append(new PageDocument("page-other-actor", "north", "second", "primary"))
-            .Append(new PageDocument("page-other-filter", "north", "reviewer", "secondary"))
-            .ToArray());
+            .Append(new PageDocument("page-!other-tenant", "south", "reviewer", "primary"))
+            .Append(new PageDocument("page-!other-actor", "north", "second", "primary"))
+            .Append(new PageDocument("page-!other-filter", "north", "reviewer", "secondary"))
+            .ToArray();
+        await rows.StoreBatchAsync("PageDocument", documents);
+        foreach (var document in documents)
+        {
+            await rows.RelateAsync("TestPosition", "P-4", "Documents", "PageDocument", document.Id);
+        }
     }
 
     private static async Task VerifyScopedCatalogAsync(
@@ -603,18 +608,23 @@ public sealed partial class ProviderBoundDispatchTests
             await VerifyScopedTopKAsync(client, args, searchMode);
 
             var continuation = await VerifyScopedContinuationAsync(client);
+            var targetContinuation = await VerifyScopedPostHopAsync(client, args, visibility);
             var originalCaller = current;
             try
             {
                 current = ScopedPrincipal("north", "second", "read", "act", "advanced");
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 current = Principal("south", "read", "act", "advanced");
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 current = Principal("north", "read");
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 current = originalCaller;
                 currentGrants.Revoked = "read";
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
             }
             finally
             {
@@ -741,6 +751,64 @@ public sealed partial class ProviderBoundDispatchTests
         await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query",
             new Dictionary<string, object?>(continuation) { ["filter"] = "Category == 'secondary'" }).AsTask());
         return continuation;
+    }
+
+    private static async Task<Dictionary<string, object?>> VerifyScopedPostHopAsync(
+        McpClient client, Dictionary<string, object?> args, RowVisibility visibility)
+    {
+        var query = new Dictionary<string, object?>(args)
+        {
+            ["domain"] = "trading",
+            ["filter"] = "Quantity >= 10.25",
+            ["traverseLink"] = "Orders",
+            ["targetFilter"] = "Amount > 0",
+        };
+        var filtered = await Query(query);
+        await Assert.That(filtered.GetProperty("items").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(filtered.GetProperty("items")[0].GetProperty("orderId").GetString()).IsEqualTo("ORDER-ALLOWED");
+        await Assert.That(filtered.GetProperty("targetFilter").GetString()).IsEqualTo("Amount > 0");
+
+        var hiddenSource = await Query(new(query) { ["filter"] = "Symbol == 'SOUTH-REVIEWER'", ["targetFilter"] = "Amount == 0" });
+        await Assert.That(hiddenSource.GetProperty("items").GetArrayLength()).IsEqualTo(0);
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(query) { ["targetFilter"] = "Quantity > 0" }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(query) { ["traverseLink"] = null }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(query) { ["traverseLink"] = "PositionOrderEdges" }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(query) { ["include"] = "LinkedObjects" }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(query) { ["semanticQuery"] = "order" }));
+
+        visibility.DenyOrders = true;
+        try
+        {
+            await Assert.ThrowsAsync<McpProtocolException>(() => Query(query));
+        }
+        finally
+        {
+            visibility.DenyOrders = false;
+        }
+
+        var page = new Dictionary<string, object?>(query)
+        {
+            ["filter"] = "Quantity > 10.25",
+            ["traverseLink"] = "Documents",
+            ["targetFilter"] = "Category == 'primary'",
+        };
+        var first = await Query(page);
+        await Assert.That(first.GetProperty("items").GetArrayLength()).IsEqualTo(100);
+        var continuation = new Dictionary<string, object?>(page) { ["cursor"] = first.GetProperty("nextCursor").GetString() };
+        var second = await Query(continuation);
+        await Assert.That(second.GetProperty("items").GetArrayLength()).IsEqualTo(5);
+        await Assert.That(second.TryGetProperty("nextCursor", out _)).IsFalse();
+        var ids = first.GetProperty("items").EnumerateArray().Concat(second.GetProperty("items").EnumerateArray())
+            .Select(item => item.GetProperty("id").GetString()!);
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 105).Select(index => $"page-{index:D3}"));
+
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(continuation) { ["targetFilter"] = "Category == 'secondary'" }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(continuation) { ["targetFilter"] = null }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(continuation) { ["filter"] = "Quantity >= 10.25" }));
+        return continuation;
+
+        async Task<JsonElement> Query(Dictionary<string, object?> request) =>
+            (await client.CallToolAsync("ontology_query", request)).StructuredContent!.Value;
     }
 
     private static async Task VerifyScopedInterfaceAsync(

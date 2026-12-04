@@ -109,7 +109,12 @@ single-quoted equality for strings, such as `Symbol == 'AAPL'`. For decimal
 properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted fixed-point
 literal, such as `Amount > 0`. The literal must be exactly representable as a
 .NET decimal. Structural reads apply it to the root before traversing any link. Semantic reads apply it
-before either ranking leg. Use `include: "Properties"` to request the default
+before either ranking leg. For a structural query with one direct
+`traverseLink`, use `targetFilter` to compare a declared property of the
+visible linked objects before paging. For example, `filter: "Symbol == 'AAPL'"`,
+`traverseLink: "Orders"`, and `targetFilter: "Amount > 0"` select visible
+positive orders linked to that visible position. Repeat both filters on
+continuation requests. Use `include: "Properties"` to request the default
 property shape explicitly. Use `interfaceName` with the exact published
 interface name to narrow the requested object type. The scoped query returns
 the same object shape for an implementor, or an empty result when the type
