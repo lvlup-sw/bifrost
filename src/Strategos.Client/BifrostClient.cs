@@ -5,6 +5,7 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 using Strategos.Durable.Workflow;
+using Strategos.Execution;
 
 namespace Bifrost.Client;
 
@@ -20,6 +21,11 @@ public sealed partial class BifrostClient
     /// <param name="httpClient">The caller-owned client configured with a service base address and authentication.</param>
     public BifrostClient(HttpClient httpClient) =>
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+
+    /// <summary>Issues or replays a replacement under the original external effect identity and reviewed case revision.</summary>
+    public Task<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
+        Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
+        BifrostEffectFreeRerunClient.SendAsync(this.httpClient, job, parentWorkId, decisionId, request, caseId, caseRevision, cancellationToken);
 
     /// <summary>Creates a portable request from an application value and its serializer metadata.</summary>
     /// <typeparam name="T">The application's request type.</typeparam>

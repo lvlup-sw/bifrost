@@ -19,8 +19,12 @@ public sealed class BifrostEffectFreeRerunClient
         this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
 
     /// <summary>Issues the replacement or reads the original decision receipt after a retry.</summary>
-    public async Task<RemoteJobEffectFreeRerun> IssueAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
+    public Task<RemoteJobEffectFreeRerun> IssueAsync(JobKeyV1 job, Guid parentWorkId, Guid decisionId,
         JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default)
+        => SendAsync(this.httpClient, job, parentWorkId, decisionId, request, null, 0, cancellationToken);
+
+    internal static async Task<RemoteJobEffectFreeRerun> SendAsync(HttpClient client, JobKeyV1 job, Guid parentWorkId,
+        Guid decisionId, JobEffectFreeRerunRequestV1 request, Guid? caseId, long caseRevision, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentOutOfRangeException.ThrowIfEqual(parentWorkId, Guid.Empty);
@@ -31,13 +35,15 @@ public sealed class BifrostEffectFreeRerunClient
         }
 
         _ = WireJson.Serialize(job);
-        using var message = new HttpRequestMessage(HttpMethod.Post,
-            JobHttpProtocol.Prefix.TrimStart('/') + RerunLineageHttpProtocol.EffectFreeRerunPath(job, parentWorkId, decisionId))
+        var path = caseId is { } reviewed
+            ? RerunLineageHttpProtocol.ExternalRerunPath(job, parentWorkId, decisionId, reviewed, caseRevision)
+            : RerunLineageHttpProtocol.EffectFreeRerunPath(job, parentWorkId, decisionId);
+        using var message = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + path)
         {
             Content = new ByteArrayContent(RerunLineageHttpProtocol.Write(request)),
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
             .ConfigureAwait(false);
         var status = response.StatusCode switch
         {

@@ -13,6 +13,13 @@ internal static class RerunLineageHttpProtocol
     internal static string EffectFreeRerunPath(JobKeyV1 job, Guid workId, Guid decisionId) =>
         JobHttpProtocol.WorkPath(job, workId) + $"/effect-free-reruns/{decisionId:N}";
 
+    internal static string ExternalRerunPath(JobKeyV1 job, Guid workId, Guid decisionId, Guid caseId, long caseRevision)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(caseId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(caseRevision);
+        return JobHttpProtocol.WorkPath(job, workId) + FormattableString.Invariant($"/effects/{caseId:N}/revisions/{caseRevision}/reruns/{decisionId:N}");
+    }
+
     internal static bool Valid(JobEffectFreeRerunRequestV1? body) =>
         body is { ExpectedRevision: > 0 and < 9007199254740991, Reason: { Length: > 0 } reason } &&
         !string.IsNullOrWhiteSpace(reason) && !reason.Contains('\0') && Encoding.UTF8.GetByteCount(reason) <= 1024;
