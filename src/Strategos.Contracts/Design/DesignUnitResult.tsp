@@ -71,21 +71,51 @@ model DesignVerificationV1 {
   failedLeaf?: string;
 }
 
-/** One choice that the agent stated in a `rationale` entry of a claim. */
+/** A choice that the agent stated under a decision unit of the plan (DR-5). */
 @extension("additionalProperties", false)
-model DesignChoiceV1 {
-  /**
-   * The decision that the choice is under: the reference of a decision unit,
-   * or the id of a delegated decision of the capsule.
-   */
+model DesignDecisionChoiceV1 {
+  /** The reference of the decision unit, `<feature>#<id>@<design version>`. */
   @minLength(1)
-  @pattern("\\S")
+  @pattern(designUnitReferencePattern)
   decision: string;
 
   /** What the agent chose, in its words. */
   @minLength(1)
   @pattern("\\S")
   statement: string;
+}
+
+/**
+ * A choice that the agent stated under a delegated decision of the capsule
+ * that is not a unit of the plan.
+ */
+@extension("additionalProperties", false)
+model DesignDelegatedChoiceV1 {
+  /**
+   * The id of the delegated decision in the capsule of the batch. It names no
+   * design unit, and it is unique only inside that capsule.
+   */
+  @minLength(1)
+  @pattern("\\S")
+  delegatedDecision: string;
+
+  /** What the agent chose, in its words. */
+  @minLength(1)
+  @pattern("\\S")
+  statement: string;
+}
+
+/**
+ * One choice that the agent stated in a `rationale` entry of a claim. A choice
+ * under a decision of the plan names the decision unit by reference in
+ * `decision`. A choice under a delegated decision of the capsule only keeps
+ * the capsule's id in `delegatedDecision`. The key tells the two apart.
+ */
+@jsonSchema
+@oneOf
+union DesignChoiceV1 {
+  decision: DesignDecisionChoiceV1,
+  delegated: DesignDelegatedChoiceV1,
 }
 
 /** Fields that every result carries. Spread into each arm of `DesignUnitResultV1`. */

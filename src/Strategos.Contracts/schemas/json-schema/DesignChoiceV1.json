@@ -1,25 +1,13 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "DesignChoiceV1.json",
-    "type": "object",
-    "properties": {
-        "decision": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": "The decision that the choice is under: the reference of a decision unit,\nor the id of a delegated decision of the capsule."
+    "oneOf": [
+        {
+            "$ref": "DesignDecisionChoiceV1.json"
         },
-        "statement": {
-            "type": "string",
-            "minLength": 1,
-            "pattern": "\\S",
-            "description": "What the agent chose, in its words."
+        {
+            "$ref": "DesignDelegatedChoiceV1.json"
         }
-    },
-    "required": [
-        "decision",
-        "statement"
     ],
-    "description": "One choice that the agent stated in a `rationale` entry of a claim.",
-    "additionalProperties": false
+    "description": "One choice that the agent stated in a `rationale` entry of a claim. A choice\nunder a decision of the plan names the decision unit by reference in\n`decision`. A choice under a delegated decision of the capsule only keeps\nthe capsule's id in `delegatedDecision`. The key tells the two apart."
 }

@@ -6,43 +6,56 @@
 // =============================================================================
 #nullable enable
 
-using System.Collections.Generic;
+using System;
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 
 namespace Strategos.Contracts.Generated;
 
-/// <summary>
-/// One choice that the agent stated in a `rationale` entry of a claim.
-/// </summary>
-[JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
-public sealed record DesignChoiceV1 : IJsonOnDeserialized, IJsonOnSerializing
+[JsonConverter(typeof(DesignChoiceV1JsonConverter))]
+public abstract record DesignChoiceV1;
+
+public sealed class DesignChoiceV1JsonConverter : JsonConverter<DesignChoiceV1>
 {
-    /// <summary>
-    /// The decision that the choice is under: the reference of a decision unit,
-    /// or the id of a delegated decision of the capsule.
-    /// </summary>
-    [JsonPropertyName("decision")]
-    [JsonRequired]
-    public string Decision { get; init; } = default!;
+    public override bool HandleNull => true;
 
-    /// <summary>
-    /// What the agent chose, in its words.
-    /// </summary>
-    [JsonPropertyName("statement")]
-    [JsonRequired]
-    public string Statement { get; init; } = default!;
-
-    void IJsonOnDeserialized.OnDeserialized() =>
-        ValidateRequiredReferences();
-
-    void IJsonOnSerializing.OnSerializing() =>
-        ValidateRequiredReferences();
-
-    private void ValidateRequiredReferences()
+    public override DesignChoiceV1 Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(Decision, "DesignChoiceV1.decision");
-        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(Statement, "DesignChoiceV1.statement");
-        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Decision, "DesignChoiceV1.decision", required: true);
-        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Statement, "DesignChoiceV1.statement", required: true);
+        using var document = JsonDocument.ParseValue(ref reader);
+        var root = document.RootElement;
+        if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a structural union object.");
+        var match = -1;
+        if (root.TryGetProperty("decision", out _) && root.TryGetProperty("statement", out _))
+        {
+            if (match != -1) throw new JsonException("Ambiguous structural union.");
+            match = 0;
+        }
+        if (root.TryGetProperty("delegatedDecision", out _) && root.TryGetProperty("statement", out _))
+        {
+            if (match != -1) throw new JsonException("Ambiguous structural union.");
+            match = 1;
+        }
+        return match switch
+        {
+            0 => JsonSerializer.Deserialize(root, (JsonTypeInfo<DesignDecisionChoiceV1>)options.GetTypeInfo(typeof(DesignDecisionChoiceV1)))!,
+            1 => JsonSerializer.Deserialize(root, (JsonTypeInfo<DesignDelegatedChoiceV1>)options.GetTypeInfo(typeof(DesignDelegatedChoiceV1)))!,
+            _ => throw new JsonException("No structural union arm matches."),
+        };
+    }
+
+    public override void Write(Utf8JsonWriter writer, DesignChoiceV1 value, JsonSerializerOptions options)
+    {
+        switch (value)
+        {
+            case null: throw new JsonException("Structural union values cannot be null.");
+            case DesignDecisionChoiceV1 arm:
+                JsonSerializer.Serialize(writer, arm, (JsonTypeInfo<DesignDecisionChoiceV1>)options.GetTypeInfo(typeof(DesignDecisionChoiceV1)));
+                break;
+            case DesignDelegatedChoiceV1 arm:
+                JsonSerializer.Serialize(writer, arm, (JsonTypeInfo<DesignDelegatedChoiceV1>)options.GetTypeInfo(typeof(DesignDelegatedChoiceV1)));
+                break;
+            default: throw new JsonException("Unknown structural union arm.");
+        }
     }
 }

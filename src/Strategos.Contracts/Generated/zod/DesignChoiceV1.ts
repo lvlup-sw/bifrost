@@ -6,9 +6,9 @@
 
 import { z } from "zod";
 
-export const DesignChoiceV1Schema = z.strictObject({
-    "decision": z.string().min(1).regex(new RegExp("\\S")),
-    "statement": z.string().min(1).regex(new RegExp("\\S")),
-  });
+import { DesignDecisionChoiceV1Schema } from "./DesignDecisionChoiceV1.js";
+import { DesignDelegatedChoiceV1Schema } from "./DesignDelegatedChoiceV1.js";
+
+export const DesignChoiceV1Schema = z.union([DesignDecisionChoiceV1Schema, DesignDelegatedChoiceV1Schema]);
 
 export type DesignChoiceV1 = z.infer<typeof DesignChoiceV1Schema>;

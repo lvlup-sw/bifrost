@@ -122,6 +122,8 @@ export * from "./DesignApprovedDecisionUnitV1.js";
 export * from "./DesignChoiceV1.js";
 export * from "./DesignChosenDecisionResultV1.js";
 export * from "./DesignDecisionCheckV1.js";
+export * from "./DesignDecisionChoiceV1.js";
+export * from "./DesignDelegatedChoiceV1.js";
 export * from "./DesignDelegatedDecisionUnitV1.js";
 export * from "./DesignEvidenceV1.js";
 export * from "./DesignImplementsLinkV1.js";
