@@ -10,6 +10,9 @@ namespace Strategos.Execution;
 /// <param name="InteractiveBoost">How far to advance an interactive admission within its tenant's ranking.</param>
 public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost)
 {
+    /// <summary>Optional lower ceiling on total queued work for a tenant when admitting batch work.</summary>
+    public int? BatchPendingPerTenant { get; init; }
+
     /// <summary>The deployment's limits for an individual fairness key within a tenant.</summary>
     public LocalFairnessKeyLimits? FairnessKey { get; init; }
 

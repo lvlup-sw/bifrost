@@ -1,6 +1,6 @@
 using System.Collections.Frozen;
-using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
+using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 using Bifrost.Contracts;
@@ -48,10 +48,18 @@ public static class JobHttpRegistration
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(inputType);
         ArgumentNullException.ThrowIfNull(authorize);
-        _ = WireJson.Serialize(job);
-        _ = new OperationKey(inputSchema);
-        return services.AddSingleton(new JobHttpDefinition(job, inputSchema, authorize,
-            payload => ValidateInput(payload, inputType, validate)));
+        return services.AddBifrostHttpJob(RemoteJobInput.Create(job, inputSchema, inputType, validate), authorize);
+    }
+
+    /// <summary>Exposes the same job input contract used for trusted in-process submission.</summary>
+    public static IServiceCollection AddBifrostHttpJob(this IServiceCollection services, RemoteJobInput input,
+        Func<JobHttpPrincipal, JobHttpOperation, bool> authorize)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(authorize);
+        _ = new OperationKey(input.Schema);
+        return services.AddSingleton(new JobHttpDefinition(input, authorize));
     }
 
     /// <summary>Exposes a typed job declared in the compiled dispatcher manifest.</summary>
@@ -77,31 +85,13 @@ public static class JobHttpRegistration
         return services.AddBifrostHttpJob(new JobKeyV1(dispatcher.Header.ServiceKey, job.Name, job.Version),
             definition.InputSchema, inputType, authorize, validate);
     }
-
-    private static bool ValidateInput<T>(JsonElement payload, JsonTypeInfo<T> metadata, Func<T, bool>? validate)
-    {
-        T? value;
-        try
-        {
-            value = payload.Deserialize(metadata);
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-
-        return validate is null || (value is not null && validate(value));
-    }
 }
 
-internal sealed record JobHttpDefinition(
-    JobKeyV1 Job, string InputSchema,
-    Func<JobHttpPrincipal, JobHttpOperation, bool> Authorize,
-    Func<JsonElement, bool> Validate);
+internal sealed record JobHttpDefinition(RemoteJobInput Input, Func<JobHttpPrincipal, JobHttpOperation, bool> Authorize);
 
 internal sealed class JobHttpCatalog(IEnumerable<JobHttpDefinition> jobs)
 {
-    private readonly FrozenDictionary<JobKeyV1, JobHttpDefinition> jobs = jobs.ToFrozenDictionary(job => job.Job);
+    private readonly FrozenDictionary<JobKeyV1, JobHttpDefinition> jobs = jobs.ToFrozenDictionary(job => job.Input.Job);
 
     internal JobHttpDefinition? Find(JobKeyV1 job) => this.jobs.GetValueOrDefault(job);
 }

@@ -82,6 +82,11 @@ public sealed class DurableDispatchRoutes
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Limits.PerTenant);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.Pool);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(route.Pending.PerTenant);
+            if (route.Pending.RoutePerTenant is <= 0 || route.Pending.RoutePerTenant > route.Pending.PerTenant)
+            {
+                throw new ArgumentException("A route-specific pending limit must be positive and within the shared tenant limit.", nameof(routes));
+            }
+
             var binding = bindings.GetValueOrDefault((route.GraphDigest, job.Pool));
             if ((pool.FairnessKey is null) != (route.Limits.FairnessKey is null) ||
                 (pool.FairnessKey is null) != (binding is null))

@@ -5,12 +5,28 @@ using Strategos.Execution;
 namespace Strategos.Durable.Allocation;
 
 /// <summary>Bounds pending workflow admission separately from live worker capacity.</summary>
-public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant);
+public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
+{
+    /// <summary>Optional lower ceiling on all pending work for the tenant when admitting this job route.</summary>
+    /// <remarks>Set a lower ceiling on batch job routes to reserve admission headroom for interactive jobs in the same pool.</remarks>
+    public int? RoutePerTenant { get; init; }
+}
 
 internal readonly record struct ScheduledPendingIdentity(string Tenant, string Scope, long Generation, Guid InvocationId, string OperationKey);
 
 public sealed partial class PostgresAllocator
 {
+    /// <summary>Counts the exact pending reservations used by workflow admission for the trusted tenant and physical pool.</summary>
+    public async Task<long> ReadTenantPendingAsync(NpgsqlTransaction transaction, string pool, string tenant,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        await using var query = ReadCommand(transaction,
+            "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1 AND tenant = $2", pool, tenant);
+        return (long)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+    }
+
     internal async Task<IntentStatus> RecordWorkflowIntentAsync(
         NpgsqlTransaction transaction, AllocationRequest request, WorkflowPendingLimits pending, int priority,
         AllocationLimits limits, CancellationToken cancellationToken, bool adoptExisting = false)
@@ -88,7 +104,7 @@ public sealed partial class PostgresAllocator
                 AND ($7 IS NULL OR (SELECT count(*) FROM strategos_allocation.workflow_pending AS p
                     JOIN strategos_allocation.intent AS i ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
                     WHERE p.pool = $3 AND p.tenant = $1 AND i.fairness_key = $7) < $8)
-            """, request.Tenant, request.InvocationId, request.Pool, priority, pending.Pool, pending.PerTenant);
+            """, request.Tenant, request.InvocationId, request.Pool, priority, pending.Pool, pending.RoutePerTenant ?? pending.PerTenant);
         AddFairnessKey(reserve, request.FairnessKey);
         reserve.Parameters.AddWithValue(fairness?.Pending ?? 0);
         if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)

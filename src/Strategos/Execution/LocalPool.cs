@@ -43,12 +43,13 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 return new(LocalAdmissionOutcome.PoolFull);
             }
 
+            int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
             if (!this.tenants.TryGetValue(request.Tenant, out var tenant))
             {
                 tenant = new(request.Tenant);
                 this.tenants.Add(request.Tenant, tenant);
             }
-            else if (tenant.Pending >= limits.PendingPerTenant)
+            else if (tenant.Pending >= ceiling)
             {
                 return new(LocalAdmissionOutcome.TenantFull);
             }
@@ -84,6 +85,14 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         lock (this.gate)
         {
             return new(this.concurrencyTarget, this.active, limits.Concurrency);
+        }
+    }
+
+    internal int ReadTenantPending(string tenant)
+    {
+        lock (this.gate)
+        {
+            return this.tenants.TryGetValue(tenant, out var queue) ? queue.Pending : 0;
         }
     }
 

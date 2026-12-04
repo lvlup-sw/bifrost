@@ -146,6 +146,13 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
 
+    /// <summary>Reads queued work across classes for a trusted tenant and compiled pool.</summary>
+    public int ReadTenantPending(string pool, string tenant)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        return this.RequirePool(pool).ReadTenantPending(tenant);
+    }
+
     /// <summary>Finds aggregate health for an exact compiled pool key.</summary>
     public LocalPoolHealthSnapshot? FindPoolHealth(string pool)
     {
@@ -187,6 +194,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         if (!limits.TryGetValue(pool.Key, out var configured) || configured.Pending < pool.MinimumCapacity ||
             configured.Pending > pool.MaximumCapacity || configured.Pending <= 0 || configured.PendingPerTenant <= 0 ||
+            configured.BatchPendingPerTenant is <= 0 || configured.BatchPendingPerTenant > configured.PendingPerTenant ||
             configured.PendingPerTenant > configured.Pending || configured.Concurrency <= 0 || pool.PerTenantConcurrency <= 0 ||
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {

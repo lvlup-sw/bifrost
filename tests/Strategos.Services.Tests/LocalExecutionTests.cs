@@ -105,6 +105,27 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task BatchAdmissionsObserveTotalTenantBacklogAndLeaveInteractiveHeadroom()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var limits = Limits(8, 3, 1);
+        limits["shared"] = limits["shared"] with { BatchPendingPerTenant = 2 };
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest, limits, clock);
+        local.SetPoolConcurrencyTarget("shared", 0);
+        var interactive = Request("a", "interactive", clock) with { Class = PoolWorkClass.Interactive };
+        await Assert.That(local.TryDispatch(fixture.First, interactive).Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+        var attempts = await Task.WhenAll(Enumerable.Range(0, 4).Select(i =>
+            Task.Run(() => local.TryDispatch(fixture.First, Request("a", i.ToString(), clock)))));
+        await Assert.That(attempts.Count(a => a.Outcome == LocalAdmissionOutcome.Accepted)).IsEqualTo(1);
+        await Assert.That(local.ReadTenantPending("shared", "a")).IsEqualTo(2);
+        await Assert.That(local.TryDispatch(fixture.First, interactive with { InvocationId = Guid.NewGuid() }).Outcome)
+            .IsEqualTo(LocalAdmissionOutcome.Accepted);
+        await Assert.That(local.ReadTenantPending("shared", "a")).IsEqualTo(3);
+        await Assert.That(local.ReadTenantPending("shared", "b")).IsEqualTo(0);
+    }
+
+    [Test]
     public async Task CancellingPendingWorkReleasesCapacityAndAnotherTenantRunsDuringSaturation()
     {
         var fixture = Compile();

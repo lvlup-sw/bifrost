@@ -152,7 +152,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        if (!string.Equals(request.InputSchema, job.InputSchema, StringComparison.Ordinal) || !job.Validate(request.Input))
+        if (!job.Input.Accepts(request))
         {
             response.StatusCode = StatusCodes.Status400BadRequest;
             return;

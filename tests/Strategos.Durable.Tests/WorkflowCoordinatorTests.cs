@@ -559,6 +559,9 @@ public sealed partial class WorkflowCoordinatorTests
             return await documents.Query<WorkflowRunDocument>().Where(item => item.Run.Scope == scopeId).SingleOrDefaultAsync();
         }
 
+        public Task<long> CountTenantPendingAsync(string tenant) =>
+            this.ReadAllocationAsync((owner, tx) => owner.ReadTenantPendingAsync(tx, pool, tenant));
+
         public Task<AllocationReceipt?> FindReceiptAsync(DispatchIntent intent) => this.ReadAllocationAsync(
             (owner, tx) => owner.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, pool, intent.OperationKey));
 
@@ -622,11 +625,11 @@ public sealed partial class WorkflowCoordinatorTests
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
-            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null)
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
-            string pool = Pool + schema;
+            string pool = physicalPool ?? Pool + schema;
             var compiled = service ?? Compile(fork, approvalTimeout, supervisedRetry, terminalFirst,
                 keyed: fairnessKey is not null, relaxed: allocationLimits?.RelaxedPriority is not null);
             var bindings = new FixtureBindings(compiled.Coordinator);

@@ -20,6 +20,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
+using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 using Strategos.Wolverine;
@@ -120,7 +121,7 @@ public sealed partial class WorkflowCoordinatorTests
 
     private static async Task<WebApplication> StartProducerAdmissionAsync(CompiledService compiled, Fixture fixture, CancellationToken ct,
         Func<HttpContext, RequestDelegate, Task>? beforeAdmission = null, bool enablePoolSearch = true,
-        WorkflowRunIdentity? issueRun = null)
+        WorkflowRunIdentity? issueRun = null, RemoteJobInput? registeredInput = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -133,9 +134,17 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(fixture.RemoteOutcomeHistory);
         builder.Services.AddSingleton(fixture.RemoteAttemptHistory);
         builder.Services.AddSingleton(fixture.RemoteAttemptHistoryV2);
-        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
-            .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
+        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission();
+        if (registeredInput is null)
+        {
+            builder.Services.AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
+        }
+        else
+        {
+            builder.Services.AddBifrostHttpJob(registeredInput, (_, _) => true);
+        }
+
         var scopeSearch = fixture.RemoteWorkSearch;
         var poolSearch = fixture.RemotePoolWorkSearch;
         if (scopeSearch is not null || (poolSearch is not null && enablePoolSearch))
