@@ -94,7 +94,7 @@ using (var producer = Build(caller, false))
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
     var start = (JobStartResult.Accepted)await client.StartJobAsync(job, 4, "one", ct);
     first = start.Receipt;
-    second = ((JobStartResult.Accepted)await client.StartJobAsync(job, 6, "two", ct)).Receipt;
+    second = await HttpIngress.CommitAndLoseResponseAsync(scope.ServiceProvider, compiled.Dispatcher, worker.Key, job, caller, first, client, ct);
     Require(!start.Replayed && await client.StartJobAsync(job, 8, "full", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Full }, "first admission and capacity");
     await producer.StopAsync(ct);
 }
@@ -142,6 +142,7 @@ using (var restarted = Build(caller, true))
 
     Require(provider.Starts == 2 && renderer.Calls == 2 && (await supervisor.ReadProviderOccupancyAsync(tenant, ct)).Total == 0, "released provider budget");
     Require(await provider.RejectsStaleAsync(ct), "terminal launch fence");
+    await HttpIngress.CheckRestartAsync(scope.ServiceProvider, compiled.Dispatcher, worker.Key, job, caller, second, ct);
     await restarted.StopAsync(ct);
 }
 
@@ -156,7 +157,7 @@ using (var foreign = Build(caller with { TenantId = tenant + "-other" }, false))
 }
 
 await workerHost.StopAsync(ct);
-Console.WriteLine("PASS packaged one-job start, restart, scoped typed worker, declared dependency quota, parked launch, exact results and stale/foreign denial");
+Console.WriteLine("PASS packaged DI and authenticated HTTP origination, dropped HTTP response, restart, scoped typed worker, declared dependency quota, parked launch, exact results and stale/foreign denial");
 static void Require(bool condition, string operation)
 {
     if (!condition) throw new InvalidOperationException(operation);

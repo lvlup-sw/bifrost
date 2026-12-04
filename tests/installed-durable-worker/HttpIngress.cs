@@ -1,0 +1,118 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Bifrost.Contracts;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+internal static class HttpIngress
+{
+    public static async Task<ReceiptV1> CommitAndLoseResponseAsync(IServiceProvider services, DispatcherManifest role, VersionedKey key,
+        JobHandle<int, int> job, RemoteJobPrincipal principal, ReceiptV1 first, IJobClient direct, CancellationToken ct)
+    {
+        await using var app = await OpenAsync(services, role, key, principal, ct);
+        using var http = Connect(app, new HttpClientHandler(), "fixture");
+        var client = new JobClient(new BifrostClient(http), WorkerJson.Default.Options);
+        Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult.Accepted(first, true), "HTTP recovers DI receipt");
+        var invalid = new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
+        Require(await client.StartJobAsync(job, -1, "invalid", ct) == invalid && await direct.StartJobAsync(job, -1, "invalid", ct) == invalid,
+            "HTTP and DI validate the same input");
+
+        using var broken = Connect(app, new LoseAcceptedResponse(), "fixture");
+        try
+        {
+            await new JobClient(new BifrostClient(broken), WorkerJson.Default.Options).StartJobAsync(job, 6, "two", ct);
+            throw new InvalidOperationException("Expected a dropped HTTP response.");
+        }
+        catch (IOException ex) when (ex.Message == LoseAcceptedResponse.Marker)
+        {
+            // Receipt lookup below starts with only the authenticated tenant and original delivery.
+        }
+
+        var replay = (JobStartResult.Accepted)await client.RecoverAsync(job, "two", ct);
+        Require(replay.Replayed && replay.Receipt.OperationKey == "two" && replay == await direct.RecoverAsync(job, "two", ct), "lost response recovery");
+        Require(await client.StartJobAsync(job, 6, "two", ct) == replay && await direct.StartJobAsync(job, 6, "two", ct) == replay, "full-capacity replay");
+        Require(await client.StartJobAsync(job, 8, "two", ct) is JobStartResult.Rejected { Reason: JobStartFailure.Conflict }, "HTTP payload conflict");
+        using var foreign = Connect(app, new HttpClientHandler(), "other");
+        var hidden = await new JobClient(new BifrostClient(foreign), WorkerJson.Default.Options).RecoverAsync(job, "two", ct);
+        Require(hidden is JobStartResult.Rejected { Reason: JobStartFailure.NotFound }, "HTTP tenant visibility");
+        return replay.Receipt;
+    }
+
+    public static async Task CheckRestartAsync(IServiceProvider services, DispatcherManifest role, VersionedKey key,
+        JobHandle<int, int> job, RemoteJobPrincipal principal, ReceiptV1 receipt, CancellationToken ct)
+    {
+        await using var app = await OpenAsync(services, role, key, principal, ct);
+        using var http = Connect(app, new HttpClientHandler(), "fixture");
+        var client = new JobClient(new BifrostClient(http), WorkerJson.Default.Options);
+        var work = Guid.Parse(receipt.WorkId);
+        Require(await client.RecoverAsync(job, "two", ct) == new JobStartResult.Accepted(receipt, true) &&
+            (await client.GetStatusAsync(job, work, ct))?.Receipt == receipt && (await client.GetResultAsync(job, work, ct))?.Value == 12,
+            "HTTP recovery, status and typed result after restart");
+    }
+
+    private static async Task<WebApplication> OpenAsync(IServiceProvider services, DispatcherManifest role, VersionedKey key,
+        RemoteJobPrincipal principal, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddSingleton(principal);
+        builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, Authentication>("fixture", _ => { });
+        builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobStore>());
+        builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobResults>());
+        builder.Services.AddBifrostJobHttp().AddBifrostHttpJob(role, key, WorkerJson.Default.Int32,
+            (caller, _) => caller.ActorId == "producer", input => input >= 0);
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapBifrostJobHttp();
+        await app.StartAsync(ct);
+        return app;
+    }
+
+    private static HttpClient Connect(WebApplication app, HttpMessageHandler handler, string token)
+    {
+        var http = new HttpClient(handler) { BaseAddress = new Uri(app.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return http;
+    }
+
+    private static void Require(bool condition, string operation)
+    {
+        if (!condition) throw new InvalidOperationException(operation);
+    }
+
+    private sealed class LoseAcceptedResponse() : DelegatingHandler(new HttpClientHandler())
+    {
+        internal const string Marker = "The committed first response was lost.";
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            using var response = await base.SendAsync(request, cancellationToken);
+            Require(response.StatusCode == HttpStatusCode.Accepted, $"Expected 202 before dropping response, got {response.StatusCode}.");
+            throw new IOException(Marker);
+        }
+    }
+
+    private sealed class Authentication(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory log, UrlEncoder encoder,
+        RemoteJobPrincipal identity) : AuthenticationHandler<AuthenticationSchemeOptions>(options, log, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var tenant = Request.Headers.Authorization.ToString() switch { "Bearer fixture" => identity.TenantId, "Bearer other" => identity.TenantId + "-foreign", _ => null };
+            if (tenant is null) return Task.FromResult(AuthenticateResult.NoResult());
+            var claims = new[] { new Claim(JobHttpClaimsResolver.TenantClaim, tenant), new Claim(ClaimTypes.NameIdentifier, identity.ActorId) };
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
+        }
+    }
+}

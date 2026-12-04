@@ -7,6 +7,8 @@
   </PropertyGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="LevelUp.Bifrost.AspNetCore" Version="[$(CandidateVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Durable" Version="[$(CandidateVersion)]" />
   </ItemGroup>
 </Project>

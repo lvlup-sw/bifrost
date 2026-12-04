@@ -119,7 +119,7 @@ public sealed class DurableStandaloneJobStore(
                     // Re-drive the original persisted admission through the durable dispatcher after commit.
                     await context.Outbox.SendAsync(wake).ConfigureAwait(false);
                     await context.ObserveWriteAsync("standalone-admission", ct).ConfigureAwait(false);
-                    return new JobStartResult.Accepted(DurableRemoteJobAdmission.Receipt(start.Job, intent, receipt), false);
+                    return new JobStartResult.Accepted(ProducerReceipt(visit, receipt), false);
                 }, cancellationToken).ConfigureAwait(false);
         }
         catch (AdmissionRejected reject)
@@ -168,7 +168,7 @@ public sealed class DurableStandaloneJobStore(
         }
 
         var status = await allocator.FindStatusAsync(tx, visit.Visit.Intent, visit.Route.Pool, cancellationToken).ConfigureAwait(false);
-        return status is null ? null : DurableRemoteJobAdmission.Status(status, DurableRemoteJobAdmission.Receipt(job, visit.Visit.Intent, status.Receipt));
+        return status is null ? null : DurableRemoteJobAdmission.Status(status, ProducerReceipt(visit, status.Receipt));
     }
 
     /// <inheritdoc />
@@ -209,12 +209,19 @@ public sealed class DurableStandaloneJobStore(
             evidence?.Artifact?.Reference);
     }
 
+    // The allocator addresses its visit by its internal operation. Producers recover by the original delivery key.
+    private static ReceiptV1 ProducerReceipt(WorkflowVisitDocument visit, AllocationReceipt receipt)
+    {
+        var key = visit.Origin!.Key;
+        return DurableRemoteJobAdmission.Receipt(key.Job, visit.Visit.Intent, receipt) with { OperationKey = key.DeliveryKey };
+    }
+
     private async Task<JobStartResult> ReplayAsync(NpgsqlTransaction tx, WorkflowVisitDocument visit, CancellationToken ct)
     {
         var intent = visit.Visit.Intent;
         var receipt = await allocator.FindReceiptAsync(tx, intent.Run.Tenant, intent.Run.Scope, visit.Route.Pool, intent.OperationKey, ct).ConfigureAwait(false);
         return receipt is null ? new JobStartResult.Rejected(JobStartFailure.Expired) :
-            new JobStartResult.Accepted(DurableRemoteJobAdmission.Receipt(visit.Origin!.Key.Job, intent, receipt), true);
+            new JobStartResult.Accepted(ProducerReceipt(visit, receipt), true);
     }
 
     private async ValueTask<JobStartResult.Rejected?> DenialAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation, CancellationToken ct)
