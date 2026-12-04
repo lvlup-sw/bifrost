@@ -473,6 +473,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteWorkflowPoolWorkSearch? RemotePoolWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowPoolWorkSearch>();
 
+        public IDurableExternalWaitHistory ExternalWaitHistory => scope.ServiceProvider.GetRequiredService<IDurableExternalWaitHistory>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -484,6 +486,17 @@ public sealed partial class WorkflowCoordinatorTests
             IWorkerIsolationDeployments deployments, IWorkerIsolationBackend backend, RecoveryRuntimeSession? recovery = null) =>
             new(inspector, this.Documents, scope.ServiceProvider.GetRequiredService<PostgresAllocator>(),
                 runnerStore, deployments, backend, recovery);
+
+        public async Task MakeExternalRecheckDueAsync(SupervisedClaim claim)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var command = new NpgsqlCommand(
+                "UPDATE strategos_allocation.intent SET external_recheck_at = clock_timestamp() " +
+                "WHERE tenant = $1 AND work_id = $2 AND external_recheck_at IS NOT NULL", connection);
+            command.Parameters.AddWithValue(claim.Address.Tenant);
+            command.Parameters.AddWithValue(claim.WorkId);
+            await Assert.That(await command.ExecuteNonQueryAsync()).IsEqualTo(1);
+        }
 
         public async Task ExpireLeaseAsync(SupervisedClaim claim)
         {
@@ -705,6 +718,7 @@ public sealed partial class WorkflowCoordinatorTests
                         options.Services.AddStrategosJournalWorkerEffectReconciliation();
                     }
 
+                    options.Services.AddStrategosDurableWorkerLaunchHistory();
                     options.Services.AddSingleton(supervisedLimits!);
                     if (supervisorOverride is not null)
                     {

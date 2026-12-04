@@ -45,6 +45,12 @@ public sealed class AttemptSupervisor
         ArgumentNullException.ThrowIfNull(transactions);
         ArgumentNullException.ThrowIfNull(allocator);
         ArgumentNullException.ThrowIfNull(limits);
+        if (limits.TenantProviderPermits is { } tenantPermits)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(tenantPermits, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(tenantPermits, limits.ProviderPermits);
+        }
+
         ArgumentNullException.ThrowIfNull(documents);
         this.outcomes = outcomes ?? throw new ArgumentNullException(nameof(outcomes));
         this.launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
@@ -81,6 +87,13 @@ public sealed class AttemptSupervisor
         }
 
         return this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+    }
+
+    /// <summary>Reads trusted dispatcher occupancy, including external waits awaiting confirmed termination.</summary>
+    public Task<SupervisorProviderOccupancy> ReadProviderOccupancyAsync(string tenant, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        return this.store.ReadOccupancyAsync(tenant, cancellationToken);
     }
 
     /// <summary>Claims one admitted visit through the existing allocator, or returns null while another supervisor owns it.</summary>
@@ -190,7 +203,12 @@ public sealed class AttemptSupervisor
             return new(SupervisorDisposition.LeaseLost, launch.Id);
         }
 
-        if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline || now >= launch.WaitUntil)
+        if (now >= launch.WaitUntil)
+        {
+            return await this.EndExternalWaitAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline)
         {
             return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
         }
@@ -213,12 +231,17 @@ public sealed class AttemptSupervisor
             case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
                 return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
             case IsolatedWorkerState.ExternalWait:
-                if (!await this.store.WaitAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+                if (!await this.store.WaitAsync(claim, launch.Id, seen, cancellationToken).ConfigureAwait(false))
                 {
                     return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
                 }
 
-                break;
+                if (seen.RecheckAt.HasValue)
+                {
+                    DurableExecutionTelemetry.RecordExternalRecheck();
+                }
+
+                return new(seen.RecheckAt.HasValue ? SupervisorDisposition.ScheduledRecheck : SupervisorDisposition.Waiting, launch.Id);
             case IsolatedWorkerState.Succeeded:
                 return await this.CompleteAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
             case IsolatedWorkerState.Failed:
@@ -288,6 +311,29 @@ public sealed class AttemptSupervisor
         }
 
         return result;
+    }
+
+    private async Task<SupervisorResult> EndExternalWaitAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            if (result.Disposition != SupervisorDisposition.Waiting)
+            {
+                return result;
+            }
+        }
+        catch (WorkerLaunchUncertainException)
+        {
+            // Retirement continues to hold the provider reservation until the runner confirms termination.
+        }
+
+        var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");
+        var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, review,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
+            ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
     }
 
     private async Task<SupervisorResult> StopAsync(

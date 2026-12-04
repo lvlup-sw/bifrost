@@ -92,6 +92,18 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     return (SupervisorDisposition.Throttled, last);
                 }
 
+                if (limits.TenantProviderPermits is { } tenantLimit)
+                {
+                    var tenant = claim.Address.Tenant;
+                    var held = await context.Documents.Query<WorkflowSupervisorLaunch>()
+                        .CountAsync(entry => entry.Budget == limits.Budget && entry.Request.Address.Tenant == tenant &&
+                            entry.Phase != SupervisorLaunchPhase.Closed, ct).ConfigureAwait(false);
+                    if (held >= tenantLimit)
+                    {
+                        return (SupervisorDisposition.Throttled, last);
+                    }
+                }
+
                 Guid id = Guid.NewGuid();
                 var effect = last?.Request.EffectId ?? visit.InheritedEffectId ?? Guid.NewGuid();
                 var input = JsonSerializer.Deserialize<JsonElement>(intent.InputBytes.AsSpan());
@@ -163,6 +175,20 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             .Take(limits.ProviderPermits).ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    internal async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken)
+    {
+        // One snapshot of the active reservations, bounded by the provider budget.
+        await using var read = documents.QuerySession();
+        var budget = limits.Budget;
+        var active = await read.Query<WorkflowSupervisorLaunch>()
+            .Where(launch => launch.Budget == budget && launch.Phase != SupervisorLaunchPhase.Closed)
+            .Select(launch => new { Tenant = launch.Request.Address.Tenant, launch.Phase })
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return new(active.Count, active.Count(entry => entry.Tenant == tenant),
+            active.Count(entry => entry.Phase == SupervisorLaunchPhase.ExternalWait),
+            active.Count(entry => entry.Tenant == tenant && entry.Phase == SupervisorLaunchPhase.ExternalWait));
+    }
+
     internal async Task<bool> IsRetiredAsync(Guid launchId, CancellationToken cancellationToken)
     {
         await using var read = documents.QuerySession();
@@ -206,7 +232,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address),
             (context, ct) => RenewAsync(context, claim, null, ct), cancellationToken);
 
-    internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken) =>
+    internal Task<bool> WaitAsync(SupervisedClaim claim, Guid launchId, IsolatedWorkerObservation observation, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync(ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
         {
             var now = await RenewAsync(context, claim, null, ct).ConfigureAwait(false);
@@ -216,21 +242,53 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return false;
             }
 
-            if (launch.Phase == SupervisorLaunchPhase.ExternalWait)
+            var until = launch.WaitUntil ?? now!.Value.Add(limits.ExternalWait);
+            if (until > launch.Request.ExecutionDeadline)
             {
-                return now < launch.WaitUntil;
+                until = launch.Request.ExecutionDeadline;
             }
 
-            var budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
-            if (budget.Waits >= limits.WaitSlots)
+            if (now >= until)
             {
                 return false;
             }
 
-            var due = now!.Value.Add(limits.ExternalWait);
-            var until = due < launch.Request.ExecutionDeadline ? due : launch.Request.ExecutionDeadline;
-            context.Documents.Store(launch with { Phase = SupervisorLaunchPhase.ExternalWait, WaitUntil = until });
-            context.Documents.Store(budget with { Cpu = budget.Cpu - 1, Waits = budget.Waits + 1 });
+            WorkflowSupervisorBudget? budget = null;
+            if (launch.Phase != SupervisorLaunchPhase.ExternalWait)
+            {
+                budget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
+                if (budget.Waits >= limits.WaitSlots)
+                {
+                    return false;
+                }
+            }
+
+            DateTimeOffset? recheckAt = observation.RecheckAt is { } requested && requested > until ? until : observation.RecheckAt;
+            if (recheckAt is { } next &&
+                !await PostgresAllocator.ReleaseForExternalRecheckAsync(context.Transaction, claim.Address.Tenant, claim.WorkId,
+                    claim.LeaseId, next, ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            if (budget is not null)
+            {
+                context.Documents.Store(budget with { Cpu = budget.Cpu - 1, Waits = budget.Waits + 1 });
+            }
+
+            if (budget is not null || recheckAt is not null)
+            {
+                var reason = observation.WaitReason is { Length: > 0 and <= 256 } supplied ? supplied : "External operation pending.";
+                context.Documents.Store(launch with
+                {
+                    Phase = SupervisorLaunchPhase.ExternalWait,
+                    WaitUntil = until,
+                    RecheckAt = recheckAt,
+                    WaitReason = reason,
+                    WaitCount = launch.WaitCount + 1,
+                });
+            }
+
             await context.ObserveWriteAsync("supervisor-external-wait", ct).ConfigureAwait(false);
             return true;
         }, cancellationToken);
@@ -295,7 +353,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             {
                 Phase = SupervisorLaunchPhase.Closed,
                 ClosedAt = now,
-                RetryAt = canRetry && launch.Number < launch.MaxAttempts ? now!.Value.Add(launch.RetryDelay) : null,
+                RetryAt = canRetry && launch.Number < launch.MaxAttempts && !(now >= launch.WaitUntil) ? now!.Value.Add(launch.RetryDelay) : null,
                 ActualSpend = actualSpend,
                 Outcome = outcome,
                 Reason = reason,

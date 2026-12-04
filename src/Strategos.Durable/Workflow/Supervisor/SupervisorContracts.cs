@@ -47,6 +47,9 @@ public sealed record SupervisorLimits
     /// <summary>The maximum in-flight provider operations, including external waits.</summary>
     public int ProviderPermits { get; }
 
+    /// <summary>The optional concurrent provider limit per tenant within this shared budget.</summary>
+    public int? TenantProviderPermits { get; init; }
+
     /// <summary>The provider spend allowance in deployment-defined integer units.</summary>
     public long SpendLimit { get; }
 
@@ -65,6 +68,9 @@ public sealed record SupervisorLimits
     /// <summary>The deployment default for jobs that omit an execution timeout.</summary>
     public TimeSpan ExecutionTimeout { get; }
 }
+
+/// <summary>Active provider reservations for a trusted dispatcher, across its budget and for one tenant.</summary>
+public sealed record SupervisorProviderOccupancy(int Total, int Tenant, int Waiting, int TenantWaiting);
 
 /// <summary>The existing dispatcher claim and its exact durable workflow visit.</summary>
 public sealed record SupervisedClaim(DispatchAddress Address, Guid WorkId, Guid LeaseId);
@@ -115,6 +121,12 @@ public sealed record IsolatedWorkerObservation(
     [property: JsonRequired] IsolatedWorkerState State, long? ActualSpend = null, WorkerResultArtifact? Artifact = null,
     JsonElement Result = default, string? ActivationId = null, string? ExecutableDigest = null)
 {
+    /// <summary>For an external wait, releases the dispatcher claim until the next observation or the pinned deadline.</summary>
+    public DateTimeOffset? RecheckAt { get; init; }
+
+    /// <summary>A bounded operator-readable reason for this external wait.</summary>
+    public string? WaitReason { get; init; }
+
     /// <summary>The epoch independently verified by the runner.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
 }
@@ -200,6 +212,9 @@ public enum SupervisorDisposition
 
     /// <summary>The result entered the normal leased outcome transaction.</summary>
     Committed,
+
+    /// <summary>The external operation keeps its launch reservation and releases the current claim until its scheduled recheck.</summary>
+    ScheduledRecheck,
 }
 
 /// <summary>A poll result with the saved launch identity when available.</summary>

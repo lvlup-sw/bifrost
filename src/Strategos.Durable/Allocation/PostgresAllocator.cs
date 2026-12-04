@@ -14,7 +14,7 @@ namespace Strategos.Durable.Allocation;
 /// <param name="observer">Optional execution checkpoints for fault injection.</param>
 public sealed partial class PostgresAllocator(ITransactionObserver? observer = null)
 {
-    private const int CurrentSchemaVersion = 11;
+    private const int CurrentSchemaVersion = 12;
 
     /// <summary>Creates the allocation schema during host migration.</summary>
     /// <param name="transaction">The caller's active read-committed transaction.</param>
@@ -80,9 +80,14 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await ApplyMigrationAsync(transaction, "010_AttemptCompletion", cancellationToken).ConfigureAwait(false);
         }
 
-        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        if (await ClaimMigrationAsync(transaction, 11, cancellationToken).ConfigureAwait(false))
         {
             await ApplyMigrationAsync(transaction, "011_WorkPoolSearch", cancellationToken).ConfigureAwait(false);
+        }
+
+        if (await ClaimMigrationAsync(transaction, CurrentSchemaVersion, cancellationToken).ConfigureAwait(false))
+        {
+            await ApplyMigrationAsync(transaction, "012_ExternalRecheck", cancellationToken).ConfigureAwait(false);
         }
     }
 

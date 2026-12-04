@@ -80,7 +80,7 @@ internal sealed partial class SupervisorPollingService(
             try
             {
                 var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
-                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost)
+                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost or SupervisorDisposition.ScheduledRecheck)
                 {
                     this.claims.Remove(claim.WorkId);
                 }

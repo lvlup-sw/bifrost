@@ -16,6 +16,7 @@ public sealed partial class PostgresAllocator
             FROM strategos_allocation.intent AS i
             JOIN strategos_allocation.generation AS g USING (tenant, scope, generation)
             WHERE i.pool = ANY($1) AND i.work_id > $2 AND i.outcome_kind IS NULL
+                AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
             ORDER BY i.work_id
             LIMIT $3
@@ -28,6 +29,18 @@ public sealed partial class PostgresAllocator
         }
 
         return candidates;
+    }
+
+    internal static async Task<bool> ReleaseForExternalRecheckAsync(
+        NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, DateTimeOffset recheckAt, CancellationToken ct)
+    {
+        await using var command = Command(transaction, """
+            UPDATE strategos_allocation.intent
+            SET external_recheck_at = $4, lease_id = NULL, lease_expires_at = NULL
+            WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND lease_expires_at > clock_timestamp()
+                AND outcome_kind IS NULL
+            """, tenant, workId, leaseId, recheckAt.ToUniversalTime());
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
     }
 
     internal static async Task<DateTimeOffset?> RenewSupervisedLeaseAsync(

@@ -88,6 +88,106 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task ScheduledExternalRechecksRelinquishClaimAndKeepIdentityAndFailureBudget()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
+        var limits = NewSupervisorLimits();
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, supervisedRetry: true);
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var claim = await StartSupervisedAsync(fixture);
+        var launch = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        var visit = (await fixture.ReadVisitAsync(claim.Address.InvocationId))!.Visit.Intent;
+        var job = ToWire(visit).Job;
+        var principal = new RemoteJobPrincipal(claim.Address.Tenant, "producer");
+        DateTimeOffset? deadline = null;
+        for (int poll = 0; poll < 4; poll++)
+        {
+            runner.Wait(launch, DateTimeOffset.UtcNow.AddMinutes(30));
+            var waiting = await supervisor.AdvanceAsync(claim);
+            await Assert.That(waiting.Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+            await Assert.That(waiting.LaunchId).IsEqualTo(launch);
+            await Assert.That(await supervisor.ClaimAsync(claim.Address, claim.WorkId)).IsNull();
+            await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.LeaseLost);
+
+            var waits = (await fixture.ExternalWaitHistory.ReadAsync(principal, job, claim.WorkId, 0, 5))!;
+            var observed = waits.Single();
+            deadline ??= observed.Deadline;
+            await Assert.That(observed.Deadline).IsEqualTo(deadline.Value);
+            await Assert.That(observed.RecheckAt).IsEqualTo(deadline);
+            await Assert.That(observed.Observations).IsEqualTo((long)poll + 1);
+            await Assert.That(observed.Reason).IsEqualTo("renderer busy");
+            await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new("foreign", "producer"), job, claim.WorkId, 0, 5)).IsNull();
+
+            await fixture.MakeExternalRecheckDueAsync(claim);
+            supervisor = fixture.NewSupervisor(runner, limits);
+            runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+            var resumed = (await supervisor.ClaimAsync(claim.Address, claim.WorkId))!;
+            await Assert.That(resumed.LeaseId).IsNotEqualTo(claim.LeaseId);
+            claim = resumed;
+        }
+
+        runner.Fail(launch);
+        await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var retried = (await supervisor.AdvanceAsync(claim)).LaunchId!.Value;
+        await Assert.That(retried).IsNotEqualTo(launch);
+        await Assert.That(runner.EffectIdFor(retried)).IsEqualTo(runner.EffectIdFor(launch));
+        await Assert.That(runner.StartCount).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task ExpiredExternalWaitEntersReviewAndRetainsPermitUntilConfirmedStop()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false, ConfirmStop = false };
+        var limits = new SupervisorLimits("external-" + Guid.NewGuid().ToString("N"), 1, 1, 6, 3, 1,
+            TimeSpan.FromMilliseconds(500), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(2));
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            allocationLimits: new(2, 2));
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var first = await StartSupervisedAsync(fixture);
+        var second = await StartSupervisedAsync(fixture);
+        var original = (await supervisor.AdvanceAsync(first)).LaunchId!.Value;
+        runner.Wait(original, DateTimeOffset.UtcNow.AddMinutes(30));
+        await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Task.Delay(TimeSpan.FromMilliseconds(550));
+        var due = (await supervisor.ClaimAsync(first.Address, first.WorkId))!;
+        await Assert.That((await supervisor.AdvanceAsync(due)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+        var settled = (await fixture.FindOutcomeAsync(first.Address.Tenant, first.WorkId, 1))!;
+        await Assert.That(settled.Outcome.Kind).IsEqualTo(AllocationOutcomeKind.ReviewRequired);
+        await Assert.That(await supervisor.SweepRetiredAsync(2)).IsZero();
+        await Assert.That((await supervisor.AdvanceAsync(second)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        runner.ConfirmStop = true;
+        await Assert.That(await supervisor.SweepRetiredAsync(2)).IsEqualTo(1);
+        await Assert.That(await supervisor.SweepRetiredAsync(2)).IsZero();
+        await Assert.That((await supervisor.AdvanceAsync(second)).LaunchId).IsNotNull();
+    }
+
+    [Test]
+    public async Task TenantAndAggregateProviderLimitsCountParkedExternalOperations()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = NewSupervisorLimits() with { TenantProviderPermits = 1 };
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits,
+            allocationLimits: new(4, 4));
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        var first = await StartSupervisedAsync(fixture);
+        var sameTenant = await StartSupervisedAsync(fixture);
+        var other = await StartSupervisedAsync(fixture, "other-tenant");
+        var third = await StartSupervisedAsync(fixture, "third-tenant");
+        var launch = (await supervisor.AdvanceAsync(first)).LaunchId!.Value;
+        runner.Wait(launch, DateTimeOffset.UtcNow.AddMinutes(30));
+        await Assert.That((await supervisor.AdvanceAsync(first)).Disposition).IsEqualTo(SupervisorDisposition.ScheduledRecheck);
+        await Assert.That((await supervisor.AdvanceAsync(sameTenant)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        await Assert.That((await supervisor.AdvanceAsync(other)).LaunchId).IsNotNull();
+        await Assert.That((await supervisor.AdvanceAsync(third)).Disposition).IsEqualTo(SupervisorDisposition.Throttled);
+        await Assert.That(await supervisor.ReadProviderOccupancyAsync(first.Address.Tenant)).IsEqualTo(new SupervisorProviderOccupancy(2, 1, 1, 1));
+        await Assert.That(await supervisor.ReadProviderOccupancyAsync(other.Address.Tenant)).IsEqualTo(new SupervisorProviderOccupancy(2, 1, 1, 0));
+        await Assert.That(runner.StartCount).IsEqualTo(2);
+    }
+
+    [Test]
     public async Task SupersessionReclaimsTheRetiredLaunchOnlyAfterTheRunnerStopsIt()
     {
         var runner = new SupervisorRunner { LoseResponse = false };
@@ -400,10 +500,10 @@ public sealed partial class WorkflowCoordinatorTests
         new("test-" + Guid.NewGuid().ToString("N"), 1, 2, 6, 3, 1, TimeSpan.FromSeconds(15),
             TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(1));
 
-    private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture)
+    private static async Task<SupervisedClaim> StartSupervisedAsync(Fixture fixture, string tenant = "tenant-test")
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var intent = (await fixture.Coordinator.StartAsync(fixture.NewRun(tenant), Json(2), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
         var work = await fixture.WaitForAsync("supervised visit admission", async () => (await fixture.ReadVisitAsync(intent.InvocationId))?.Visit.WorkId);
         return (await fixture.Supervisor.ClaimAsync(intent.Address, work, timeout.Token))!;
     }
@@ -420,6 +520,8 @@ public sealed partial class WorkflowCoordinatorTests
         public RecoveryEpoch? ExpectedRecoveryEpoch { get; init; }
 
         public bool LoseResponse { get; init; } = true;
+
+        public bool ConfirmStop { get; set; } = true;
 
         public bool CaptureOnly { get; init; }
 
@@ -468,6 +570,11 @@ public sealed partial class WorkflowCoordinatorTests
 
         public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken)
         {
+            if (!this.ConfirmStop)
+            {
+                return ValueTask.FromResult(new IsolatedWorkerObservation(IsolatedWorkerState.Unknown));
+            }
+
             this.Observe(launchId, new(IsolatedWorkerState.Stopped, ActualSpend: 1));
             return this.LookupAsync(launchId, cancellationToken);
         }
@@ -479,7 +586,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 
-        public void Wait(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.ExternalWait));
+        public void Wait(Guid launchId, DateTimeOffset? recheckAt = null) =>
+            this.Observe(launchId, new IsolatedWorkerObservation(IsolatedWorkerState.ExternalWait) { RecheckAt = recheckAt, WaitReason = "renderer busy" });
 
         public void Fail(Guid launchId) => this.Observe(launchId, new(IsolatedWorkerState.Failed));
 

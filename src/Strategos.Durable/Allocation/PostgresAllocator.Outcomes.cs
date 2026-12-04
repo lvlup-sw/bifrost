@@ -38,9 +38,10 @@ public sealed partial class PostgresAllocator
                 SELECT i.lease_id AS prior_lease, timing.now
                 FROM strategos_allocation.intent i CROSS JOIN timing
                 WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $5 AND i.outcome_kind IS NULL
+                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
                     AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
             ), claimed AS (
-                UPDATE strategos_allocation.intent i SET lease_id = $3, lease_expires_at = eligible.now + $4
+                UPDATE strategos_allocation.intent i SET external_recheck_at = NULL, lease_id = $3, lease_expires_at = eligible.now + $4
                 FROM eligible
                 WHERE i.tenant = $1 AND i.work_id = $2
                 RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at
@@ -270,14 +271,15 @@ public sealed partial class PostgresAllocator
             """
             WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now), revised AS (
                 UPDATE strategos_allocation.intent i
-                SET outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
+                SET external_recheck_at = NULL, outcome_kind = $3, revision = revision + 1, lease_id = NULL, lease_expires_at = NULL
                 FROM timing
                 WHERE i.tenant = $1 AND i.work_id = $2 AND i.generation = $11 AND (
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
                         AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
                         AND (($12 AND i.outcome_kind IS NULL
-                                AND (($3 = 3 AND i.lease_id IS NULL) OR ($3 = 4 AND i.lease_id IS NOT NULL)))
+                                AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL)
+                                    OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL))))
                             OR (NOT $12 AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
                 RETURNING i.tenant, i.work_id, i.revision, timing.now

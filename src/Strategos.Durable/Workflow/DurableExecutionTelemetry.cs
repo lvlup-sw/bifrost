@@ -11,6 +11,7 @@ internal static class DurableExecutionTelemetry
     private static readonly Counter<long> Admissions = Meter.CreateCounter<long>("bifrost.dispatch.admissions", "{attempt}");
     private static readonly Counter<long> Grants = Meter.CreateCounter<long>("bifrost.dispatch.grants", "{receipt}");
     private static readonly Counter<long> Waits = Meter.CreateCounter<long>("bifrost.dispatch.admission_waits", "{attempt}");
+    private static readonly Counter<long> ExternalRechecks = Meter.CreateCounter<long>("bifrost.dispatch.external_rechecks", "{wait}");
     private static readonly Counter<long> Outcomes = Meter.CreateCounter<long>("bifrost.dispatch.outcomes", "{revision}");
     private static readonly Counter<long> Failures = Meter.CreateCounter<long>("bifrost.dispatch.failures", "{revision}");
 
@@ -25,6 +26,17 @@ internal static class DurableExecutionTelemetry
 
     private static readonly Counter<long> ScheduleArchives =
         Meter.CreateCounter<long>("bifrost.scheduling.archived", "{occurrence}");
+
+    internal static void RecordExternalRecheck()
+    {
+        try
+        {
+            ExternalRechecks.Add(1);
+        }
+        catch (Exception)
+        {
+        }
+    }
 
     // Measurement listeners cannot change a committed archive.
     internal static void RecordScheduleArchive(int count)
