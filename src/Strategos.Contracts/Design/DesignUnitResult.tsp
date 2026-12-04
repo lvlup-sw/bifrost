@@ -201,7 +201,18 @@ model DesignChosenDecisionResultV1 {
   choices: DesignChoiceV1[];
 }
 
-/** The result of a decision whose tasks settled while the decision was bound. */
+/** A note on the check of a decision whose result is `settled-under` (DR-11). */
+@jsonSchema
+enum DesignCheckNoteV1 {
+  /** The check passed on the base commit and on the final tree, so it cannot fail. */
+  `cannot-fail`,
+}
+
+/**
+ * The result of a decision whose tasks settled while the decision was bound.
+ * A decision with a check is `settled-under` only when the check passed on
+ * both trees (DR-11), and then the result carries that note.
+ */
 @extension("additionalProperties", false)
 model DesignSettledUnderDecisionResultV1 {
   /** The result is of a decision. */
@@ -210,6 +221,19 @@ model DesignSettledUnderDecisionResultV1 {
 
   /** The tasks of the decision settled while the decision was bound. */
   level: "settled-under";
+
+  /**
+   * The note on the check of the decision. Omitted when the decision has no
+   * check. The result does not hold the decision, so the schema does not
+   * check that rule.
+   */
+  checkNote?: DesignCheckNoteV1;
+
+  /**
+   * The choices that the agent stated under a delegated decision. Omitted
+   * when the agent stated none or the decision was not delegated.
+   */
+  choices?: DesignChoiceV1[];
 }
 
 /**
@@ -241,6 +265,12 @@ model DesignVerifiedDecisionResultV1 {
 
   /** The outcome of the check on the final tree. */
   finalOutcome: "passed";
+
+  /**
+   * The choices that the agent stated under a delegated decision. Omitted
+   * when the agent stated none or the decision was not delegated.
+   */
+  choices?: DesignChoiceV1[];
 }
 
 /**

@@ -75,6 +75,13 @@ public sealed record DesignVerifiedDecisionResultV1 : DesignUnitResultV1, IJsonO
     [JsonRequired]
     public string FinalOutcome { get; init; } = "passed";
 
+    /// <summary>
+    /// The choices that the agent stated under a delegated decision. Omitted
+    /// when the agent stated none or the decision was not delegated.
+    /// </summary>
+    [JsonPropertyName("choices")]
+    public IReadOnlyList<DesignChoiceV1>? Choices { get; init; }
+
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 

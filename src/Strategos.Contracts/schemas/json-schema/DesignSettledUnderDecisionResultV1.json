@@ -24,6 +24,17 @@
             "type": "string",
             "const": "settled-under",
             "description": "The tasks of the decision settled while the decision was bound."
+        },
+        "checkNote": {
+            "$ref": "DesignCheckNoteV1.json",
+            "description": "The note on the check of the decision. Omitted when the decision has no\ncheck. The result does not hold the decision, so the schema does not\ncheck that rule."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "The choices that the agent stated under a delegated decision. Omitted\nwhen the agent stated none or the decision was not delegated."
         }
     },
     "required": [
@@ -32,6 +43,6 @@
         "batchId",
         "level"
     ],
-    "description": "The result of a decision whose tasks settled while the decision was bound.",
+    "description": "The result of a decision whose tasks settled while the decision was bound.\nA decision with a check is `settled-under` only when the check passed on\nboth trees (DR-11), and then the result carries that note.",
     "additionalProperties": false
 }

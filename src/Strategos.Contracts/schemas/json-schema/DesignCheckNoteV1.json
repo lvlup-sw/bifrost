@@ -1,0 +1,9 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignCheckNoteV1.json",
+    "type": "string",
+    "enum": [
+        "cannot-fail"
+    ],
+    "description": "A note on the check of a decision whose result is `settled-under` (DR-11)."
+}

@@ -149,6 +149,44 @@
     "rule": "A choice under a delegated decision of the capsule keeps the capsule's id in delegatedDecision."
   },
   {
+    "name": "settled-under-check-cannot-fail",
+    "base": "DesignUnitResultV1/decision-settled-under.json",
+    "set": {
+      "/checkNote": "cannot-fail"
+    },
+    "valid": true,
+    "rule": "A settled-under result notes that its check passed on both trees and cannot fail (DR-11)."
+  },
+  {
+    "name": "settled-under-delegated-with-choices",
+    "base": "DesignUnitResultV1/decision-settled-under.json",
+    "set": {
+      "/checkNote": "cannot-fail",
+      "/choices": [
+        {
+          "decision": "ask-step#D-1@2",
+          "statement": "The receipt keeps the order of the plan."
+        }
+      ]
+    },
+    "valid": true,
+    "rule": "A delegated decision whose check cannot fail keeps the choice of the agent."
+  },
+  {
+    "name": "verified-delegated-with-choices",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "set": {
+      "/choices": [
+        {
+          "decision": "inbox-badge#D-2@1",
+          "statement": "The badge shows 99+ above 99."
+        }
+      ]
+    },
+    "valid": true,
+    "rule": "A verified delegated decision keeps the choice of the agent (DR-5)."
+  },
+  {
     "name": "requirement-touches-files",
     "base": "DesignUnitV1/requirement.json",
     "set": {
@@ -577,6 +615,24 @@
     ],
     "valid": false,
     "rule": "A choice names the decision it is under."
+  },
+  {
+    "name": "unknown-check-note",
+    "base": "DesignUnitResultV1/decision-settled-under.json",
+    "set": {
+      "/checkNote": "flaky"
+    },
+    "valid": false,
+    "rule": "The only check note is cannot-fail."
+  },
+  {
+    "name": "verified-with-check-note",
+    "base": "DesignUnitResultV1/decision-verified.json",
+    "set": {
+      "/checkNote": "cannot-fail"
+    },
+    "valid": false,
+    "rule": "A verified check fails on the base commit, so it has no cannot-fail note."
   },
   {
     "name": "reference-without-version",

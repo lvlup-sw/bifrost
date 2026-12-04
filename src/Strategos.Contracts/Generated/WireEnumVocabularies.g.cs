@@ -75,6 +75,12 @@ namespace Strategos.Contracts.Generated
             "auto",
         };
 
+        /// <summary>The 1 wire values of the closed <c>DesignCheckNoteV1</c> enum.</summary>
+        public static readonly string[] DesignCheckNoteV1 = new[]
+        {
+            "cannot-fail",
+        };
+
         /// <summary>The 4 wire values of the closed <c>DesignTaskClaimStatusV1</c> enum.</summary>
         public static readonly string[] DesignTaskClaimStatusV1 = new[]
         {

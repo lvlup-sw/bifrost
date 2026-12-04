@@ -46,6 +46,13 @@
             "type": "string",
             "const": "passed",
             "description": "The outcome of the check on the final tree."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "The choices that the agent stated under a delegated decision. Omitted\nwhen the agent stated none or the decision was not delegated."
         }
     },
     "required": [

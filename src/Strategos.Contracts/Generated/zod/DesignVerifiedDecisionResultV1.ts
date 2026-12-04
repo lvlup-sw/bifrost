@@ -6,6 +6,8 @@
 
 import { z } from "zod";
 
+import { DesignChoiceV1Schema } from "./DesignChoiceV1.js";
+
 export const DesignVerifiedDecisionResultV1Schema = z.strictObject({
     "kind": z.literal("decision"),
     "reference": z.string().min(1).regex(new RegExp("^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$")),
@@ -15,6 +17,7 @@ export const DesignVerifiedDecisionResultV1Schema = z.strictObject({
     "baseOutcome": z.literal("failed"),
     "finalCommit": z.string().min(1).regex(new RegExp("^[0-9a-f]{40}(?:[0-9a-f]{24})?$")),
     "finalOutcome": z.literal("passed"),
+    "choices": z.array(DesignChoiceV1Schema).optional(),
   });
 
 export type DesignVerifiedDecisionResultV1 = z.infer<typeof DesignVerifiedDecisionResultV1Schema>;

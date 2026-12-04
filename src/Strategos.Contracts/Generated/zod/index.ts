@@ -119,6 +119,7 @@ export * from "./DelegationPolicy.js";
 export * from "./DesignAnsweredDecisionUnitV1.js";
 export * from "./DesignAppliesToLinkV1.js";
 export * from "./DesignApprovedDecisionUnitV1.js";
+export * from "./DesignCheckNoteV1.js";
 export * from "./DesignChoiceV1.js";
 export * from "./DesignChosenDecisionResultV1.js";
 export * from "./DesignDecisionCheckV1.js";

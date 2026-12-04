@@ -6,11 +6,16 @@
 
 import { z } from "zod";
 
+import { DesignCheckNoteV1Schema } from "./DesignCheckNoteV1.js";
+import { DesignChoiceV1Schema } from "./DesignChoiceV1.js";
+
 export const DesignSettledUnderDecisionResultV1Schema = z.strictObject({
     "kind": z.literal("decision"),
     "reference": z.string().min(1).regex(new RegExp("^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$")),
     "batchId": z.string().min(1).regex(new RegExp("\\S")),
     "level": z.literal("settled-under"),
+    "checkNote": DesignCheckNoteV1Schema.optional(),
+    "choices": z.array(DesignChoiceV1Schema).optional(),
   });
 
 export type DesignSettledUnderDecisionResultV1 = z.infer<typeof DesignSettledUnderDecisionResultV1Schema>;

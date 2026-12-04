@@ -13,6 +13,8 @@ namespace Strategos.Contracts.Generated;
 
 /// <summary>
 /// The result of a decision whose tasks settled while the decision was bound.
+/// A decision with a check is `settled-under` only when the check passed on
+/// both trees (DR-11), and then the result carries that note.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DesignSettledUnderDecisionResultV1 : DesignUnitResultV1, IJsonOnDeserialized, IJsonOnSerializing
@@ -44,6 +46,21 @@ public sealed record DesignSettledUnderDecisionResultV1 : DesignUnitResultV1, IJ
     [JsonPropertyName("level")]
     [JsonRequired]
     public string Level { get; init; } = "settled-under";
+
+    /// <summary>
+    /// The note on the check of the decision. Omitted when the decision has no
+    /// check. The result does not hold the decision, so the schema does not
+    /// check that rule.
+    /// </summary>
+    [JsonPropertyName("checkNote")]
+    public DesignCheckNoteV1? CheckNote { get; init; }
+
+    /// <summary>
+    /// The choices that the agent stated under a delegated decision. Omitted
+    /// when the agent stated none or the decision was not delegated.
+    /// </summary>
+    [JsonPropertyName("choices")]
+    public IReadOnlyList<DesignChoiceV1>? Choices { get; init; }
 
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
