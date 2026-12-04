@@ -264,7 +264,8 @@ string: "is 1 or more" is `greater-than-or-equal` with `"1"`, and "is 0" is `equ
 which the runtime model normalizes a conjunction of one operand. A guard with more
 comparisons is one `all` of them, in the order of the design table. Each predicate and
 literal object has `kind` as its first member, because the C# records read the
-polymorphic unions only with the discriminator first.
+polymorphic unions only with the discriminator first. Each `all`, comparison, property
+and literal holds only its declared members, and each fact is read by some guard.
 
 Where the design allows two readings, the table holds one, and the doc comment of
 `DesignUnitLifecycleV1` gives the design sentence for each:
@@ -287,18 +288,23 @@ emits it as the `DESIGN_UNIT_LIFECYCLE` constant, a frozen value with a read-onl
 codegen guard keeps the constant equal to the file. The package build copies the file to
 `design-units/lifecycle.json`. The schema accepts any predicate as a guard and any scalar
 kind for a fact, so `scripts/design-unit-lifecycle.mjs` states the rules above, and
-`npm run check:design-units` applies them to the file and to the constant.
+`npm run check:design-units` applies them to the file and to the constant. The predicate
+models of the schema are open and the C# records drop a member that they do not know, so
+only these rules reject an extra member in a guard, such as an `expression` text.
 
 `DesignUnitLifecycleTests` reads the table with the C# record and checks it: each state
 once, one initial state, no transition out of a terminal state, each state example of the
 corpus allowed by some transition, and the same values, guards included, on the C# and
 Zod arms. It also requires the fact table, the transition table and the initial and
 terminal states above to restate the source, each meaning to equal the doc of `facts`,
-and each event type that this section says sets no state to trigger no transition. `DesignUnitLifecycleGuardTests` checks the facts and the guards
-against the design, and evaluates the guards: at most one transition holds for each state
-before, each trigger and each combination of the facts (each boolean true and false, each
-integer 0, 1, 2 and each literal of a guard with its two neighbours, which covers every
-integer), and each transition holds for some combination.
+and each event type that this section says sets no state to trigger no transition.
+
+`DesignUnitLifecycleGuardTests` checks the facts and the guards against the design, and
+evaluates the guards: at most one transition holds for each state before, each trigger
+and each combination of the facts (each boolean true and false, each integer 0, 1, 2 and
+each literal of a guard with its two neighbours, which covers every integer), and each
+transition holds for some combination. It reads the raw JSON for extra members in a
+guard, and runs `scripts/design-unit-lifecycle.mjs` on a break of each of its rules.
 
 ```ts
 import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";
