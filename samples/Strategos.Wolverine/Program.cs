@@ -9,6 +9,7 @@ using Microsoft.Extensions.Hosting;
 using Strategos.Wolverine;
 
 if (args is not (["run", _, _] or ["enqueue" or "approve-invoice", _, _, _] or ["enqueue" or "approve-invoice", _, _, _, "--foreground"]
+        or ["adopt-rerun", _, _, _, _] or ["adopt-rerun", _, _, _, _, "--foreground"]
         or ["originate", _, _, _, _] or ["originate", _, _, _, _, "--foreground"])
     || !Uri.TryCreate(args[2].TrimEnd('/') + "/", UriKind.Absolute, out var service)
     || service.Scheme is not ("http" or "https"))
@@ -17,11 +18,21 @@ if (args is not (["run", _, _] or ["enqueue" or "approve-invoice", _, _, _] or [
     Console.Error.WriteLine("       enqueue <db-file> <service-url> <issued-request-file> [--foreground]");
     Console.Error.WriteLine("       originate <db-file> <service-url> <start-path> <application-request-file> [--foreground]");
     Console.Error.WriteLine("       approve-invoice <db-file> <service-url> <issued-request-file> [--foreground]");
+    Console.Error.WriteLine("       adopt-rerun <db-file> <service-url> <invoice-invocation-id> <child-work-id> [--foreground]");
     return 2;
 }
 
 var command = args[0];
-var foreground = command == "originate" ? args.Length == 6 : args.Length == 5;
+var foreground = args.Length > 4 && args[^1] == "--foreground";
+Guid invoiceInvocation = default;
+Guid childWork = default;
+if (command == "adopt-rerun" && (!Guid.TryParse(args[3], out invoiceInvocation) || invoiceInvocation == Guid.Empty ||
+    !Guid.TryParse(args[4], out childWork) || childWork == Guid.Empty))
+{
+    Console.Error.WriteLine("Adoption requires the original invoice invocation ID and the issued child work ID.");
+    return 2;
+}
+
 var connection = new SqliteConnectionStringBuilder { DataSource = args[1] }.ToString();
 using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
 {
@@ -38,9 +49,14 @@ await using var owner = (IAsyncDisposable)host;
 await host.StartAsync();
 try
 {
-    if (command != "run")
+    var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+    if (command == "adopt-rerun")
     {
-        var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        await ApprovedInvoiceProducer.AdoptRerunAsync(host.Services, invoiceInvocation, childWork, stopping);
+        Console.WriteLine($"Tracking replacement work {childWork:N}");
+    }
+    else if (command != "run")
+    {
         var request = command == "originate"
             ? await WorkflowJobProducer.IssueAsync(http, args[3], await File.ReadAllBytesAsync(args[4], stopping), stopping)
             : WireJson.Deserialize<JobRequestV1>(await File.ReadAllBytesAsync(args[3], stopping));

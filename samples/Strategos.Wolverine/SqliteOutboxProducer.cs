@@ -33,12 +33,21 @@ public static class SqliteOutboxProducer
             )
             """, ct);
 
+        await store.Database.ExecuteSqlRawAsync("""
+            CREATE TABLE IF NOT EXISTS ApprovedInvoiceAdoptions (
+                InvocationId TEXT NOT NULL PRIMARY KEY REFERENCES ApprovedInvoices (InvocationId),
+                OriginalReceipt BLOB NOT NULL,
+                ReplacementReceipt BLOB NOT NULL
+            )
+            """, ct);
+
         return Host.CreateDefaultBuilder()
             .ConfigureLogging(logging => logging.ClearProviders())
             .ConfigureServices(services =>
             {
                 services.AddDbContext<ProducerStore>(options => options.UseSqlite(connection));
                 services.AddSingleton(new BifrostClient(http));
+                services.AddSingleton(new BifrostWorkRerunLineageClient(http));
             })
             .UseWolverine(options =>
             {
@@ -55,6 +64,7 @@ public static class SqliteOutboxProducer
                 options.PublishMessage<DeliverApprovedInvoice>().ToLocalQueue("approved-invoices");
                 options.PublishMessage<CheckApprovedInvoice>().ToLocalQueue("approved-invoices");
                 options.LocalQueue("approved-invoices").Sequential();
+                options.OnException<DbUpdateConcurrencyException>().RetryTimes(2);
                 options.OnException<BifrostSubmissionUncertainException>().ScheduleRetry(
                     TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15));
                 options.OnException<HttpRequestException>(error =>
@@ -89,10 +99,17 @@ public sealed class ProducerStore(DbContextOptions<ProducerStore> options) : DbC
 
     public DbSet<ApprovedInvoice> ApprovedInvoices => this.Set<ApprovedInvoice>();
 
+    public DbSet<ApprovedInvoiceAdoption> ApprovedInvoiceAdoptions => this.Set<ApprovedInvoiceAdoption>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.Entity<ProducerDocument>().HasKey(document => document.InvocationId);
-        modelBuilder.Entity<ApprovedInvoice>().HasKey(invoice => invoice.InvocationId);
+        var invoice = modelBuilder.Entity<ApprovedInvoice>();
+        invoice.HasKey(record => record.InvocationId);
+        invoice.Property(record => record.CheckNumber).IsConcurrencyToken();
+        var adoption = modelBuilder.Entity<ApprovedInvoiceAdoption>();
+        adoption.HasKey(record => record.InvocationId);
+        adoption.HasOne<ApprovedInvoice>().WithOne().HasForeignKey<ApprovedInvoiceAdoption>(record => record.InvocationId);
     }
 }
 

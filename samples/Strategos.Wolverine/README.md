@@ -29,6 +29,12 @@ dotnet run --project samples/Strategos.Wolverine -- approve-invoice producer.sql
 
 The producer commits the invoice tracking row and delivery envelope together. An exact replay of the issued visit keeps the same row and operation. An altered request for that visit is refused.
 
-The producer records the original work ID, then reads its authorized, retained status with a durable Wolverine message. A restart resumes the same status checks. When an operator resolves work under review, the producer can record the new revision on the same work ID. If the service no longer returns the original receipt, the producer records review and stops polling that invoice. Reconciliation reads status for the original invoice only.
+The producer records the original work ID, then reads its authorized, retained status with a durable Wolverine message. A restart resumes the same status checks. When an operator resolves work under review, the producer can record the new revision on the same work ID. If the service no longer returns the tracked receipt, the producer records review and stops polling that invoice.
 
-Use the regular `run` command to reopen the database. The coordinator still owns approval and issuance. A distinct rerun needs a service-issued and verifiable parent and root work reference.
+Use `adopt-rerun` when the remote application has already issued a replacement and granted the producer access to its lineage.
+
+```bash
+dotnet run --project samples/Strategos.Wolverine -- adopt-rerun producer.sqlite http://localhost:5000 <invoice-invocation-id> <child-work-id>
+```
+
+The command verifies that the child continues the work currently under review and shares the original root. It saves the original and replacement receipts and switches the poll in one SQLite outbox transaction. The command only reads the remote service. Resume checks with `run` or pass `--foreground` to keep this process running. The application owns replacement issuance and any evidence needed to continue an external effect.

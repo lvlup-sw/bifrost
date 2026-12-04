@@ -1,0 +1,83 @@
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Microsoft.Extensions.DependencyInjection;
+
+using Wolverine.EntityFrameworkCore;
+
+namespace Strategos.Wolverine;
+
+public static partial class ApprovedInvoiceProducer
+{
+    public static async Task AdoptRerunAsync(IServiceProvider services, Guid invocationId, Guid childWorkId, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(invocationId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfEqual(childWorkId, Guid.Empty);
+
+        await using var scope = services.CreateAsyncScope();
+        var outbox = scope.ServiceProvider.GetRequiredService<IDbContextOutbox<ProducerStore>>();
+        var store = outbox.DbContext;
+        string key = invocationId.ToString("N");
+        var invoice = await store.ApprovedInvoices.FindAsync([key], ct);
+        var adoption = await store.ApprovedInvoiceAdoptions.FindAsync([key], ct);
+        if (invoice?.WorkId is not { } currentId || !Guid.TryParseExact(currentId, "N", out Guid parentWorkId))
+        {
+            throw new InvalidOperationException("The invoice has no retained work receipt to continue.");
+        }
+
+        var prior = adoption is null ? null : WireJson.Deserialize<ReceiptV1>(adoption.ReplacementReceipt);
+        if (prior?.WorkId == childWorkId.ToString("N") && prior.WorkId == currentId)
+        {
+            return;
+        }
+
+        if (invoice.Phase != ApprovedInvoicePhase.Review || childWorkId == parentWorkId ||
+            prior is not null && prior.WorkId != currentId)
+        {
+            throw new InvalidOperationException("The rerun must continue the invoice currently under review.");
+        }
+
+        var request = WireJson.Deserialize<JobRequestV1>(invoice.Request);
+        var client = scope.ServiceProvider.GetRequiredService<BifrostClient>();
+        var original = adoption is null
+            ? (await client.FindStatusAsync(request, ct))?.Receipt
+            : WireJson.Deserialize<ReceiptV1>(adoption.OriginalReceipt);
+        if (original is null || adoption is null && original.WorkId != currentId ||
+            !Guid.TryParseExact(original.WorkId, "N", out Guid rootWorkId))
+        {
+            throw new InvalidOperationException("The original invoice receipt could not be verified.");
+        }
+
+        var child = (await client.FindStatusByWorkIdAsync(request.Job, childWorkId, ct))?.Receipt;
+        var lineage = scope.ServiceProvider.GetRequiredService<BifrostWorkRerunLineageClient>();
+        if (child is null || child.TenantId != original.TenantId || child.Generation != original.Generation ||
+            child.AdmissionDeadline != original.AdmissionDeadline || child.InvocationId == original.InvocationId ||
+            await lineage.FindRerunLineageAsync(request.Job, childWorkId, ct) is not { } relation ||
+            relation.ParentWorkId != parentWorkId || relation.RootWorkId != rootWorkId)
+        {
+            throw new InvalidOperationException("The issued child's receipt and ancestry could not be verified.");
+        }
+
+        byte[] replacementReceipt = WireJson.Serialize(child);
+        if (adoption is null)
+        {
+            store.ApprovedInvoiceAdoptions.Add(new(key, WireJson.Serialize(original), replacementReceipt));
+        }
+        else
+        {
+            adoption.ReplacementReceipt = replacementReceipt;
+        }
+
+        invoice.WorkId = child.WorkId;
+        invoice.Phase = ApprovedInvoicePhase.Waiting;
+        invoice.Revision = 0;
+        invoice.CheckNumber = checked(invoice.CheckNumber + 1);
+        await outbox.SendAsync(new CheckApprovedInvoice(key, invoice.CheckNumber));
+        await outbox.SaveChangesAndFlushMessagesAsync(ct);
+    }
+}
+
+public sealed record ApprovedInvoiceAdoption(string InvocationId, byte[] OriginalReceipt, byte[] ReplacementReceipt)
+{
+    public byte[] ReplacementReceipt { get; set; } = ReplacementReceipt;
+}

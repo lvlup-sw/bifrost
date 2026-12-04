@@ -12,7 +12,7 @@ using Wolverine.Persistence;
 
 namespace Strategos.Wolverine;
 
-public static class ApprovedInvoiceProducer
+public static partial class ApprovedInvoiceProducer
 {
     public static async Task EnqueueAsync(IServiceProvider services, JobRequestV1 request, CancellationToken ct)
     {
@@ -108,10 +108,14 @@ public sealed class ApprovedInvoiceHandler
         }
 
         var request = WireJson.Deserialize<JobRequestV1>(invoice.Request);
+        var adoption = await store.ApprovedInvoiceAdoptions.FindAsync([invoice.InvocationId], ct);
+        var replacement = adoption is null ? null : WireJson.Deserialize<ReceiptV1>(adoption.ReplacementReceipt);
         JobStatusV1? status;
         try
         {
-            status = await client.FindStatusAsync(request, ct);
+            status = replacement is null
+                ? await client.FindStatusAsync(request, ct)
+                : await client.FindStatusByWorkIdAsync(request.Job, Guid.ParseExact(replacement.WorkId, "N"), ct);
         }
         catch (OperationCanceledException error) when (!ct.IsCancellationRequested)
         {
@@ -119,7 +123,7 @@ public sealed class ApprovedInvoiceHandler
         }
 
         invoice.CheckNumber = checked(invoice.CheckNumber + 1);
-        if (status is null || status.Receipt.WorkId != workId)
+        if (status is null || status.Receipt.WorkId != workId || replacement is not null && status.Receipt != replacement)
         {
             invoice.Phase = ApprovedInvoicePhase.Review;
             return;
