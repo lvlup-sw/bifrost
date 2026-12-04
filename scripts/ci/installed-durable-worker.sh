@@ -9,6 +9,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 mkdir "$scratch/app"
 cp "$root/tests/installed-durable-worker/Consumer.csproj.in" "$scratch/app/Consumer.csproj"
 cp "$root"/tests/installed-durable-worker/*.cs "$scratch/app/"
+cp "$root"/tests/bifrost-one-job-smoke/{Echo,EchoRequest}.cs "$scratch/app/"
 export BIFROST_WORKER_FEED="$feed"
 export BIFROST_WORKER_DEPENDENCIES="${STRATEGOS_ROLE_DEPENDENCY_SOURCE:-https://api.nuget.org/v3/index.json}"
 cat >"$scratch/NuGet.Config" <<'XML'
