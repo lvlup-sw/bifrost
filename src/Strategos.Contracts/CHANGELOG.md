@@ -27,6 +27,12 @@ and carry a line here.
   generated source for the compilation. Upgrade strict diagnostic readers to
   Contracts 0.19.0 before they consume `AGWF051` from newer producers.
 
+- **Diagnostics family — `AGWF052` (`RetryMaxAttemptsAboveLimit`, severity `error`):**
+  the workflow generator rejects a retry `maxAttempts` above 32, from C#
+  `WithRetry` and from an imported `.workflow.json`, before any source is
+  emitted for the workflow. Upgrade strict diagnostic readers to Contracts
+  0.19.0 before they consume `AGWF052` from newer producers.
+
 ## [0.18.0]
 
 ### Changed

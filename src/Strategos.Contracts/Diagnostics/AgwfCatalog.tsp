@@ -11,7 +11,7 @@ namespace LevelUp.Strategos.Contracts;
  * generated `AgwfCode` C# enum, and the codegen pipeline emits the canonical
  * `agwf-catalog.json` data artifact + `docs/diagnostics/agwf.md` reference.
  *
- * Ground truth = exactly **45 defined codes** with gaps preserved as gaps
+ * Ground truth = exactly **46 defined codes** with gaps preserved as gaps
  * (INV-5: never renumber). Member NAMES are the wire identity: the enum
  * round-trips by name and never by ordinal, so a member may be added but never
  * renamed or reordered without a major bump.
@@ -67,6 +67,7 @@ enum AgwfCode {
   ImportClosedEnumValueUnknown: "AGWF049",
   ForkFrameConflict: "AGWF050",
   InvalidStepIdentifier: "AGWF051",
+  RetryMaxAttemptsAboveLimit: "AGWF052",
 }
 
 /** AGWF001 — Empty workflow name. */
@@ -516,5 +517,15 @@ model AgwfEntryInvalidStepIdentifier {
   severity: "error";
   summary: "Step instance or loop name is not a C# identifier";
   remediation: "Workflow '{0}' declares {1} '{2}' at {3}, which is not a valid C# identifier, so no saga is generated. Instance and loop names become generated phase, command, and event names; use letters, digits, and underscores, and do not start with a digit.";
+  since: "0.19.0";
+}
+
+/** AGWF052 — Retry maxAttempts above the generator's operational limit. */
+@jsonSchema
+model AgwfEntryRetryMaxAttemptsAboveLimit {
+  id: "AGWF052";
+  severity: "error";
+  summary: "Retry maxAttempts above limit";
+  remediation: "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.";
   since: "0.19.0";
 }

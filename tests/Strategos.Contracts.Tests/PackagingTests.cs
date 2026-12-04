@@ -125,6 +125,7 @@ public class PackagingTests
             const string schemaPath = "contentFiles/any/any/schemas/";
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryForkFrameConflict.json");
             await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryInvalidStepIdentifier.json");
+            await Assert.That(entries).Contains(schemaPath + "json-schema/AgwfEntryRetryMaxAttemptsAboveLimit.json");
             await Assert.That(entries).Contains(e =>
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("SdlcEventEnvelope.json", StringComparison.Ordinal))

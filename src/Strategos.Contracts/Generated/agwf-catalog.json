@@ -1,6 +1,6 @@
 {
   "catalog_version": "0.2.0",
-  "count": 45,
+  "count": 46,
   "entries": [
     {
       "name": "EmptyWorkflowName",
@@ -360,6 +360,14 @@
       "severity": "error",
       "summary": "Step instance or loop name is not a C# identifier",
       "remediation": "Workflow '{0}' declares {1} '{2}' at {3}, which is not a valid C# identifier, so no saga is generated. Instance and loop names become generated phase, command, and event names; use letters, digits, and underscores, and do not start with a digit.",
+      "since": "0.19.0"
+    },
+    {
+      "name": "RetryMaxAttemptsAboveLimit",
+      "id": "AGWF052",
+      "severity": "error",
+      "summary": "Retry maxAttempts above limit",
+      "remediation": "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.",
       "since": "0.19.0"
     }
   ]

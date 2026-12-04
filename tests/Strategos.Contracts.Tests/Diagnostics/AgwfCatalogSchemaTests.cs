@@ -35,7 +35,7 @@ public sealed class AgwfCatalogSchemaTests
         "AGWF037", "AGWF038", "AGWF039", "AGWF040", "AGWF041",
         "AGWF042", "AGWF043", "AGWF044", "AGWF045",
         "AGWF046", "AGWF047", "AGWF048", "AGWF049", "AGWF050",
-        "AGWF051",
+        "AGWF051", "AGWF052",
     ];
 
     /// <summary>

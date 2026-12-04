@@ -149,5 +149,8 @@ namespace Strategos.Contracts.Generated
 
         /// <summary>AGWF051 — Step instance or loop name is not a C# identifier.</summary>
         public const string InvalidStepIdentifier = "AGWF051";
+
+        /// <summary>AGWF052 — Retry maxAttempts above limit.</summary>
+        public const string RetryMaxAttemptsAboveLimit = "AGWF052";
     }
 }

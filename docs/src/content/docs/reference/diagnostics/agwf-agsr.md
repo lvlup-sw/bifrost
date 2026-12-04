@@ -38,6 +38,7 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Stra
 | AGWF049 | Error | A closed-enum wire slot carries a value outside its vocabulary |
 | AGWF050 | Error | Concurrent fork paths declare conflicting action frames |
 | AGWF051 | Error | A step instance name or loop name is not a C# identifier |
+| AGWF052 | Error | A step's retry `maxAttempts` exceeds 32 |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
 

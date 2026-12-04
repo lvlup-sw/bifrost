@@ -201,6 +201,10 @@ public enum AgwfCode
     /// <summary>AGWF051 — Step instance or loop name is not a C# identifier.</summary>
     [JsonStringEnumMemberName("AGWF051")]
     InvalidStepIdentifier,
+
+    /// <summary>AGWF052 — Retry maxAttempts above limit.</summary>
+    [JsonStringEnumMemberName("AGWF052")]
+    RetryMaxAttemptsAboveLimit,
 }
 
 public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
@@ -262,6 +266,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             "AGWF049" => AgwfCode.ImportClosedEnumValueUnknown,
             "AGWF050" => AgwfCode.ForkFrameConflict,
             "AGWF051" => AgwfCode.InvalidStepIdentifier,
+            "AGWF052" => AgwfCode.RetryMaxAttemptsAboveLimit,
             _ => throw new JsonException("Unknown AgwfCode wire token."),
         };
     }
@@ -318,6 +323,7 @@ public sealed class AgwfCodeJsonConverter : JsonConverter<AgwfCode>
             AgwfCode.ImportClosedEnumValueUnknown => "AGWF049",
             AgwfCode.ForkFrameConflict => "AGWF050",
             AgwfCode.InvalidStepIdentifier => "AGWF051",
+            AgwfCode.RetryMaxAttemptsAboveLimit => "AGWF052",
             _ => throw new JsonException("Unknown AgwfCode value."),
         };
 

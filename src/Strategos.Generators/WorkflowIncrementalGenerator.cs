@@ -1152,6 +1152,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             TopologyClosureFailures = topologyClosureFailures,
         };
 
+        if (RetryAttemptLimitGuard.Report(model, GetAttributeLocation(context), diagnostics))
+        {
+            return new WorkflowGeneratorResult(null, diagnostics);
+        }
+
         // Termination reachability (#155). The model now carries both the declared terminal and
         // every construct that contributes an appended step name, so whether the main flow ends
         // where the author said it does is decidable right here — the earliest tier that can
