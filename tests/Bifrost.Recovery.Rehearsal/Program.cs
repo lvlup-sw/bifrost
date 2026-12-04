@@ -13,6 +13,12 @@ internal static class Program
 
     private static async Task Main(string[] args)
     {
+        if (args is ["writer-controller", var verb])
+        {
+            await WriterRehearsal.ControllerAsync(verb);
+            return;
+        }
+
         if (args is ["observe-catalog"])
         {
             var witness = JsonNode.Parse(await File.ReadAllTextAsync("/tmp/witness.json"))!;
@@ -117,6 +123,8 @@ internal static class Program
         {
             Run("pg_ctl", "-D", "child", "-m", "fast", "-w", "stop");
         }
+
+        await WriterRehearsal.VerifyAsync();
     }
 
     private static string[] RestoreOptions(string timeline, string lsn, string point, string digest) =>
@@ -194,7 +202,7 @@ internal static class Program
 
     private static string Sql(string text) => Run("psql", "-h", "/tmp", "-d", "postgres", "-AXqt", "-v", "ON_ERROR_STOP=1", "-c", text);
 
-    private static Process Start(string executable, params string[] args)
+    internal static Process Start(string executable, params string[] args)
     {
         var info = new ProcessStartInfo(executable) { RedirectStandardOutput = true };
         foreach (var arg in args)
@@ -205,7 +213,7 @@ internal static class Program
         return Process.Start(info) ?? throw new InvalidOperationException($"Could not start {executable}.");
     }
 
-    private static string Run(string executable, params string[] args)
+    internal static string Run(string executable, params string[] args)
     {
         using var child = Start(executable, args);
         var output = child.StandardOutput.ReadToEnd();
@@ -214,14 +222,14 @@ internal static class Program
         return output.Trim();
     }
 
-    private static int Fail(string executable, params string[] args)
+    internal static int Fail(string executable, params string[] args)
     {
         using var child = Start(executable, args);
         child.WaitForExit();
         return child.ExitCode;
     }
 
-    private static async Task WaitAsync(Func<bool> ready)
+    internal static async Task WaitAsync(Func<bool> ready)
     {
         var elapsed = Stopwatch.StartNew();
         while (!ready())
@@ -231,7 +239,7 @@ internal static class Program
         }
     }
 
-    private static void Require(bool condition, string message)
+    internal static void Require(bool condition, string message)
     {
         if (!condition)
         {

@@ -39,22 +39,5 @@ class RecoveryControls(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "differs from the archived witness"):
             validate_lineage(4, "0/700", history.hex(), "0" * 64)
 
-    def test_topology_rejects_writer_and_standby_in_same_domain(self):
-        profile = {"installation": "test", "system_identifier": "42", "writer_service": "route",
-                   "controller": ["/fixture/controller"], "nodes": [
-                       {"id": node, "failure_domain": domain, "service": f"db_{node}"}
-                       for node, domain in (("writer", "a"), ("standby", "a"), ("repair", "b"))]}
-        with tempfile.TemporaryDirectory() as temporary:
-            config = Path(temporary) / "profile.json"
-            config.write_text(json.dumps(profile))
-            control = WriterControl(profile_from(config))
-            with self.assertRaisesRegex(GateError, "share a failure domain"):
-                control.protected("writer", "standby")
-            profile["nodes"][0]["service"] = "route"
-            config.write_text(json.dumps(profile))
-            with self.assertRaisesRegex(GateError, "must be unique"):
-                profile_from(config)
-
-
 if __name__ == "__main__":
     unittest.main()

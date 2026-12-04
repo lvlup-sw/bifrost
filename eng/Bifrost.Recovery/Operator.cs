@@ -43,6 +43,9 @@ internal static partial class Operator
                     Fields(options.Keys, ["base", "backup-id", "system-identifier", "manifest-sha256"]);
                     result = await VerifyBackupAsync(options["base"], options["backup-id"], options["system-identifier"], options["manifest-sha256"]);
                     break;
+                case "check" or "handover" or "reconnect":
+                    result = await WriterControl.ExecuteAsync(args[0], options);
+                    break;
                 case "restore-point":
                     result = await RestorePoint.VerifyAsync(options);
                     break;
