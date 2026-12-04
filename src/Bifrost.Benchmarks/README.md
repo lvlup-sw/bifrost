@@ -296,3 +296,11 @@ Ensure benchmark class has `[Config(typeof(BenchmarkConfig))]` or uses default c
 - [BenchmarkDotNet Documentation](https://benchmarkdotnet.org/articles/overview.html)
 - [Performance Targets](../../docs/architecture/benchmarks/PERFORMANCE.md)
 - [Design Document](../../docs/designs/2026-01-17-performance-benchmarks-and-optimizations.md)
+
+## Summarize a paired queue benchmark
+
+Run the summary against a finished run directory containing `host.txt`, `order.csv` and each process's measurement CSV. The command writes one summary row per configuration and variant. Each process contributes its median, so processes with more repetitions receive the same weight as other processes.
+
+```sh
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-cpq-paired /tmp/cpq-paired
+```
