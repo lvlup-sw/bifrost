@@ -6,6 +6,7 @@ using System.Text.Json;
 
 using Marten;
 
+using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
@@ -72,6 +73,17 @@ public sealed record WorkflowVisitDocument(
 
     /// <summary>The database admission time plus the original external lifetime.</summary>
     public DateTimeOffset? ExternalDeadline { get; init; }
+
+    internal WorkflowVisitDocument LinkReceipt(AllocationReceipt receipt, DateTimeOffset? inheritedDeadline = null)
+    {
+        DateTimeOffset? deadline = ExternalWork is { } policy
+            ? receipt.AdmittedAt.AddTicks(policy.Lifetime.Ticks - (policy.Lifetime.Ticks % TimeSpan.TicksPerMicrosecond)) : null;
+        return this with
+        {
+            Visit = Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
+            ExternalDeadline = deadline < inheritedDeadline ? deadline : inheritedDeadline ?? deadline,
+        };
+    }
 
     /// <summary>The original parent and root work of this replacement.</summary>
     public WorkflowWorkLineage? RerunLineage { get; init; }

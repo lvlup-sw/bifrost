@@ -15,6 +15,9 @@ public sealed record AllocationRequest(
     string Tenant, string Scope, long Generation, Guid InvocationId, string Pool, string OperationKey,
     string Payload, DateTimeOffset Deadline)
 {
+    // A persisted external deadline must fit the native DateTimeOffset and PostgreSQL timestamp carriers.
+    internal DateTimeOffset LatestExternalAdmission { get; init; } = DateTimeOffset.MaxValue;
+
     /// <summary>The recorded route class for virtual-time pending selection.</summary>
     public PoolWorkClass WorkClass { get; init; } = PoolWorkClass.Default;
 
@@ -113,6 +116,9 @@ public enum AdmissionStatus
 
     /// <summary>The workflow's pending admission budget refused this intent.</summary>
     PendingOverloaded,
+
+    /// <summary>The requested external lifetime cannot be represented at the database admission time.</summary>
+    InvalidPolicy,
 }
 
 /// <summary>An immutable, retained reference to an allocation.</summary>
