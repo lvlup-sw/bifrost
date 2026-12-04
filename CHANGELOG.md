@@ -42,6 +42,46 @@ The [HTTP host guide](src/Bifrost.AspNetCore/README.md) lists the grants and reg
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- A step instance name or loop name that is not a C# identifier is reported as
+  `AGWF051` (Contracts 0.19.0), from C# definitions and imported `*.workflow.json`
+  files alike. Only that workflow is skipped. Before this, the name faulted the
+  source generator and the build lost every generated saga.
+- Workflow JSON import reports AGWF042 for the file, and lowers nothing from it, when a
+  fork's origin or join names no step, another fork already uses that origin or join, or
+  a path index is negative or repeated. The same applies to
+  approval points that share a preceding step and diagnostic-fork
+  edges missing an anchor, trigger, evidence field name, compensation seed, or a positive
+  `maxForks`. These inputs used to fault the source generator, which then emitted no
+  workflow in the compilation.
+- Embedding input is limited to `EmbeddingInput.MaxCharacters` (4096 characters). The MCP
+  query tool refuses a longer `semanticQuery` before any search, `SimilarityExpression`
+  refuses longer query text, and the OpenAI-compatible provider refuses a longer text
+  before sending any request in the call.
+- The in-memory and file-system artifact stores accept a category only as a single segment
+  of ASCII letters, digits, `-`, `.`, `_` or `~` (not `.` or `..`). The in-memory store
+  resolves a reference only when its path is exactly `/{category}/{id}` with no query or
+  fragment, so a returned reference always names the artifact it was issued for.
+- The MCP action tool refuses actions marked `RequiresConfirmation` unless a host-registered
+  `IActionConfirmationVerifier` confirms the caller, action and object being dispatched.
+  Request content is not treated as a confirmation, and a batch is refused whole when any
+  target is unconfirmed.
+- Action dispatch enforces every hard precondition by default, including when an
+  `ActionContext` carries no options, as on the `ontology_action` MCP tool and
+  `ObjectSet.ApplyAsync`. Unsatisfied and indeterminate property, link, and custom
+  predicates fail closed before the action runs. `ActionDispatchOptions.EnforcePreconditions`
+  now defaults to `true`; set it to `false` to enforce only hard relation formulas.
+  Denials for property predicates serialize: `PredicateLiteral` no longer exposes its
+  kind-specific accessors to JSON serializers.
+- The PostgreSQL provider applies every filter on a link traversal to the hop it
+  follows, so a relation precondition matches only the calling principal. The relation
+  resolver also counts a returned row only when its id is the caller's. An interface
+  narrow over a hop is refused instead of ignored.
+
+- Legacy compensation and workflow recovery require a saga-issued failure claim.
+  Rollback failure and timeout messages affect only the matching inverse execution.
+- The workflow generator caps retry policies at 32 attempts (AGWF052).
+  The action-contract solver limits frame projection and satisfiability search.
+- Structural ontology queries stop issuing continuation cursors at the page limit.
 
 ### Fixed
 

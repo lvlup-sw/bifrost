@@ -591,7 +591,10 @@ internal sealed class StepCompletedHandlerEmitter
         sb.AppendLine($"{indent}    \"{failedStepName}\",");
         sb.AppendLine($"{indent}    \"Workflow state entered Failed after the forward occurrence completed.\",");
         sb.AppendLine($"{indent}    \"StateTransitionFailure\",");
-        sb.AppendLine($"{indent}    null);");
+        sb.AppendLine($"{indent}    null)");
+        sb.AppendLine($"{indent}{{");
+        sb.AppendLine($"{indent}    FailureClaimId = MintLegacyFailureClaim(\"{failedStepName}\"),");
+        sb.AppendLine($"{indent}}};");
         sb.AppendLine($"{indent}yield break;");
     }
 

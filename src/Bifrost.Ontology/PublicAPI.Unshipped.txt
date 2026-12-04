@@ -56,3 +56,6 @@ static Strategos.Ontology.Knowledge.KnowledgeServiceCollectionExtensions.AddKnow
 Strategos.Ontology.Knowledge.IKnowledgeSearchProvider.ReadScopedAsync<T>(Strategos.Ontology.ObjectSets.PageExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Strategos.Ontology.ObjectSets.ObjectSetResult<T!>!>!
 Strategos.Ontology.Actions.IScopedOntologyActionDispatcher
 Strategos.Ontology.Actions.IScopedOntologyActionDispatcher.DispatchAsync(Strategos.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Strategos.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Strategos.Ontology.Actions.ActionResult!>!
+const Strategos.Ontology.Embeddings.EmbeddingInput.MaxCharacters = 4096 -> int
+Strategos.Ontology.Embeddings.EmbeddingInput
+static Strategos.Ontology.Embeddings.EmbeddingInput.ThrowIfTooLong(string! text, string? paramName = null) -> void

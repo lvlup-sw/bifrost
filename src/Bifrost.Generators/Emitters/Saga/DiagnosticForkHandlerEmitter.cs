@@ -288,8 +288,9 @@ internal sealed class DiagnosticForkHandlerEmitter
         // hostile value cannot break out of the generated string literal (M5) - the same
         // pattern StepStartHandlerEmitter uses for the validation message.
         var seedLiteral = SymbolDisplay.FormatLiteral(fork.CompensationSeedMoniker, quote: true);
+        var usesDerivedRuntime = CompensationTopology.UsesDerivedRuntime(model);
         CompensationOccurrence? compensationSeedOccurrence = null;
-        if (canSeedCompensation && CompensationTopology.UsesDerivedRuntime(model))
+        if (canSeedCompensation && usesDerivedRuntime)
         {
             var topology = CompensationTopology.Build(model);
             _ = topology.TryResolve(
@@ -405,7 +406,7 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine("            }");
         sb.AppendLine();
 
-        if (canSeedCompensation && CompensationTopology.UsesDerivedRuntime(model))
+        if (canSeedCompensation && usesDerivedRuntime)
         {
             if (compensationSeedOccurrence is null)
             {
@@ -454,7 +455,7 @@ internal sealed class DiagnosticForkHandlerEmitter
         sb.AppendLine($"                {triggerVar},");
         sb.AppendLine($"                {seedLiteral});");
 
-        if (canSeedCompensation)
+        if (canSeedCompensation && (!usesDerivedRuntime || compensationSeedOccurrence is not null))
         {
             sb.AppendLine();
             sb.AppendLine("            // Seed compensation via the merged Compensate/OnFailure trigger site (#140):");
@@ -464,14 +465,14 @@ internal sealed class DiagnosticForkHandlerEmitter
             sb.AppendLine($"                {seedLiteral},");
             sb.AppendLine("                \"Diagnostic fork remediation seeded by a permitted fork trigger.\",");
             sb.AppendLine("                \"DiagnosticFork\",");
+            sb.AppendLine("                null)");
+            sb.AppendLine("            {");
             if (compensationSeedOccurrence is null)
             {
-                sb.AppendLine("                null));");
+                sb.AppendLine($"                FailureClaimId = MintLegacyFailureClaim({seedLiteral}),");
             }
             else
             {
-                sb.AppendLine("                null)");
-                sb.AppendLine("            {");
                 sb.AppendLine($"                ForwardOccurrenceKey = {Literal(compensationSeedOccurrence.StableKey)},");
                 sb.AppendLine($"                CompensationScopeKey = ResolveCompensationScopeInstance({Literal(compensationSeedOccurrence.Scope.TemplateKey)}),");
                 sb.AppendLine($"                CompensationScopeKind = {Literal(compensationSeedOccurrence.Scope.Kind.ToString())},");
@@ -481,8 +482,9 @@ internal sealed class DiagnosticForkHandlerEmitter
                 sb.AppendLine($"                CompensationJournalSequenceAtDispatch = edge{edgeIndex}FailureClaim.JournalSequenceAtDispatch,");
                 sb.AppendLine($"                FailedForwardExecutionId = edge{edgeIndex}FailureClaim.ForwardExecutionId,");
                 sb.AppendLine("                FailureOccurredAfterForwardCompletion = true,");
-                sb.AppendLine("            });");
             }
+
+            sb.AppendLine("            });");
         }
 
         sb.AppendLine("            return messages;");

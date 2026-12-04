@@ -28,7 +28,15 @@ internal sealed record RetryModel(
     TimeSpan? InitialDelay = null,
     double? BackoffMultiplier = null,
     TimeSpan? MaxDelay = null,
-    bool UseJitter = false);
+    bool UseJitter = false)
+{
+    /// <summary>
+    /// The largest <see cref="MaxAttempts"/> the generator lowers. A delayed retry emits one
+    /// cooldown argument per attempt, so a larger count is refused with
+    /// <c>RetryMaxAttemptsAboveLimit</c> before any emitter runs.
+    /// </summary>
+    public const int MaxSupportedAttempts = 32;
+}
 
 /// <summary>
 /// Generator IR for a step's timeout policy.

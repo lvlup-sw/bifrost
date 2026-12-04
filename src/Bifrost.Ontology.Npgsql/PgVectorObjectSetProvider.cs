@@ -2067,6 +2067,20 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     internal sealed record TraversalStep(string LinkName, IReadOnlyList<TraversalHop> Hops)
     {
         /// <summary>
+        /// The SQL predicate every filter applied to this step's output lowers to,
+        /// reading the step's target vertex through the <see cref="VertexAlias"/>
+        /// alias, or <see langword="null"/> when the step is unfiltered. Its bound
+        /// values live in <see cref="TraversalPlan.FilterParameters"/>.
+        /// </summary>
+        public string? TargetPredicate { get; init; }
+
+        /// <summary>
+        /// The alias the lowered SQL gives this step's target vertex when it joins
+        /// the vertex table (<c>t{index}</c>, anchor-outward).
+        /// </summary>
+        public static string VertexAlias(int stepIndex) => $"t{stepIndex}";
+
+        /// <summary>
         /// Whether this step is a POLYMORPHIC fan-out — more than one resolved hop,
         /// so it lowers to a UNION over per-descriptor tables (DR-11b) and counts as
         /// fan-out against the DR-12 depth budget.
@@ -2108,6 +2122,12 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         /// <summary>The ordered depth steps, anchor-outward.</summary>
         public required IReadOnlyList<TraversalStep> Steps { get; init; }
+
+        /// <summary>
+        /// The bound values of every step's <see cref="TraversalStep.TargetPredicate"/>,
+        /// in the order their placeholders were allocated.
+        /// </summary>
+        public IReadOnlyList<ExpressionTranslator.SqlParameter> FilterParameters { get; init; } = [];
 
         /// <summary>
         /// The DR-12 depth-budget count: number of depth steps. Each step is one
@@ -2173,7 +2193,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         var plan = BuildTraversalPlan(graph, expression, exactScope);
         IReadOnlyList<ExpressionTranslator.SqlParameter> parameters = exactScope
             ? plan.ScopedParameters
-            : [new("@srcId", plan.SourceId!)];
+            : [new("@srcId", plan.SourceId!), .. plan.FilterParameters];
 
         var sql = SqlGenerator.BuildDepthTieredTraversalSql(schema, plan);
         return new TraversalLowering(sql, parameters);
@@ -2213,12 +2233,20 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
 
         var hopsOuterFirst = new List<ObjectSets.TraverseLinkExpression>();
         var vertexFilters = new List<List<LambdaExpression>> { new() };
+        var pendingNarrow = false;
         var cursor = expression;
         while (true)
         {
             switch (cursor)
             {
                 case ObjectSets.TraverseLinkExpression traverse:
+                    if (pendingNarrow)
+                    {
+                        throw new NotSupportedException(
+                            $"An interface narrow over the traversal of link '{traverse.LinkName}' is not "
+                            + "supported by the PostgreSQL traversal lowering.");
+                    }
+
                     hopsOuterFirst.Add(traverse);
                     vertexFilters.Add([]);
                     cursor = traverse.Source;
@@ -2231,6 +2259,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
                     cursor = include.Source;
                     continue;
                 case ObjectSets.InterfaceNarrowExpression narrow:
+                    pendingNarrow = true;
                     cursor = narrow.Source;
                     continue;
             }
@@ -2262,13 +2291,22 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             : null;
 
         var steps = new List<TraversalStep>(hopsAnchorFirst.Count);
+        var filterParameters = new List<ExpressionTranslator.SqlParameter>();
         var currentSourceDescriptor = anchorSourceDescriptor;
         for (var i = 0; i < hopsAnchorFirst.Count; i++)
         {
             var hop = hopsAnchorFirst[i];
+            var filters = vertexFilters[i + 1];
             var resolvedHops = ResolveTraversalHops(
                 graph, currentSourceDescriptor, hop.LinkName, hop.TargetDescriptorName);
-            steps.Add(new TraversalStep(hop.LinkName, resolvedHops));
+            var vertexAlias = TraversalStep.VertexAlias(i);
+            var targetPredicate = exactScope || filters.Count == 0
+                ? null
+                : string.Join(
+                    " AND ",
+                    filters.Select(filter =>
+                        $"({ExpressionTranslator.TranslatePredicate(filter, filterParameters, vertexAlias)})"));
+            steps.Add(new TraversalStep(hop.LinkName, resolvedHops) { TargetPredicate = targetPredicate });
 
             if (i + 1 < hopsAnchorFirst.Count)
             {
@@ -2293,6 +2331,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
             Steps = steps,
             ScopedFilters = scopedFilters,
             ScopedParameters = parameters,
+            FilterParameters = filterParameters,
         };
     }
 

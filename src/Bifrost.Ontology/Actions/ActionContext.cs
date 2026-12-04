@@ -66,7 +66,8 @@ public sealed record ActionContext
     public string ActionName { get; init; }
 
     /// <summary>
-    /// Gets dispatch options that influence routing or hooks.
+    /// Gets dispatch options that influence routing or hooks. When null, the
+    /// dispatcher applies <see cref="ActionDispatchOptions.Default"/>.
     /// </summary>
     public ActionDispatchOptions? Options { get; init; }
 

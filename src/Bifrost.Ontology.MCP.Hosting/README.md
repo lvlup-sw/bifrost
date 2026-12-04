@@ -36,6 +36,12 @@ builder.Services.AddSingleton<IActionPrincipalResolver, MyActionPrincipalResolve
 
 Missing authentication, principal type, or principal ID returns a failed action result without invoking `IActionDispatcher`.
 
+Actions marked `RequiresConfirmation` are refused without invoking `IActionDispatcher` unless the host registers an `IActionConfirmationVerifier` that holds a server-side confirmation for that caller, action and object:
+
+```csharp
+builder.Services.AddSingleton<IActionConfirmationVerifier, MyActionConfirmationVerifier>();
+```
+
 It also registers `ontology_traverse` — an instance-anchored traversal tool that walks from a specific object instance across a reified association to a far endpoint, with edge-attribute filtering. Its inputs are closed-vocabulary (a `linkName` from the graph, an integer `depth` ≤ 3, a `direction` of `ToDestination`/`ToSource`); malformed arguments return `isError: true` (never a thrown protocol error), and a large subgraph returns a `resource_link` plus an opaque cursor. Use the `ontology_explore` `associations` scope to discover the reified associations and endpoints to traverse.
 
 The no-argument overload resolves the `OntologyGraph` from the service collection. Pass a graph explicitly when it is not registered there:

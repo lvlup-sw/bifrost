@@ -88,7 +88,7 @@ public class DerivedCompensationRuntimeTests
             .Because("an inverse without a configured deadline must retain the documented default");
         await Assert.That(saga).Contains(
             "yield return new CompensationRollbackTimeout(WorkflowId, entry.RollbackId, entry.Sequence, entry.InverseTimeoutTicks);");
-        await Assert.That(saga).Contains("if (timeout.TimeoutTicks != entry.InverseTimeoutTicks");
+        await Assert.That(saga).Contains("|| timeout.TimeoutTicks != entry.InverseTimeoutTicks");
         await Assert.That(saga).Contains("|| entry.InverseTimeoutTicks <= 0");
     }
 
@@ -164,12 +164,12 @@ public class DerivedCompensationRuntimeTests
         var timeoutRegion = saga.Substring(timeoutStart);
 
         await Assert.That(failureRegion).Contains("entry.Status = \"Failed\"");
-        await Assert.That(failureRegion).Contains("if (entry is null)");
-        await Assert.That(failureRegion).Contains("Unmatched rollback failure");
+        await Assert.That(failureRegion).Contains("evt.WorkflowId != WorkflowId || entry is null");
         await Assert.That(failureRegion).Contains("saga retained");
-        await Assert.That(failureRegion).Contains("string.Equals(entry.Status, \"RolledBack\", StringComparison.Ordinal)");
+        await Assert.That(failureRegion).Contains("string.Equals(candidate.Status, \"InProgress\", StringComparison.Ordinal)");
         await Assert.That(failureRegion).Contains("Do not call MarkCompleted");
         await Assert.That(failureRegion).DoesNotContain("MarkCompleted();");
+        await Assert.That(timeoutRegion).Contains("timeout.TimeoutTicks != entry.InverseTimeoutTicks");
         await Assert.That(timeoutRegion).Contains("entry.Status = \"OutcomeUnknown\"");
         await Assert.That(timeoutRegion).Contains("CompensationOutcomeUnknown = true");
         await Assert.That(timeoutRegion).DoesNotContain("MarkCompleted();");
@@ -2411,6 +2411,42 @@ public class DerivedCompensationRuntimeTests
 
         await Assert.That(saga).DoesNotContain("RecordCompensationCompletion(");
         await Assert.That(saga).DoesNotContain("ResolveCompensationScopeInstance(");
+    }
+
+    /// <summary>A dispatched legacy step can enter compensation once.</summary>
+    [Test]
+    public async Task Execute_LegacyFailure_UsesTheDispatchedExecutionClaimOnce()
+    {
+        const string ns = "LegacyCompensationCompilation.";
+        var assembly = CompileGeneratedAssembly(CreateLegacyCompilationWorkflow());
+        var sagaType = RequiredType(assembly, ns + "LegacyOrderSaga");
+        var stateType = RequiredType(assembly, ns + "LegacyState");
+        var workflowId = Guid.NewGuid();
+        var state = Activator.CreateInstance(stateType)!;
+        SetProperty(state, "WorkflowId", workflowId);
+        var startWorkflow = CreateMessage(
+            RequiredType(assembly, ns + "StartLegacyOrderCommand"),
+            workflowId,
+            state);
+        var result = sagaType.GetMethod("Start", BindingFlags.Public | BindingFlags.Static)!
+            .Invoke(null, [startWorkflow])!;
+        var saga = result.GetType().GetField("Item1")!.GetValue(result)!;
+        var startStep = result.GetType().GetField("Item2")!.GetValue(result)!;
+        var logger = CreateNullLogger(sagaType);
+
+        var worker = InvokeHandle(saga, startStep, logger);
+        var failure = CreateMessage(
+            RequiredType(assembly, ns + "TriggerLegacyOrderFailureHandlerCommand"),
+            workflowId,
+            "ChargeStep",
+            "charge failed",
+            nameof(InvalidOperationException),
+            null);
+        SetProperty(failure, "FailureClaimId", GetProperty<Guid>(worker, "StepExecutionId"));
+
+        var compensation = Materialize(InvokeHandle(saga, failure, logger)).Single();
+        await Assert.That(compensation.GetType().Name).IsEqualTo("ExecuteRefundStepWorkerCommand");
+        await Assert.That(Materialize(InvokeHandle(saga, failure, logger))).IsEmpty();
     }
 
     private static WorkflowModel CreateLinearModel(TimeSpan? firstInverseTimeout = null)

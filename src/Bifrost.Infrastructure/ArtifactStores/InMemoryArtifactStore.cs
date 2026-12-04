@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Globalization;
+
 using BitFaster.Caching.Lru;
 
 using Microsoft.Extensions.Logging;
@@ -72,16 +74,17 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     /// Thrown when <paramref name="artifact"/> is null.
     /// </exception>
     /// <exception cref="ArgumentException">
-    /// Thrown when <paramref name="category"/> is null or whitespace.
+    /// Thrown when <paramref name="category"/> is null, whitespace, or not a single segment of
+    /// ASCII letters, digits, '-', '.', '_' or '~'.
     /// </exception>
     public ValueTask<Uri> StoreAsync<T>(T artifact, string category, CancellationToken cancellationToken)
         where T : class
     {
         ArgumentNullException.ThrowIfNull(artifact, nameof(artifact));
-        ArgumentException.ThrowIfNullOrWhiteSpace(category, nameof(category));
+        ArtifactCategory.ThrowIfInvalid(category, nameof(category));
 
         var id = Interlocked.Increment(ref _counter);
-        var key = $"{category}/{id}";
+        var key = FormatKey(category, id);
         var json = JsonSerializer.Serialize(artifact);
 
         if (_artifacts.Count >= _artifacts.Capacity)
@@ -109,9 +112,7 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(reference, nameof(reference));
 
-        var key = ExtractKeyFromUri(reference);
-
-        if (!_artifacts.TryGet(key, out var json))
+        if (!TryGetKey(reference, out var key) || !_artifacts.TryGet(key, out var json))
         {
             throw new KeyNotFoundException($"Artifact not found: {reference}");
         }
@@ -133,23 +134,51 @@ public sealed class InMemoryArtifactStore : IArtifactStore
     {
         ArgumentNullException.ThrowIfNull(reference, nameof(reference));
 
-        var key = ExtractKeyFromUri(reference);
-        _artifacts.TryRemove(key);
+        if (TryGetKey(reference, out var key))
+        {
+            _artifacts.TryRemove(key);
+        }
 
         return ValueTask.CompletedTask;
     }
 
-    private static string ExtractKeyFromUri(Uri uri)
-    {
-        // URI format: memory://artifacts/{category}/{id}
-        // Path will be: /artifacts/{category}/{id}
-        var path = uri.AbsolutePath;
+    private static string FormatKey(string category, long id)
+        => $"{category}/{id.ToString(CultureInfo.InvariantCulture)}";
 
-        if (path.StartsWith("/artifacts/", StringComparison.OrdinalIgnoreCase))
+    /// <summary>
+    /// Maps a reference back to the key <see cref="StoreAsync{T}"/> stored it under.
+    /// </summary>
+    /// <remarks>
+    /// The path must be exactly <c>/{category}/{id}</c> with a valid category and a canonical id, and the
+    /// reference may carry no query or fragment. Anything else resolves to no artifact, so URI parsing
+    /// never picks a key other than the one the reference was issued for.
+    /// </remarks>
+    private static bool TryGetKey(Uri reference, out string key)
+    {
+        key = string.Empty;
+
+        if (!reference.IsAbsoluteUri
+            || reference.Query.Length != 0
+            || reference.Fragment.Length != 0
+            || reference.OriginalString.AsSpan().IndexOfAny('?', '#') >= 0)
         {
-            return path["/artifacts/".Length..];
+            return false;
         }
 
-        return path.TrimStart('/');
+        var segments = reference.AbsolutePath.Split('/');
+        if (segments.Length != 3 || segments[0].Length != 0 || !ArtifactCategory.IsValid(segments[1]))
+        {
+            return false;
+        }
+
+        if (!long.TryParse(segments[2], NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+            || id <= 0
+            || !string.Equals(segments[2], id.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        key = FormatKey(segments[1], id);
+        return true;
     }
 }

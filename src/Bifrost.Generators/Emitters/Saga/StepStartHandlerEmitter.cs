@@ -212,6 +212,7 @@ internal sealed class StepStartHandlerEmitter
             model,
             commandName,
             workerCommandName,
+            stepName,
             compensationOccurrence,
             "yield return ",
             "        ",
@@ -353,6 +354,7 @@ internal sealed class StepStartHandlerEmitter
             model,
             commandName,
             workerCommandName,
+            stepName,
             compensationOccurrence,
             "return ",
             "        ");
@@ -393,6 +395,7 @@ internal sealed class StepStartHandlerEmitter
             model,
             commandName,
             workerCommandName,
+            stepName,
             compensationOccurrence,
             "yield return ",
             "        ",
@@ -438,6 +441,7 @@ internal sealed class StepStartHandlerEmitter
             model,
             commandName,
             workerCommandName,
+            stepName,
             compensationOccurrence,
             "yield return ",
             "        ",
@@ -625,6 +629,7 @@ internal sealed class StepStartHandlerEmitter
         WorkflowModel model,
         string startCommandName,
         string workerCommandName,
+        string stepName,
         CompensationOccurrence? occurrence,
         string statementPrefix,
         string indent,
@@ -636,6 +641,17 @@ internal sealed class StepStartHandlerEmitter
             if (forkPath is not null)
             {
                 sb.AppendLine($"{indent}{forkPath}ExecutionId = executionId;");
+            }
+
+            if (model.HasFailureHandlers || model.HasCompensation)
+            {
+                var typeName = model.Steps?.FirstOrDefault(step => step.PhaseName == stepName)?.StepName
+                    ?? ExtractBaseStepName(stepName);
+                sb.AppendLine($"{indent}if (ActiveStepExecutions.TryGetValue(nameof({startCommandName}), out var previousExecutionId))");
+                sb.AppendLine($"{indent}{{");
+                sb.AppendLine($"{indent}    LegacyFailureClaims.Remove(previousExecutionId);");
+                sb.AppendLine($"{indent}}}");
+                sb.AppendLine($"{indent}LegacyFailureClaims[executionId] = {SymbolDisplay.FormatLiteral(typeName, quote: true)};");
             }
 
             StepDispatchBinding.EmitRecordExecution(sb, startCommandName, "executionId", indent);

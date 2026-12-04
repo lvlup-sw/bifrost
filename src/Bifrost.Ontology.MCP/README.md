@@ -35,7 +35,7 @@ Each action tool descriptor includes `ActionConstraintSummary` records with hard
 ## Features
 
 - **Schema Exploration**: 7 scopes (domains, objectTypes, actions, links, events, interfaces, workflowChains) with BFS link traversal
-- **Object Queries**: Composable filter, link traversal, interface narrowing, and include expressions. Structural queries return up to 100 items per page. If the result contains `nextCursor`, pass it back as `cursor` with the same query to continue.
+- **Object Queries**: Composable filter, link traversal, interface narrowing, and include expressions. Structural queries return up to 100 items per page. If the result contains `nextCursor`, pass it back as `cursor` with the same query to continue. Paging stops after 100 pages (`OntologyQueryTool.MaxPageCount`); the last page still reports `truncated`, and a larger result set is narrowed with a filter. A cursor the server did not issue reads the first page.
 - **Action Dispatch**: Single-object or batch execution routed through `IActionDispatcher`. A batch that omits `objectId` reads at most 101 items from providers that support paging. If more than 100 objects match, the tool refuses the entire batch before dispatching any action.
 - **Constraint Summaries**: Hard/soft constraint counts embedded in tool descriptions for zero-shot agent reasoning
 - **Typed Action Contracts**: Lossless recursive requirements and guarantees in MCP `_meta`
@@ -56,6 +56,8 @@ var result = await actionTool.ExecuteAsync(
 ```
 
 Passing no principal is refused before the dispatcher is called. The MCP hosting package resolves this value from the authenticated request automatically.
+
+An action whose descriptor sets `RequiresConfirmation` is refused, single-target or batch, unless the tool was constructed with an `IActionConfirmationVerifier` that confirms the exact principal, action and object about to be dispatched. The verifier decides from server-held state; nothing in the request payload counts as a confirmation. A batch is refused whole when any target is unconfirmed.
 
 ## License
 

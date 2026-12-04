@@ -188,6 +188,9 @@ public static class OntologyServerToolFactory
             string? interfaceName = null,
             string? include = null,
             string? semanticQuery = null,
+            // Continuation cursor from a previous page's nextCursor; structural results
+            // are returned at most OntologyQueryTool.MaxPageSize items at a time, for at
+            // most OntologyQueryTool.MaxPageCount pages.
             string? cursor = null,
             CancellationToken ct = default) =>
             ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, null, null, ct);
@@ -331,7 +334,8 @@ public static class OntologyServerToolFactory
                 throw new McpProtocolException("Scoped action filters are unavailable.", McpErrorCode.InvalidParams);
             }
 
-            var tool = new OntologyActionTool(graph, dispatcher, ResolveObjectSetProvider(context))
+            var tool = new OntologyActionTool(graph, dispatcher, ResolveObjectSetProvider(context),
+                NullLogger<OntologyActionTool>.Instance, context.Services?.GetService<IActionConfirmationVerifier>())
             {
                 RequireDescriptorIdentity = scoped,
             };

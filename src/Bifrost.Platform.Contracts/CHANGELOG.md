@@ -105,6 +105,20 @@ later. They are unchanged in this release. All schema additions are new document
 0.18.0 schema changes and no allowlist entry is needed. The `linkPath` fix changes only
 the C# record, which now agrees with its 0.18.0 schema.
 
+- **Diagnostics family — `AGWF051` (`InvalidStepIdentifier`, severity `error`):**
+  the workflow generator rejects a step instance name or loop name that is not
+  a C# identifier, from a C# definition or an imported `*.workflow.json`, and
+  generates no saga for that workflow. Previously the name reached a throwing
+  model factory and faulted the whole generator, dropping every workflow's
+  generated source for the compilation. Upgrade strict diagnostic readers to
+  Contracts 0.19.0 before they consume `AGWF051` from newer producers.
+
+- **Diagnostics family — `AGWF052` (`RetryMaxAttemptsAboveLimit`, severity `error`):**
+  the workflow generator rejects a retry `maxAttempts` above 32, from C#
+  `WithRetry` and from an imported `.workflow.json`, before any source is
+  emitted for the workflow. Upgrade strict diagnostic readers to Contracts
+  0.19.0 before they consume `AGWF052` from newer producers.
+
 ## [0.18.0]
 
 ### Changed

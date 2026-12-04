@@ -466,6 +466,19 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         // Safe: IsNullOrEmpty guard above ensures ns is non-null
         var validNs = ns!;
 
+        // Every extractor below builds StepModels, whose factory throws on a non-identifier
+        // instance or loop name. Reject those names first so the extraction never runs on them.
+        var identifierDiagnostics = FluentDslParser.FindInvalidStepIdentifiers(
+            context.TargetNode,
+            context.SemanticModel,
+            validName,
+            ct);
+        if (identifierDiagnostics.Count > 0)
+        {
+            diagnostics.AddRange(identifierDiagnostics);
+            return new WorkflowGeneratorResult(null, diagnostics);
+        }
+
         // Convert kebab-case to PascalCase for enum name
         var pascalName = ToPascalCase(validName);
 
@@ -1034,13 +1047,16 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             static d => d.Id == WorkflowDiagnostics.DuplicatePermittedForkTrigger.Id);
         var hasDuplicateCompensationSeed = diagnostics.Exists(
             static d => d.Id == WorkflowDiagnostics.DuplicateCompensationSeed.Id);
+        var hasMalformedDiagnosticFork = diagnostics.Exists(
+            static d => d.Id == WorkflowDiagnostics.WorkflowContractUnprovable.Id);
 
         var hasErrors = duplicateSteps.Count > 0
             || (!hasStartWith && firstMethodName is not null)
             || hasForkWithoutJoin
             || emptyLoops.Count > 0
             || hasDuplicatePermittedForkTrigger
-            || hasDuplicateCompensationSeed;
+            || hasDuplicateCompensationSeed
+            || hasMalformedDiagnosticFork;
         if (hasErrors)
         {
             return new WorkflowGeneratorResult(null, diagnostics);
@@ -1138,6 +1154,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             ForwardStepTypeNames = forwardStepTypeNames,
             TopologyClosureFailures = topologyClosureFailures,
         };
+
+        if (RetryAttemptLimitGuard.Report(model, GetAttributeLocation(context), diagnostics))
+        {
+            return new WorkflowGeneratorResult(null, diagnostics);
+        }
 
         // Termination reachability (#155). The model now carries both the declared terminal and
         // every construct that contributes an appended step name, so whether the main flow ends

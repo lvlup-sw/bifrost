@@ -804,4 +804,44 @@ internal static class WorkflowDiagnostics
         isEnabledByDefault: true,
         description: "Fork paths execute concurrently. Split the conflicting resources or move the conflicting actions into sequential steps.",
         customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>
+    /// A step instance name or loop name is not a C# identifier.
+    /// </summary>
+    /// <remarks>
+    /// Instance and loop names become generated phase, command, and event names, and the step
+    /// model factory refuses a non-identifier by throwing. Both front-ends (the C# DSL walk and
+    /// the JSON import bridge) check every such name before any step model is built and report
+    /// this instead, so one bad name rejects only its own workflow rather than faulting the
+    /// generator for the whole compilation. Argument 0 is the workflow name; argument 1 is the
+    /// kind of name; argument 2 is the name; argument 3 is its position (the DSL call, or the
+    /// JSON path and import file).
+    /// </remarks>
+    public static readonly DiagnosticDescriptor InvalidStepIdentifier = new(
+        id: AgwfCodes.InvalidStepIdentifier,
+        title: "Step instance or loop name is not a C# identifier",
+        messageFormat: "Workflow '{0}' declares {1} '{2}' at {3}, which is not a valid C# identifier, so no saga is generated. Instance and loop names become generated phase, command, and event names; use letters, digits, and underscores, and do not start with a digit.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "A step instance name or loop name is lowered into generated type and member names, so it must be a valid C# identifier. A workflow declaring one that is not is rejected with this diagnostic and generates no saga.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
+
+    /// <summary>
+    /// Retry maxAttempts above <see cref="Models.RetryModel.MaxSupportedAttempts"/>.
+    /// </summary>
+    /// <remarks>
+    /// A delayed retry lowers to one generated cooldown argument per attempt, so the count is
+    /// bounded before any source is emitted. Not configurable: suppressing it must not let an
+    /// unbounded count reach the emitters.
+    /// </remarks>
+    public static readonly DiagnosticDescriptor RetryMaxAttemptsAboveLimit = new(
+        id: AgwfCodes.RetryMaxAttemptsAboveLimit,
+        title: "Retry maxAttempts above limit",
+        messageFormat: "Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}.",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "A retry policy is bounded so source generation stays bounded. Lower maxAttempts to the documented limit.",
+        customTags: WellKnownDiagnosticTags.NotConfigurable);
 }

@@ -6,8 +6,10 @@
 
 using System.Collections.Immutable;
 
+using Strategos.Generators.Diagnostics;
 using Strategos.Generators.Models;
 using Strategos.Generators.Polyfills;
+using Strategos.Generators.Utilities;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -118,6 +120,67 @@ internal static class StepExtractor
     private static readonly SymbolDisplayFormat NamespacedTypeFormat = new SymbolDisplayFormat(
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
+
+    /// <summary>
+    /// Reports every step instance name and loop name in the workflow definition that is not a
+    /// C# identifier.
+    /// </summary>
+    /// <param name="context">The parse context containing pre-computed lookups.</param>
+    /// <param name="workflowName">The workflow name, used in the diagnostic message.</param>
+    /// <returns>One diagnostic per offending string literal, in source order.</returns>
+    /// <exception cref="ArgumentNullException">Thrown when <paramref name="context"/> is null.</exception>
+    /// <remarks>
+    /// Instance and loop names reach <see cref="StepModel.Create"/>, which throws on a
+    /// non-identifier. The scan covers <see cref="FluentDslParseContext.AllInvocations"/>, the
+    /// same invocations every extractor walks, so the caller must run it before any extraction
+    /// and stop when it reports anything.
+    /// </remarks>
+    public static IReadOnlyList<Diagnostic> CollectInvalidIdentifierDiagnostics(
+        FluentDslParseContext context,
+        string workflowName)
+    {
+        ThrowHelper.ThrowIfNull(context, nameof(context));
+
+        var diagnostics = new List<Diagnostic>();
+        foreach (var invocation in context.AllInvocations)
+        {
+            context.CancellationToken.ThrowIfCancellationRequested();
+
+            if (invocation.Expression is not MemberAccessExpressionSyntax memberAccess)
+            {
+                continue;
+            }
+
+            if (memberAccess.Name is GenericNameSyntax
+                && DslMethodNames.Contains(SyntaxHelper.GetMethodName(memberAccess)))
+            {
+                AddIfNotIdentifier(GetInstanceNameLiteral(invocation), "instance name");
+            }
+
+            if (SyntaxHelper.IsMethodCall(invocation, "RepeatUntil"))
+            {
+                AddIfNotIdentifier(GetLoopNameLiteral(invocation), "loop name");
+            }
+
+            void AddIfNotIdentifier(LiteralExpressionSyntax? literal, string kind)
+            {
+                if (literal is null || IdentifierValidator.IsValidIdentifier(literal.Token.ValueText))
+                {
+                    return;
+                }
+
+                diagnostics.Add(Diagnostic.Create(
+                    WorkflowDiagnostics.InvalidStepIdentifier,
+                    literal.GetLocation(),
+                    workflowName,
+                    kind,
+                    literal.Token.ValueText,
+                    memberAccess.Name.ToString()));
+            }
+        }
+
+        return diagnostics;
+    }
 
     /// <summary>
     /// Extracts step information including loop context from the workflow DSL.
@@ -2293,17 +2356,29 @@ internal static class StepExtractor
     /// <summary>
     /// Extracts the instance name from a string literal argument (e.g., Then&lt;T&gt;("alias")).
     /// </summary>
-    private static string? ExtractInstanceName(InvocationExpressionSyntax invocation)
+    private static string? ExtractInstanceName(InvocationExpressionSyntax invocation) =>
+        GetInstanceNameLiteral(invocation)?.Token.ValueText;
+
+    private static LiteralExpressionSyntax? GetInstanceNameLiteral(InvocationExpressionSyntax invocation) =>
+        GetStringLiteralArgument(invocation, 0);
+
+    /// <summary>
+    /// Gets the loop-name string literal of a <c>RepeatUntil</c> call (its second argument).
+    /// </summary>
+    private static LiteralExpressionSyntax? GetLoopNameLiteral(InvocationExpressionSyntax invocation) =>
+        GetStringLiteralArgument(invocation, 1);
+
+    private static LiteralExpressionSyntax? GetStringLiteralArgument(
+        InvocationExpressionSyntax invocation,
+        int index)
     {
         var arguments = invocation.ArgumentList?.Arguments;
-        if (arguments is not null && arguments.Value.Count > 0)
+        if (arguments is not null
+            && arguments.Value.Count > index
+            && arguments.Value[index].Expression is LiteralExpressionSyntax literal
+            && literal.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression))
         {
-            var firstArg = arguments.Value[0];
-            if (firstArg.Expression is LiteralExpressionSyntax literal
-                && literal.IsKind(Microsoft.CodeAnalysis.CSharp.SyntaxKind.StringLiteralExpression))
-            {
-                return literal.Token.ValueText;
-            }
+            return literal;
         }
 
         return null;

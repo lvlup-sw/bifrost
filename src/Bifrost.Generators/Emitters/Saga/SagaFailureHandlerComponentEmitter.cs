@@ -104,18 +104,22 @@ internal sealed class SagaFailureHandlerComponentEmitter : ISagaComponentEmitter
         // mirroring the completed handlers' EventSourced session parameter.
         if (model.IsEventSourced)
         {
-            sb.AppendLine($"    public {startCommandName} Handle(");
+            sb.AppendLine($"    public {startCommandName}? Handle(");
             sb.AppendLine($"        {triggerCommandName} cmd,");
             sb.AppendLine("        IDocumentSession session)");
         }
         else
         {
-            sb.AppendLine($"    public {startCommandName} Handle({triggerCommandName} cmd)");
+            sb.AppendLine($"    public {startCommandName}? Handle({triggerCommandName} cmd)");
         }
 
         sb.AppendLine("    {");
         sb.AppendLine("        ArgumentNullException.ThrowIfNull(cmd, nameof(cmd));");
         StateApplicationHelper.EmitSessionGuard(sb, model);
+        sb.AppendLine("        if (!TryClaimLegacyFailure(cmd))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return null;");
+        sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        FailedStepName = cmd.FailedStepName;");
         sb.AppendLine("        FailureExceptionMessage = cmd.ExceptionMessage;");

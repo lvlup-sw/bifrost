@@ -45,8 +45,9 @@ internal static class DiagnosticForkExtractor
     /// <param name="context">The parse context containing pre-computed lookups.</param>
     /// <param name="diagnostics">
     /// Optional sink for extract-time rejections: a duplicate permitted trigger on one
-    /// edge (#156.2) or two edges that share a sanitized compensation-seed
-    /// moniker (#156.3). Colliding edges are rejected (no model) rather than
+    /// edge (#156.2), two edges that share a sanitized compensation-seed
+    /// moniker (#156.3), or an edge whose declared values fall below a
+    /// <see cref="DiagnosticForkModel"/> floor. Colliding edges are rejected (no model) rather than
     /// first-wins-deduped or merged onto a shared <c>DiagnosticForkCount_{seed}</c>
     /// counter.
     /// </param>
@@ -166,6 +167,7 @@ internal static class DiagnosticForkExtractor
         var triggers = new List<PermittedForkTriggerModel>();
         var seenTriggerNames = new HashSet<string>(StringComparer.Ordinal);
         var hasDuplicateTrigger = false;
+        var hasMalformedTrigger = false;
         string? compensationSeed = null;
         int? maxForks = null;
 
@@ -185,7 +187,7 @@ internal static class DiagnosticForkExtractor
             }
             else if (SyntaxHelper.IsMethodCall(inv, "PermitTrigger"))
             {
-                if (TryParsePermitTrigger(inv, semanticModel, out var trigger))
+                if (TryParsePermitTrigger(inv, semanticModel, out var trigger, out var triggerViolation))
                 {
                     if (!seenTriggerNames.Add(trigger.TriggerName))
                     {
@@ -199,6 +201,11 @@ internal static class DiagnosticForkExtractor
                     }
 
                     triggers.Add(trigger);
+                }
+                else if (triggerViolation is not null)
+                {
+                    hasMalformedTrigger = true;
+                    diagnostics?.Add(FloorViolation(inv, context, triggerViolation));
                 }
             }
             else if (SyntaxHelper.IsMethodCall(inv, "WithCompensationSeed"))
@@ -222,7 +229,7 @@ internal static class DiagnosticForkExtractor
         // Reject the whole edge when a trigger is permitted twice — do not first-wins-dedup
         // and do not call Create (which would throw). Two same-trigger declarations can
         // carry different evidence schemas (#156.2).
-        if (hasDuplicateTrigger)
+        if (hasDuplicateTrigger || hasMalformedTrigger)
         {
             return false;
         }
@@ -234,16 +241,38 @@ internal static class DiagnosticForkExtractor
             return false;
         }
 
-        model = DiagnosticForkModel.Create(anchors, triggers, compensationSeed, maxForks.Value);
+        // A value that is present but below a model floor (a bound below 1, a whitespace anchor
+        // or seed) is an error, not a throw: a throw here discards every source the generator
+        // produces for the compilation (CS8785).
+        if (!DiagnosticForkModel.TryCreate(anchors, triggers, compensationSeed, maxForks.Value, out var created, out var violation))
+        {
+            diagnostics?.Add(FloorViolation(invocation, context, violation!));
+            return false;
+        }
+
+        model = created!;
         return true;
     }
+
+    private static Diagnostic FloorViolation(
+        InvocationExpressionSyntax invocation,
+        FluentDslParseContext context,
+        string violation) =>
+        Diagnostic.Create(
+            WorkflowDiagnostics.WorkflowContractUnprovable,
+            invocation.GetLocation(),
+            context.WorkflowName ?? "(unnamed)",
+            "<authored-workflow>",
+            "the AllowDiagnosticFork edge cannot be lowered: " + violation);
 
     private static bool TryParsePermitTrigger(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
-        out PermittedForkTriggerModel trigger)
+        out PermittedForkTriggerModel trigger,
+        out string? violation)
     {
         trigger = default!;
+        violation = null;
 
         var arguments = invocation.ArgumentList.Arguments;
         if (arguments.Count < 2)
@@ -271,7 +300,12 @@ internal static class DiagnosticForkExtractor
             return false;
         }
 
-        trigger = PermittedForkTriggerModel.Create(triggerName, evidenceFields);
+        if (!PermittedForkTriggerModel.TryCreate(triggerName, evidenceFields, out var created, out violation))
+        {
+            return false;
+        }
+
+        trigger = created!;
         return true;
     }
 

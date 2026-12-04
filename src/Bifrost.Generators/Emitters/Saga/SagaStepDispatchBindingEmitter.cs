@@ -26,6 +26,8 @@ internal sealed class SagaStepDispatchBindingEmitter : ISagaComponentEmitter
         ThrowHelper.ThrowIfNull(model, nameof(model));
 
         var phaseEnumName = model.PhaseEnumName;
+        var usesLegacyFailures = (model.HasCompensation || model.HasFailureHandlers)
+            && !CompensationTopology.UsesDerivedRuntime(model);
 
         sb.AppendLine("    /// <summary>");
         sb.AppendLine("    /// Gets or sets the start commands this saga dispatched that no start handler has");
@@ -39,6 +41,11 @@ internal sealed class SagaStepDispatchBindingEmitter : ISagaComponentEmitter
         sb.AppendLine("    /// </summary>");
         sb.AppendLine("    public Dictionary<string, Guid> ActiveStepExecutions { get; set; } = new(StringComparer.Ordinal);");
         sb.AppendLine();
+
+        if (usesLegacyFailures)
+        {
+            EmitLegacyFailureClaims(sb, model);
+        }
 
         sb.AppendLine("    private TCommand RecordStepStart<TCommand>(TCommand command)");
         sb.AppendLine("        where TCommand : notnull");
@@ -77,6 +84,11 @@ internal sealed class SagaStepDispatchBindingEmitter : ISagaComponentEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        ActiveStepExecutions.Remove(bindingKey);");
+        if (usesLegacyFailures)
+        {
+            sb.AppendLine("        LegacyFailureClaims.Remove(stepExecutionId);");
+        }
+
         sb.AppendLine("        return true;");
         sb.AppendLine("    }");
         sb.AppendLine();
@@ -106,6 +118,39 @@ internal sealed class SagaStepDispatchBindingEmitter : ISagaComponentEmitter
             sb.AppendLine(";");
         }
 
+        sb.AppendLine("    }");
+        sb.AppendLine();
+    }
+
+    private static void EmitLegacyFailureClaims(StringBuilder sb, WorkflowModel model)
+    {
+        sb.AppendLine("    /// <summary>Gets or sets the step names bound to outstanding failure claims.</summary>");
+        sb.AppendLine("    public Dictionary<Guid, string> LegacyFailureClaims { get; set; } = new();");
+        sb.AppendLine();
+        sb.AppendLine("    private Guid MintLegacyFailureClaim(string failedStepName)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        var claimId = Guid.NewGuid();");
+        sb.AppendLine("        LegacyFailureClaims.Clear();");
+        sb.AppendLine("        ActiveStepExecutions.Clear();");
+        sb.AppendLine("        PendingStepStarts?.Clear();");
+        sb.AppendLine("        LegacyFailureClaims[claimId] = failedStepName;");
+        sb.AppendLine("        return claimId;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine($"    private bool TryClaimLegacyFailure(Trigger{model.PascalName}FailureHandlerCommand cmd)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (cmd.WorkflowId != WorkflowId");
+        sb.AppendLine("            || cmd.FailureClaimId == Guid.Empty");
+        sb.AppendLine("            || !LegacyFailureClaims.TryGetValue(cmd.FailureClaimId, out var expectedStep)");
+        sb.AppendLine("            || !string.Equals(expectedStep, cmd.FailedStepName, StringComparison.Ordinal))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return false;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        LegacyFailureClaims.Clear();");
+        sb.AppendLine("        ActiveStepExecutions.Clear();");
+        sb.AppendLine("        PendingStepStarts?.Clear();");
+        sb.AppendLine("        return true;");
         sb.AppendLine("    }");
         sb.AppendLine();
     }

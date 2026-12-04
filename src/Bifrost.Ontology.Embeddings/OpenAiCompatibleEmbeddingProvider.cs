@@ -8,6 +8,8 @@ namespace Strategos.Ontology.Embeddings;
 
 /// <summary>
 /// An embedding provider that uses OpenAI-compatible HTTP APIs to generate text embeddings.
+/// A text longer than <see cref="EmbeddingInput.MaxCharacters"/> is refused with an
+/// <see cref="ArgumentException"/> before any request is sent.
 /// </summary>
 public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
 {
@@ -49,6 +51,15 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         IReadOnlyList<string> texts,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(texts);
+
+        // Every text is checked before the first batch is posted, so an oversized text late in
+        // the list cannot let earlier batches reach the endpoint.
+        for (var i = 0; i < texts.Count; i++)
+        {
+            EmbeddingInput.ThrowIfTooLong(texts[i], nameof(texts));
+        }
+
         var allResults = new float[texts.Count][];
         var batchSize = _options.BatchSize;
         var offset = 0;

@@ -1057,7 +1057,7 @@ internal static class SqlGenerator
         // The FINAL step's target vertex is projected; alias each step's junction
         // and target vertex so a multi-hop chain stays unambiguous.
         var lastStepIndex = plan.Steps.Count - 1;
-        var targetAlias = $"t{lastStepIndex}";
+        var targetAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(lastStepIndex);
 
         var scoped = plan.ScopedFilters;
         var source = scoped is null ? $"{qSchema}.{qSource}" : FilteredVertex(qSchema, qSource, scoped[0]);
@@ -1072,7 +1072,7 @@ internal static class SqlGenerator
             // polymorphic step to the CTE tier), so it has exactly one hop.
             var hop = plan.Steps[i].Hops[0];
             var junctionAlias = $"j{i}";
-            var vertexAlias = $"t{i}";
+            var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
             var qJunction = QuoteIdentifier(hop.JunctionTable);
             var qTarget = QuoteIdentifier(hop.TargetTable);
 
@@ -1085,6 +1085,13 @@ internal static class SqlGenerator
         if (scoped is null)
         {
             sb.Append($" WHERE s.data->>'{srcKey}' = @srcId");
+            foreach (var step in plan.Steps)
+            {
+                if (step.TargetPredicate is not null)
+                {
+                    sb.Append($" AND {step.TargetPredicate}");
+                }
+            }
         }
 
         return sb.ToString();
@@ -1165,10 +1172,23 @@ internal static class SqlGenerator
             foreach (var hop in step.Hops)
             {
                 var qJunction = QuoteIdentifier(hop.JunctionTable);
-                stepLegs.Add(
+                var leg =
                     $"SELECT {qJunction}.target_id, tr.depth + 1 "
                     + $"FROM traversal tr JOIN {qSchema}.{qJunction} {qJunction} "
-                    + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {i}");
+                    + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {i}";
+
+                // A filtered step admits only the target vertices its predicate
+                // accepts, so the frontier at the next depth is already constrained.
+                if (step.TargetPredicate is not null)
+                {
+                    var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);
+                    leg +=
+                        $" JOIN {qSchema}.{QuoteIdentifier(hop.TargetTable)} {vertexAlias} "
+                        + $"ON {vertexAlias}.id = {qJunction}.target_id "
+                        + $"WHERE {step.TargetPredicate}";
+                }
+
+                stepLegs.Add(leg);
             }
         }
 

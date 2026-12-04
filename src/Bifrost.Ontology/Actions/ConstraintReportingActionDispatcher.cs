@@ -136,7 +136,7 @@ public sealed class ConstraintReportingActionDispatcher : IActionDispatcher
             if (evaluation.Strength == ConstraintStrength.Hard)
             {
                 if (result.IsSuccess &&
-                    context.Options?.EnforcePreconditions == true &&
+                    (context.Options?.EnforcePreconditions ?? true) &&
                     evaluation.TruthValue == PredicateTruthValue.Indeterminate)
                 {
                     // The inner authorization layer has already proven every

@@ -556,14 +556,16 @@ internal static class CommandsEmitter
         sb.AppendLine("    string? ExceptionType,");
         sb.Append("    string? StackTrace)");
 
+        sb.AppendLine();
+        sb.AppendLine("{");
         if (!CompensationTopology.UsesDerivedRuntime(model))
         {
-            sb.AppendLine(";");
+            sb.AppendLine("    /// <summary>Gets the saga-issued execution or failure claim identifier.</summary>");
+            sb.AppendLine("    public Guid FailureClaimId { get; init; }");
+            sb.AppendLine("}");
             return;
         }
 
-        sb.AppendLine();
-        sb.AppendLine("{");
         sb.AppendLine("    /// <summary>Gets the stable forward occurrence that failed.</summary>");
         sb.AppendLine("    public string? ForwardOccurrenceKey { get; init; }");
         sb.AppendLine();
