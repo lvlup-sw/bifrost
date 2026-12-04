@@ -92,7 +92,7 @@ internal static class PairedQueueSummary
         }
     }
 
-    private static double Median(List<double> values)
+    internal static double Median(List<double> values)
     {
         values.Sort();
         var middle = values.Count / 2;
