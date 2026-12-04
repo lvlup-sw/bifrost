@@ -10,11 +10,16 @@ namespace Bifrost.Recovery;
 
 internal static partial class Program
 {
-    private static int Main(string[] args)
+    private static async Task<int> Main(string[] args)
     {
+        if (args is [("backup" or "verify-backup" or "health"), ..])
+        {
+            return await Operator.RunAsync(args);
+        }
+
         if (args.Length != 4 || args[0] is not ("publish" or "restore"))
         {
-            Console.Error.WriteLine("Usage: bifrost-recovery publish|restore ARCHIVE_DIRECTORY WAL_NAME PATH");
+            await Console.Error.WriteLineAsync("Usage: bifrost-recovery publish|restore ARCHIVE_DIRECTORY WAL_NAME PATH");
             return 2;
         }
 
@@ -74,7 +79,7 @@ internal static partial class Program
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
         {
-            Console.Error.WriteLine(error.Message);
+            await Console.Error.WriteLineAsync(error.Message);
             return 1;
         }
     }

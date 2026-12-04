@@ -76,7 +76,7 @@ restore_command = '/opt/bifrost/bifrost-recovery restore /archive/cluster-a "%f"
 Run the base backup using a dedicated replication service pointing to the same cluster. The backup command reserves a new ID directory, streams WAL for the base, verifies `pg_verifybackup`, checks the PostgreSQL system ID and records the manifest digest and WAL ranges. Copy its verification receipt to the independent catalog. Retain incomplete copies with no valid receipt only for incident diagnosis and remove them under the storage owner policy. Use a restore topology with all required tablespaces published in the same backup lineage if the candidate uses external tablespaces.
 
 ```sh
-python3 eng/recovery/backup_snapshot.py --store "$BASE_MOUNT" --backup-id "$BACKUP_ID" \
+/opt/bifrost/bifrost-recovery backup --store "$BASE_MOUNT" --backup-id "$BACKUP_ID" \
   --service "$REPLICATION_SERVICE" --system-identifier "$SYSTEM_IDENTIFIER"
 python3 eng/recovery/restore_point.py --profile "$RECOVERY_PROFILE" --service "$RESTORE_SERVICE" \
   --instance "$RESTORE_INSTANCE" --base "$RESTORE_BASE_PATH" --backup-id "$BACKUP_ID" \
@@ -95,7 +95,7 @@ Configure the supervisor with `WorkerArtifactRecovery` and an artifact adapter t
 Connect the following check and the protected writer check to the installation's monitored execution. Alert on nonzero exit, age exceeding approved objectives, an unverified inventory, a stalled archive, or approaching common retention expiry. Retire old versions only after the independent catalog confirms they are unreachable from every retained restore and rollback point.
 
 ```sh
-python3 eng/recovery/recovery_health.py --profile "$RECOVERY_PROFILE" \
+/opt/bifrost/bifrost-recovery health --profile "$RECOVERY_PROFILE" \
   --timeline "$WRITER_TIMELINE" --max-point-age-seconds "$APPROVED_POINT_AGE" --min-retention-remaining-seconds "$APPROVED_RETENTION"
 ```
 

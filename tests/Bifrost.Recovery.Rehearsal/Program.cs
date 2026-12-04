@@ -1,6 +1,7 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 using System.Diagnostics;
+using System.Text.Json.Nodes;
 
 namespace Bifrost.Recovery.Rehearsal;
 
@@ -9,12 +10,20 @@ internal static class Program
     private const string Hook = "/opt/bifrost/bifrost-recovery";
     private const string Archive = "/tmp/bifrost-wal";
 
-    private static async Task Main()
+    private static async Task Main(string[] args)
     {
+        if (args is ["observe-catalog"])
+        {
+            var witness = JsonNode.Parse(await File.ReadAllTextAsync("/tmp/witness.json"))!;
+            Console.WriteLine(witness.ToJsonString());
+            return;
+        }
+
         Directory.SetCurrentDirectory("/tmp");
         Directory.CreateDirectory(Archive);
         Require(Run("id", "-un") == "postgres", "Run inside a disposable PostgreSQL container as postgres.");
         await TestHookAsync();
+        CheckHealth();
         Run("initdb", "-D", "primary", "-A", "trust", "--no-locale");
         File.AppendAllText("primary/postgresql.conf", $"""
             listen_addresses = ''
@@ -28,8 +37,16 @@ internal static class Program
         try
         {
             Sql("CREATE TABLE markers (value text)");
-            Run("pg_basebackup", "-h", "/tmp", "-D", "base", "-X", "stream", "--manifest-checksums=SHA256");
-            Run("pg_verifybackup", "base");
+            Environment.SetEnvironmentVariable("PGSERVICEFILE", "/tmp/service.conf");
+            File.WriteAllText("/tmp/service.conf", "[workload]\nhost=/tmp\nuser=postgres\ndbname=postgres\n");
+            Directory.CreateDirectory("backups");
+            var system = Sql("SELECT system_identifier FROM pg_control_system()");
+            var backup = Run(Hook, "backup", "--store", "backups", "--backup-id", "fixture", "--service", "workload", "--system-identifier", system);
+            var receipt = JsonNode.Parse(backup)!.AsObject();
+            var digest = receipt["manifestSha256"]!.GetValue<string>();
+            Run(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", digest);
+            Require(Fail(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", new string('0', 64)) == 1, "Wrong manifest digest was accepted.");
+            Run("cp", "-a", "backups/fixture/base", "base");
             Sql("INSERT INTO markers VALUES ('committed')");
             Sql("SELECT pg_create_restore_point('before_second_marker')");
             segment = Sql("SELECT pg_walfile_name(pg_current_wal_lsn())");
@@ -62,6 +79,33 @@ internal static class Program
         finally
         {
             Run("pg_ctl", "-D", "base", "-m", "fast", "-w", "stop");
+        }
+    }
+
+    private static void CheckHealth()
+    {
+        const string profile = "/tmp/profile.json";
+        File.WriteAllText(profile, """
+            {"installation":"fixture","system_identifier":"42","writer_service":"route","nodes":[
+              {"id":"writer","failure_domain":"a","service":"primary"},
+              {"id":"standby","failure_domain":"b","service":"secondary"},
+              {"id":"repair","failure_domain":"c","service":"repair"}],
+              "controller":["/opt/dotnet/dotnet","/opt/rehearsal/Bifrost.Recovery.Rehearsal.dll"]}
+            """);
+        var witness = new JsonObject
+        {
+            ["installation"] = "fixture", ["system_identifier"] = "42", ["timeline"] = 3, ["independent"] = true,
+            ["inventory_verified"] = true, ["archive_continuous"] = true, ["backup_id"] = "base",
+            ["lsn"] = "0/A", ["recorded_at"] = DateTimeOffset.UtcNow.AddSeconds(-5), ["retained_through"] = DateTimeOffset.UtcNow.AddMinutes(15),
+        };
+        File.WriteAllText("/tmp/witness.json", witness.ToJsonString());
+        string[] options = ["health", "--profile", profile, "--timeline", "3", "--max-point-age-seconds", "90", "--min-retention-remaining-seconds", "300"];
+        Require(JsonNode.Parse(Run(Hook, options))!["backup_id"]!.GetValue<string>() == "base", "Catalog backup identity differs.");
+        foreach (var (index, wrong) in new[] { (4, "4"), (6, "2"), (8, "1200") })
+        {
+            var denied = options.ToArray();
+            denied[index] = wrong;
+            Require(Fail(Hook, denied) == 1, "Invalid timeline, freshness or retention was accepted.");
         }
     }
 
