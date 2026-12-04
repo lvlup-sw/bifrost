@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleTransitionV1.json",
+    "type": "object",
+    "properties": {
+        "from": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The state before the transition. Absent for the transition into the initial state."
+        },
+        "to": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The state after the transition."
+        },
+        "trigger": {
+            "$ref": "DesignUnitLifecycleTriggerV1.json",
+            "description": "The type of the ledger row that triggers the transition."
+        }
+    },
+    "required": [
+        "to",
+        "trigger"
+    ],
+    "description": "One transition of the design unit lifecycle table, as in an ontology\nlifecycle transition descriptor. Each transition names one trigger event\ntype, so two event types that cause the same change are two transitions\nwith the same `from` and `to`.",
+    "additionalProperties": false
+}

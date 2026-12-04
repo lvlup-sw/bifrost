@@ -1,0 +1,29 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleV1.json",
+    "type": "object",
+    "properties": {
+        "states": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitLifecycleStateEntryV1.json"
+            },
+            "minItems": 1,
+            "description": "Each state of the lifecycle, one entry per state."
+        },
+        "transitions": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitLifecycleTransitionV1.json"
+            },
+            "minItems": 1,
+            "description": "Each transition of the lifecycle, one entry per trigger event type."
+        }
+    },
+    "required": [
+        "states",
+        "transitions"
+    ],
+    "description": "The lifecycle of a design unit as a table: each state, and each transition\nwith the state before, the state after and the event type of the ledger row\nthat triggers it. The names follow the ontology lifecycle descriptors. The\npackage publishes the table itself as the `DESIGN_UNIT_LIFECYCLE` constant\nand as `design-units/lifecycle.json`. A transition that the table does not\nhold does not occur.",
+    "additionalProperties": false
+}

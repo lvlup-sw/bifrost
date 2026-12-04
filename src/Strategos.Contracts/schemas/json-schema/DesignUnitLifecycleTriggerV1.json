@@ -1,0 +1,18 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleTriggerV1.json",
+    "type": "object",
+    "properties": {
+        "eventType": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The event type of the row, the value that `trigger.eventType` of a\n`DesignUnitStateV1` holds when this transition sets the state. An open\nstring: the ledger owns its event vocabulary."
+        }
+    },
+    "required": [
+        "eventType"
+    ],
+    "description": "The ledger row type that triggers a transition of the lifecycle table.",
+    "additionalProperties": false
+}

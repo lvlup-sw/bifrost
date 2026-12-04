@@ -1,0 +1,26 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleStateEntryV1.json",
+    "type": "object",
+    "properties": {
+        "state": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The name of the state."
+        },
+        "initial": {
+            "type": "boolean",
+            "description": "True for the state that a unit has first. The table has one initial state."
+        },
+        "terminal": {
+            "type": "boolean",
+            "description": "True for a state that a unit never leaves. A terminal state has no outgoing transition."
+        }
+    },
+    "required": [
+        "state",
+        "initial",
+        "terminal"
+    ],
+    "description": "One state of the design unit lifecycle table, as in an ontology lifecycle\nstate descriptor.",
+    "additionalProperties": false
+}

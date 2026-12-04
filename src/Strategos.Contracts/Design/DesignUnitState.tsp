@@ -28,6 +28,73 @@ enum DesignUnitLifecycleStateV1 {
 }
 
 /**
+ * One state of the design unit lifecycle table, as in an ontology lifecycle
+ * state descriptor.
+ */
+@extension("additionalProperties", false)
+model DesignUnitLifecycleStateEntryV1 {
+  /** The name of the state. */
+  state: DesignUnitLifecycleStateV1;
+
+  /** True for the state that a unit has first. The table has one initial state. */
+  initial: boolean;
+
+  /** True for a state that a unit never leaves. A terminal state has no outgoing transition. */
+  terminal: boolean;
+}
+
+/** The ledger row type that triggers a transition of the lifecycle table. */
+@extension("additionalProperties", false)
+model DesignUnitLifecycleTriggerV1 {
+  /**
+   * The event type of the row, the value that `trigger.eventType` of a
+   * `DesignUnitStateV1` holds when this transition sets the state. An open
+   * string: the ledger owns its event vocabulary.
+   */
+  @minLength(1)
+  @pattern("\\S")
+  eventType: string;
+}
+
+/**
+ * One transition of the design unit lifecycle table, as in an ontology
+ * lifecycle transition descriptor. Each transition names one trigger event
+ * type, so two event types that cause the same change are two transitions
+ * with the same `from` and `to`.
+ */
+@extension("additionalProperties", false)
+model DesignUnitLifecycleTransitionV1 {
+  /** The state before the transition. Absent for the transition into the initial state. */
+  from?: DesignUnitLifecycleStateV1;
+
+  /** The state after the transition. */
+  to: DesignUnitLifecycleStateV1;
+
+  /** The type of the ledger row that triggers the transition. */
+  trigger: DesignUnitLifecycleTriggerV1;
+}
+
+/**
+ * The lifecycle of a design unit as a table: each state, and each transition
+ * with the state before, the state after and the event type of the ledger row
+ * that triggers it. The names follow the ontology lifecycle descriptors. The
+ * package publishes the table itself as the `DESIGN_UNIT_LIFECYCLE` constant
+ * and as `design-units/lifecycle.json`. A transition that the table does not
+ * hold does not occur.
+ */
+@jsonSchema
+@extension("additionalProperties", false)
+model DesignUnitLifecycleV1 {
+  /** Each state of the lifecycle, one entry per state. */
+  @minItems(1)
+  states: DesignUnitLifecycleStateEntryV1[];
+
+  /** Each transition of the lifecycle, one entry per trigger event type. */
+  @minItems(1)
+  transitions: DesignUnitLifecycleTransitionV1[];
+}
+
+/**
  * The ledger row that triggered a lifecycle transition, as in the trigger
  * event of an ontology lifecycle transition. The ledger numbers rows per
  * stream, so `streamId` and `sequence` together identify the row.
