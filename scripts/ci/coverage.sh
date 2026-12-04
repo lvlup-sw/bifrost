@@ -19,6 +19,9 @@
 # As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
+dotnet build eng/Bifrost.Coverage --configuration Release
+coverage_gate=(dotnet eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll)
+
 THRESHOLD=80
 SOLUTION=strategos.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
@@ -168,13 +171,13 @@ main() {
     # Architecture tests contain no shipping code, so their report may be empty.
     allow_empty=()
     [[ "$project" == */Strategos.Architecture.Tests.csproj ]] && allow_empty=(--allow-empty)
-    python3 scripts/ci/coverage_gate.py project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+    "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
   done
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \
     -reporttypes:Cobertura -verbosity:Warning "-assemblyfilters:$ASSEMBLY_FILTERS"
-  python3 scripts/ci/coverage_gate.py merged "$results/Cobertura.xml" --threshold "$THRESHOLD"
+  "${coverage_gate[@]}" merged "$results/Cobertura.xml" --threshold "$THRESHOLD"
 }
 
 main "$@"
