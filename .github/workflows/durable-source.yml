@@ -125,4 +125,5 @@ jobs:
           for database in order_export pr_assurance; do
             docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
           done
+          bash scripts/verify-bifrost-queue.sh "$packages"
           bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots

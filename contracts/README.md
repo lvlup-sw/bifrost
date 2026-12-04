@@ -48,6 +48,16 @@ The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, 
 
 An effect-free rerun request must leave room for the committed revision within JavaScript's safe integer range. The maximum expected revision is 9,007,199,254,740,990. The operator's reason must also contain non-whitespace text, contain no NUL characters, and fit within 1,024 UTF-8 bytes.
 
+
+## Standalone priority queue
+
+The dependency-free .NET package also contains the public
+`Bifrost.Concurrency.ConcurrentPriorityQueue<TElement, TPriority>`. It can be
+used without registering a job or starting a host. Its relaxed dequeue samples
+striped queues. Use the best-observed operations when inspecting or removing
+the smallest observed priority under a caller-provided comparer. Enumeration
+copies one stripe at a time. Bounded queues reject new entries when all slots
+are reserved. The npm wire contracts have no queue dependency.
 ### Starting work
 
 A standalone client starts work with a generated `JobHandle<TRequest, TResult>`, a typed input and a stable delivery key. Register `JobClient` with the authenticated transport and the application's JSON metadata. `JobStartV1` carries the versioned job, input schema, input and delivery key. The host derives the actor and tenant from its authenticated scope. The application supplies its grants and result schema.
