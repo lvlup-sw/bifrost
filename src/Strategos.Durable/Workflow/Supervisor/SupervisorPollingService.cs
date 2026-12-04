@@ -80,7 +80,10 @@ internal sealed partial class SupervisorPollingService(
             try
             {
                 var advanced = await supervisor.AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
-                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost or SupervisorDisposition.ScheduledRecheck)
+                // Let the finite lease expire when no launch reservation was obtained. A due parked
+                // launch may own the very permit this claim needs, even with one polling slot.
+                if (advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
+                    or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled)
                 {
                     this.claims.Remove(claim.WorkId);
                 }

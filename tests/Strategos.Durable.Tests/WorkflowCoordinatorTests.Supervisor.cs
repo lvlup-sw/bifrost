@@ -377,6 +377,35 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task SingleHostedPollingSlotRechecksTheLaunchHoldingTheOnlyProviderPermit()
+    {
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var limits = new SupervisorLimits("test-" + Guid.NewGuid().ToString("N"), 1, 1, 6, 3, 1,
+            TimeSpan.FromMinutes(1), TimeSpan.FromMilliseconds(700), TimeSpan.FromMinutes(1));
+        var polling = new SupervisorPollingPolicy(TimeSpan.FromMilliseconds(40), maxOwned: 1, scanBatch: 8);
+        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, polling: polling,
+            allocationLimits: new(2, 2), terminalFirst: true);
+        runner.VerifyAuthority = fixture.Supervisor.VerifyLaunchAuthorityAsync;
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), window))!;
+        var launch = await fixture.WaitForAsync("provider permit", () => Task.FromResult(runner.LaunchFor(first.Address)));
+        var firstWork = (await fixture.ReadVisitAsync(first.InvocationId))!.Visit.WorkId!.Value;
+        runner.Wait(launch, DateTimeOffset.UtcNow.AddSeconds(2));
+        await fixture.WaitForAsync("durable timed wait", async () =>
+            (await fixture.Supervisor.ReadProviderOccupancyAsync(first.Run.Tenant)).Waiting == 1 ? launch : null);
+        var other = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(2), window))!;
+        var otherWork = await fixture.WaitForAsync("admitted contender", async () => (await fixture.ReadVisitAsync(other.InvocationId))?.Visit.WorkId);
+        await fixture.WaitForAsync("contender claimed", async () =>
+            await fixture.HasAttemptAsync(other.Run.Tenant, otherWork) ? otherWork : null);
+        await Assert.That(runner.CountFor(other.Address)).IsEqualTo(0);
+        runner.Succeed(launch, 27);
+        await fixture.WaitForAsync("parked work settled", async () =>
+            (await fixture.FindOutcomeAsync(first.Run.Tenant, firstWork, 1))?.Outcome.Kind == AllocationOutcomeKind.Succeeded ? firstWork : null);
+        await fixture.WaitForAsync("contender launch", () => Task.FromResult(runner.LaunchFor(other.Address)));
+        await Assert.That(runner.CountFor(first.Address)).IsEqualTo(1);
+    }
+
+    [Test]
     [RecoveryRuntimeTests.IndependentRecoveryRequired]
     [NotInParallel]
     [Arguments(true)]

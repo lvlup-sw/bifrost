@@ -600,6 +600,15 @@ public sealed partial class WorkflowCoordinatorTests
         public Task<AllocationOutcomeReceipt?> FindOutcomeAsync(string tenant, Guid work, long revision) =>
             this.ReadAllocationAsync((owner, tx) => owner.FindOutcomeAsync(tx, tenant, work, revision));
 
+        public async Task<bool> HasAttemptAsync(string tenant, Guid workId)
+        {
+            await using var connection = await inspector.OpenConnectionAsync();
+            await using var query = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM strategos_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)", connection);
+            query.Parameters.AddWithValue(tenant);
+            query.Parameters.AddWithValue(workId);
+            return await query.ExecuteScalarAsync() is true;
+        }
+
         public Task<AllocationLease?> ClaimAsync(string tenant, Guid work, TimeSpan? duration = null) =>
             this.ReadAllocationAsync((owner, tx) => owner.ClaimAsync(tx, tenant, work, duration ?? TimeSpan.FromMinutes(1)));
 
