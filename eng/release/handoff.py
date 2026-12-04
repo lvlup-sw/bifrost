@@ -102,6 +102,7 @@ def verify(profile, target, env):
     require(hashlib.sha256(raw).hexdigest() == env["RELEASE_MANIFEST_SHA256"], "Handoff digest differs")
     manifest = read_json(raw)
     require(raw == canonical(manifest) and manifest["schema"] == "lvlup-strategos-release-manifest/v1" and
+            manifest["release_class"] == ("prerelease" if "-" in version else "stable") and
             (manifest["repository"], manifest["repository_id"], manifest["tag"], manifest["tag_object"],
              manifest["commit"], manifest["version"], manifest["profile"]) ==
             (IDENTITY["repository"], IDENTITY["survivor_repository_id"], tag, git("rev-parse", tag_ref), commit, version, profile),
@@ -111,6 +112,7 @@ def verify(profile, target, env):
             "Manifest job identities differ")
     proofs = manifest["certification"]
     require(isinstance(proofs, list) and proofs and all(jobs.get(p["suite"]) == p["job_id"] for p in proofs) and
+            len(proofs) == len({p["suite"] for p in proofs}) and
             {p["suite"] for p in proofs} == set(jobs) - {"release-admission", "release-pack", "release-handoff"},
             "Certification jobs differ from the passed build")
     files = expected_files(profile, version)

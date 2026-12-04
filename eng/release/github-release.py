@@ -34,7 +34,11 @@ def finish(directory, tag):
     for name in sorted(files.keys() - present):
         require(info["isDraft"], "Published GitHub release is incomplete")
         gh("release", "upload", tag, str(directory / name))
-    if info["isDraft"]:
+    complete = read_json(gh(*args))
+    require(complete["tagName"] == tag and len(complete["assets"]) == len(files) and
+            {a["name"]: a["digest"] for a in complete["assets"]} == {k: "sha256:" + v for k, v in files.items()},
+            "GitHub release assets differ from the certified upload")
+    if complete["isDraft"]:
         gh("release", "edit", tag, "--draft=false")
 
 
