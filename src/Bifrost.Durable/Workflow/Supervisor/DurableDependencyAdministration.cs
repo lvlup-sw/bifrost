@@ -1,7 +1,6 @@
-using Marten;
-using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
+using Strategos.Execution;
 
 namespace Strategos.Durable.Workflow.Supervisor;
 
@@ -26,30 +25,28 @@ public static class DurableDependencyAdministration
             throw new InvalidOperationException("Register the replacement quota on the deployment host before changing it.");
         }
 
-        await using var connection = await DurableWorkflowRegistration.DataSource(services).OpenConnectionAsync(cancellationToken)
-            .ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await LockAsync(transaction, key, cancellationToken).ConfigureAwait(false);
-        await using var documents = services.GetRequiredService<IDocumentStore>().LightweightSession(
-            SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        await using var clock = new NpgsqlCommand("select clock_timestamp()", connection, transaction);
-        var now = new DateTimeOffset((DateTime)(await clock.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!);
-        var current = await documents.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken).ConfigureAwait(false)
-            ?? new(key, expected, expected.Burst, now);
-        if (current.Quota != replacement)
+        await using var scope = services.CreateAsyncScope();
+        var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, ct) =>
         {
-            current.RequireQuota(expected);
-        }
+            await LockAsync(context.Transaction, key, ct).ConfigureAwait(false);
+            var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
+                ?? new(key, replacement, replacement.Burst, now);
+            if (current.Quota != replacement)
+            {
+                current.RequireQuota(expected);
+            }
 
-        documents.Store(current with
-        {
-            Quota = replacement,
-            Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
-            RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
-            OperatorAdjusted = true,
-        });
-        await documents.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            context.Documents.Store(current with
+            {
+                Quota = replacement,
+                Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
+                RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
+                OperatorAdjusted = true,
+            });
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async Task LockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
