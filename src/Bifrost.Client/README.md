@@ -1,6 +1,6 @@
 # LevelUp.Bifrost.Client
 
-Create `BifrostClient` with an authenticated `HttpClient`. Preserve the original request, operation key, and deadline when retrying. After an ambiguous response the client looks up the exact retained receipt once.
+Create `BifrostClient` with an authenticated `HttpClient`. Use `client.Jobs(jsonOptions)` to start or recover typed jobs, `client.Inspection` to read capabilities, native or archived history, and `client.Operations` for stop, rerun and effect decisions. Each request uses that same authenticated transport. The host checks the grant for the requested operation. Preserve the original request, operation key, and deadline when retrying. After an ambiguous response the client looks up the exact retained receipt once.
 
 Use `FindStatusAsync(originalRequest)` to read state for a retained admission from a host that authorizes status. The response pairs the original receipt with the current state and outcome revision. All unfinished states have revision zero. Pool and scope search accept waiting, scheduled retry, due retry, and unclassified as state filters. The call does not admit work.
 

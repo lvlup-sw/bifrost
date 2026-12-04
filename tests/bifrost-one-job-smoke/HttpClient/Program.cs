@@ -13,9 +13,9 @@ using var anonymous = Connect(null);
 var jobs = Jobs(owner);
 var other = Jobs(foreign);
 var job = EchoContract.Jobs.EchoV1;
-var capabilities = await new BifrostClient(owner).GetCapabilitiesAsync(job.Key, ct);
+var capabilities = await new BifrostClient(owner).Inspection.GetCapabilitiesAsync(job.Key, ct);
 if (capabilities is not { Durable: false, ExternalWait: false } || capabilities.ReceiptRetention <= TimeSpan.Zero ||
-    await new BifrostClient(owner).GetCapabilitiesAsync(job.Key with { Version = 2 }, ct) is not null)
+    await new BifrostClient(owner).Inspection.GetCapabilitiesAsync(job.Key with { Version = 2 }, ct) is not null)
 {
     throw new InvalidOperationException("The HTTP-only producer could not discover this local job’s retention and capabilities.");
 }
@@ -97,7 +97,7 @@ HttpClient Connect(string? token, HttpMessageHandler? handler = null)
     return client;
 }
 
-static JobClient Jobs(HttpClient client) => new(new BifrostClient(client), HttpJson.Default.Options);
+static IJobClient Jobs(HttpClient client) => new BifrostClient(client).Jobs(HttpJson.Default.Options);
 
 async Task CheckResult(JobHandle<EchoRequest, string> handle, Guid id, string expected)
 {
