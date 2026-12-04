@@ -39,6 +39,12 @@ internal static class HttpIngress
         using var rejection = JsonDocument.Parse(await invalidResponse.Content.ReadAsByteArrayAsync(ct));
         Require(invalidResponse.StatusCode == HttpStatusCode.BadRequest && rejection.RootElement.GetProperty("code").GetString() == "invalid_request",
             "missing key returns the stable invalid_request error before admission");
+        using var anonymous = new HttpClient { BaseAddress = http.BaseAddress };
+        var receiptKey = WireJson.Serialize(new JobStartKeyV1(1, job.Key, "one"));
+        using var lookup = new ByteArrayContent(receiptKey);
+        lookup.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var unauthenticated = await anonymous.PostAsync("/bifrost/v1/jobs/start/receipt", lookup, ct);
+        Require(unauthenticated.StatusCode == HttpStatusCode.Unauthorized, "receipt lookup requires authentication");
         using var viewer = Connect(app, new HttpClientHandler(), "viewer");
         Require(await new BifrostClient(viewer).Jobs(WorkerJson.Default.Options).RecoverAsync(job, "one", ct)
             is JobStartResult.Rejected { Reason: JobStartFailure.Forbidden }, "current actor grant protects replay");

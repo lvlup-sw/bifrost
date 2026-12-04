@@ -66,10 +66,7 @@ jobs:
           for model in Allocator Effects Scheduler Catalog Control Runner; do
             "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
           done
-          if git grep -inE '(create (or replace )?(schema|table|index|trigger|function)|alter table|drop table)' -- 'src/Bifrost.Durable/**/*.cs'; then
-            echo 'Bifrost durable schema changes belong in src/Bifrost.Schema.' >&2
-            exit 1
-          fi
+          bash scripts/ci/schema-ownership.sh
           SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
       - name: Verify local dispatch, schedules, search, and samples
         env:
