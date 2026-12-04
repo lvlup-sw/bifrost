@@ -348,7 +348,10 @@ public sealed partial class LocalExecutionTests
     [Test]
     public async Task LocalStartupRejectsUnsupportedPolicyAndProductionProfileBeforeIngress()
     {
-        await CheckAsync(Compile(PoolOrdering.FirstInFirstOut), HostProfile.Development, expected: typeof(NotSupportedException));
+        var projected = Compile(projectTenant: true);
+        await Assert.That(() => new LocalDispatcher(projected.Service.Dispatcher, Bind(projected, Echo), projected.Service.Digest,
+            Limits(4, 3, 1))).Throws<NotSupportedException>();
+        await CheckAsync(projected, HostProfile.Development, expected: typeof(HostPreflightException));
         await CheckAsync(Compile(), HostProfile.Production, expected: typeof(HostPreflightException));
 
         static async Task CheckAsync(Fixture fixture, HostProfile profile, Type expected)
@@ -368,7 +371,7 @@ public sealed partial class LocalExecutionTests
             catch (Exception error) when (error.GetType() == expected)
             {
                 await Assert.That(listener.Started).IsFalse();
-                if (error is HostPreflightException failure)
+                if (profile == HostProfile.Production && error is HostPreflightException failure)
                 {
                     await Assert.That(failure.Report.ConfigurationErrors.Any(item => item.Requirement == "durable-continuation"))
                         .IsTrue();
@@ -477,10 +480,15 @@ public sealed partial class LocalExecutionTests
         await Assert.That(() => local.TryDispatch(fixture.Second, request)).Throws<InvalidOperationException>();
     }
 
-    private static Fixture Compile(PoolOrdering ordering = PoolOrdering.TenantRotation)
+    private static Fixture Compile(PoolOrdering ordering = PoolOrdering.TenantRotation, bool projectTenant = false)
     {
         var builder = Service.Create("local-test");
         var pool = builder.Pool("shared").OrderBy(ordering).PerTenantConcurrency(1);
+        if (projectTenant)
+        {
+            pool.Tenant("local.tenant", ValueSchema, TenantFromInput);
+        }
+
         var first = builder.Job("first", 1, ValueSchema, ValueSchema).In(pool).Handler("local.first");
         var second = builder.Job("second", 1, ValueSchema, ValueSchema).In(pool).Handler("local.second");
         var result = ServiceCompiler.Compile(builder.Build());
@@ -493,6 +501,8 @@ public sealed partial class LocalExecutionTests
             .Bind(fixture.First, "local.first", first)
             .Bind(fixture.Second, "local.second", (_, input, _) => ValueTask.FromResult($"second:{input}"))
             .Build();
+
+    private static string TenantFromInput(string input) => input;
 
     private static ValueTask<string> Echo(JobAttemptContext _, string input, CancellationToken __) => ValueTask.FromResult(input);
 

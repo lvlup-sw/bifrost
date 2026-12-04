@@ -96,7 +96,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
             var topology = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority
                 ? new RelaxedDispatchTopology(Environment.ProcessorCount, configured.RelaxedStripeCount)
                 : null;
-            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology);
+            return new LocalPool(pool.PerTenantConcurrency, configured, actualClock, topology, pool.Ordering == PoolOrdering.FirstInFirstOut);
         }, StringComparer.Ordinal);
         if (this.fairness.Keys.Any(pool => !this.pools.ContainsKey(pool)))
         {
@@ -142,6 +142,27 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
         Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
     {
+        var route = this.Prepare(job, request);
+        var admission = route.Pool.Admit(job.Key, request, route.Key, route.Handler, cancellationToken, restore, null);
+        ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
+        return admission;
+    }
+
+    /// <summary>Waits for a pending slot until the request deadline, cancellation or pool shutdown.</summary>
+    /// <remarks>Each pool can hold up to its configured pending capacity in waiting producers.
+    /// Further callers receive the current full disposition. Accepted tickets retain the caller's cancellation token.</remarks>
+    public async ValueTask<LocalAdmission<TResult>> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        var route = this.Prepare(job, request);
+        var admission = await route.Pool.AdmitAsync(job.Key, request, route.Key, route.Handler, cancellationToken).ConfigureAwait(false);
+        ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
+        return admission;
+    }
+
+    private (LocalPool Pool, string Key, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Handler)
+        Prepare<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request)
+    {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
@@ -166,9 +187,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker.RequireActivation(job, request.ActivationId, request.Executable);
         string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
-        var admission = this.pools[dispatch.Pool].Admit(job.Key, request, key, this.worker.Resolve(job), cancellationToken, restore, null);
-        ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
-        return admission;
+        return (this.pools[dispatch.Pool], key, this.worker.Resolve(job));
     }
 
     /// <summary>Finds the history-enabled compiled pool for the selected service and job.</summary>
@@ -259,9 +278,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     private LocalPoolLimits CheckLimits(PoolDefinition pool, IReadOnlyDictionary<string, LocalPoolLimits> limits)
     {
-        if (pool.Ordering is not (PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority) || pool.Tenant is not null)
+        if (pool.Ordering is not (PoolOrdering.FirstInFirstOut or PoolOrdering.TenantRotation or PoolOrdering.TenantRotationRelaxedPriority) || pool.Tenant is not null)
         {
-            throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and tenant rotation with priority.");
+            throw new NotSupportedException("Local dispatch requires trusted ingress tenancy and a supported ordering policy.");
         }
 
         if (!limits.TryGetValue(pool.Key, out var configured) || configured.Pending < pool.MinimumCapacity ||

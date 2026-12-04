@@ -4,7 +4,7 @@ using Strategos.Services;
 
 namespace Strategos.Execution;
 
-internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology)
+internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, bool fifo)
 {
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
     private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
@@ -15,6 +15,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private readonly long clockOrigin = clock.GetTimestamp();
 
     private TaskCompletionSource? idle;
+    private TaskCompletionSource? capacityChanged;
+    private int waitingProducers;
     private long admissionSequence;
     private int pending;
     private int blocked;
@@ -29,9 +31,82 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     internal RelaxedDispatchTopology? Topology => topology;
 
+    internal async ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
+        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
+    {
+        bool waiting = false;
+        try
+        {
+            while (true)
+            {
+                Task capacity;
+                TimeSpan remaining;
+                lock (this.gate)
+                {
+                    bool canWait = waiting || this.waitingProducers < limits.Pending;
+                    var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, canWait);
+                    if (!canWait || !IsFull(admission.Outcome))
+                    {
+                        return admission;
+                    }
+
+                    if (!waiting)
+                    {
+                        ++this.waitingProducers;
+                        waiting = true;
+                    }
+
+                    this.capacityChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    capacity = this.capacityChanged.Task;
+                    remaining = request.Deadline - clock.GetUtcNow();
+                }
+
+                if (remaining > TimeSpan.Zero)
+                {
+                    // Long deadlines may exceed a single platform timer's range.
+                    var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+                    var delay = TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, maximum.TotalMilliseconds));
+                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var signal = capacity.WaitAsync(delay, clock, wake.Token);
+                    // The host clock can advance between reading the deadline and arming the timer.
+                    if (clock.GetUtcNow() >= request.Deadline)
+                    {
+                        await wake.CancelAsync().ConfigureAwait(false);
+                    }
+
+                    try
+                    {
+                        await signal.ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Admission uses this pool's clock to resolve the exclusive deadline.
+                    }
+                    catch (OperationCanceledException) when (wake.IsCancellationRequested)
+                    {
+                        // Re-enter admission to record the terminal disposition once.
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (waiting)
+            {
+                lock (this.gate)
+                {
+                    --this.waitingProducers;
+                }
+            }
+        }
+    }
+
+    private static bool IsFull(LocalAdmissionOutcome outcome) =>
+        outcome is LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull;
+
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
-        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage)
+        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage, bool waitOnFull = false)
     {
         if (restore is not null)
         {
@@ -85,7 +160,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var timestamp = clock.GetTimestamp();
             var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
-            var rank = DispatchRank.Create(admittedAt, checked(++this.admissionSequence), request.Class, limits.InteractiveBoost);
+            long sequence = checked(++this.admissionSequence);
+            var rank = fifo ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
             if (restore is not null)
             {
@@ -122,7 +198,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         LocalAdmission<TResult> Reject(LocalAdmissionOutcome outcome)
         {
-            if (this.Observer is { } observer)
+            if ((!waitOnFull || !IsFull(outcome)) && this.Observer is { } observer)
             {
                 observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
                     null, outcome, null, observer.IncludePayload ? request.Input : null));
@@ -367,6 +443,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         lock (this.gate)
         {
             this.stopped = true;
+            this.SignalCapacity();
             this.SelectWork();
             this.SignalDrained();
             return new(this.drained.Task);
@@ -383,6 +460,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
 
             --this.pending;
+            this.SignalCapacity();
             --tenant.Pending;
             ExecutionTelemetry.ChangePending(-1);
             this.queuedStops?.Remove(attempt.WorkId);
@@ -399,17 +477,38 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private void SelectWork()
     {
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
-        while (this.active < available && this.turns.First is { Value: var tenant })
+        while (this.active < available && this.turns.First is { } first)
         {
-            this.turns.RemoveFirst();
-            tenant.Turn = null;
+            var tenant = first.Value;
             var key = tenant.ReadyKeys.First!.Value;
-            tenant.ReadyKeys.RemoveFirst();
+            if (fifo)
+            {
+                // Only ready keys of tenants below their concurrency cap may compete.
+                long earliest = key.Pending.Select().Rank.AdmissionSequence;
+                foreach (var candidateTenant in this.turns)
+                {
+                    foreach (var candidateKey in candidateTenant.ReadyKeys)
+                    {
+                        long sequence = candidateKey.Pending.Select().Rank.AdmissionSequence;
+                        if (sequence < earliest)
+                        {
+                            tenant = candidateTenant;
+                            key = candidateKey;
+                            earliest = sequence;
+                        }
+                    }
+                }
+            }
+
+            this.turns.Remove(tenant.Turn!);
+            tenant.Turn = null;
+            tenant.ReadyKeys.Remove(key.Turn!);
             key.Turn = null;
             var attempt = key.Pending.Select();
             key.Pending.Remove(attempt);
             --tenant.Pending;
             --this.pending;
+            this.SignalCapacity();
             ++this.active;
             ++tenant.Active;
             ++key.Active;
@@ -510,6 +609,12 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         {
             this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.HandlerStarted ? 1 : 0 });
         }
+    }
+
+    private void SignalCapacity()
+    {
+        this.capacityChanged?.TrySetResult();
+        this.capacityChanged = null;
     }
 
     private void SignalDrained()
