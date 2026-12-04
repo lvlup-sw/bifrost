@@ -232,6 +232,7 @@ export interface JobExternalWaitV1 {
   readonly deadline: UtcInstant;
   readonly closed: boolean;
 }
+
 export interface JobKeyV1 {
   readonly service: Identifier;
   readonly job: Identifier;
