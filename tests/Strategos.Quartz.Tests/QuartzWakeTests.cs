@@ -25,7 +25,8 @@ public sealed partial class QuartzWakeTests
     [QuartzWakeTests.QuartzPostgresRequired]
     public async Task ClusteredPollKeepsTheSharedCalendarThroughHostReplacement(bool spring)
     {
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var source = NpgsqlDataSource.Create(connectionString);
         var firstJournal = new PostgresWorkflowScheduleJournal(source);
         var secondJournal = new PostgresWorkflowScheduleJournal(source);
         await firstJournal.InitializeAsync();
@@ -38,7 +39,7 @@ public sealed partial class QuartzWakeTests
             new("report", 1, new("report", 1), CadenceDefinition.CronExpression(spring ? "30 2 * * *" : "30 1 * * *"), "America/New_York",
                 MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
             new('a', 64), anchor, TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(10));
-        var options = new QuartzWakeOptions(scope.Service, source.ConnectionString)
+        var options = new QuartzWakeOptions(scope.Service, connectionString)
         {
             ProvisionQuartzSchema = true,
             WakeInterval = TimeSpan.FromMilliseconds(100),

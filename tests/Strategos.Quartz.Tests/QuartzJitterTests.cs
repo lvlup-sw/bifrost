@@ -26,7 +26,8 @@ public sealed partial class QuartzWakeTests
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = timeout.Token;
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        var connectionString = Environment.GetEnvironmentVariable(ConnectionVariable)!;
+        await using var source = NpgsqlDataSource.Create(connectionString);
         var journal = new PostgresWorkflowScheduleJournal(source);
         await journal.InitializeAsync(ct);
 
@@ -80,7 +81,7 @@ public sealed partial class QuartzWakeTests
         postgres.Logging.SetMinimumLevel(LogLevel.Warning);
         postgres.Services.AddSingleton(restoredJournal);
         postgres.Services.AddSingleton<IWorkflowScheduleJournal>(restoredJournal);
-        postgres.Services.AddStrategosQuartzWake(new(scope.Service, source.ConnectionString)
+        postgres.Services.AddStrategosQuartzWake(new(scope.Service, connectionString)
         {
             CalendarClock = clock,
             ProvisionQuartzSchema = true,

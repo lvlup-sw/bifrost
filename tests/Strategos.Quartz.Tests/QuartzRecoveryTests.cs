@@ -22,12 +22,15 @@ public sealed partial class QuartzWakeTests
     public async Task ProtectedQuartzDrainsInFlightWritesAndRejectsOldLoginsAfterFence()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var owner = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(IndependentConnectionVariable)!);
+        var controlConnection = Environment.GetEnvironmentVariable(IndependentConnectionVariable)!;
+        await using var owner = NpgsqlDataSource.Create(controlConnection);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
         var schema = $"quartz_{Guid.NewGuid():N}";
         var oldLogin = schema + "_old";
         var newLogin = schema + "_new";
+        var oldPassword = Guid.NewGuid().ToString("N");
+        var newPassword = Guid.NewGuid().ToString("N");
         var prefix = schema + ".qrtz_";
         var due = DateTimeOffset.FromUnixTimeMilliseconds(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         var recovery = new PostgresRecoveryRuntimeGate(owner, workload, new FixtureRevocation());
@@ -36,15 +39,15 @@ public sealed partial class QuartzWakeTests
         await journal.InitializeAsync(ct);
         await using (var setup = owner.CreateCommand($"""
             CREATE SCHEMA {schema};
-            CREATE ROLE {oldLogin} LOGIN;
-            CREATE ROLE {newLogin} LOGIN;
+            CREATE ROLE {oldLogin} LOGIN PASSWORD '{oldPassword}';
+            CREATE ROLE {newLogin} LOGIN PASSWORD '{newPassword}';
             GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {oldLogin}, {newLogin};
             """))
         {
             await setup.ExecuteNonQueryAsync(ct);
         }
 
-        var bootstrap = CreateHost(journal, new QuartzWakeOptions(schema, owner.ConnectionString)
+        var bootstrap = CreateHost(journal, new QuartzWakeOptions(schema, controlConnection)
         {
             TablePrefix = prefix,
             ProvisionQuartzSchema = true,
@@ -125,9 +128,10 @@ public sealed partial class QuartzWakeTests
         await using var skippedFenceOwner = (IAsyncDisposable)skippedFence;
         await Assert.ThrowsAsync<RecoveryGateException>(() => skippedFence.StartAsync(ct));
 
-        QuartzWakeOptions Options(string login) => new(schema, new NpgsqlConnectionStringBuilder(owner.ConnectionString)
+        QuartzWakeOptions Options(string login) => new(schema, new NpgsqlConnectionStringBuilder(controlConnection)
         {
             Username = login,
+            Password = login == oldLogin ? oldPassword : newPassword,
             Pooling = false,
         }.ConnectionString)
         {
