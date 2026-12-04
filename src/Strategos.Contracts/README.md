@@ -352,25 +352,17 @@ contracts version explicitly — independent of the product line — we set
 silently overwrites a bare `<Version>` otherwise), driven by the single
 `<ContractsVersion>` property and the `contracts-v*` publish tag.
 
-The publish workflow verifies that the tag, NuGet project, and TypeScript
-manifest agree on one version. It publishes the public npm package with
-provenance before pushing the NuGet package. The `contracts-v0.17.0` transition
-tag publishes the same npm tarball to GitHub Packages for existing consumers.
-Subsequent tags publish it only to npm.
+Buildkite checks that the tag, NuGet project and TypeScript manifest agree on
+one version. It tests and packs the public npm and NuGet archives, then hands
+the certified files to the survivor's `publish-contracts.yml` workflow.
+The publisher verifies npm provenance, archive integrity and the NuGet
+packages before completing the GitHub release.
 
-Before the first public release, an npm organization maintainer must confirm
-ownership of `@lvlup-sw`, establish the package listing, and configure a
-[GitHub Actions trusted publisher](https://docs.npmjs.com/trusted-publishers/)
-for owner `lvlup-sw`, repository `strategos`, workflow
-`publish-contracts.yml`, and environment `nuget-publish` with `npm publish`
-enabled. npm's [staging API](https://api-docs.npmjs.com/) can create a package
-listing with a placeholder and leave the candidate awaiting review. Verify
-that the listing supports the trusted publisher and clear any staged
-candidate that conflicts with the CI publish before pushing the release tag.
-
-After the release, check the npm version and its provenance against the
-tag, verify that NuGet serves the same version, and test a fresh Remit
-install after removing the GitHub Packages scope and token configuration.
+The `contracts-v0.17.0` transition release also published its npm tarball to
+GitHub Packages for consumers migrating their registry settings. Later
+versions use public npm. The repository cutover checks the publisher
+configuration and credential exchange for `bifrost-unified-publish`. See the
+[service release procedure](../../docs/operations/service-release.md).
 
 **Version history:** 0.2.0 debuted events + workflow IR (no 0.1.0); 0.3.0 added
 the semantic-merge-queue surface (`MergeGateDecision` / `JourneyResult` /
