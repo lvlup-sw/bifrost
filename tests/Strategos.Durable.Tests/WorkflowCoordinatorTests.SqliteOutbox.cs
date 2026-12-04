@@ -277,6 +277,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "Bearer producer-fixture" or "Bearer other-tenant-fixture" => "producer",
                 "Bearer other-actor-fixture" => "different-actor",
                 "Bearer submit-only-fixture" => "submit-only",
+                "Bearer operator-fixture" => "operator",
                 _ => null,
             };
             if (actor is null)

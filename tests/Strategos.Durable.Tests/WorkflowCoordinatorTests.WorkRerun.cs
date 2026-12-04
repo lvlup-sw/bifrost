@@ -1,4 +1,15 @@
+using System.Net;
+using System.Net.Http.Headers;
+
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
@@ -152,8 +163,9 @@ public sealed partial class WorkflowCoordinatorTests
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var ct = timeout.Token;
         var runner = new SupervisorRunner { LoseResponse = false };
-        await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
-            terminalFirst: true, effects: true, effectPlan: new SingleEffectPlan(), rerunAccess: new FixtureRerunAccess());
+        var compiled = Compile(terminalFirst: true);
+        await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(),
+            effects: true, effectPlan: new SingleEffectPlan(), rerunAccess: new FixtureRerunAccess(), remoteAccess: new FixtureLineageAccess());
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var parent = await StartSupervisedAsync(fixture);
@@ -165,16 +177,37 @@ public sealed partial class WorkflowCoordinatorTests
         await supervisor.AdvanceAsync(parent, ct);
         await fixture.Coordinator.ResumeAsync(new(parent.Address, parent.WorkId, 1), cancellationToken: ct);
 
-        var principal = new RemoteJobPrincipal(parent.Address.Tenant, "operator");
         await using var scope = fixture.OpenEffectScope();
-        var issuer = scope.ServiceProvider.GetRequiredService<DurableExternalWorkReruns>();
-        var action = new WorkflowWorkRerun(parent.Address, parent.WorkId, Guid.NewGuid(), 1, "Original send excluded.")
-            { ExternalEffect = new(original.Id, original.Revision) };
-        await Assert.That((await issuer.IssueAsync(principal, action, ct)).Status).IsEqualTo(WorkflowWorkRerunStatus.Ineligible);
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("producer-fixture")
+            .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
+        builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
+        builder.Services.AddSingleton(scope.ServiceProvider.GetRequiredService<IRemoteJobExternalRerun>());
+        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
+            .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key, FixtureFairnessJson.Default.Int32, (_, _) => true);
+        await using var app = builder.Build();
+        app.MapBifrostJobHttp();
+        app.MapBifrostExternalReruns();
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "operator-fixture");
+        var client = new BifrostClient(http);
+        var visit = (await fixture.ReadVisitAsync(parent.Address.InvocationId))!;
+        var job = ToWire(visit.Visit.Intent).Job;
+        var decisionId = Guid.NewGuid();
+        var request = new JobEffectFreeRerunRequestV1(1, "Original send excluded.");
+        Task<RemoteJobEffectFreeRerun> IssueAsync(long revision) =>
+            client.IssueExternalRerunAsync(job, parent.WorkId, decisionId, original.Id, revision, request, ct);
+
+        await Assert.That((await IssueAsync(original.Revision)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
         var proof = await fixture.Effects.DecideAsync(parent.Address, original.Id, Decision(original, Exclude(original)), cancellationToken: ct);
-        action = action with { ExternalEffect = new(original.Id, proof.CaseRevision!.Value) };
-        var child = (await issuer.IssueAsync(principal, action, ct)).Receipt!;
-        await Assert.That((await issuer.IssueAsync(principal, action, ct)).Receipt).IsEqualTo(child);
+        var issued = await IssueAsync(proof.CaseRevision!.Value);
+        await Assert.That(issued.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+        await Assert.That(await IssueAsync(proof.CaseRevision.Value)).IsEqualTo(issued);
+        var child = (await fixture.ReadVisitAsync(parent.Address.InvocationId))!.IssuedRerun!.Receipt;
+        await Assert.That(issued.Receipt!.ChildWorkId).IsEqualTo(child.Allocation.WorkId);
         var claimed = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
         var replacement = await supervisor.AdvanceAsync(claimed, ct);
         await Assert.That(runner.EffectIdFor(replacement.LaunchId!.Value)).IsEqualTo(occurrence);
