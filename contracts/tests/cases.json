@@ -868,5 +868,17 @@
     "contract": "JobWorkHistoryV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"recordedFromAdmission\":true,\"entries\":[{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"state\":\"pending\",\"failureCount\":-1}]}"
+  },
+  {
+    "name": "native work transition",
+    "contract": "JobWorkHistoryEntryV1",
+    "valid": true,
+    "json": "{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"attempts\":0}"
+  },
+  {
+    "name": "invalid native work revision",
+    "contract": "JobWorkHistoryEntryV1",
+    "valid": false,
+    "json": "{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"attempts\":-1}"
   }
 ]

@@ -32,7 +32,8 @@ internal sealed class WorkHistory : Microsoft.EntityFrameworkCore.Migrations.Mig
                 IF previous.snapshot->>'terminal' = 'true' AND p_kind <> 'outcome' THEN
                     next_snapshot := next_snapshot || jsonb_build_object('state',previous.snapshot->'state','eligible',NULL);
                 END IF;
-                IF p_failure AND next_snapshot->>'failures' IS NOT NULL THEN
+                IF p_failure AND next_snapshot->>'failures' IS NOT NULL
+                    AND (p_kind <> 'outcome' OR NOT (next_snapshot ? 'launch')) THEN
                     next_snapshot := next_snapshot || jsonb_build_object('failures', (next_snapshot->>'failures')::bigint + 1);
                 END IF;
                 INSERT INTO strategos_allocation.work_history VALUES (p_tenant, p_work, coalesce(previous.revision, 0) + 1,
@@ -71,7 +72,8 @@ internal sealed class WorkHistory : Microsoft.EntityFrameworkCore.Migrations.Mig
                         WHEN 3 THEN 'cancelled' WHEN 4 THEN 'review-required' WHEN 5 THEN 'superseded' END,
                         'terminal', true, 'eligible', NULL, 'failureCode', CASE WHEN NEW.outcome_kind = 2 THEN
                             CASE WHEN NEW.reason = 'DeadlineElapsed' THEN 'DeadlineElapsed' ELSE 'ExecutionFailed' END END),
-                    false, NEW.decision_id, NEW.actor, NEW.decision_reason);
+                    NEW.lease_id IS NOT NULL AND NEW.outcome_kind = 2 AND NEW.reason IS DISTINCT FROM 'DeadlineElapsed',
+                    NEW.decision_id, NEW.actor, NEW.decision_reason);
                 RETURN NULL;
             END
             $$;

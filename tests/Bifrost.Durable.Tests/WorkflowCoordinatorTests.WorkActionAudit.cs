@@ -93,6 +93,18 @@ public sealed partial class WorkflowCoordinatorTests
             after: retained.Entries[^1].Revision, cancellationToken: ct))!.Entries.Single();
         await Assert.That(redacted).IsEqualTo(committed with { DecisionId = null, ReconciledBy = null, Evidence = null });
 
+        var failedVisit = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(3), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var failedRequest = ToWire(failedVisit);
+        var failedReceipt = await producer.SubmitAsync(failedRequest, ct);
+        var failedWork = Guid.Parse(failedReceipt.WorkId);
+        var failedLease = (await fixture.ClaimAsync(run.Tenant, failedWork))!;
+        var failure = new AllocationOutcome(AllocationOutcomeKind.Failed, Reason: "private unsupervised failure");
+        await fixture.Writer.CompleteAsync(failedVisit.Address, failedWork, failedLease.LeaseId, failure, cancellationToken: ct);
+        await fixture.Writer.CompleteAsync(failedVisit.Address, failedWork, failedLease.LeaseId, failure, cancellationToken: ct);
+        var failedHistory = (await inspector.FindWorkHistoryAsync(run.Tenant, failedRequest.Job, failedWork, cancellationToken: ct))!;
+        await Assert.That(failedHistory.Entries.Single(e => e.Kind == "outcome").FailureCount).IsEqualTo(1L);
+        await Assert.That(failedHistory.Entries[^1].FailureCode).IsEqualTo("ExecutionFailed");
+
         var result = await authorizedClient.GetActionAuditAsync(request.Job, workId, decision.DecisionId, ct);
         await Assert.That(result).IsEqualTo(new JobActionAuditV1(1, receipt, decision.DecisionId.ToString("N"), decision.Actor,
             decision.ExpectedRevision, applied.Receipt!.Revision, OutcomeKindV1.Succeeded, applied.Receipt.RecordedAt, decision.Reason));
