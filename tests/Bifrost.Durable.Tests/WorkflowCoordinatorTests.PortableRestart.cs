@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Strategos.Builders;
 using Strategos.Durable.Allocation;
 using Strategos.Execution.Continuation;
@@ -16,7 +17,15 @@ public sealed partial class WorkflowCoordinatorTests
     {
         var compiled = CompileRestartGraph(TimeSpan.FromSeconds(3));
         var portable = ServiceCompiler.CompileJson(compiled.PortableJson).Service!;
-        var replacement = CompileRestartGraph(TimeSpan.FromSeconds(9));
+        var unsupported = JsonNode.Parse(compiled.PortableJson)!;
+        unsupported["formatVersion"] = ServiceCompiler.FormatVersion + 1;
+        await Assert.That(ServiceCompiler.CompileJson(unsupported.ToJsonString()).IsSuccess).IsFalse();
+        var replacements = new[]
+        {
+            CompileRestartGraph(TimeSpan.FromSeconds(9)),
+            CompileRestartGraph(TimeSpan.FromSeconds(3), inputSchema: "new.state"),
+            CompileRestartGraph(TimeSpan.FromSeconds(3), deliveryNode: "rerouted"),
+        };
         var schema = "restart" + Guid.NewGuid().ToString("N");
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
         OutcomeNotification notice;
@@ -33,8 +42,9 @@ public sealed partial class WorkflowCoordinatorTests
             notice = new(first.Address, receipt.WorkId, committed.Receipt!.Revision);
         }
 
-        await using (var wrong = await Fixture.StartAsync(service: replacement, providerSchema: schema))
+        foreach (var incompatible in replacements)
         {
+            await using var wrong = await Fixture.StartAsync(service: incompatible, providerSchema: schema);
             await Assert.ThrowsAsync<InvalidOperationException>(() => wrong.Coordinator.ResumeAsync(notice));
             await Assert.That(await wrong.CountIntentsAsync(run)).IsEqualTo(1L);
         }
@@ -51,16 +61,16 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await reader.CountIntentsAsync(run)).IsEqualTo(2L);
     }
 
-    private static CompiledService CompileRestartGraph(TimeSpan delay)
+    private static CompiledService CompileRestartGraph(TimeSpan delay, string inputSchema = Schema, string deliveryNode = "deliver")
     {
         var service = Service.Create("durable-proof");
-        var number = new Schema<int>(Schema);
+        var number = new Schema<int>(inputSchema);
         var job = service.Job("execute", 1, number, number).In(service.Pool("logical")).Handler("durable.execute");
         service.Workflow("flow", 1, number)
             .Branch("choose", branch => branch.When("positive", "durable.positive", IsPositive, "positive").Otherwise("done"))
             .Dispatch("positive", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "deliver"))
-            .Dispatch("deliver", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, deliveryNode))
+            .Dispatch(deliveryNode, job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                 .OnSuccess("durable.reduce", Reduce, "done"), policy => policy.Retry(2, delay))
             .End("done");
         var result = ServiceCompiler.Compile(service.Build());
