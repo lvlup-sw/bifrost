@@ -313,6 +313,7 @@ public sealed class AttemptSupervisor
         return result;
     }
 
+    /// <summary>Records review on an uncertain stop while retirement holds the provider reservation.</summary>
     private async Task<SupervisorResult> EndExternalWaitAsync(
         SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
     {
@@ -326,7 +327,6 @@ public sealed class AttemptSupervisor
         }
         catch (WorkerLaunchUncertainException)
         {
-            // Retirement continues to hold the provider reservation until the runner confirms termination.
         }
 
         var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");

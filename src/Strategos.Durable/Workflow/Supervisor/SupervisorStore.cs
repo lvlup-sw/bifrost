@@ -177,7 +177,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
     internal async Task<SupervisorProviderOccupancy> ReadOccupancyAsync(string tenant, CancellationToken cancellationToken)
     {
-        // One snapshot of the active reservations, bounded by the provider budget.
         await using var read = documents.QuerySession();
         var budget = limits.Budget;
         var active = await read.Query<WorkflowSupervisorLaunch>()
