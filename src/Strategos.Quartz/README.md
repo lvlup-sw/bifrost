@@ -112,3 +112,8 @@ of credentials and their continued exclusion from privileged access. It accounts
 security-definer capabilities beyond PostgreSQL role and table grants. The bounded preview can be
 truncated. During apply the installer checks all retained revisions and delivery pages under the
 writer locks. Independent destination evidence covers rows already removed by compaction.
+
+
+Bifrost 0.7.3 trims occurrence history across calendars in the caller’s settlement transaction. For each transferred calendar the installer adds a restrictive PostgreSQL SELECT policy so those original writers and their reachable roles skip the retired rows during cleanup. Independent history readers retain their previous visibility. A table with existing active policies keeps them. An unrestricted table receives a permissive baseline before row security is enabled. The installer refuses dormant policies, a source view filtered for the migration role, and former writers with reachable row-security bypass privileges.
+
+When upgrading a database with a version-eight handover receipt, replay the original authorized transfer to install its cleanup policy before resuming the former scheduler. The receipt retains the original decision and the native calendar keeps its current revision.

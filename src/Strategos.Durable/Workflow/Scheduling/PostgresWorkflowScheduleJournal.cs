@@ -167,7 +167,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 8)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 9)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -208,6 +208,9 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             END;
             $body$
             """, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 9, """
+            ALTER TABLE strategos_schedule.portable_handover ADD COLUMN cleanup_fenced boolean NOT NULL DEFAULT false
+            """, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -239,7 +242,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     }
 
     internal sealed record ScheduleImport(string SourceKey, Guid Decision, string RequestDigest,
-        Func<NpgsqlTransaction, CancellationToken, Task<WorkflowScheduleState?>> FenceAndPrepare);
+        Func<NpgsqlTransaction, CancellationToken, Task<WorkflowScheduleState?>> FenceAndPrepare,
+        Func<NpgsqlTransaction, CancellationToken, Task<bool>> FenceLegacyCleanup);
 
     internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken ct) =>
         this.RegisterCoreAsync(schedule, null, ct, import);
@@ -261,8 +265,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (import is not null)
         {
             await using var reserve = new NpgsqlCommand("""
-                INSERT INTO strategos_schedule.portable_handover (service, tenant, schedule_key, source_key, decision, request_digest)
-                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
+                INSERT INTO strategos_schedule.portable_handover (service, tenant, schedule_key, source_key, decision, request_digest, cleanup_fenced)
+                VALUES ($1, $2, $3, $4, $5, $6, true) ON CONFLICT DO NOTHING
                 """, connection, transaction);
             BindScope(reserve, scope);
             reserve.Parameters.AddWithValue(import.SourceKey);
@@ -271,14 +275,23 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
             {
                 await using var replay = new NpgsqlCommand("""
-                    SELECT EXISTS (SELECT 1 FROM strategos_schedule.portable_handover WHERE source_key = $1 AND decision = $2 AND request_digest = $3)
+                    SELECT cleanup_fenced FROM strategos_schedule.portable_handover WHERE source_key = $1 AND decision = $2 AND request_digest = $3
                     """, connection, transaction);
                 replay.Parameters.AddWithValue(import.SourceKey);
                 replay.Parameters.AddWithValue(import.Decision);
                 replay.Parameters.AddWithValue(import.RequestDigest);
-                var same = await replay.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+                var fenced = await replay.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+                if (fenced is false && await import.FenceLegacyCleanup(transaction, cancellationToken).ConfigureAwait(false))
+                {
+                    await using var mark = new NpgsqlCommand("UPDATE strategos_schedule.portable_handover SET cleanup_fenced = true WHERE source_key = $1", connection, transaction);
+                    mark.Parameters.AddWithValue(import.SourceKey);
+                    await mark.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
+                    return ScheduleRegistrationOutcome.Duplicate;
+                }
+
                 await RecordNoMutationAsync(permit).ConfigureAwait(false);
-                return same ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+                return fenced is true ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
             }
 
             var frozen = current is null ? await import.FenceAndPrepare(transaction, cancellationToken).ConfigureAwait(false) : null;

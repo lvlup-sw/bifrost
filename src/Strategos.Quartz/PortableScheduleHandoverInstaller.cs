@@ -57,7 +57,8 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             transfer.WakeRevision.ToString("N"), transfer.EvidenceId, ScheduleOccurrenceCalculator.RegistrationFingerprint(transfer.Target),
             transfer.Settings.MinimumCadence.ToString("c"), transfer.Settings.LateThreshold.ToString("c"), transfer.Settings.DefaultAdmissionWindow.ToString("c")]);
         return await destination.ImportAsync(transfer.Target, new(sourceKey, transfer.Decision, request,
-            (tx, ct) => this.PrepareAsync(transfer, sourceKey, tx, ct)), cancellationToken).ConfigureAwait(false);
+            (tx, ct) => this.PrepareAsync(transfer, sourceKey, tx, ct),
+            (tx, ct) => FenceCleanupAsync(transfer, sourceKey, tx, ct)), cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<WorkflowScheduleState?> PrepareAsync(PortableScheduleTransfer transfer, string sourceKey,
@@ -156,6 +157,11 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
             await fence.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
+        if (!await FenceCleanupAsync(transfer, sourceKey, tx, ct).ConfigureAwait(false))
+        {
+            return null;
+        }
+
         return new(transfer.Target, observed.Cursor?.DueAt, timing.LateRangeEvidence?.ProposedWindow)
         {
             Lifecycle = observed.Lifecycle switch
@@ -167,6 +173,73 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
         };
     }
 
+    private static async Task<bool> FenceCleanupAsync(PortableScheduleTransfer transfer, string sourceKey, NpgsqlTransaction tx, CancellationToken ct)
+    {
+        if (transfer.PreviousWriterRoles.IsEmpty)
+        {
+            return true;
+        }
+
+        string schema = transfer.Source.RuntimeNamespace;
+        await using var gate = new NpgsqlCommand($"""LOCK TABLE "{schema}".occurrence IN ACCESS EXCLUSIVE MODE""", tx.Connection, tx);
+        await gate.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        if (!await WritersAreRestrictedAsync(transfer, tx, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        // Never activate dormant application policies or widen an existing row-security configuration.
+        await using var shape = new NpgsqlCommand("""
+            SELECT c.relrowsecurity, EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid = c.oid),
+                format('tenant COLLATE pg_catalog."C" <> %L OR schedule_id COLLATE pg_catalog."C" <> %L', $2::text, $3::text),
+                format('%L::text[]', $4::text[])
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = $1 AND c.relname = 'occurrence'
+            """, tx.Connection, tx);
+        shape.Parameters.AddWithValue(schema);
+        shape.Parameters.AddWithValue(transfer.Source.Tenant);
+        shape.Parameters.AddWithValue(transfer.Source.ScheduleId);
+        shape.Parameters.AddWithValue(transfer.PreviousWriterRoles.ToArray());
+        bool enabled;
+        string unrelated, roles;
+        await using (var reader = await shape.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+            {
+                return false;
+            }
+
+            enabled = reader.GetBoolean(0);
+            if (!enabled && reader.GetBoolean(1))
+            {
+                return false;
+            }
+
+            unrelated = reader.GetString(2);
+            roles = reader.GetString(3);
+        }
+
+        if (!enabled)
+        {
+            await using var baseline = new NpgsqlCommand($"""
+                CREATE POLICY strategos_original_visibility ON "{schema}".occurrence USING (true) WITH CHECK (true);
+                ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
+                """, tx.Connection, tx);
+            await baseline.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+
+        // The old trimmer's SELECT chooses rows globally before its bounded DELETE. Hide the
+        // transferred scope from those writers, including their SET ROLE and inherited grants.
+        await using var policy = new NpgsqlCommand($"""
+            CREATE POLICY "cleanup_{sourceKey[..48]}" ON "{schema}".occurrence AS RESTRICTIVE FOR SELECT USING (
+                {unrelated} OR NOT EXISTS (
+                    SELECT 1 FROM pg_catalog.pg_roles w WHERE w.rolname = ANY({roles})
+                    AND (pg_catalog.pg_has_role(w.oid, CURRENT_USER, 'MEMBER') OR pg_catalog.pg_has_role(CURRENT_USER, w.oid, 'MEMBER'))))
+            """, tx.Connection, tx);
+        await policy.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return true;
+    }
+
     private static async Task<bool> WritersAreRestrictedAsync(PortableScheduleTransfer transfer, NpgsqlTransaction tx, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("""
@@ -176,12 +249,14 @@ public sealed class PortableScheduleHandoverInstaller(PostgresWorkflowScheduleJo
                 JOIN pg_roles effective ON pg_has_role(login.oid, effective.oid, 'MEMBER')
             )
             SELECT NOT EXISTS (SELECT 1 FROM declared d LEFT JOIN pg_roles r ON r.rolname = d.name WHERE r.oid IS NULL)
+                AND NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = $2 AND c.relkind IN ('r','p') AND pg_catalog.row_security_active(c.oid))
                 AND NOT EXISTS (SELECT 1 FROM pg_class table_def JOIN pg_namespace ns ON ns.oid = table_def.relnamespace
                     JOIN pg_attribute a ON a.attrelid = table_def.oid
                     WHERE ns.nspname = $2 AND table_def.relname IN ('schedule','schedule_revision','occurrence','schedule_manual_receipt')
                         AND a.attname IN ('tenant','schedule_id') AND a.attcollation <> 'pg_catalog."C"'::regcollation)
                 AND NOT EXISTS (
-                    SELECT 1 FROM reachable r WHERE r.rolsuper OR r.rolcreaterole OR r.rolreplication
+                    SELECT 1 FROM reachable r WHERE r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
                       OR r.rolname IN ('pg_execute_server_program', 'pg_read_server_files', 'pg_write_server_files')
                       OR r.oid = (SELECT datdba FROM pg_database WHERE datname = current_database())
                       OR EXISTS (SELECT 1 FROM pg_namespace n WHERE n.nspname IN ($2, 'strategos_schedule', 'strategos_allocation')
