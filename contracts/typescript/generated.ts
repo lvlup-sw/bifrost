@@ -213,6 +213,24 @@ export interface JobCapabilitiesV1 {
   readonly management: boolean;
 }
 
+export interface JobDependencyHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly permitHeld: boolean;
+  readonly recordedFromFirstLaunch: boolean;
+  readonly entries: ReadonlyArray<JobDependencyTransitionV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
+export interface JobDependencyTransitionV1 {
+  readonly revision: SequenceNumber;
+  readonly launch: SequenceNumber;
+  readonly recordedAt: UtcInstant;
+  readonly state: JobWorkerLaunchStateV1;
+  readonly permitHeld: boolean;
+  readonly waitCount: NonnegativeInteger;
+}
+
 export interface JobEffectFreeRerunReceiptWireV1 {
   readonly schemaVersion: 1;
   readonly job: JobKeyV1;
@@ -513,6 +531,8 @@ export interface WireTypes {
   readonly JobAttemptHistoryV1: JobAttemptHistoryV1;
   readonly JobAttemptHistoryV2: JobAttemptHistoryV2;
   readonly JobCapabilitiesV1: JobCapabilitiesV1;
+  readonly JobDependencyHistoryV1: JobDependencyHistoryV1;
+  readonly JobDependencyTransitionV1: JobDependencyTransitionV1;
   readonly JobEffectFreeRerunReceiptWireV1: JobEffectFreeRerunReceiptWireV1;
   readonly JobEffectFreeRerunRequestWireV1: JobEffectFreeRerunRequestWireV1;
   readonly JobExternalWaitHistoryV1: JobExternalWaitHistoryV1;
@@ -575,6 +595,8 @@ export const schemaIds = {
   JobAttemptHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV1.json",
   JobAttemptHistoryV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV2.json",
   JobCapabilitiesV1: "https://schemas.lvlup.software/bifrost/v1/JobCapabilitiesV1.json",
+  JobDependencyHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobDependencyHistoryV1.json",
+  JobDependencyTransitionV1: "https://schemas.lvlup.software/bifrost/v1/JobDependencyTransitionV1.json",
   JobEffectFreeRerunReceiptWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunReceiptWireV1.json",
   JobEffectFreeRerunRequestWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunRequestWireV1.json",
   JobExternalWaitHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitHistoryV1.json",
@@ -1465,6 +1487,81 @@ export const schemaDocuments = {
       "management"
     ],
     "description": "Capabilities visible for one registered job and authenticated caller.",
+    "additionalProperties": false
+  },
+  "JobDependencyHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobDependencyHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "permitHeld": {
+        "type": "boolean"
+      },
+      "recordedFromFirstLaunch": {
+        "type": "boolean",
+        "description": "False when existing launches predate transition recording."
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobDependencyTransitionV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "permitHeld",
+      "recordedFromFirstLaunch",
+      "entries"
+    ],
+    "description": "Current retained permit ownership and the available immutable supervisor transitions for this receipt.",
+    "additionalProperties": false
+  },
+  "JobDependencyTransitionV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobDependencyTransitionV1.json",
+    "type": "object",
+    "properties": {
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "launch": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json"
+      },
+      "permitHeld": {
+        "type": "boolean"
+      },
+      "waitCount": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      }
+    },
+    "required": [
+      "revision",
+      "launch",
+      "recordedAt",
+      "state",
+      "permitHeld",
+      "waitCount"
+    ],
+    "description": "A committed supervisor transition and retained dependency ownership at this revision.",
     "additionalProperties": false
   },
   "JobEffectFreeRerunReceiptWireV1": {

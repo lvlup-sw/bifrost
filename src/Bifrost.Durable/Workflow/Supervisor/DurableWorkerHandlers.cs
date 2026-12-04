@@ -140,7 +140,10 @@ public sealed class DurableWorkerHandlers
         }
 
         var context = new JobAttemptContext(request.Address.Tenant, request.Address.InvocationId, request.LaunchId,
-            request.EffectId, new(request.OperationKey)) { WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable };
+            request.EffectId, new(request.OperationKey))
+        {
+            WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable, DurableProgress = request.DurableProgress,
+        };
         return handler.Invoke(context, request.Input, cancellationToken);
     }
 }

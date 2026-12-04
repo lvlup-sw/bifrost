@@ -88,6 +88,8 @@ public static class SupervisorRegistration
                 bucket?.RequireQuota(quota);
             }
 
+            _ = await read.Query<WorkflowDependencyTransition>().AnyAsync(cancellationToken).ConfigureAwait(false);
+
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&
                 polling.Interval >= services.GetRequiredService<SupervisorLimits>().HeartbeatLease / 2)
             {

@@ -47,6 +47,9 @@ public sealed record TypedJob<TRequest, TResult>
 public sealed record JobAttemptContext(
     string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
 {
+    /// <summary>The durable counters and original external horizon, when supplied by the issuing dispatcher.</summary>
+    public DurableAttemptProgress? DurableProgress { get; init; }
+
     internal LocalResultSnapshot? ResultSnapshot { get; init; }
 
     /// <summary>The allocation identity, when the dispatcher or worker host supplies it.</summary>
@@ -58,6 +61,9 @@ public sealed record JobAttemptContext(
     /// <summary>The immutable worker implementation and reader digests expected by the admitted visit.</summary>
     public ActivatedJobExecutable? Executable { get; init; }
 }
+
+/// <summary>The dispatcher-recorded counters at issuance of an isolated handler invocation.</summary>
+public sealed record DurableAttemptProgress(long Attempt, int FailureCount, long WaitCount, DateTimeOffset? ExternalDeadline);
 
 /// <summary>Registers implementations against the independent worker role manifest.</summary>
 public sealed class WorkerBindings

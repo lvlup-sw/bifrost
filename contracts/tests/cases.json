@@ -844,5 +844,17 @@
     "contract": "JobCapabilitiesV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"00:99:00\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "retained permit transition",
+    "contract": "JobDependencyHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"permitHeld\":false,\"recordedFromFirstLaunch\":true,\"entries\":[{\"revision\":1,\"launch\":1,\"recordedAt\":\"2028-02-29T12:00:09.1234567Z\",\"state\":\"externalWait\",\"permitHeld\":true,\"waitCount\":1}]}"
+  },
+  {
+    "name": "dependency history rejects an unrecognized wire revision",
+    "contract": "JobDependencyHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"permitHeld\":false,\"recordedFromFirstLaunch\":true,\"entries\":[{\"revision\":1,\"launch\":1,\"recordedAt\":\"2028-02-29T12:00:09.1234567Z\",\"state\":\"externalWait\",\"permitHeld\":true,\"waitCount\":1}]}"
   }
 ]

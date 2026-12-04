@@ -15,7 +15,7 @@ internal static class PerVisitExternalPolicy
         var original = DurableExternalWorkBinding.Create(graph, job, WorkerJson.Default.Int32, input =>
         {
             Interlocked.Increment(ref projections);
-            return new DispatchExternalWorkOptions(input switch { 5003 => TimeSpan.FromTicks(19), 5004 => TimeSpan.MaxValue, _ => TimeSpan.FromSeconds(24) },
+            return new DispatchExternalWorkOptions(input switch { 5002 => TimeSpan.FromSeconds(90), 5003 => TimeSpan.FromTicks(19), 5004 => TimeSpan.MaxValue, _ => TimeSpan.FromSeconds(24) },
                 retainDependencyPermit: input == 5000);
         });
         var changed = DurableExternalWorkBinding.Create(graph, job, WorkerJson.Default.Int32, _ =>
@@ -25,6 +25,10 @@ internal static class PerVisitExternalPolicy
         await producer.StartAsync(ct);
         await using var actor = producer.Services.CreateAsyncScope();
         var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
+        var history = actor.ServiceProvider.GetRequiredService<Strategos.Execution.IRemoteJobDependencyHistory>();
+        var principal = actor.ServiceProvider.GetRequiredService<Strategos.Execution.RemoteJobPrincipal>();
+        async Task<JobDependencyHistoryV1> Page(Guid id, long after = 0, int take = 200) =>
+            await history.FindDependencyHistoryAsync(principal, job.Key, id, after, take, ct) ?? throw new InvalidOperationException("Missing work history.");
         async Task<Guid> Submit(int value) =>
             Guid.Parse(((JobStartResult.Accepted)await client.StartJobAsync(job, value, "policy-" + value, ct)).Receipt.WorkId);
         await using var read = new NpgsqlConnection(database);
@@ -48,6 +52,12 @@ internal static class PerVisitExternalPolicy
             await first.StartAsync(ct);
             await started(5000);
             await Parked(retained, true);
+            var active = await Page(retained);
+            if (!active.PermitHeld || !active.RecordedFromFirstLaunch || !active.Entries.Any(e => e.State == JobWorkerLaunchStateV1.ExternalWait && e.PermitHeld))
+                throw new InvalidOperationException("The parked retained permit was missing from its committed revision.");
+            if (await history.FindDependencyHistoryAsync(new("foreign", principal.ActorId), job.Key, retained, 0, 1, ct) is not null ||
+                await history.FindDependencyHistoryAsync(new(principal.TenantId, "denied"), job.Key, retained, 0, 1, ct) is not null)
+                throw new InvalidOperationException("A foreign or forbidden reader received permit history.");
             await first.StopAsync(ct);
         }
         var claimed = await Submit(5001);
@@ -71,16 +81,23 @@ internal static class PerVisitExternalPolicy
         release(5000);
         await started(5001);
         await Parked(claimed, false);
+        var claimPage = await Page(claimed);
+        if (claimPage.PermitHeld || claimPage.Entries.Any(e => e.PermitHeld)) throw new InvalidOperationException("Claim-only ownership appeared as a retained permit.");
         var follower = await Submit(5002);
         await started(5002);
         release(5001);
         foreach (var work in new[] { retained, claimed, follower }) await Until(work, JobStateV1.Succeeded);
+        var firstPage = await Page(retained, 0, 1);
+        var finalPage = await Page(retained, firstPage.NextAfter ?? throw new InvalidOperationException("Missing history cursor."));
+        if (finalPage.PermitHeld || finalPage.Entries[^1] is not { State: JobWorkerLaunchStateV1.Closed, PermitHeld: false } ||
+            !finalPage.Entries.Any(e => e.State == JobWorkerLaunchStateV1.ExternalWait && e.PermitHeld))
+            throw new InvalidOperationException("Closure rewrote a prior held permit snapshot.");
         if (projections != 5) throw new InvalidOperationException("A trusted per-work choice was evaluated again on replay or takeover.");
 
         await using var dates = new NpgsqlCommand($"""
             SELECT count(*)=4 AND bool_and((v.data->>'ExternalDeadline')::timestamptz =
-                i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' ELSE interval '24 seconds' END)
-                AND count(l.id)=3 AND bool_and(l.id IS NULL OR (l.data->'Request'->>'ExecutionDeadline')::timestamptz =
+                i.admitted_at + CASE WHEN i.work_id=$2 THEN interval '1 microsecond' WHEN i.work_id=$3 THEN interval '90 seconds' ELSE interval '24 seconds' END)
+                AND count(l.id)=3 AND bool_and(l.id IS NULL OR (l.data->'Request'->'DurableProgress'->>'ExternalDeadline')::timestamptz =
                     (v.data->>'ExternalDeadline')::timestamptz)
             FROM strategos_allocation.intent i JOIN {physicalPool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
             LEFT JOIN {physicalPool}doc.mt_doc_workflowsupervisorlaunch l ON (l.data->>'WorkId')::uuid=i.work_id
@@ -88,9 +105,11 @@ internal static class PerVisitExternalPolicy
             """, read);
         dates.Parameters.AddWithValue(physicalPool);
         dates.Parameters.AddWithValue(expired);
+        dates.Parameters.AddWithValue(follower);
         if (await dates.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("The original acceptance did not pin the external deadline.");
         await recovered.StopAsync(ct);
         await producer.StopAsync(ct);
+        Console.WriteLine("PASS retained-permit status and paged immutable transition history across restart and closure, foreign/read denial, claim-only exclusion, and typed handler counters with separate longer external horizon.");
         Console.WriteLine("PASS same-job per-visit retained and claim-only choices, immutable DB acceptance deadlines, replay and restart, and expired pre-launch work with zero provider reservations.");
     }
 }
