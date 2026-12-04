@@ -116,7 +116,7 @@ jobs:
     timeout-minutes: 20
     services:
       workload:
-        image: docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+        image: docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports:
@@ -146,7 +146,7 @@ jobs:
       - name: Verify release profiles and reject archive substitution
         run: dotnet run -c Release --project tests/Bifrost.Release.Verification
       - name: Rehearse physical restore using the installed WAL hook
-        run: bash scripts/ci/recovery-hook.sh docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+        run: bash scripts/ci/recovery-hook.sh docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
       - name: Pack and verify installed consumers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=schedule_roles;Username=postgres
