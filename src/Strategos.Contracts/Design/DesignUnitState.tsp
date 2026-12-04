@@ -160,7 +160,7 @@ model DesignUnitLifecycleV1 {
    * - `unit.pinned`: The prepared row is the first row that pins this unit.
    * - `unit.textChanged`: The prepared row pins a later design version of the same workflow with other text for this unit.
    * - `unit.namedInSupersedes`: A unit of the prepared row names this unit in `supersedes`.
-   * - `batch.reachedTasks`: The tasks of the unit that the batch accepts or leaves unresolved.
+   * - `batch.reachedTasks`: The tasks of the unit that the batch accepts or leaves unresolved. For a decision, an accepted task that states a choice for it also counts.
    * - `tasks.count`: The tasks of the unit.
    * - `tasks.unresolved`: The tasks of the unit that are unresolved after the row.
    * - `tasks.notSettled`: The tasks of the unit that are not settled after the row.

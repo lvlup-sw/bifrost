@@ -231,7 +231,7 @@ The doc comment of `facts`, and so the JSON Schema description, gives the same m
 | `unit.pinned` | `boolean` | The prepared row is the first row that pins this unit. |
 | `unit.textChanged` | `boolean` | The prepared row pins a later design version of the same workflow with other text for this unit. |
 | `unit.namedInSupersedes` | `boolean` | A unit of the prepared row names this unit in `supersedes`. |
-| `batch.reachedTasks` | `integer` | The tasks of the unit that the batch accepts or leaves unresolved. |
+| `batch.reachedTasks` | `integer` | The tasks of the unit that the batch accepts or leaves unresolved. For a decision, an accepted task that states a choice for it also counts. |
 | `tasks.count` | `integer` | The tasks of the unit. |
 | `tasks.unresolved` | `integer` | The tasks of the unit that are unresolved after the row. |
 | `tasks.notSettled` | `integer` | The tasks of the unit that are not settled after the row. |
