@@ -18,11 +18,18 @@ internal static class ExecutionTelemetry
     private static long failed;
     private static long cancelled;
     private static long captured;
+    private static long captureErrors;
+    private static long deadLetterDepth;
     private static long evictions;
     private static long droppedNotifications;
 
     static ExecutionTelemetry()
     {
+        Meter.CreateObservableCounter("orchestrator.items.processed", () => Interlocked.Read(ref succeeded), "{item}");
+        Meter.CreateObservableCounter("orchestrator.items.failed", () => Interlocked.Read(ref failed), "{item}");
+        Meter.CreateObservableCounter("orchestrator.items.deadlettered", () => Interlocked.Read(ref captured), "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.capture_errors", () => Interlocked.Read(ref captureErrors), "{item}");
+        Meter.CreateObservableGauge("orchestrator.dlq.depth", () => Interlocked.Read(ref deadLetterDepth), "{item}");
         Meter.CreateObservableGauge("orchestrator.queue.pending", () => Interlocked.Read(ref pending), "{item}");
         Meter.CreateObservableGauge("bifrost.orchestrator.queue.ready",
             () => Math.Max(0, Interlocked.Read(ref pending) - Interlocked.Read(ref blocked)), "{item}");
@@ -36,6 +43,10 @@ internal static class ExecutionTelemetry
     }
 
     internal static void CaptureDeadLetter() => Interlocked.Increment(ref captured);
+
+    internal static void ChangeDeadLetterDepth(int delta) => Interlocked.Add(ref deadLetterDepth, delta);
+
+    internal static void DeadLetterCaptureFailed() => Interlocked.Increment(ref captureErrors);
 
     internal static void EvictDeadLetter() => Interlocked.Increment(ref evictions);
 

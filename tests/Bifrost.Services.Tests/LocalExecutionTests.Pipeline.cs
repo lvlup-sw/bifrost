@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -165,6 +166,96 @@ public sealed partial class LocalExecutionTests
 
         await dispatcher.DisposeAsync();
         await Assert.That(order.SequenceEqual(["i", "d", "b1", "b2"])).IsTrue();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task ObserverReportsStableWorkerSlotsAndMeterCapturePressureWithoutPayloadTags()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, async (_, input, ct) =>
+        {
+            if (input == "held")
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(Timeout, ct);
+            }
+
+            if (input == "private-failure")
+            {
+                throw new InvalidOperationException(input);
+            }
+
+            return input;
+        });
+        var limits = Limits(4, 4, 1);
+        limits["shared"] = limits["shared"] with
+        {
+            Observation = new(2, 32, 1, true) { SnapshotPayload = _ => throw new IOException("private-snapshot") },
+        };
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
+        var metrics = new Dictionary<string, long>();
+        var dimensions = new List<string>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Execution")
+                {
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            metrics[instrument.Name] = value;
+            foreach (var tag in tags)
+            {
+                dimensions.Add(tag.Key + "=" + tag.Value);
+            }
+        });
+        listener.Start();
+        listener.RecordObservableInstruments();
+        long depth = metrics["orchestrator.dlq.depth"];
+        long errors = metrics["bifrost.orchestrator.deadletter.capture_errors"];
+        long failed = metrics["orchestrator.items.failed"];
+        long succeeded = metrics["orchestrator.items.processed"];
+        long captured = metrics["orchestrator.items.deadlettered"];
+        try
+        {
+            await Completion(local.TryDispatch(fixture.First, Request("tenant", "first", clock)));
+            var first = local.ReadPoolWorkers("shared")!.Workers.Single();
+            await Assert.That(first.Completed).IsEqualTo(1L);
+            var failure = local.TryDispatch(fixture.First, Request("tenant", "private-failure", clock));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failure.Ticket!.Completion.WaitAsync(Timeout));
+            var held = local.TryDispatch(fixture.First, Request("tenant", "held", clock));
+            await entered.Task.WaitAsync(Timeout);
+            local.SetPoolConcurrencyTarget("shared", 0);
+            var retiring = local.ReadPoolWorkers("shared")!.Workers.Single();
+            await Assert.That(retiring.WorkerId).IsEqualTo(first.WorkerId);
+            await Assert.That(retiring.WorkId).IsEqualTo(held.Ticket!.WorkId);
+            await Assert.That(retiring.Retiring && retiring.Completed == 2 && retiring.Attempts == 2 && retiring.Failed == 1).IsTrue();
+            listener.RecordObservableInstruments();
+            await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth + 1);
+            await Assert.That(metrics["orchestrator.items.failed"]).IsEqualTo(failed + 1);
+            await Assert.That(metrics["orchestrator.items.processed"]).IsEqualTo(succeeded + 1);
+            await Assert.That(metrics["orchestrator.items.deadlettered"]).IsEqualTo(captured + 1);
+            await Assert.That(metrics["bifrost.orchestrator.deadletter.capture_errors"]).IsEqualTo(errors + 1);
+            await Assert.That(dimensions.All(tag => !tag.Contains("private", StringComparison.Ordinal) && !tag.Contains("tenant", StringComparison.Ordinal))).IsTrue();
+            release.TrySetResult();
+            await Completion(held);
+            await local.DisposeAsync();
+            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Count).IsEqualTo(0);
+            listener.RecordObservableInstruments();
+            await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
     }
 
     private static (CompiledService Graph, JobHandle<string, string> Handle, TypedJob<string, string> Typed) PipelineGraph()
