@@ -49,9 +49,29 @@ and carry a line here.
 - The C# emitter maps a required member with an empty schema (TypeSpec `unknown`) to a
   nullable `object` that is always written. A `null` testgen value now reads and writes
   the same on every arm.
+- **Design unit lifecycle table:** `DesignUnitLifecycleV1` holds the lifecycle as data,
+  with the names of the ontology lifecycle descriptors. `states` lists each
+  `DesignUnitLifecycleStateV1` value with `initial` and `terminal`. `transitions` lists
+  each transition with `from` (absent into the initial state), `to` and
+  `trigger.eventType`, one transition per trigger event type. The table itself ships in
+  the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the package root and from
+  `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
+  `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
+  `Design/design-unit-lifecycle.json`. Prepare sets `approved` (the first state),
+  `revised` and `superseded` with `workflow.prepared`. Settle sets `settled` and
+  `unresolved` with `execution.settled`. `revised` and `superseded` are terminal.
+- `emit-zod.mjs` emits each published data document of `scripts/published-data.mjs` as a
+  module with one constant typed by its root model, and stops when the source file does
+  not satisfy the JSON Schema of that model. The codegen guard diffs the module like
+  every other emitted file.
 - `fixtures/design-units/` holds one example per arm and the derived cases that
-  `DesignUnitCorpusTests` and `npm run check:design-units` read. The corpus does not ship
-  in either package.
+  `DesignUnitCorpusTests` and `npm run check:design-units` read. The npm package now ships
+  the corpus under `@lvlup-sw/strategos-contracts/design-units/`: the examples, the
+  lifecycle table, each case as a whole document, and `index.json`, which lists each
+  example with the root model it satisfies and each case with its verdict. The package
+  build generates the published copy and the index from the repository corpus.
+  `npm run check:design-units:package` reads them from an installed tarball, and
+  `DesignUnitCorpusTests` runs it. The NuGet package ships the schemas and not the corpus.
 
 ### Fixed
 

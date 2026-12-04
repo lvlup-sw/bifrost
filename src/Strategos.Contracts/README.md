@@ -201,8 +201,73 @@ The C# arm accepts some documents that JSON Schema and Zod reject. Each one is a
 `fixtures/design-units/` holds one example per arm and `cases.json`, which derives
 accepted and rejected variants from them. `npm run check:design-units` and
 `DesignUnitCorpusTests` read the same normalized corpus. The test requires the C#
-re-serialization of each accepted case to equal the Zod output. The corpus does not ship
-in the NuGet or the npm package.
+re-serialization of each accepted case to equal the Zod output.
+
+### The lifecycle table
+
+`DesignUnitLifecycleV1` holds the lifecycle of a unit as data. The names follow the
+ontology lifecycle descriptors: `states` lists each state with `initial` and `terminal`,
+and `transitions` lists each transition with `from`, `to` and `trigger.eventType`. A
+transition names one trigger event type, so two event types that cause the same change
+would be two transitions with the same `from` and `to`. The transition into the first
+state has no `from`. A transition that the table does not hold does not occur.
+
+| From | To | Trigger event type |
+|---|---|---|
+| (none) | `approved` | `workflow.prepared` |
+| `approved`, `unresolved` | `settled` | `execution.settled` |
+| `approved`, `settled` | `unresolved` | `execution.settled` |
+| `approved`, `settled`, `unresolved` | `revised` | `workflow.prepared` |
+| `approved`, `settled`, `unresolved` | `superseded` | `workflow.prepared` |
+
+`approved` is the initial state. `revised` and `superseded` are terminal. Prepare sets a
+state in the commit that pins a capsule, and its `workflow.prepared` row is the trigger.
+The row that sets `superseded` is in the stream of the later workflow. `design.revised`,
+`capsule.recompiled` and `deviation.decided` set no state.
+
+The one source of the table is `Design/design-unit-lifecycle.json`. `emit-zod.mjs`
+emits it as the `DESIGN_UNIT_LIFECYCLE` constant, typed `DesignUnitLifecycleV1`, and stops
+if the file does not satisfy the schema. The codegen guard keeps the constant equal to
+the file. The package build copies the file to `design-units/lifecycle.json`.
+`DesignUnitLifecycleTests` reads it with the C# record and checks the table: each state
+once, one initial state, no transition out of a terminal state, and each state example
+of the corpus allowed by some transition.
+
+```ts
+import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";
+// or: import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/strategos-contracts/DesignUnitLifecycle";
+```
+
+### The corpus in the npm package
+
+The npm package ships the corpus at the stable path `design-units/`, resolvable by
+package specifier through the `exports` entry `./design-units/*.json`:
+
+| Specifier | Content |
+|---|---|
+| `@lvlup-sw/strategos-contracts/design-units/index.json` | the index |
+| `@lvlup-sw/strategos-contracts/design-units/<root>/<file>.json` | an example, as in `fixtures/design-units/` |
+| `@lvlup-sw/strategos-contracts/design-units/lifecycle.json` | the lifecycle table |
+| `@lvlup-sw/strategos-contracts/design-units/cases/<name>.json` | a case of `cases.json`, as a whole document |
+
+`index.json` has two lists. Each entry of `examples` has a `path` relative to the index
+and a `schema`: the root model name, which is also the JSON Schema file name and the Zod
+export name without the `Schema` suffix. Each example satisfies its schema. Each entry
+of `cases` has a `name`, a `path`, a `schema`, a `rule` and `valid`, the verdict of JSON
+Schema and the emitted Zod for that document. A reject case has `valid: false`, so the
+index never lists it as a document that satisfies its schema. The C# verdicts of the
+`csharp: "accepts"` cases are not in the index.
+
+```ts
+const index = JSON.parse(await readFile(new URL(
+  import.meta.resolve("@lvlup-sw/strategos-contracts/design-units/index.json")), "utf8"));
+```
+
+The package build (`npm run build:package`, also run by `npm pack`) writes the published
+copy and the index from the repository corpus, so neither is written by hand.
+`npm run check:design-units:package` installs the packed tarball outside the repository
+and reads each listed document by package specifier with the Zod schema it names.
+`DesignUnitCorpusTests` runs it. The NuGet package ships the schemas and not the corpus.
 
 ## Cross-product round-trip (T31, remit#1247)
 
@@ -231,7 +296,9 @@ remains for pointing the harness at an arbitrary Zod barrel.
 
 `scripts/emit-zod.mjs` reads the emitted JSON Schema and writes one Zod module
 per document into `Generated/zod/`, plus a barrel `index.ts` and the shared
-`_references.ts` runtime. The output is committed and diffed by the same
+`_references.ts` runtime. It also writes one module per published data document
+of `scripts/published-data.mjs`: a constant typed by its root model, emitted from
+a JSON file that must satisfy that model's schema (today `DESIGN_UNIT_LIFECYCLE`). The output is committed and diffed by the same
 codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
 CI. Distribution for GA is the existing `contracts-v*` git-tag channel that
 Remit already reads the schemas from; an npm package is a follow-up.
