@@ -253,6 +253,10 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                 DateTimeOffset? retry = result == ScheduleSettlement.Deferred ? now + retryDelay : null;
                 Settle(delivery, result, ScheduleDeliveryRules.RetryAt(result, now, retry));
                 delivery.WorkId = workId;
+                if (result == ScheduleSettlement.Delivered && workId is not null)
+                {
+                    delivery.DeliveredAt = now;
+                }
             }
             else
             {
@@ -406,8 +410,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
                 if (!dryRun)
                 {
-                    this.archive.Add(id, Receipt(delivery));
-                    this.deliveries.Remove(id);
+                    this.Archive(delivery);
                 }
 
                 archived.Add(id);
@@ -420,6 +423,42 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         }
 
         return ValueTask.FromResult<IReadOnlyList<string>>(archived.AsReadOnly());
+    }
+
+    internal void SweepRetention(LocalScheduleRetentionPolicy policy, int batchSize, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var now = ScheduleOccurrenceCalculator.CanonicalUtc(this.archiveClock.GetUtcNow());
+        int archived = 0;
+        lock (this.gate)
+        {
+            var confirmed = this.deliveries.Values.Where(delivery => delivery.Occurrence.Scope == policy.Scope &&
+                    delivery.Status == WorkflowOccurrenceStatus.Delivered && delivery.WorkId.HasValue && delivery.DeliveredAt.HasValue)
+                .OrderBy(delivery => delivery.DeliveredAt).ThenBy(delivery => delivery.Occurrence.Id, StringComparer.Ordinal).ToArray();
+            int excess = confirmed.Count(delivery => !delivery.IsManual) - policy.AutomaticHistoryLimit;
+            foreach (var delivery in confirmed)
+            {
+                bool eligible = delivery.IsManual
+                    ? now - delivery.DeliveredAt!.Value >= policy.ManualReceiptRetention
+                    : excess-- > 0;
+                if (eligible && delivery.Occurrence.AdmissionDeadline <= now)
+                {
+                    this.Archive(delivery);
+                    if (++archived == batchSize)
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+
+        WorkflowScheduleRunner.RecordArchive(archived);
+    }
+
+    private void Archive(Delivery delivery)
+    {
+        this.archive.Add(delivery.Occurrence.Id, Receipt(delivery));
+        this.deliveries.Remove(delivery.Occurrence.Id);
     }
 
     private WorkflowOccurrenceReceipt? ReadReceipt(ScheduleScope scope, string occurrenceId)
@@ -484,6 +523,8 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         internal WorkflowOccurrenceStatus Status { get; set; }
 
         internal Guid? WorkId { get; set; }
+
+        internal DateTimeOffset? DeliveredAt { get; set; }
 
         internal bool IsManual { get; init; }
 
