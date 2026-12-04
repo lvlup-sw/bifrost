@@ -71,3 +71,9 @@ A standalone client starts work with a generated `JobHandle<TRequest, TResult>`,
 | Observe a job | `IJobClient.GetStatusAsync` | Scoped status for a versioned job and its allocated work ID. |
 
 A rejected standalone start returns 400 for invalid input, 409 for a conflicting delivery, or 429 for a full pool. Access failures use 401, 403 or a concealed 404. An installed operation can report 501 when the carrier lacks the capability. An accepted receipt includes a status location. Remote callers can recover the receipt after a disconnected response with the same job and delivery key. Cancellation stops the caller's wait. The carrier reports its receipt retention through `IJobCapabilities`.
+
+### Share a generated producer contract
+
+A public static partial service declaration generates a companion class named after the declaration with a `Contract` suffix. Its `Jobs` and `Workflows` properties use only the Contracts package and the application's request and result types. Build the declaration project with `EmitCompilerGeneratedFiles=true`. Include its emitted `BifrostProducerContract_*.g.cs` and the application's DTOs in a shared contract library. Remote clients and workers can reference that library independently of the declaration project. The one-job consumer exercises this layout against a fresh local feed.
+
+A local host retains receipts for the lifetime configured in `LocalReceiptOptions`. While the host is running, an expired delivery key returns an expired result and cannot execute again. The host counts expired keys toward its configured capacity. Restarting the host clears this volatile history. A job that requires a longer retention period fails startup.

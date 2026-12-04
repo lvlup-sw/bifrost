@@ -89,7 +89,7 @@ public sealed class BifrostServiceBuilder
             }
 
             return worker.Build();
-        }, limitsByPool, capabilities, schedules, [], file, line);
+        }, limitsByPool, capabilities, schedules, [], file, line, receipts.Lifetime);
         this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
             provider.GetService<TimeProvider>() ?? TimeProvider.System));
         this.Services.AddScoped<LocalStandaloneJobs>();

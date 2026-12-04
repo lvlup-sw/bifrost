@@ -47,6 +47,13 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock,
         IReadOnlySet<string>? capabilities, LocalScheduleBindings? schedules, IEnumerable<LocalFairnessBinding> fairness)
+    : this(manifest, worker, expectedDigest, limits, clock, capabilities, schedules, fairness, null)
+    {
+    }
+
+    internal LocalDispatcher(DispatcherManifest manifest, BoundWorker worker, string expectedDigest,
+        IReadOnlyDictionary<string, LocalPoolLimits> limits, TimeProvider? clock, IReadOnlySet<string>? capabilities,
+        LocalScheduleBindings? schedules, IEnumerable<LocalFairnessBinding> fairness, TimeSpan? receiptLifetime)
     {
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(worker);
@@ -82,9 +89,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
                 throw new InvalidOperationException("The dispatcher job route or worker input schema does not match.");
             }
 
-            if (job.Dependency is not null || job.ReceiptRetention.HasValue)
+            if (job.Dependency is not null || job.ReceiptRetention is { } required && (receiptLifetime is null || required > receiptLifetime))
             {
-                throw new NotSupportedException("Local dispatch does not implement shared dependencies or retained receipts.");
+                throw new NotSupportedException("Local dispatch requires supported dependency and receipt retention policies.");
             }
         }
 

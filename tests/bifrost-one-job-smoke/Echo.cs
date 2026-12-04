@@ -4,17 +4,15 @@ using Strategos.Execution;
 using Strategos.Services;
 
 [Service("fresh-service")]
-internal static partial class Echo
+public static partial class Echo
 {
     public static void Define(ServiceBuilder service)
     {
         var pool = service.Pool("echoes").PerTenantConcurrency(1);
         service.Job("echo", 1, new Schema<EchoRequest>("echo.input.v1"), new Schema<string>("echo.output.v1"))
-            .In(pool).Handler("echo.run").Recovery(JobRecovery.Idempotent);
+            .In(pool).Handler("echo.run").Recovery(JobRecovery.Idempotent).KeepReceiptsFor(TimeSpan.FromSeconds(2));
     }
 }
-
-internal sealed record EchoRequest(string Text);
 
 internal sealed class EchoHandler
 {

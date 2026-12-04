@@ -62,7 +62,7 @@ public static partial class LocalExecutionRegistration
     internal static IServiceCollection AddLocalExecution(IServiceCollection services, CompiledService compiled, WorkerManifest manifest,
         Func<IServiceProvider, BoundWorker> createWorker,
         IReadOnlyDictionary<string, LocalPoolLimits> limits, IReadOnlySet<string>? capabilities,
-        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line)
+        LocalScheduleBindings? schedules, LocalFairnessBinding[] fairnessBindings, string file, int line, TimeSpan? receiptLifetime = null)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(compiled);
@@ -100,7 +100,7 @@ public static partial class LocalExecutionRegistration
 
         services.AddSingleton(createWorker);
         services.AddSingleton(provider => new LocalDispatcher(compiled.Dispatcher, provider.GetRequiredService<BoundWorker>(), compiled.Digest,
-            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings));
+            configuredLimits, provider.GetService<TimeProvider>(), registeredCapabilities, schedules, fairnessBindings, receiptLifetime));
         services.AddHostedService(provider => new LocalStartup(provider, compiled.Dispatcher));
         var autoscaling = configuredLimits.Where(pool => pool.Value.Autoscaling is not null)
             .Select(pool => (pool.Key, pool.Value.Autoscaling!.CheckInterval)).ToArray();

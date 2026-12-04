@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="../shared/Shared.csproj" />
     <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(BifrostPackageVersion)]" />
   </ItemGroup>
 </Project>

@@ -12,7 +12,7 @@ using var foreign = Connect("fixture-foreign");
 using var anonymous = Connect(null);
 var jobs = Jobs(owner);
 var other = Jobs(foreign);
-var job = new JobHandle<EchoRequest, string>(new("fresh-service", "echo", 1), "echo.input.v1", "echo.output.v1");
+var job = EchoContract.Jobs.EchoV1;
 const string delivery = "lost-response";
 try
 {
@@ -123,7 +123,7 @@ internal sealed class LoseCommittedResponse() : DelegatingHandler(new SocketsHtt
     }
 }
 
-internal sealed record EchoRequest(string Text);
+
 
 [JsonSerializable(typeof(EchoRequest))]
 [JsonSerializable(typeof(string))]

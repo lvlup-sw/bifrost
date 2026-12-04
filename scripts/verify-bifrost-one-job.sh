@@ -40,19 +40,26 @@ build_consumer() {
             archive=$(find "$BIFROST_PRIMITIVE_FEED" -maxdepth 1 -iname "${package##*/}" -print -quit)
             cmp -- "$archive" "$package"
         done
-        dotnet build "$project.csproj" --no-restore -m:1 -c Release "${props[@]}"
+        dotnet build "$project.csproj" -p:EmitCompilerGeneratedFiles=true --no-restore -m:1 -c Release "${props[@]}"
     )
 }
 
-mkdir "$probe"/{root,host,client}
-cp "$fixture"/{Program,Echo}.cs "$probe/root"
+mkdir "$probe"/{root,host,client,shared}
+cp "$fixture"/{Program,Echo,EchoRequest}.cs "$probe/root"
 cp "$fixture/Consumer.csproj.in" "$probe/root/Consumer.csproj"
 build_consumer "$probe/root" Consumer
 dotnet "$probe/root/bin/Release/net10.0/Consumer.dll"
 
-cp "$fixture/Echo.cs" "$fixture/HttpHost/Program.cs" "$probe/host"
+cp "$fixture"/{Echo,EchoRequest}.cs "$fixture/HttpHost/Program.cs" "$probe/host"
 cp "$fixture/HttpHost/Host.csproj.in" "$probe/host/Host.csproj"
 build_consumer "$probe/host" Host
+contracts=("$probe"/root/obj/Release/net10.0/generated/*/*/BifrostProducerContract_*.g.cs)
+[[ ${#contracts[@]} == 1 ]]
+cp "${contracts[0]}" "$fixture/EchoRequest.cs" "$probe/shared"
+contract_archives=("$BIFROST_PRIMITIVE_FEED"/LevelUp.Bifrost.Contracts.[0-9]*.nupkg)
+[[ ${#contract_archives[@]} == 1 ]]
+contract_version=${contract_archives[0]##*/LevelUp.Bifrost.Contracts.}
+sed "s/@CONTRACT_VERSION@/${contract_version%.nupkg}/" "$fixture/Shared.csproj.in" > "$probe/shared/Shared.csproj"
 cp "$fixture/HttpClient/Program.cs" "$probe/client"
 cp "$fixture/HttpClient/Client.csproj.in" "$probe/client/Client.csproj"
 build_consumer "$probe/client" Client

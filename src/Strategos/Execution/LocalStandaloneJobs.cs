@@ -144,7 +144,8 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
             var now = clock.GetUtcNow();
             var deadline = now.Add(options.Lifetime);
             var invocation = Guid.NewGuid();
-            var ticket = binding.Submit(dispatcher, start.Input, caller.TenantId, invocation, start.DeliveryKey, deadline);
+            var input = start.Input.Clone();
+            var ticket = binding.Submit(dispatcher, input, caller.TenantId, invocation, start.DeliveryKey, deadline);
             if (ticket.Outcome != LocalAdmissionOutcome.Accepted)
             {
                 return Reject(ticket.Outcome switch
@@ -157,7 +158,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
             var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
                 1, now, deadline);
-            var entry = new Entry(receipt, start.InputSchema, start.Input.Clone(), binding.Pool, ticket.Completion!);
+            var entry = new Entry(receipt, start.InputSchema, input, binding.Pool, ticket.Completion!);
             lock (this.gate)
             {
                 this.entries.Add(key, entry);
@@ -247,11 +248,13 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion);
 }
 
-internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy) : IStandaloneJobStore, IStandaloneJobResults
+internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults
 {
     internal async ValueTask<JobCarrierCapabilities?> CapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
         await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) == JobStartAccess.Allowed && ledger.HasJob(job)
-            ? new(false, ledger.Lifetime, false, false, false, false) : null;
+            ? new(false, ledger.Lifetime, false, false,
+                services.IsService(typeof(Strategos.Services.Scheduling.IWorkflowScheduleOperations)),
+                services.IsService(typeof(IRemoteRevisionCheckedJobWorkStop))) : null;
 
     public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, CancellationToken ct)
     {

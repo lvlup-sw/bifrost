@@ -23,6 +23,9 @@ internal static partial class ServiceDeclarationPipeline
             source.Append("namespace ").Append(type.ContainingNamespace.ToDisplayString()).Append(";\n");
         }
 
+        var contract = new StringBuilder(source.ToString());
+        var visibility = type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
+        contract.Append(visibility).Append(" static class @").Append(type.Name).Append("Contract\n{\n");
         source.Append("static partial class @").Append(type.Name).Append("\n{\n");
         // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
         source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
@@ -32,7 +35,10 @@ internal static partial class ServiceDeclarationPipeline
             .Append("    public static global::Strategos.Services.Compilation.CompiledService CompiledService => __bifrostCompiled.Value;\n");
         foreach (var group in types.GroupBy(entry => entry.Key.Kind).OrderBy(group => group.Key, StringComparer.Ordinal))
         {
-            source.Append("    public static class ").Append(group.Key == "Job" ? "Jobs" : "Workflows").Append("\n    {\n");
+            var groupName = group.Key == "Job" ? "Jobs" : "Workflows";
+            var groupHeader = "    public static class " + groupName + "\n    {\n";
+            source.Append(groupHeader);
+            contract.Append(groupHeader);
             var collisions = group.GroupBy(entry => HandleMember(entry.Key.Key), StringComparer.Ordinal)
                 .Where(names => names.Count() > 1).Select(names => names.Key).ToImmutableHashSet(StringComparer.Ordinal);
             foreach (var entry in group.OrderBy(entry => entry.Key.Key.Name, StringComparer.Ordinal).ThenBy(entry => entry.Key.Key.Version))
@@ -48,28 +54,34 @@ internal static partial class ServiceDeclarationPipeline
 
                 var prefix = job ? "new(" : string.Empty;
                 var suffix = job ? ")" : string.Empty;
-                source.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
+                contract.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
                     .Append('<').Append(args).Append("> ").Append(member).Append(" { get; } = new(").Append(prefix)
                     .Append(Quoted(service.Graph.ServiceKey)).Append(", ").Append(Quoted(key.Name)).Append(", ").Append(key.Version)
                     .Append(suffix).Append(", ");
                 if (job)
                 {
                     var definition = service.Graph.Jobs.Single(candidate => candidate.Key == key);
-                    source.Append(Quoted(definition.InputSchema)).Append(", ").Append(Quoted(definition.ResultSchema));
+                    contract.Append(Quoted(definition.InputSchema)).Append(", ").Append(Quoted(definition.ResultSchema));
                 }
                 else
                 {
-                    source.Append(Quoted(service.Graph.Workflows.Single(candidate => candidate.Key == key).StateSchema));
+                    contract.Append(Quoted(service.Graph.Workflows.Single(candidate => candidate.Key == key).StateSchema));
                 }
 
-                source.Append(");\n");
+                contract.Append(");\n");
+                source.Append("        public static global::Bifrost.Contracts.").Append(job ? "JobHandle" : "WorkflowHandle")
+                    .Append('<').Append(args).Append("> ").Append(member).Append(" => @").Append(type.Name)
+                    .Append("Contract.").Append(groupName).Append('.').Append(member).Append(";\n");
             }
 
             source.Append("    }\n");
+            contract.Append("    }\n");
         }
 
         source.Append("}\n");
+        contract.Append("}\n");
         var id = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(service.Graph.ServiceKey));
+        GeneratedCodeStamper.AddStampedSource(output, $"BifrostProducerContract_{id}.g.cs", contract.ToString());
         GeneratedCodeStamper.AddStampedSource(output, $"StrategosHandles_{id}.g.cs", source.ToString());
     }
 
