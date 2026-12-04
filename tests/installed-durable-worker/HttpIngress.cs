@@ -1,6 +1,9 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Claims;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Encodings.Web;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
@@ -28,6 +31,17 @@ internal static class HttpIngress
             "A status-only host must advertise the same read-only capabilities over HTTP and DI");
         var client = new JobClient(transport, WorkerJson.Default.Options);
         Require(await client.RecoverAsync(job, "one", ct) == new JobStartResult.Accepted(first, true), "HTTP recovers DI receipt");
+        var missingKey = JsonNode.Parse(WireJson.Serialize(new JobStartV1(1, job.Key, "missing-key", job.InputSchema,
+            JsonSerializer.SerializeToElement(6))))!.AsObject();
+        Require(missingKey.Remove("deliveryKey"), "remove the authenticated request's delivery key");
+        using var malformed = new StringContent(missingKey.ToJsonString(), Encoding.UTF8, "application/json");
+        using var invalidResponse = await http.PostAsync("/bifrost/v1/jobs/start", malformed, ct);
+        using var rejection = JsonDocument.Parse(await invalidResponse.Content.ReadAsByteArrayAsync(ct));
+        Require(invalidResponse.StatusCode == HttpStatusCode.BadRequest && rejection.RootElement.GetProperty("code").GetString() == "invalid_request",
+            "missing key returns the stable invalid_request error before admission");
+        using var viewer = Connect(app, new HttpClientHandler(), "viewer");
+        Require(await new BifrostClient(viewer).Jobs(WorkerJson.Default.Options).RecoverAsync(job, "one", ct)
+            is JobStartResult.Rejected { Reason: JobStartFailure.Forbidden }, "current actor grant protects replay");
         var invalid = new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
         Require(await client.StartJobAsync(job, -1, "invalid", ct) == invalid && await direct.StartJobAsync(job, -1, "invalid", ct) == invalid,
             "HTTP and DI validate the same input");
@@ -127,9 +141,9 @@ internal static class HttpIngress
     {
         protected override Task<AuthenticateResult> HandleAuthenticateAsync()
         {
-            var tenant = Request.Headers.Authorization.ToString() switch { "Bearer fixture" => identity.TenantId, "Bearer other" => identity.TenantId + "-foreign", _ => null };
+            var tenant = Request.Headers.Authorization.ToString() switch { "Bearer fixture" or "Bearer viewer" => identity.TenantId, "Bearer other" => identity.TenantId + "-foreign", _ => null };
             if (tenant is null) return Task.FromResult(AuthenticateResult.NoResult());
-            var claims = new[] { new Claim(JobHttpClaimsResolver.TenantClaim, tenant), new Claim(ClaimTypes.NameIdentifier, identity.ActorId) };
+            var claims = new[] { new Claim(JobHttpClaimsResolver.TenantClaim, tenant), new Claim(ClaimTypes.NameIdentifier, Request.Headers.Authorization.ToString() == "Bearer viewer" ? "viewer" : identity.ActorId) };
             return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name)));
         }
     }
