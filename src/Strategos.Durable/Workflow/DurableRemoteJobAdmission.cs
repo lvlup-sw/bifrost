@@ -25,7 +25,7 @@ public interface IRemoteWorkflowVisitAccess
 }
 
 /// <summary>Registers remote dispatch for requests issued by the same durable workflow store.</summary>
-public static class DurableRemoteJobRegistration
+public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Connects the carrier-independent ports to the dispatcher, retained receipts and work status.</summary>
     /// <remarks>The dispatcher host must also register its <see cref="IRemoteWorkflowVisitAccess"/> policy.</remarks>
@@ -36,7 +36,7 @@ public static class DurableRemoteJobRegistration
             provider.GetRequiredService<IDocumentStore>(), DurableWorkflowRegistration.DataSource(provider),
             provider.GetRequiredService<WorkflowActivationCatalog>(), provider.GetRequiredService<PostgresAllocator>(),
             provider.GetRequiredService<DurableDispatcher>(), provider.GetRequiredService<IRemoteWorkflowVisitAccess>(),
-            provider.GetService<IRemoteWorkflowSearchAccess>()));
+            provider.GetService<IRemoteWorkflowSearchAccess>(), provider.GetService<IRemoteWorkflowPoolSearchAccess>()));
         services.TryAddScoped<IRemoteJobAdmission>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatus>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobStatusByWorkId>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
@@ -70,8 +70,9 @@ public static class DurableRemoteJobRegistration
 
 internal sealed partial class DurableRemoteJobAdmission(IDocumentStore documents, NpgsqlDataSource database,
     WorkflowActivationCatalog activations, PostgresAllocator allocator, DurableDispatcher dispatcher, IRemoteWorkflowVisitAccess access,
-    IRemoteWorkflowSearchAccess? searchAccess) : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
-    IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch
+    IRemoteWorkflowSearchAccess? searchAccess, IRemoteWorkflowPoolSearchAccess? poolSearchAccess)
+    : IRemoteJobAdmission, IRemoteJobStatus, IRemoteJobStatusByWorkId,
+        IRemoteJobOutcomeHistory, IRemoteJobAttemptHistory, IRemoteJobAttemptHistoryV2, IRemoteWorkflowWorkSearch, IRemoteWorkflowPoolWorkSearch
 {
     public ValueTask<RemoteJobAdmission> SubmitAsync(
         RemoteJobPrincipal principal, JobRequestV1 request, CancellationToken cancellationToken = default) =>

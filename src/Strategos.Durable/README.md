@@ -22,6 +22,11 @@ Both schedule journals use `WorkflowScheduleLimits` for calendar registration an
 
 Call `MigrateStrategosWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
 
+
+### Native allocation pool discovery
+
+Use `AddStrategosDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks a one-day admission window, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
+
 ### Inference completion
 
 Register `AddStrategosDurableInference<TAuthority>()` in the trusted completion host. Its authority resolver reads the original authenticated actor from local admission state. Authenticate the publishing worker or verify its immutable artifact before calling `DurableInferenceCompletion.CommitAsync`. Supply the original claim and activation rather than accepting those fields from the candidate.

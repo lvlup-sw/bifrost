@@ -147,6 +147,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync();
         await Assert.That(fixture.RemoteWorkSearch).IsNull();
+        await Assert.That(fixture.RemotePoolWorkSearch).IsNull();
     }
 
     private sealed class FixtureWorkAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowSearchAccess

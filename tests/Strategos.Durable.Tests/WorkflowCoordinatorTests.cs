@@ -471,6 +471,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteWorkflowWorkSearch? RemoteWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowWorkSearch>();
 
+        public IRemoteWorkflowPoolWorkSearch? RemotePoolWorkSearch => scope.ServiceProvider.GetService<IRemoteWorkflowPoolWorkSearch>();
+
         public AttemptSupervisor Supervisor => scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
 
         public AttemptSupervisor NewSupervisor(SupervisorRunner runner, SupervisorLimits limits) =>
@@ -606,7 +608,8 @@ public sealed partial class WorkflowCoordinatorTests
             InferenceArtifactAuthority? inferenceArtifacts = null, CompiledService? service = null,
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
-            IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null)
+            IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -661,6 +664,12 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddSingleton(searchAccess);
                     options.Services.AddStrategosDurableWorkSearch<FixtureWorkAccess>();
+                }
+
+                if (poolSearchAccess is not null)
+                {
+                    options.Services.AddSingleton(poolSearchAccess);
+                    options.Services.AddStrategosDurablePoolWorkSearch<FixturePoolSearchAccess>();
                 }
 
                 if (effects)

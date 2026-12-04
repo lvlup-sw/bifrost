@@ -42,11 +42,19 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
+        var selection = new RetainedWorkSelection(query.Job, query.Scope, query.Generation, query.AdmittedFrom,
+            query.AdmittedBefore, query.Limit, query.State);
+        return await this.SearchVisibleWorkAsync(principal, selection, query.AfterWorkId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<WorkflowWorkSearchPage?> SearchVisibleWorkAsync(RemoteJobPrincipal principal,
+        RetainedWorkSelection selection, Guid? afterWorkId, CancellationToken cancellationToken)
+    {
         AllocationReceipt? cursor = null;
-        if (query.AfterWorkId is { } workId)
+        if (afterWorkId is { } workId)
         {
-            var visit = await this.ResolveWorkAsync(principal, query.Job, workId, cancellationToken).ConfigureAwait(false);
-            var status = await this.ReadSearchStatusAsync(visit, query, workId, cancellationToken).ConfigureAwait(false);
+            var visit = await this.ResolveWorkAsync(principal, selection.Job, workId, cancellationToken).ConfigureAwait(false);
+            var status = await this.ReadSearchStatusAsync(visit, selection, workId, cancellationToken).ConfigureAwait(false);
             if (status is null)
             {
                 return null;
@@ -55,28 +63,28 @@ internal sealed partial class DurableRemoteJobAdmission
             cursor = status.Receipt;
         }
 
-        var visible = new List<JobStatusV1>(query.Limit);
+        var visible = new List<JobStatusV1>(selection.Limit);
         Guid? lastVisible = null;
         for (int scanned = 0; scanned < SearchScanBudget; scanned += SearchBatchSize)
         {
-            var receipts = await this.ReadSearchBatchAsync(principal.TenantId, query, cursor, cancellationToken).ConfigureAwait(false);
+            var receipts = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken).ConfigureAwait(false);
             foreach (var receipt in receipts)
             {
-                var visit = await this.ResolveLinkedVisitAsync(principal, query.Job, receipt.WorkId, receipt.InvocationId, cancellationToken)
+                var visit = await this.ResolveLinkedVisitAsync(principal, selection.Job, receipt.WorkId, receipt.InvocationId, cancellationToken)
                     .ConfigureAwait(false);
-                var status = await this.ReadSearchStatusAsync(visit, query, receipt.WorkId, cancellationToken).ConfigureAwait(false);
+                var status = await this.ReadSearchStatusAsync(visit, selection, receipt.WorkId, cancellationToken).ConfigureAwait(false);
                 if (visit is null || status is null)
                 {
                     continue;
                 }
 
-                var item = Status(status, Receipt(query.Job, visit.Visit.Intent, status.Receipt));
-                if (query.State is { } state && item.State != state)
+                var item = Status(status, Receipt(selection.Job, visit.Visit.Intent, status.Receipt));
+                if (selection.State is { } state && item.State != state)
                 {
                     continue;
                 }
 
-                if (visible.Count == query.Limit)
+                if (visible.Count == selection.Limit)
                 {
                     return new(visible, lastVisible);
                 }
@@ -93,29 +101,40 @@ internal sealed partial class DurableRemoteJobAdmission
             cursor = receipts[^1];
         }
 
-        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, query, cursor, cancellationToken, limit: 1).ConfigureAwait(false);
+        var overflow = await this.ReadSearchBatchAsync(principal.TenantId, selection, cursor, cancellationToken, limit: 1).ConfigureAwait(false);
         return overflow.Count == 0 ? new(visible, null) : new([], null, WindowTooBroad: true);
     }
 
     private async Task<IReadOnlyList<AllocationReceipt>> ReadSearchBatchAsync(
-        string tenant, WorkflowWorkSearchQuery query, AllocationReceipt? cursor, CancellationToken ct, int limit = SearchBatchSize)
+        string tenant, RetainedWorkSelection selection, AllocationReceipt? cursor, CancellationToken ct, int limit = SearchBatchSize)
     {
         await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct).ConfigureAwait(false);
-        return await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, query.Scope, query.Generation,
-            query.AdmittedFrom, query.AdmittedBefore, cursor, limit, ct).ConfigureAwait(false);
+        return selection.Generation is { } generation
+            ? await PostgresAllocator.FindRetainedScopePageAsync(transaction, tenant, selection.Key, generation,
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct).ConfigureAwait(false)
+            : await PostgresAllocator.FindRetainedPoolPageAsync(transaction, tenant, selection.Key,
+                selection.AdmittedFrom, selection.AdmittedBefore, cursor, limit, ct).ConfigureAwait(false);
     }
 
     private async Task<AllocationStatusSnapshot?> ReadSearchStatusAsync(
-        WorkflowVisitDocument? visit, WorkflowWorkSearchQuery query, Guid workId, CancellationToken ct)
+        WorkflowVisitDocument? visit, RetainedWorkSelection selection, Guid workId, CancellationToken ct)
     {
-        if (visit?.Visit.Intent.Run is not { } run || run.Scope != query.Scope || run.Generation != query.Generation)
+        if (visit is null || !selection.Contains(visit))
         {
             return null;
         }
 
         var status = await this.ReadStatusAsync(visit, ct).ConfigureAwait(false);
-        return status?.Receipt.WorkId == workId && status.Receipt.AdmittedAt >= query.AdmittedFrom &&
-            status.Receipt.AdmittedAt < query.AdmittedBefore ? status : null;
+        return status?.Receipt.WorkId == workId && status.Receipt.AdmittedAt >= selection.AdmittedFrom &&
+            status.Receipt.AdmittedAt < selection.AdmittedBefore ? status : null;
+    }
+
+    private sealed record RetainedWorkSelection(JobKeyV1 Job, string Key, long? Generation, DateTimeOffset AdmittedFrom,
+        DateTimeOffset AdmittedBefore, int Limit, JobStateV1? State)
+    {
+        internal bool Contains(WorkflowVisitDocument visit) => this.Generation is { } generation
+            ? visit.Visit.Intent.Run.Scope == this.Key && visit.Visit.Intent.Run.Generation == generation
+            : visit.Route.Pool == this.Key;
     }
 }
