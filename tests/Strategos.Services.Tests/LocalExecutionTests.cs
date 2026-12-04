@@ -21,6 +21,40 @@ public sealed partial class LocalExecutionTests
     private static readonly string Digest = new('a', 64);
 
     [Test]
+    public async Task RetainedLocalRerunIssuesOneChildThroughCapacityAndPreservesEffect()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var limits = Limits(4, 1, 1);
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 5 };
+        var executed = new TaskCompletionSource<JobAttemptContext>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, (context, input, _) =>
+        {
+            executed.TrySetResult(context);
+            return ValueTask.FromResult(input);
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
+        local.SetPoolConcurrencyTarget("shared", 0);
+        var request = Request("a", "original input", clock);
+        var parent = local.TryDispatchRetained(fixture.First, request, LocalCommandJson.Default.String).Ticket!;
+        var stop = new LocalWorkDecision(Guid.NewGuid(), 1, "operator", "withdraw");
+        var stopped = local.StopQueuedWork("shared", "a", parent.WorkId, stop)!;
+        var decision = new LocalWorkDecision(Guid.NewGuid(), stopped.Current.Revision, "operator", "reviewed before launch");
+        var other = local.TryDispatch(fixture.First, Request("a", "occupy", clock)).Ticket!;
+        await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsNull();
+        local.StopQueuedWork("shared", "a", other.WorkId, stop with { ActionId = Guid.NewGuid() });
+        var child = local.RerunStoppedWork("shared", "a", parent.WorkId, decision)!;
+        await Assert.That(local.RerunStoppedWork("shared", "a", parent.WorkId, decision)).IsEqualTo(child);
+        await Assert.That(local.RerunStoppedWork("shared", "b", parent.WorkId, decision)).IsNull();
+        await Assert.That(local.FindWork("shared", "a", child.Child)!.Lineage).IsEqualTo(new LocalWorkLineage(parent.WorkId, parent.WorkId));
+        local.SetPoolConcurrencyTarget("shared", 1);
+        var invocation = await executed.Task.WaitAsync(Timeout);
+        await Assert.That(invocation.WorkId).IsEqualTo(child.Child);
+        await Assert.That(invocation.EffectId).IsEqualTo(request.InvocationId);
+        await Assert.That(invocation.InvocationId).IsNotEqualTo(request.InvocationId);
+    }
+
+    [Test]
     public async Task LocalHistoryRetainsScopedTransitionsAndAuditedQueueCancellation()
     {
         var fixture = Compile();
@@ -501,3 +535,6 @@ public sealed partial class LocalExecutionTests
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }
+
+[System.Text.Json.Serialization.JsonSerializable(typeof(string))]
+internal partial class LocalCommandJson : System.Text.Json.Serialization.JsonSerializerContext;

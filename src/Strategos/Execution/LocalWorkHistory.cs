@@ -28,11 +28,23 @@ public sealed record LocalWorkSnapshot(Guid WorkId, Guid EffectId, string Tenant
     /// <summary>The accepted operator cancellation decision, if one settled this item.</summary>
     public LocalWorkDecision? Decision { get; init; }
 
+    /// <summary>The replacement work and original reviewed decision when available.</summary>
+    public LocalWorkReplacement? Replacement { get; init; }
+
+    /// <summary>The original parent and root of this replacement work.</summary>
+    public LocalWorkLineage? Lineage { get; init; }
+
     /// <summary>The latest transition for this work.</summary>
     public LocalWorkEvent Current => this.History[^1];
 }
 
-/// <summary>A revision-fenced local operator cancellation.</summary>
+/// <summary>The parent and original root work identities of a local rerun.</summary>
+public sealed record LocalWorkLineage(Guid Parent, Guid Root);
+
+/// <summary>The exact committed replacement for a reviewed local item.</summary>
+public sealed record LocalWorkReplacement(LocalWorkDecision Decision, Guid Child);
+
+/// <summary>A revision-fenced local operator decision.</summary>
 public sealed record LocalWorkDecision(Guid ActionId, long ExpectedRevision, string Actor, string Reason);
 
 /// <summary>Searches one tenant's retained local work in reverse admission order.</summary>
@@ -58,10 +70,18 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 {
     private readonly Dictionary<Guid, LocalWorkSnapshot> items = [];
     private readonly Queue<Guid> terminal = [];
+    private readonly Dictionary<Guid, Func<Func<LocalWorkLineage, Guid?>>> commands = [];
 
-    internal void Admit<T>(Guid workId, VersionedKey job, LocalDispatchRequest<T> request, long sequence, DateTimeOffset now) =>
+    internal void KeepCommand(Guid id, Func<Func<LocalWorkLineage, Guid?>> prepare) => this.commands.Add(id, prepare);
+
+    internal Func<Func<LocalWorkLineage, Guid?>>? Command(Guid id) => this.commands.GetValueOrDefault(id);
+
+    internal void RecordReplacement(LocalWorkSnapshot original, LocalWorkDecision decision, Guid child) =>
+        this.items[original.WorkId] = original with { Replacement = new(decision, child) };
+
+    internal void Admit<T>(Guid workId, VersionedKey job, LocalDispatchRequest<T> request, long sequence, DateTimeOffset now, LocalWorkLineage? lineage) =>
         this.items.Add(workId, new(workId, request.EffectId ?? request.InvocationId, request.Tenant, job, request.Class, sequence,
-            [new(1, LocalWorkState.Pending, now)]));
+            [new(1, LocalWorkState.Pending, now)]) { Lineage = lineage });
 
     internal void RecordDecision(Guid workId, LocalWorkDecision decision) =>
         this.items[workId] = this.items[workId] with { Decision = decision };
@@ -75,7 +95,9 @@ internal sealed class LocalWorkHistory(int terminalLimit)
             this.terminal.Enqueue(workId);
             if (this.terminal.Count > terminalLimit)
             {
-                this.items.Remove(this.terminal.Dequeue());
+                var evicted = this.terminal.Dequeue();
+                this.items.Remove(evicted);
+                this.commands.Remove(evicted);
             }
         }
     }

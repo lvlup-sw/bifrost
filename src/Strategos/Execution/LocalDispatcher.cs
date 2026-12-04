@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 using Strategos.Execution.Scheduling;
 
@@ -112,6 +114,34 @@ public sealed class LocalDispatcher : IAsyncDisposable
     public LocalAdmission<TResult> TryDispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
     {
+        return this.Dispatch(job, request, null, cancellationToken);
+    }
+
+    /// <summary>Retains a frozen typed command for operator replacement of work cancelled before its handler ran.</summary>
+    public LocalAdmission<TResult> TryDispatchRetained<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, JsonTypeInfo<TRequest> metadata, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(metadata);
+        ArgumentNullException.ThrowIfNull(request);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(request.Input, metadata);
+        if (bytes.Length > 1_048_576)
+        {
+            throw new ArgumentException("A retained local command must fit within one MiB.", nameof(request));
+        }
+
+        var original = request with { Input = default! };
+        var effect = request.EffectId ?? request.InvocationId;
+        LocalDispatchRequest<TRequest> Restore() => original with
+        {
+            InvocationId = Guid.NewGuid(), EffectId = effect, Input = JsonSerializer.Deserialize(bytes, metadata)!,
+        };
+
+        return this.Dispatch(job, original with { Input = JsonSerializer.Deserialize(bytes, metadata)! }, Restore, cancellationToken);
+    }
+
+    private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,
+        Func<LocalDispatchRequest<TRequest>>? restore, CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
@@ -135,7 +165,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker.RequireActivation(job, request.ActivationId, request.Executable);
         string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
-        var admission = this.pools[dispatch.Pool].Admit(job.Key, request, key, this.worker.Resolve(job), cancellationToken);
+        var admission = this.pools[dispatch.Pool].Admit(job.Key, request, key, this.worker.Resolve(job), cancellationToken, restore, null);
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
     }
@@ -152,6 +182,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Stops an exact queued work revision for a trusted operator, or replays its retained decision.</summary>
     public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
         this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+
+    /// <summary>Reissues a frozen command only when the original was cancelled before execution. Exact replay returns the same child.</summary>
+    public LocalWorkReplacement? RerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
+        this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
 
     /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>
     public LocalWorkPage SearchWork(string pool, string tenant, LocalWorkQuery query, int limit = 50, LocalWorkCursor? cursor = null) =>

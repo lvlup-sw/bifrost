@@ -23,8 +23,14 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     internal RelaxedDispatchTopology? Topology => topology;
 
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
-        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
+        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage)
     {
+        if (restore is not null)
+        {
+            this.RequireHistory();
+        }
+
         lock (this.gate)
         {
             if (this.stopped)
@@ -73,7 +79,16 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             var rank = DispatchRank.Create(admittedAt, checked(++this.admissionSequence), request.Class, limits.InteractiveBoost);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
-            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, clock.GetUtcNow());
+            if (restore is not null)
+            {
+                this.RequireHistory().KeepCommand(attempt.WorkId, () =>
+                {
+                    var replacement = restore();
+                    return ancestry => this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry).Ticket?.WorkId;
+                });
+            }
+
+            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, clock.GetUtcNow(), lineage);
             key.Pending.Add(attempt);
             ++tenant.Pending;
             ++this.pending;
@@ -97,14 +112,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     internal LocalWorkSnapshot? StopQueuedWork(string tenant, Guid workId, LocalWorkDecision decision)
     {
-        ArgumentNullException.ThrowIfNull(decision);
-        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Actor);
-        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
-        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Length > 512 || decision.Reason.Length > 1024)
-        {
-            throw new ArgumentException("A cancellation needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
-        }
-
+        ValidateDecision(decision);
         lock (this.gate)
         {
             var journal = this.RequireHistory();
@@ -122,6 +130,59 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             journal.RecordDecision(workId, decision);
             stop();
             return journal.Find(tenant, workId);
+        }
+    }
+
+    internal LocalWorkReplacement? RerunStoppedWork(string tenant, Guid id, LocalWorkDecision decision)
+    {
+        ValidateDecision(decision);
+        var journal = this.RequireHistory();
+        Func<Func<LocalWorkLineage, Guid?>> prepare;
+        lock (this.gate)
+        {
+            var item = journal.Find(tenant, id);
+            if (item?.Replacement is { } prior)
+            {
+                return prior.Decision == decision ? prior : null;
+            }
+
+            if (item is null || item.Current.State != LocalWorkState.Cancelled || item.Current.Revision != decision.ExpectedRevision ||
+                item.History.Any(change => change.State == LocalWorkState.Running) || item.Decision?.ActionId == decision.ActionId ||
+                journal.Command(id) is not { } command)
+            {
+                return null;
+            }
+
+            prepare = command;
+        }
+
+        var issue = prepare();
+        lock (this.gate)
+        {
+            var item = journal.Find(tenant, id);
+            if (item is null || item.Replacement is not null)
+            {
+                return item?.Replacement?.Decision == decision ? item.Replacement : null;
+            }
+
+            if (issue(new(id, item.Lineage?.Root ?? id)) is not { } child)
+            {
+                return null;
+            }
+
+            journal.RecordReplacement(item, decision, child);
+            return new(decision, child);
+        }
+    }
+
+    private static void ValidateDecision(LocalWorkDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Actor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
+        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Length > 512 || decision.Reason.Length > 1024)
+        {
+            throw new ArgumentException("A cancellation needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
         }
     }
 
