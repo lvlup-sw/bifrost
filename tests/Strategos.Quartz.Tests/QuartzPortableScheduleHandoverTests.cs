@@ -49,6 +49,9 @@ public sealed partial class QuartzWakeTests
             await Assert.That(jitter.Target).IsEqualTo(target);
             await Assert.That(jitter.TargetInitialDueAt).IsEqualTo(first.AddMicroseconds(10_483_899));
             await Assert.That(jitter.EquivalentNextDueAt).IsNull();
+            var adopted = await reader.CheckAsync(source, originalSettings, target with { PortableIntervalSeed = seed }, ct);
+            await Assert.That(adopted.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
+            await Assert.That(adopted.EquivalentNextDueAt).IsEqualTo(first.AddMicroseconds(-909_976));
 
             var corrupt = await reader.CheckAsync(source with { ScheduleId = "mismatched-seed" }, originalSettings, target, ct);
             await Assert.That(corrupt.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
@@ -237,6 +240,9 @@ public sealed partial class QuartzWakeTests
             var local = await reader.CheckAsync(source with { ScheduleId = "local-cron" }, clock, target, ct);
             await Assert.That(local.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
             await Assert.That(local.EquivalentNextDueAt).IsNull();
+            var adopted = target with { Definition = target.Definition with { TimeZone = "America/New_York" }, PortableCronTransitions = true };
+            var zoned = await reader.CheckAsync(source with { ScheduleId = "local-cron" }, clock, adopted, ct);
+            await Assert.That(zoned.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
             var falseOrdinal = await reader.CheckAsync(source with { ScheduleId = "unverified-ordinal" }, clock, target, ct);
             await Assert.That(falseOrdinal.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
             var bounded = await reader.CheckAsync(source with { ScheduleId = "long-cron" }, clock, target, ct);

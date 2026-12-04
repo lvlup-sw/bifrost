@@ -59,6 +59,8 @@ public static class ScheduleOccurrenceCalculator
         PortablePlatform.ThrowIfNull(schedule.Definition, nameof(schedule.Definition));
         CheckScope(schedule.Scope);
         if (!IsValid(schedule.Definition) || schedule.Definition.Job is null || schedule.Definition.Input is null ||
+            (schedule.PortableIntervalSeed is { } seed && (seed == Guid.Empty || schedule.Definition.Cadence.Kind != CadenceKind.Interval)) ||
+            (schedule.PortableCronTransitions && schedule.Definition.Cadence.Kind != CadenceKind.Cron) ||
             schedule.Scope.Key != schedule.Definition.Key || string.IsNullOrWhiteSpace(schedule.GraphDigest) ||
             schedule.MissedAfter < TimeSpan.Zero || schedule.AdmissionWindow.Ticks < PortablePlatform.TicksPerMicrosecond)
         {
@@ -290,7 +292,7 @@ public static class ScheduleOccurrenceCalculator
         {
             CadenceKind.OneShot => null,
             CadenceKind.Interval => IntervalScheduleJitter.Next(schedule, after),
-            CadenceKind.Cron => CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, preserveCronosTransitions: false),
+            CadenceKind.Cron => CalendarMath.NextCron(cadence.Cron!, cadence.Zone, after, preserveCronosTransitions: schedule.PortableCronTransitions),
             CadenceKind.Custom => NextRegistered(registered ?? throw new InvalidOperationException(
                 "A custom cadence needs its exact host registration."), after, schedule.Definition.Cadence.Registration!, checkSpacing),
             _ => throw new InvalidOperationException("The installed calendar has an invalid cadence."),

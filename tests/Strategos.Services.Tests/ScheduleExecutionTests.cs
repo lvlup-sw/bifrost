@@ -39,6 +39,28 @@ public sealed class ScheduleExecutionTests
     }
 
     [Test]
+    public async Task AdoptedClocksReplayThePortableSeedAndSpringGap()
+    {
+        var anchor = DateTimeOffset.UnixEpoch;
+        var portable = Spec(anchor, CadenceDefinition.Every(TimeSpan.FromMinutes(1), 0.25, TimeSpan.FromSeconds(10))) with
+        {
+            PortableIntervalSeed = Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"),
+        };
+        var first = ScheduleOccurrenceCalculator.Initialize(portable);
+        await Assert.That(first.NextAt).IsEqualTo(anchor.AddMinutes(1).AddMicroseconds(-909_976));
+        var next = ScheduleOccurrenceCalculator.Reconcile(first, first.NextAt!.Value).State;
+        await Assert.That(next.NextAt).IsEqualTo(anchor.AddMinutes(2).AddMicroseconds(6_529_465));
+        await Assert.That(next.NextNominalAt).IsEqualTo(anchor.AddMinutes(2));
+
+        var cron = Spec(new(2026, 3, 8, 0, 0, 0, TimeSpan.Zero), CadenceDefinition.CronExpression("30 2 * * *"),
+            timeZone: "America/New_York") with { PortableCronTransitions = true };
+        var gap = ScheduleOccurrenceCalculator.Initialize(cron);
+        await Assert.That(gap.NextAt).IsEqualTo(new DateTimeOffset(2026, 3, 8, 7, 0, 0, TimeSpan.Zero));
+        var following = ScheduleOccurrenceCalculator.Reconcile(gap, gap.NextAt!.Value);
+        await Assert.That(following.State.NextAt).IsEqualTo(new DateTimeOffset(2026, 3, 9, 6, 30, 0, TimeSpan.Zero));
+    }
+
+    [Test]
     [Arguments(MissedOccurrencePolicy.Skip, "5")]
     [Arguments(MissedOccurrencePolicy.Coalesce, "4,5")]
     [Arguments(MissedOccurrencePolicy.Replay, "1,2,5")]

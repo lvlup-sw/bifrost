@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
@@ -76,12 +77,35 @@ internal static class IntervalScheduleJitter
             return nominal;
         }
 
-        var scope = schedule.Scope;
-        string identity = FormattableString.Invariant(
-            $"bifrost-schedule-jitter-v1\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{schedule.Definition.Generation}\0{nominal.UtcTicks}");
-        string digest = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(identity));
+        byte[] identity = schedule.PortableIntervalSeed is { } seed
+            ? PortableIdentity(seed, (nominal - schedule.Anchor).Ticks / period)
+            : NativeIdentity(schedule, nominal);
+        string digest = PortablePlatform.Sha256Hex(identity);
         ulong sample = ulong.Parse(digest.Substring(0, 16), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture);
         long offset = (long)(sample % (ulong)((2 * amplitude) + 1)) - amplitude;
         return CalendarMath.Add(nominal, TimeSpan.FromTicks(offset * PortablePlatform.TicksPerMicrosecond)) ?? nominal;
+    }
+
+    private static byte[] NativeIdentity(WorkflowSchedule schedule, DateTimeOffset nominal)
+    {
+        var scope = schedule.Scope;
+        return Encoding.UTF8.GetBytes(FormattableString.Invariant(
+            $"bifrost-schedule-jitter-v1\0{scope.Service}\0{scope.Tenant}\0{scope.Key}\0{schedule.Definition.Generation}\0{nominal.UtcTicks}"));
+    }
+
+    private static byte[] PortableIdentity(Guid seed, long ordinal)
+    {
+        var bytes = new byte[24];
+#if STRATEGOS_ANALYZER
+        var guid = seed.ToByteArray();
+        Array.Reverse(guid, 0, 4);
+        Array.Reverse(guid, 4, 2);
+        Array.Reverse(guid, 6, 2);
+        guid.CopyTo(bytes, 0);
+#else
+        seed.TryWriteBytes(bytes, bigEndian: true, out _);
+#endif
+        BinaryPrimitives.WriteInt64BigEndian(bytes.AsSpan(16), ordinal);
+        return bytes;
     }
 }

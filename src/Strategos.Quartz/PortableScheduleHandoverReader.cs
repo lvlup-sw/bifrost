@@ -108,7 +108,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         var disposition = cadence.GetProperty("cadence").GetString() switch
         {
             "interval" => CheckInterval(result, observed, cursor, target, cadence),
-            "cron" => CheckUtcCron(result, observed, cursor, cadence, target),
+            "cron" => CheckCron(result, observed, cursor, cadence, target),
             "at" => CheckOneShot(result, observed, cursor, target, cadence.GetProperty("Instant").GetDateTimeOffset()),
             _ => result with { Reason = "The source cadence needs separate timezone or registered calculator evidence." },
         };
@@ -151,7 +151,8 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         if (cadence is not { Kind: CadenceKind.Interval, Interval: { } period } ||
             range.Count % SourceLateScanLimit != 0 || range.Count > range.Latest.Ordinal ||
             range.Latest.Ordinal != cursor.Ordinal - 1 || cursor.DueAt > range.Cutoff ||
-            cursor.NominalAt - range.Latest.NominalAt != period || range.Latest.DueAt != range.Latest.NominalAt ||
+            cursor.NominalAt - range.Latest.NominalAt != period || range.Latest.DueAt != SourceDue(range.Latest, source.JitterSeed,
+                cadence.Jitter is { } jitter ? Amplitude(period, jitter.MinimumSpacing, jitter.Fraction) : 0) ||
             result.SourceSettings.LateThreshold.Ticks > DateTimeOffset.MaxValue.UtcTicks - range.Cutoff.UtcTicks)
         {
             return result with { Reason = "The retained partial late scan does not match the original bounded interval cursor." };
@@ -182,7 +183,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         };
     }
 
-    private static PortableScheduleHandoverCheck CheckUtcCron(PortableScheduleHandoverCheck result, PortableScheduleObservation source,
+    private static PortableScheduleHandoverCheck CheckCron(PortableScheduleHandoverCheck result, PortableScheduleObservation source,
         PortableScheduleCursor cursor, JsonElement cadence, WorkflowSchedule target)
     {
         if (target.Definition.Cadence.Kind != CadenceKind.Cron || target.Anchor != source.Anchor)
@@ -192,7 +193,9 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
 
         string? expression = cadence.GetProperty("Expression").GetString();
         string? zone = cadence.TryGetProperty("TimeZoneId", out var timeZone) ? timeZone.GetString() : null;
-        if (zone is not (null or "UTC" or "Etc/UTC") || target.Definition.TimeZone is not ("UTC" or "Etc/UTC"))
+        bool utc = zone is null or "UTC" or "Etc/UTC";
+        if (utc ? target.Definition.TimeZone is not ("UTC" or "Etc/UTC")
+            : zone != target.Definition.TimeZone || !target.PortableCronTransitions)
         {
             return result with { Reason = "The persisted cron zone needs separate transition rules before it can be compared." };
         }
@@ -200,7 +203,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         if (expression is null || expression != target.Definition.Cadence.Cron ||
             result.SourceSettings.MinimumCadence > TimeSpan.FromMinutes(1))
         {
-            return result with { Reason = "The UTC cron declaration or minimum spacing needs separate compatibility evidence." };
+            return result with { Reason = "The cron declaration or minimum spacing needs separate compatibility evidence." };
         }
 
         if (cursor.Ordinal > MaxCronOrdinalCheck)
@@ -208,22 +211,23 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             return result with { Reason = "The retained cron ordinal exceeds the bounded verification range." };
         }
 
+        var sourceZone = utc ? TimeZoneInfo.Utc : TimeZoneInfo.FindSystemTimeZoneById(zone!);
         var cron = CronExpression.Parse(expression, CronFormat.Standard);
         var expected = source.Anchor;
         for (long ordinal = 1; ordinal <= cursor.Ordinal; ordinal++)
         {
-            if (cron.GetNextOccurrence(expected, TimeZoneInfo.Utc) is not { } next || next > cursor.NominalAt)
+            if (cron.GetNextOccurrence(expected, sourceZone) is not { } next || next > cursor.NominalAt)
             {
-                return result with { Reason = "The persisted cursor and ordinal do not match the original UTC cron calendar." };
+                return result with { Reason = "The persisted cursor and ordinal do not match the original cron calendar." };
             }
 
             expected = next;
         }
 
         if (cursor.NominalAt != expected || cursor.DueAt != expected ||
-            result.TargetInitialDueAt != cron.GetNextOccurrence(source.Anchor, TimeZoneInfo.Utc))
+            result.TargetInitialDueAt != cron.GetNextOccurrence(source.Anchor, sourceZone))
         {
-            return result with { Reason = "The persisted cursor or compiled initial occurrence disagrees with the original UTC cron calendar." };
+            return result with { Reason = "The persisted cursor or compiled initial occurrence disagrees with the original cron calendar." };
         }
 
         return Equivalent(result);
@@ -265,9 +269,10 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         }
 
         var targetJitter = target.Definition.Cadence.Jitter;
-        if (amplitude != 0 || (targetJitter is not null && Amplitude(period, targetJitter.MinimumSpacing, targetJitter.Fraction) != 0))
+        long targetAmplitude = targetJitter is null ? 0 : Amplitude(period, targetJitter.MinimumSpacing, targetJitter.Fraction);
+        if (targetAmplitude != amplitude || (amplitude != 0 && target.PortableIntervalSeed != observed.JitterSeed))
         {
-            return Incompatible(result, "The original seed and ordinal and the native identity hash cannot establish an equivalent nonzero jitter sequence.");
+            return Incompatible(result, "The installed jitter amplitude or seed differs from the portable clock.");
         }
 
         return Equivalent(result);

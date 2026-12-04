@@ -32,6 +32,14 @@ public sealed record WorkflowSchedule(
     ScheduleScope Scope, ScheduleDefinition Definition, string GraphDigest, DateTimeOffset Anchor,
     TimeSpan MissedAfter, TimeSpan AdmissionWindow)
 {
+    /// <summary>The original portable scheduler seed when adopting its interval clock.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Guid? PortableIntervalSeed { get; init; }
+
+    /// <summary>Applies the original portable Cronos gap and fold rules when adopting a cron clock.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PortableCronTransitions { get; init; }
+
     /// <summary>Settles a definitive full-pool rejection instead of retrying until the admission deadline.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool RejectOnFull { get; init; }
