@@ -19,9 +19,11 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
 
     private readonly IReadOnlyDictionary<string, PostgresScheduleBindings>? installed = installedBindings.SingleOrDefault();
 
+    internal PostgresScheduleBindings.Binding? Find(WorkflowOccurrence occurrence) =>
+        installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) ? deployment.Resolve(occurrence) : null;
+
     internal bool Recognizes(WorkflowOccurrence occurrence, PostgresScheduleBindings.Binding binding) =>
-        installed is not null && installed.TryGetValue(occurrence.GraphDigest, out var deployment) &&
-        ReferenceEquals(deployment.Resolve(occurrence), binding);
+        ReferenceEquals(Find(occurrence), binding);
 
     internal IDocumentSession Open(NpgsqlTransaction tx) =>
         documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));

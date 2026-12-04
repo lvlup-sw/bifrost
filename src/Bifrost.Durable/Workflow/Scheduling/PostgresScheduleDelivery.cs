@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Compilation;

@@ -154,6 +154,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
         }
 
+        if (VisitIssuer is not null && binding is null)
+        {
+            binding = VisitIssuer.Find(occurrence);
+            if (binding is null || binding.Route.Pool != route.Pool || binding.Route.Limits != route.Limits)
+                return new(AdmissionStatus.InvalidPolicy);
+        }
+
         if (binding is null && (route.Limits.FairnessKey is null) != (fairnessKey is null))
         {
             throw new ArgumentException("A keyed schedule requires its registered fairness projection.", nameof(route));
@@ -184,7 +191,15 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 await RecordNoMutationAsync(permit).ConfigureAwait(false);
                 return null;
             }
+
             visit = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken).ConfigureAwait(false);
+            if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
+                !JsonElement.DeepEquals(payload, JsonSerializer.Deserialize<JsonElement>(visit.Visit.Intent.InputBytes.AsSpan())))
+            {
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return new(AdmissionStatus.Conflict);
+            }
+
             admission = visit is null ? new(AdmissionStatus.InvalidPolicy) :
                 await this.AdmitOccurrenceAsync(transaction, DurableDispatchRoutes.Request(visit), visit.Route, cancellationToken).ConfigureAwait(false);
             if (visit is not null && admission.Status is AdmissionStatus.Full or AdmissionStatus.Accepted or AdmissionStatus.Duplicate)
@@ -228,6 +243,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
             await RecordNoMutationAsync(permit).ConfigureAwait(false);
             return null;
         }
+
         var status = await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
             .ConfigureAwait(false);
         await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
