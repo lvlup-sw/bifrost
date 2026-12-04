@@ -7,3 +7,34 @@ The source build packs the service roles from the Strategos solution. The `Level
 `eng/release/pack.sh` verifies the checked-out tag, runs the selected checks, and records the source commit, profile, archive identity, size and SHA-256. The independently trusted controller must verify that record, the tag object, the build and its completed certification before receiving any registry permission. The post-publish check compares independently downloaded archives with the certified bytes.
 
 The existing tag publishers use the same pack command and verify the resulting archive manifest before they publish their Strategos packages. The product publisher selects the existing Strategos package scope from the manifest. It pushes each NuGet package with its matching symbol archive when present. A registry conflict stops the workflow before it creates the GitHub Release. If a run stops after pushing some packages, use the original archive record to reconcile the accepted package and symbol versions before retrying. The unified controller owns publication of the Bifrost role archives. The unified controller handoff requires a Strategos-bound Buildkite pipeline, pinned image and required proofs, plus the registry workflow bindings. The disabled controller source is reviewed separately. Enroll the controller, move the publication credentials, qualify the merged archives and perform cutover under [Bifrost #218](https://github.com/lvlup-sw/bifrost/issues/218).
+
+## Migrating a portable calendar
+
+The legacy portable definition coalesces missed occurrences by default. Set
+`.OnMissed(MissedOccurrencePolicy.Coalesce)` on its replacement. A new
+declaration defaults to `Skip`. For the old replay behavior select
+`.OnMissed(MissedOccurrencePolicy.Replay, replayLimit: 100)`. A sweep can span
+multiple bounded wake transactions. The limit counts late positions and the
+currently due position is still eligible.
+
+Use the recorded UTC registration anchor for repeating intervals. The first
+nominal fire is one interval after that anchor. Translate a relative one-shot
+delay to its originally resolved absolute instant. Preserve the recorded
+admission window and late threshold. The former portable defaults were five
+minutes and sixty seconds respectively. Keep the original deployment's
+minimum cadence when accepting replacement declarations. The former default
+was fifteen seconds. Use a reviewed portable handover for existing jittered
+intervals and zoned cron schedules. It preserves the old seed and clock
+transition policy. A newly declared New York calendar skips a nonexistent
+spring time; an adopted portable calendar can fire at the DST transition.
+
+For local scheduler push, register a host-owned `LocalScheduleEventLog` with
+bounded capacity and follow `Observe(scope, after, cancellationToken)`. Keep
+the returned cursor for each subscriber. A slow reader sees `LostHistory`
+after eviction. Read occurrence history through `IWorkflowScheduleHistory` to
+recover retained delivery statuses. Read the active schedule for its next due
+time. Registration, replacement, pause, resume, removal, manual triggers,
+missed counts and occurrence statuses are separate notices. A delivered
+occurrence means admission succeeded. Its subsequent handler result belongs
+to the work receipt. Service-wide scheduler faults use `ObserveFaults` and
+carry the exception type. The event log lives in the local host process.
