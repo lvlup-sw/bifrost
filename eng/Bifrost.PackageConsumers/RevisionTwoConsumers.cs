@@ -46,19 +46,9 @@ internal static class RevisionTwoConsumers
             throw new InvalidDataException("Use a new consumer directory.");
         }
 
-        var candidate = Read(Path.Combine(feed, "candidate.json"));
-        var revision = RevisionTwoFeed.ReadGit(root, "rev-parse", "HEAD");
-        Require((string?)candidate["commit"] == revision, "The archive manifest belongs to a different source revision.");
-        var rows = candidate["artifacts"] as JsonObject ?? throw new InvalidDataException("Missing archive manifest rows.");
-        Require(rows.Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(Directory.EnumerateFileSystemEntries(feed)
-            .Select(Path.GetFileName).Where(name => name != "candidate.json")!), "Candidate archive roster differs.");
-        foreach (var (name, row) in rows)
-        {
-            var file = new FileInfo(Path.Combine(feed, name));
-            using var stream = file.OpenRead();
-            Require(file.Length == (long?)row!["bytes"] && Convert.ToHexStringLower(SHA256.HashData(stream)) == (string?)row["sha256"], $"Candidate archive differs: {name}");
-        }
-
+        var candidate = VerifyManifest(root, feed);
+        string revision = (string)candidate["commit"]!;
+        var rows = candidate["artifacts"]!.AsObject();
         var catalog = Read(Path.Combine(root, "packages/runtime-components.json"));
         string runtime = (string)candidate["runtimeVersion"]!, wire = (string)candidate["contractsVersion"]!, wireId = (string)catalog["contracts"]!["id"]!;
         var versions = catalog["runtime"]!.AsObject().ToDictionary(p => p.Key, _ => runtime, StringComparer.OrdinalIgnoreCase);
@@ -84,10 +74,7 @@ internal static class RevisionTwoConsumers
                 new XElement("packageSource", new XAttribute("key", "dependency"), Pattern("*")))).Save(config);
         string[] restore = ["-p:RestoreConfigFile=" + config, "-p:RestorePackagesPath=" + Path.Combine(work, "cache"), "-p:NuGetAudit=false"];
         string[] properties = ["-p:BifrostPackageVersion=" + runtime, "-p:BifrostContractsVersion=" + wire, "-p:BifrostContractsPackageVersion=" + wire];
-        var analyzer = catalog["analyzer"]!;
-        var analyzers = analyzer["projects"]!.AsArray().Select(p => Path.GetFileNameWithoutExtension((string)p!) + ".dll")
-            .Concat(analyzer["assets"]!.AsObject().Select(p => Path.GetFileName((string)p.Value!)!))
-            .Select(name => "analyzers/dotnet/cs/" + name).Append("buildTransitive/" + Prefix + ".props").ToArray();
+        var analyzers = AnalyzerAssets(catalog);
 
         HashSet<string> Check(string directory, string[] forbidden)
         {
@@ -169,6 +156,32 @@ internal static class RevisionTwoConsumers
         }
     }
 
+    internal static string[] AnalyzerAssets(JsonNode catalog)
+    {
+        var analyzer = catalog["analyzer"]!;
+        return analyzer["projects"]!.AsArray().Select(p => Path.GetFileNameWithoutExtension((string)p!) + ".dll")
+            .Concat(analyzer["assets"]!.AsObject().Select(p => Path.GetFileName((string)p.Value!)!))
+            .Select(name => "analyzers/dotnet/cs/" + name).Append("buildTransitive/" + Prefix + ".props").ToArray();
+    }
+
+    internal static JsonNode VerifyManifest(string root, string feed)
+    {
+        var candidate = Read(Path.Combine(feed, "candidate.json"));
+        var revision = RevisionTwoFeed.ReadGit(root, "rev-parse", "HEAD");
+        Require((string?)candidate["commit"] == revision, "The archive manifest belongs to a different source revision.");
+        var rows = candidate["artifacts"] as JsonObject ?? throw new InvalidDataException("Missing archive manifest rows.");
+        Require(rows.Select(p => p.Key).ToHashSet(StringComparer.Ordinal).SetEquals(Directory.EnumerateFileSystemEntries(feed)
+            .Select(Path.GetFileName).Where(name => name != "candidate.json")!), "Candidate archive roster differs.");
+        foreach (var (name, row) in rows)
+        {
+            var file = new FileInfo(Path.Combine(feed, name));
+            using var stream = file.OpenRead();
+            Require(file.Length == (long?)row!["bytes"] && Convert.ToHexStringLower(SHA256.HashData(stream)) == (string?)row["sha256"], $"Candidate archive differs: {name}");
+        }
+
+        return candidate;
+    }
+
     private static void VerifyNpm(string root, string feed, string work, string wire)
     {
         var directory = Directory.CreateDirectory(Path.Combine(work, "wire-npm")).FullName;
@@ -202,7 +215,7 @@ internal static class RevisionTwoConsumers
         RevisionTwoFeed.Run(directory, "node", ["wire.test.mjs"], capture: false, installedContracts: true);
     }
 
-    private static string CopyProject(string source, string output)
+    internal static string CopyProject(string source, string output)
     {
         void Copy(string folder, string target)
         {
