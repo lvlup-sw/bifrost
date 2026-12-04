@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+archives=$(realpath -- "${1:?Pass the assembled archive directory}")
+: "${STRATEGOS_ALLOCATION_TEST_CONN:?Set a disposable workload connection}"
+: "${STRATEGOS_RECOVERY_CONTROL_TEST_CONN:?Set an independent disposable control connection}"
+root=$(realpath -- "$(dirname "$0")/..")
+shopt -s nullglob
+roles=("$archives"/LevelUp.Bifrost.Testing.*.nupkg)
+if (( ${#roles[@]} != 1 )); then
+  echo 'Expected exactly one Testing archive.' >&2
+  exit 1
+fi
+
+file=${roles[0]##*/}
+version=${file#LevelUp.Bifrost.Testing.}
+version=${version%.nupkg}
+probe=$(mktemp -d)
+trap 'rm -rf -- "$probe"' EXIT
+mkdir "$probe/consumer"
+cp "$root"/tests/bifrost-primitive-roles/Consumer.csproj "$probe/consumer/"
+cp "$root/Directory.Packages.props" "$probe/consumer/"
+cp "$root"/tests/Strategos.Services.Tests/{DispatchSelectionVectors,LocalExecutionTests*,LocalScheduleRestartTests,LocalScheduleRetentionTests,LocalSchedulerHarnessTests,ScheduleExecutionTests}.cs "$probe/consumer/"
+cp "$root"/tests/Strategos.Quartz.Tests/*.cs "$probe/consumer/"
+cp -r "$root/tests/Strategos.Quartz.Tests/Fixtures" "$probe/consumer/"
+cd "$probe/consumer"
+dotnet restore --packages "$probe/packages" -p:PrimitiveVersion="$version" \
+  --source "$archives" --source "${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
+
+# Fixed-version contracts can also reside in another package feed. Compare the
+# restored bytes for each transitive product archive with the candidate feed.
+for role in LevelUp.Bifrost.Testing LevelUp.Bifrost.Quartz LevelUp.Bifrost.Durable \
+            LevelUp.Bifrost.Contracts LevelUp.Strategos.Identity.Abstractions LevelUp.Strategos.Contracts LevelUp.Strategos; do
+  restored=("$probe/packages/${role,,}"/*/*.nupkg)
+  if (( ${#restored[@]} != 1 )); then
+    echo "Expected one installed package for $role." >&2
+    exit 1
+  fi
+  restoredfile=${restored[0]##*/}
+  cmp -- "${restored[0]}" "$archives/$role${restoredfile#"${role,,}"}"
+done
+
+dotnet build Consumer.csproj --no-restore -c Release -p:PrimitiveVersion="$version"
+dotnet bin/Release/net10.0/Consumer.dll --maximum-parallel-tests 1
