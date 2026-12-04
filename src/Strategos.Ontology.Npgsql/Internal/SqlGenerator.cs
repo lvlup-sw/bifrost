@@ -1019,9 +1019,17 @@ internal static class SqlGenerator
         // join-chain budget into the recursive-CTE tier even when depth is within
         // budget; likewise a chain deeper than the budget.
         var useRecursiveCte = plan.HasPolymorphicStep || plan.Depth > JoinChainDepthBudget;
-        if (useRecursiveCte && plan.ScopedFilters is not null)
+        if (plan.ScopedFilters is { } filters)
         {
-            throw new NotSupportedException($"Scoped traversal supports up to {JoinChainDepthBudget} monomorphic hops.");
+            if (plan.HasPolymorphicStep || plan.Depth > KnowledgeQuery.MaxDirectPathLength)
+            {
+                throw new NotSupportedException($"Scoped traversal supports up to {KnowledgeQuery.MaxDirectPathLength} monomorphic hops.");
+            }
+
+            if (useRecursiveCte)
+            {
+                return BuildScopedRecursiveTraversalSql(schema, plan, filters);
+            }
         }
 
         return useRecursiveCte
@@ -1083,6 +1091,44 @@ internal static class SqlGenerator
 
         static string FilteredVertex(string schemaName, string tableName, string filter) =>
             $"(SELECT id, data FROM {schemaName}.{tableName} WHERE {filter})";
+    }
+
+    /// <summary>
+    /// Expands only the approved frontier at each exact depth and retains each
+    /// vertex once per depth, including the authorized terminal page.
+    /// </summary>
+    private static string BuildScopedRecursiveTraversalSql(
+        string schema, PgVectorObjectSetProvider.TraversalPlan plan, IReadOnlyList<string> filters)
+    {
+        var qSchema = QuoteIdentifier(schema);
+        string Table(string name) => $"{qSchema}.{QuoteIdentifier(name)}";
+
+        var stepLegs = new List<string>(plan.Depth);
+        for (var index = 0; index < plan.Depth; index++)
+        {
+            var hop = plan.Steps[index].Hops.Single();
+            stepLegs.Add($"""
+                SELECT junction.target_id
+                FROM {Table(hop.JunctionTable)} junction
+                JOIN (SELECT id FROM {Table(hop.TargetTable)} WHERE {filters[index + 1]}) visible
+                  ON visible.id = junction.target_id
+                WHERE tr.depth = {index} AND junction.source_id = tr.node_id
+                """);
+        }
+
+        var terminal = Table(plan.Steps[^1].Hops.Single().TargetTable);
+        return $"""
+            WITH RECURSIVE traversal(node_id, depth) AS (
+                SELECT id, 0 FROM {Table(plan.SourceTable)} WHERE {filters[0]}
+                UNION
+                SELECT next_hop.target_id, tr.depth + 1
+                FROM traversal tr
+                CROSS JOIN LATERAL ({string.Join(" UNION ALL ", stepLegs)}) next_hop
+            )
+            SELECT terminal.id, terminal.data
+            FROM traversal tr JOIN {terminal} terminal ON terminal.id = tr.node_id
+            WHERE tr.depth = {plan.Depth}
+            """;
     }
 
     /// <summary>

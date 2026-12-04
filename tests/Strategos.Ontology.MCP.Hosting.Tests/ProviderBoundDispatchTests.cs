@@ -537,12 +537,38 @@ public sealed partial class ProviderBoundDispatchTests
         await StoreNoteAsync("page-000", new PageNote("note-!other-tenant", "south", "reviewer", "visible"));
         await StoreNoteAsync("page-000", new PageNote("note-!other-actor", "north", "second", "visible"));
         await StoreNoteAsync("page-000", new PageNote("note-!unmatched", "north", "reviewer", "different"));
+        await SeedRecursivePathAsync(rows);
 
         async Task StoreNoteAsync(string document, PageNote note)
         {
             await rows.StoreAsync("PageNote", note);
             await rows.RelateAsync("PageDocument", document, "Notes", "PageNote", note.Id);
         }
+    }
+
+    private static async Task SeedRecursivePathAsync(IObjectSetWriter rows)
+    {
+        var relays = Enumerable.Range(0, 105).Select(i => new PageNote($"relay-{i:D3}", "north", "reviewer", "relay")).ToArray();
+        var terminals = Enumerable.Range(0, 105).Select(i => new PageNote($"terminal-{i:D3}", "north", "reviewer", "finish")).ToArray();
+        await rows.StoreBatchAsync("PageNote", relays);
+        await rows.StoreBatchAsync("PageNote", terminals);
+        for (int i = 0; i < terminals.Length; i++)
+        {
+            await LinkAsync($"note-{i:D3}", relays[i].Id);
+            await LinkAsync(relays[i].Id, terminals[i].Id);
+        }
+
+        await LinkAsync("note-001", "relay-000");
+        await LinkAsync("relay-001", "terminal-000");
+        await LinkAsync("relay-000", "note-000");
+        await rows.StoreAsync("PageNote", new PageNote("relay-private", "north", "second", "relay"));
+        await rows.StoreAsync("PageNote", new PageNote("terminal-private-branch", "north", "reviewer", "finish"));
+        await rows.StoreAsync("PageNote", new PageNote("terminal-south", "south", "reviewer", "finish"));
+        await LinkAsync("note-000", "relay-private");
+        await LinkAsync("relay-private", "terminal-private-branch");
+        await LinkAsync("relay-000", "terminal-south");
+
+        Task LinkAsync(string origin, string target) => rows.RelateAsync("PageNote", origin, "FollowUp", "PageNote", target);
     }
 
     private static async Task VerifyScopedCatalogAsync(
@@ -632,6 +658,7 @@ public sealed partial class ProviderBoundDispatchTests
             var targetContinuation = await VerifyScopedPostHopAsync(client, args, visibility);
             var twoLinkContinuation = await VerifyScopedTwoLinkPathAsync(client, args, visibility);
             var linkPathContinuation = await VerifyScopedLinkPathAsync(client, args, visibility);
+            var recursiveContinuation = await VerifyScopedRecursivePathAsync(client, visibility);
             var originalCaller = current;
             try
             {
@@ -640,22 +667,26 @@ public sealed partial class ProviderBoundDispatchTests
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
                 current = Principal("south", "read", "act", "advanced");
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
                 current = Principal("north", "read");
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
                 current = originalCaller;
                 currentGrants.Revoked = "read";
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", continuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", targetContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", twoLinkContinuation).AsTask());
                 await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", linkPathContinuation).AsTask());
+                await Assert.ThrowsAsync<McpProtocolException>(() => client.CallToolAsync("ontology_query", recursiveContinuation).AsTask());
             }
             finally
             {
@@ -941,6 +972,52 @@ public sealed partial class ProviderBoundDispatchTests
         finally
         {
             visibility.DenyDocuments = false;
+        }
+
+        return continuation;
+
+        async Task<JsonElement> Query(Dictionary<string, object?> query) =>
+            (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value;
+    }
+
+    private static async Task<Dictionary<string, object?>> VerifyScopedRecursivePathAsync(McpClient client, RowVisibility visibility)
+    {
+        string[] path = ["Documents", "Notes", "FollowUp", "FollowUp"];
+        var request = new Dictionary<string, object?>
+        {
+            ["objectType"] = "TestOrder",
+            ["domain"] = "trading",
+            ["filter"] = "Amount > 0",
+            ["linkPath"] = path,
+            ["targetFilter"] = "Topic == 'finish'",
+        };
+
+        var first = await Query(request);
+        var returnedPath = first.GetProperty("linkPath").EnumerateArray().Select(link => link.GetString());
+        await Assert.That(returnedPath.SequenceEqual(path)).IsTrue();
+        await Assert.That(first.GetProperty("items").GetArrayLength()).IsEqualTo(100);
+        var continuation = new Dictionary<string, object?>(request) { ["cursor"] = first.GetProperty("nextCursor").GetString() };
+        var second = await Query(continuation);
+        await Assert.That(second.GetProperty("items").GetArrayLength()).IsEqualTo(5);
+        await Assert.That(second.TryGetProperty("nextCursor", out _)).IsFalse();
+        var ids = first.GetProperty("items").EnumerateArray().Concat(second.GetProperty("items").EnumerateArray())
+            .Select(item => item.GetProperty("id").GetString()!);
+        await Assert.That(ids).IsEquivalentTo(Enumerable.Range(0, 105).Select(index => $"terminal-{index:D3}"));
+
+        await Assert.ThrowsAsync<McpProtocolException>(
+            () => Query(new(continuation) { ["linkPath"] = new[] { "Documents", "FollowUp", "Notes", "FollowUp" } }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(continuation) { ["linkPath"] = path[..3] }));
+        await Assert.ThrowsAsync<McpProtocolException>(() => Query(new(request) { ["linkPath"] = path.Append("FollowUp").ToArray() }));
+
+        visibility.DenyRelayRows = true;
+        try
+        {
+            await Assert.That((await Query(request)).GetProperty("items").GetArrayLength()).IsEqualTo(0);
+            await Assert.That((await Query(continuation)).GetProperty("items").GetArrayLength()).IsEqualTo(0);
+        }
+        finally
+        {
+            visibility.DenyRelayRows = false;
         }
 
         return continuation;
@@ -1360,6 +1437,8 @@ public sealed partial class ProviderBoundDispatchTests
 
         internal bool DenyDocuments { get; set; }
 
+        internal bool DenyRelayRows { get; set; }
+
         internal bool DenyPositionOrderEdges { get; set; }
 
         public Expression<Func<T, bool>>? ReadFilter<T>(KnowledgeScope scope, ActionSubject subject) where T : class
@@ -1392,7 +1471,9 @@ public sealed partial class ProviderBoundDispatchTests
 
             if (typeof(T) == typeof(PageNote))
             {
-                Expression<Func<PageNote, bool>> filter = row => row.Tenant == tenant && row.Owner == owner;
+                Expression<Func<PageNote, bool>> filter = this.DenyRelayRows
+                    ? row => row.Tenant == tenant && row.Owner == owner && row.Topic != "relay"
+                    : row => row.Tenant == tenant && row.Owner == owner;
                 return (Expression<Func<T, bool>>)(object)filter;
             }
 

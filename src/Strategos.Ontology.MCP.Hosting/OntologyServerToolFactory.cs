@@ -98,7 +98,7 @@ public static class OntologyServerToolFactory
                     Description = "Query visible objects by type and domain. The optional filter compares declared stored properties. "
                         + "Use Symbol == 'AAPL' or Symbol != 'AAPL' for strings, or a decimal comparison such as Amount > 0. "
                         + "Join comparisons with && or || and group with parentheses. For a structural direct link, targetFilter filters the linked objects. "
-                        + "A structural linkPath lists two or three declared direct links in order. "
+                        + "A structural linkPath lists two to four declared direct links in order. "
                         + "Use thenTraverseLink for a second named link with traverseLink. "
                         + "Use Properties for ordinary results. Use LinkedObjects with one "
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
@@ -217,11 +217,11 @@ public static class OntologyServerToolFactory
         string? semanticQuery, string? cursor, int? topK, string? targetFilter, string? thenTraverseLink, string[]? linkPath,
         CancellationToken ct)
     {
-        const int maxDirectHops = 3;
-        if (linkPath is not null && (linkPath.Length is < 2 or > maxDirectHops || linkPath.Any(string.IsNullOrWhiteSpace)
+        if (linkPath is not null && (linkPath.Length is < 2 or > KnowledgeQuery.MaxDirectPathLength
+            || linkPath.Any(string.IsNullOrWhiteSpace)
             || traverseLink is not null || thenTraverseLink is not null))
         {
-            throw new McpProtocolException("A link path requires two or three declared links in order.", McpErrorCode.InvalidParams);
+            throw new McpProtocolException("A link path requires two to four declared links in order.", McpErrorCode.InvalidParams);
         }
 
         var firstLink = linkPath is null ? traverseLink : linkPath[0];

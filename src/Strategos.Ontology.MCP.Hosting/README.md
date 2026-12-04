@@ -121,8 +121,8 @@ with one direct `traverseLink`, use `targetFilter` with the same syntax
 to filter the visible linked objects before paging. For example, `filter: "Symbol == 'AAPL'"`,
 `traverseLink: "Orders"`, and `targetFilter: "Amount > 0"` select visible
 positive orders linked to that visible position. Repeat both filters on
-continuation requests. A structural query can supply `linkPath` with two or
-three declared direct link names in traversal order. Each step resolves its
+continuation requests. A structural query can supply `linkPath` with two to
+four declared direct link names in traversal order. Each step resolves its
 target from the current descriptor. The source filter and every descriptor's
 visibility policy apply before selection, and the target filter applies to
 the final objects before paging. Repeat the ordered path and both filters on

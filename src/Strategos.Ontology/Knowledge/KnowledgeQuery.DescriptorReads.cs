@@ -9,6 +9,8 @@ namespace Strategos.Ontology.Knowledge;
 
 public sealed partial class KnowledgeQuery
 {
+    internal const int MaxDirectPathLength = 4;
+
     private delegate Task<ObjectSetResult<object>> DescriptorRead(
         KnowledgeScope scope, ObjectTypeDescriptor descriptor, string? link, string? objectId, LambdaExpression? predicate,
         string? interfaceName, int limit, int offset, CancellationToken ct,

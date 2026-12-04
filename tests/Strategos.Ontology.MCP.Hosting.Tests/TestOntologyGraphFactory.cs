@@ -138,6 +138,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
         {
             obj.Key(row => row.Id);
             obj.Property(row => row.Topic);
+            obj.HasMany<PageNote>("FollowUp");
         });
 
         builder.Association<TestPositionOrder>("TestPositionOrder", association =>
