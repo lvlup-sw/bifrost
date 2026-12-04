@@ -1,0 +1,149 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task RerunLineageRequiresCurrentVisibilityOfTheChildParentAndRoot()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        var ct = timeout.Token;
+        var rights = new FixtureLineageAccess();
+        var runner = new SupervisorRunner { LoseResponse = false };
+        var compiled = Compile(terminalFirst: true);
+        await using var fixture = await Fixture.StartAsync(service: compiled, supervisedRunner: runner,
+            supervisedLimits: NewSupervisorLimits(), effects: true, effectPlan: new FixtureRerunEffectPlan(),
+            rerunAccess: new FixtureRerunAccess(), remoteAccess: rights,
+            allocationLimits: new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        await using var actions = fixture.OpenEffectScope();
+        var reruns = actions.ServiceProvider.GetRequiredService<DurableWorkReruns>();
+        var original = await StartSupervisedAsync(fixture);
+        var child = await RerunAsync(original);
+        var childClaim = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
+        var replacement = await RerunAsync(childClaim);
+
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("producer-fixture")
+            .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
+        builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
+        builder.Services.AddSingleton<IRemoteWorkflowRerunLineageAccess>(rights);
+        builder.Services.AddStrategosDurableRerunLineage<FixtureLineageAccess>();
+        builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
+            .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
+                FixtureFairnessJson.Default.Int32, (_, _) => true);
+        await using var app = builder.Build();
+        app.MapBifrostJobHttp();
+        app.MapBifrostWorkRerunLineage();
+        await app.StartAsync(ct);
+
+        using var operatorHttp = Authenticated("other-actor-fixture");
+        using var producerHttp = Authenticated("producer-fixture");
+        using var foreignHttp = Authenticated("other-tenant-fixture");
+        var lineageClient = new BifrostWorkRerunLineageClient(operatorHttp);
+        var originalVisit = (await fixture.ReadVisitAsync(original.Address.InvocationId))!;
+        var job = ToWire(originalVisit.Visit.Intent).Job;
+        Guid workId = replacement.Allocation.WorkId;
+
+        await Assert.That(await lineageClient.FindRerunLineageAsync(job, child.Allocation.WorkId, ct))
+            .IsEqualTo(new JobRerunLineageV1(1, job, child.Allocation.WorkId, original.WorkId, original.WorkId));
+        await Assert.That(await lineageClient.FindRerunLineageAsync(job, workId, ct))
+            .IsEqualTo(new JobRerunLineageV1(1, job, workId, child.Allocation.WorkId, original.WorkId));
+
+        using (var response = await operatorHttp.GetAsync(Path(job, workId), ct))
+        {
+            response.EnsureSuccessStatusCode();
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            await Assert.That(json.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
+                .SequenceEqual(["job", "parentWorkId", "rootWorkId", "schemaVersion", "workId"])).IsTrue();
+        }
+
+        await RefusedAsync(producerHttp, job, workId);
+        await RefusedAsync(foreignHttp, job, workId);
+        await RefusedAsync(operatorHttp, job with { Version = job.Version + 1 }, workId);
+        await RefusedAsync(operatorHttp, job, original.WorkId);
+        await RefusedAsync(operatorHttp, job, Guid.NewGuid());
+
+        rights.LineageAllowed = false;
+        await RefusedAsync(operatorHttp, job, workId);
+        rights.LineageAllowed = true;
+
+        foreach (Guid forbidden in new[] { replacement.Child.InvocationId, child.Child.InvocationId, original.Address.InvocationId })
+        {
+            rights.DeniedInvocation = forbidden;
+            await RefusedAsync(operatorHttp, job, workId);
+        }
+
+        rights.DeniedInvocation = null;
+        await Assert.That(await fixture.PruneReceiptAsync(original.Address.Tenant, original.WorkId)).IsTrue();
+        await RefusedAsync(operatorHttp, job, workId);
+
+        async Task<WorkflowWorkRerunReceipt> RerunAsync(SupervisedClaim claim)
+        {
+            var launch = await supervisor.AdvanceAsync(claim, ct);
+            runner.Succeed(launch.LaunchId!.Value, 13);
+            await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+            await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
+            var result = await reruns.IssueAsync(new(claim.Address.Tenant, "operator"),
+                new(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work."), ct);
+            await Assert.That(result.Status).IsEqualTo(WorkflowWorkRerunStatus.Issued);
+            return result.Receipt!;
+        }
+
+        HttpClient Authenticated(string token)
+        {
+            var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            return http;
+        }
+
+        async Task RefusedAsync(HttpClient http, JobKeyV1 key, Guid work)
+        {
+            using var response = await http.GetAsync(Path(key, work), ct);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
+        }
+
+        static string Path(JobKeyV1 key, Guid work) =>
+            $"bifrost/v1/jobs/by-work/{key.Service}/{key.Job}/{key.Version}/{work:N}/rerun-lineage";
+    }
+
+    private sealed class FixtureLineageAccess : IRemoteWorkflowVisitAccess, IRemoteWorkflowRerunLineageAccess
+    {
+        public Guid? DeniedInvocation { get; set; }
+
+        public bool LineageAllowed { get; set; } = true;
+
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent intent, bool submit, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(!submit && principal.TenantId == intent.Run.Tenant && intent.InvocationId != this.DeniedInvocation);
+
+        public ValueTask<bool> AllowsAsync(
+            RemoteJobPrincipal principal, DispatchIntent replacement, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(this.LineageAllowed && principal.ActorId == "different-actor" && principal.TenantId == replacement.Run.Tenant);
+    }
+}

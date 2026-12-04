@@ -16,6 +16,7 @@ internal static class JobHttpProtocol
     private const string WorkResource = "/jobs/by-work";
     private const string WorkPattern = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}";
     internal const string WorkStatusPattern = WorkPattern + "/status";
+    internal const string WorkRerunLineagePattern = WorkPattern + "/rerun-lineage";
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
     internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
@@ -31,6 +32,8 @@ internal static class JobHttpProtocol
         collision == OperationKeyCollision(request);
 
     internal static string WorkStatusPath(JobKeyV1 job, Guid workId) => WorkPath(job, workId) + "/status";
+
+    internal static string WorkRerunLineagePath(JobKeyV1 job, Guid workId) => WorkPath(job, workId) + "/rerun-lineage";
 
     internal static string WorkHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/history?after={after}&limit={limit}");

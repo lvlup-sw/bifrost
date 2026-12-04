@@ -11,6 +11,7 @@
     <None Update="README.md" Pack="true" PackagePath="/" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
     <Compile Include="../Shared/BifrostTransport/JobHttpProtocol.cs" Link="JobHttpProtocol.cs" />
+    <Compile Include="../Shared/BifrostTransport/RerunLineageHttpProtocol.cs" Link="RerunLineageHttpProtocol.cs" />
     <Compile Include="../Shared/BifrostTransport/WorkActionAuditHttpProtocol.cs" Link="WorkActionAuditHttpProtocol.cs" />
   </ItemGroup>
 </Project>
