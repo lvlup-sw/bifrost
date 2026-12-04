@@ -23,6 +23,7 @@ internal static class JobHttpProtocol
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
     internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
+    internal const string ExternalWaitHistoryPattern = WorkPattern + "/external-waits";
     internal const string WorkerLaunchHistoryPattern = WorkPattern + "/launches";
     internal const string OperationHeader = "Idempotency-Key";
 
@@ -119,6 +120,9 @@ internal static class JobHttpProtocol
     internal static string AttemptHistoryPath(JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished = false) =>
         WorkPath(job, workId) + (includeFinished ? "/attempts/v2" : "/attempts") +
         string.Create(CultureInfo.InvariantCulture, $"?after={after}&limit={limit}");
+
+    internal static string ExternalWaitHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/external-waits?after={after}&limit={limit}");
 
     internal static string WorkerLaunchHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/launches?after={after}&limit={limit}");
@@ -221,6 +225,28 @@ internal static class JobHttpProtocol
         }
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    internal static bool Matches(string tenant, JobKeyV1 job, Guid workId, long after, int limit, JobExternalWaitHistoryV1 page)
+    {
+        if (!Matches(job, workId, page.Receipt) || page.Receipt.TenantId != tenant || page.Entries is null || page.Entries.Length > limit)
+        {
+            return false;
+        }
+
+        var seen = new HashSet<Guid>();
+        foreach (var entry in page.Entries)
+        {
+            if (entry is null || entry.Number <= after || entry.Observations <= 0 || entry.Reason is not { Length: > 0 and <= 256 } ||
+                !Guid.TryParseExact(entry.LaunchId, "D", out var id) || id == Guid.Empty || !seen.Add(id) || entry.RecheckAt > entry.Deadline)
+            {
+                return false;
+            }
+
+            after = entry.Number;
+        }
+
+        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == after);
     }
 
     private static bool ValidLaunchState(JobWorkerLaunchV1 launch) => launch.State switch

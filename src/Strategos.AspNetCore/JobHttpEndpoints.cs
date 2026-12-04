@@ -67,6 +67,13 @@ public static partial class JobHttpEndpoints
         }
 
         var registered = endpoints.ServiceProvider.GetService<IServiceProviderIsService>();
+        if (registered?.IsService(typeof(IRemoteExternalWaitHistory)) == true)
+        {
+            group.MapGet(JobHttpProtocol.ExternalWaitHistoryPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadExternalWaitHistoryAsync(context, new(service, job, version), workId));
+        }
+
         if (registered?.IsService(typeof(IRemoteJobWorkerLaunchHistory)) == true)
         {
             group.MapGet(JobHttpProtocol.WorkerLaunchHistoryPattern,

@@ -10,6 +10,36 @@ namespace Bifrost.AspNetCore;
 
 public static partial class JobHttpEndpoints
 {
+    private static async Task ReadExternalWaitHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
+    {
+        if (AuthorizeWorkRead(context, job, workId) is not { } principal)
+        {
+            return;
+        }
+
+        if (!TryReadHistoryPage(context.Request, out long after, out int limit))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return;
+        }
+
+        var ct = context.RequestAborted;
+        var reader = context.RequestServices.GetRequiredService<IRemoteExternalWaitHistory>();
+        var page = await reader.FindWaitHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct).ConfigureAwait(false);
+        if (page is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
+        }
+
+        if (!JobHttpProtocol.Matches(principal.TenantId, job, workId, after, limit, page))
+        {
+            throw new InvalidOperationException("The store returned external waits outside the authorized work receipt.");
+        }
+
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct).ConfigureAwait(false);
+    }
+
     private static async Task ReadWorkerLaunchHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
     {
         var principal = AuthorizeWorkRead(context, job, workId);

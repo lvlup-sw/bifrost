@@ -588,3 +588,22 @@ model EffectReviewAuditV1 {
   observation: EffectObservationV1;
   recordedAt: UtcInstant;
 }
+
+@doc("External polling evidence retained under one original launch identity.")
+model JobExternalWaitV1 {
+  launchId: DashedUuid;
+  number: SequenceNumber;
+  @minLength(1) @maxLength(256) reason: string;
+  observations: SequenceNumber;
+  recheckAt?: UtcInstant;
+  deadline: UtcInstant;
+  closed: boolean;
+}
+
+@doc("A receipt-bound page of external waits, ordered by original launch number.")
+model JobExternalWaitHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  @maxItems(200) entries: JobExternalWaitV1[];
+  nextAfter?: SequenceNumber;
+}

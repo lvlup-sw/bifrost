@@ -139,6 +139,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(fixture.RemoteOutcomeHistory);
         builder.Services.AddSingleton(fixture.RemoteAttemptHistory);
         builder.Services.AddSingleton(fixture.RemoteAttemptHistoryV2);
+        builder.Services.AddSingleton(fixture.RemoteWaitHistory);
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission();
         if (registeredInput is null)
         {

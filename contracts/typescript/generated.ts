@@ -216,6 +216,22 @@ export interface JobEffectFreeRerunRequestWireV1 {
   readonly reason: string;
 }
 
+export interface JobExternalWaitHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly entries: ReadonlyArray<JobExternalWaitV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
+export interface JobExternalWaitV1 {
+  readonly launchId: DashedUuid;
+  readonly number: SequenceNumber;
+  readonly reason: string;
+  readonly observations: SequenceNumber;
+  readonly recheckAt?: UtcInstant;
+  readonly deadline: UtcInstant;
+  readonly closed: boolean;
+}
 export interface JobKeyV1 {
   readonly service: Identifier;
   readonly job: Identifier;
@@ -468,6 +484,8 @@ export interface WireTypes {
   readonly JobAttemptHistoryV2: JobAttemptHistoryV2;
   readonly JobEffectFreeRerunReceiptWireV1: JobEffectFreeRerunReceiptWireV1;
   readonly JobEffectFreeRerunRequestWireV1: JobEffectFreeRerunRequestWireV1;
+  readonly JobExternalWaitHistoryV1: JobExternalWaitHistoryV1;
+  readonly JobExternalWaitV1: JobExternalWaitV1;
   readonly JobKeyV1: JobKeyV1;
   readonly JobOutcomeHistoryEntryV1: JobOutcomeHistoryEntryV1;
   readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
@@ -525,6 +543,8 @@ export const schemaIds = {
   JobAttemptHistoryV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV2.json",
   JobEffectFreeRerunReceiptWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunReceiptWireV1.json",
   JobEffectFreeRerunRequestWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunRequestWireV1.json",
+  JobExternalWaitHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitHistoryV1.json",
+  JobExternalWaitV1: "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitV1.json",
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
   JobOutcomeHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
   JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
@@ -1420,6 +1440,77 @@ export const schemaDocuments = {
       "reason"
     ],
     "description": "The revision and reason of an operator's request to replace effect-free work.",
+    "additionalProperties": false
+  },
+  "JobExternalWaitHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "entries"
+    ],
+    "description": "A receipt-bound page of external waits, ordered by original launch number.",
+    "additionalProperties": false
+  },
+  "JobExternalWaitV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobExternalWaitV1.json",
+    "type": "object",
+    "properties": {
+      "launchId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "number": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "observations": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "recheckAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "deadline": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "closed": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "launchId",
+      "number",
+      "reason",
+      "observations",
+      "deadline",
+      "closed"
+    ],
+    "description": "External polling evidence retained under one original launch identity.",
     "additionalProperties": false
   },
   "JobKeyV1": {

@@ -268,6 +268,23 @@ public sealed record JobEffectFreeRerunRequestWireV1(
     long ExpectedRevision,
     string Reason);
 
+/// <summary>A receipt-bound page of external waits, ordered by original launch number.</summary>
+public sealed record JobExternalWaitHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    JobExternalWaitV1[] Entries,
+    long? NextAfter = null);
+
+/// <summary>External polling evidence retained under one original launch identity.</summary>
+public sealed record JobExternalWaitV1(
+    string LaunchId,
+    long Number,
+    string Reason,
+    long Observations,
+    DateTimeOffset Deadline,
+    bool Closed,
+    DateTimeOffset? RecheckAt = null);
+
 /// <summary>Names a job independently of CLR and TypeScript type names.</summary>
 public sealed record JobKeyV1(
     string Service,
@@ -601,6 +618,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobAttemptHistoryV2))]
 [JsonSerializable(typeof(JobEffectFreeRerunReceiptWireV1))]
 [JsonSerializable(typeof(JobEffectFreeRerunRequestWireV1))]
+[JsonSerializable(typeof(JobExternalWaitHistoryV1))]
+[JsonSerializable(typeof(JobExternalWaitV1))]
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]

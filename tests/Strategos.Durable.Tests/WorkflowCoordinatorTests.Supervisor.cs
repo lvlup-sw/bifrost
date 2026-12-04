@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text.Json;
 
+using Bifrost.Client;
 using Bifrost.Contracts;
 
 using Marten;
@@ -93,6 +95,10 @@ public sealed partial class WorkflowCoordinatorTests
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
         var limits = NewSupervisorLimits();
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, supervisedRetry: true);
+        await using var app = await StartProducerAdmissionAsync(Compile(supervisedRetry: true), fixture, CancellationToken.None);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
+        var client = new BifrostClient(http);
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var claim = await StartSupervisedAsync(fixture);
@@ -118,6 +124,21 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(observed.Observations).IsEqualTo((long)poll + 1);
             await Assert.That(observed.Reason).IsEqualTo("renderer busy");
             await Assert.That(await fixture.ExternalWaitHistory.ReadAsync(new("foreign", "producer"), job, claim.WorkId, 0, 5)).IsNull();
+
+            var page = await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, limit: 1);
+            var wired = page!.Entries.Single();
+            await Assert.That(wired.LaunchId).IsEqualTo(launch.ToString("D"));
+            await Assert.That(wired.Observations).IsEqualTo((long)poll + 1);
+            await Assert.That(wired.Deadline).IsEqualTo(deadline.Value);
+            await Assert.That(wired.RecheckAt).IsEqualTo(observed.RecheckAt);
+            await Assert.That(wired.Reason).IsEqualTo("renderer busy");
+            await Assert.That(wired.Closed).IsFalse();
+            await Assert.That((await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId, after: wired.Number))!.Entries).IsEmpty();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
+            await Assert.That(await client.FindExternalWaitHistoryAsync(principal.TenantId, job, claim.WorkId)).IsNull();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
+            await Assert.That(await client.FindExternalWaitHistoryAsync("tenant-other", job, claim.WorkId)).IsNull();
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
 
             await fixture.MakeExternalRecheckDueAsync(claim);
             supervisor = fixture.NewSupervisor(runner, limits);

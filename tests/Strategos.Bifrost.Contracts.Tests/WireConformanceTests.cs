@@ -31,6 +31,7 @@ public sealed class WireConformanceTests
                     nameof(EffectReviewCommandV1) => RoundTrip<EffectReviewCommandV1>(bytes),
                     nameof(EffectReviewReceiptV1) => RoundTrip<EffectReviewReceiptV1>(bytes),
                     nameof(EffectReviewAuditV1) => RoundTrip<EffectReviewAuditV1>(bytes),
+                    nameof(JobExternalWaitHistoryV1) => RoundTrip<JobExternalWaitHistoryV1>(bytes),
                     nameof(HostRoleV1) => RoundTrip<HostRoleV1>(bytes),
                     nameof(JobKeyV1) => RoundTrip<JobKeyV1>(bytes),
                     nameof(JobPoolSearchV1) => RoundTrip<JobPoolSearchV1>(bytes),

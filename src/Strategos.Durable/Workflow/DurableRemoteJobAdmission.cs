@@ -51,6 +51,7 @@ public static partial class DurableRemoteJobRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddStrategosDurableRemoteJobAdmission();
+        services.TryAddScoped<IRemoteExternalWaitHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IDurableExternalWaitHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         services.TryAddScoped<IRemoteJobWorkerLaunchHistory>(provider => provider.GetRequiredService<DurableRemoteJobAdmission>());
         return services;
