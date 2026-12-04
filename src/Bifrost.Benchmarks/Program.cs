@@ -26,6 +26,9 @@ public static class Program
         {
             switch (args)
             {
+                case ["--render-concurrency-background", var directory]:
+                    BackgroundCharts.Write(directory, Console.Out);
+                    return;
                 case ["--capture-native-queue", var directory, var mode, .. var options]:
                     await NativeQueueCapture.CollectAsync(directory, mode, options, Console.Out).ConfigureAwait(false);
                     return;

@@ -365,3 +365,13 @@ the selected managed profile processes. The fixed four latency captures use
 `sample`, the historical `Profile.dll`, and the pinned `tools/dotnet-trace` and managed
 address-map reader in the original profile investigation's README. Use a fresh
 benchmark directory for each capture.
+
+### Historical concurrency figures
+
+To regenerate the three SVGs used by the Bifrost concurrency background report, pass an existing output directory to the benchmark executable.
+
+```sh
+dotnet run --project src/Bifrost.Benchmarks -c Release -- --render-concurrency-background /path/to/diagrams
+```
+
+The figures use the original June 2026 queue port throughput, interactive soak p95 and DR-7 measurements. Each chart cites its original benchmark report.
