@@ -498,6 +498,24 @@
     "rule": "supersedes holds unit references, never null."
   },
   {
+    "name": "trigger-without-stream-id",
+    "base": "DesignUnitStateV1/superseded.json",
+    "unset": [
+      "/trigger/streamId"
+    ],
+    "valid": false,
+    "rule": "A trigger names the stream of its row, because the ledger numbers rows per stream."
+  },
+  {
+    "name": "trigger-blank-stream-id",
+    "base": "DesignUnitStateV1/superseded.json",
+    "set": {
+      "/trigger/streamId": " "
+    },
+    "valid": false,
+    "rule": "A stream id is not blank."
+  },
+  {
     "name": "reference-without-version",
     "base": "DesignUnitV1/task.json",
     "set": {

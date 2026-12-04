@@ -162,6 +162,13 @@ public class DesignUnitCorpusTests
         await Assert.That(result.BaseOutcome).IsEqualTo("failed");
         await Assert.That(result.FinalOutcome).IsEqualTo("passed");
         await Assert.That(result.BaseCommit).IsNotEqualTo(result.FinalCommit);
+
+        // The row that supersedes a unit is in the stream of the later workflow.
+        var superseded = await ReadExampleAsync<DesignUnitStateV1>("DesignUnitStateV1/superseded.json");
+        await Assert.That(superseded.State).IsEqualTo(DesignUnitLifecycleStateV1.Superseded);
+        await Assert.That(superseded.Reference).StartsWith("ask-step#");
+        await Assert.That(superseded.Trigger.StreamId).IsEqualTo("ask-v2");
+        await Assert.That(superseded.Trigger.Sequence).IsEqualTo(12);
     }
 
     /// <summary>

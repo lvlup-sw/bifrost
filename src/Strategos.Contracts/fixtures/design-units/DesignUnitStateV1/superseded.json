@@ -1,0 +1,10 @@
+{
+  "reference": "ask-step#D-3@2",
+  "state": "superseded",
+  "trigger": {
+    "streamId": "ask-v2",
+    "sequence": 12,
+    "eventType": "workflow.prepared"
+  },
+  "timestamp": "2026-12-10T09:41:30Z"
+}

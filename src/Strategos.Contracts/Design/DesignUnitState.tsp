@@ -29,10 +29,24 @@ enum DesignUnitLifecycleStateV1 {
 
 /**
  * The ledger row that triggered a lifecycle transition, as in the trigger
- * event of an ontology lifecycle transition.
+ * event of an ontology lifecycle transition. The ledger numbers rows per
+ * stream, so `streamId` and `sequence` together identify the row.
  */
 @extension("additionalProperties", false)
 model DesignUnitTriggerV1 {
+  /**
+   * The ledger stream that holds the row. For most states it is the stream of
+   * the unit's feature. The row that sets `superseded` is in the stream of the
+   * later workflow that names the unit.
+   */
+  @minLength(1)
+  @pattern("\\S")
+  streamId: string;
+
+  /** The position of the row in its stream. */
+  @minValue(0)
+  sequence: int32;
+
   /**
    * The event type of the row, for example `workflow.prepared`,
    * `design.revised` or `execution.settled`. An open string: the ledger owns
@@ -41,10 +55,6 @@ model DesignUnitTriggerV1 {
   @minLength(1)
   @pattern("\\S")
   eventType: string;
-
-  /** The position of the row in the ledger stream of the feature (int32, not int64). */
-  @minValue(0)
-  sequence: int32;
 }
 
 /**

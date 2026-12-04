@@ -13,11 +13,28 @@ namespace Strategos.Contracts.Generated;
 
 /// <summary>
 /// The ledger row that triggered a lifecycle transition, as in the trigger
-/// event of an ontology lifecycle transition.
+/// event of an ontology lifecycle transition. The ledger numbers rows per
+/// stream, so `streamId` and `sequence` together identify the row.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DesignUnitTriggerV1 : IJsonOnDeserialized, IJsonOnSerializing
 {
+    /// <summary>
+    /// The ledger stream that holds the row. For most states it is the stream of
+    /// the unit&apos;s feature. The row that sets `superseded` is in the stream of the
+    /// later workflow that names the unit.
+    /// </summary>
+    [JsonPropertyName("streamId")]
+    [JsonRequired]
+    public string StreamId { get; init; } = default!;
+
+    /// <summary>
+    /// The position of the row in its stream.
+    /// </summary>
+    [JsonPropertyName("sequence")]
+    [JsonRequired]
+    public int Sequence { get; init; }
+
     /// <summary>
     /// The event type of the row, for example `workflow.prepared`,
     /// `design.revised` or `execution.settled`. An open string: the ledger owns
@@ -27,13 +44,6 @@ public sealed record DesignUnitTriggerV1 : IJsonOnDeserialized, IJsonOnSerializi
     [JsonRequired]
     public string EventType { get; init; } = default!;
 
-    /// <summary>
-    /// The position of the row in the ledger stream of the feature (int32, not int64).
-    /// </summary>
-    [JsonPropertyName("sequence")]
-    [JsonRequired]
-    public int Sequence { get; init; }
-
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
 
@@ -42,7 +52,9 @@ public sealed record DesignUnitTriggerV1 : IJsonOnDeserialized, IJsonOnSerializi
 
     private void ValidateRequiredReferences()
     {
+        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(StreamId, "DesignUnitTriggerV1.streamId");
         global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(EventType, "DesignUnitTriggerV1.eventType");
+        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(StreamId, "DesignUnitTriggerV1.streamId", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(EventType, "DesignUnitTriggerV1.eventType", required: true);
     }
 }

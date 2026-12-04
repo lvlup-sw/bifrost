@@ -7,8 +7,9 @@
 import { z } from "zod";
 
 export const DesignUnitTriggerV1Schema = z.strictObject({
-    "eventType": z.string().min(1).regex(new RegExp("\\S")),
+    "streamId": z.string().min(1).regex(new RegExp("\\S")),
     "sequence": z.int().min(0).max(2147483647),
+    "eventType": z.string().min(1).regex(new RegExp("\\S")),
   });
 
 export type DesignUnitTriggerV1 = z.infer<typeof DesignUnitTriggerV1Schema>;
