@@ -242,6 +242,24 @@ public sealed partial class BifrostClient
             ? page : throw new HttpRequestException("The server returned an invalid external wait history.");
     }
 
+    /// <summary>Reads the authorized work timeline in committed revision order.</summary>
+    public async Task<JobWorkHistoryV1?> FindWorkHistoryAsync(string tenant, JobKeyV1 job, Guid workId,
+        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ValidateWorkId(job, workId);
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit));
+        }
+
+        var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkTimelinePath(job, workId, after, limit);
+        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobWorkHistoryV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
+            ? page : throw new HttpRequestException("The server returned an invalid work history.");
+    }
+
     /// <summary>Reads the retained permit and committed dependency transitions from an exact retained work receipt.</summary>
     public async Task<JobDependencyHistoryV1?> FindDependencyHistoryAsync(string tenant, JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)

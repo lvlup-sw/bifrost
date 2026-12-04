@@ -262,7 +262,11 @@ public enum WorkflowOccurrenceStatus
 }
 
 /// <summary>A recorded occurrence and its allocation identity if known.</summary>
-public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, WorkflowOccurrenceStatus Status, Guid? WorkId);
+public sealed record WorkflowOccurrenceReceipt(WorkflowOccurrence Occurrence, WorkflowOccurrenceStatus Status, Guid? WorkId)
+{
+    /// <summary>The provider's recorded delivery reason, when known.</summary>
+    public string? Reason { get; init; }
+}
 
 /// <summary>The exclusive position in one scoped occurrence history query.</summary>
 public sealed record WorkflowOccurrenceHistoryCursor(

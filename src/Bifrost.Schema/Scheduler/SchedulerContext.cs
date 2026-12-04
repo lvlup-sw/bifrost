@@ -141,6 +141,7 @@ internal partial class SchedulerContext : DbContext
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
                 .HasColumnName("tenant");
+            entity.Property(e => e.Reason).HasColumnName("reason");
             entity.Property(e => e.WorkId).HasColumnName("work_id");
 
             entity.HasOne(d => d.Schedule).WithMany(p => p.Occurrences)

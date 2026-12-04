@@ -31,6 +31,8 @@ internal partial class Occurrence
 
     public DateTime? LeaseExpiresAt { get; set; }
 
+    public string? Reason { get; set; }
+
     public Guid? WorkId { get; set; }
 
     public bool IsManual { get; set; }

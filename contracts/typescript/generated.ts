@@ -397,6 +397,32 @@ export interface JobTenantCountsV1 {
   readonly unclassified?: NonnegativeInteger;
 }
 
+export interface JobWorkHistoryEntryV1 {
+  readonly revision: SequenceNumber;
+  readonly kind: string;
+  readonly recordedAt: UtcInstant;
+  readonly state?: string;
+  readonly attempts?: NonnegativeInteger;
+  readonly failureCount?: NonnegativeInteger;
+  readonly waitCount?: NonnegativeInteger;
+  readonly waitReason?: string;
+  readonly nextEligibleAt?: UtcInstant;
+  readonly externalDeadline?: UtcInstant;
+  readonly dependencyPermitHeld?: boolean;
+  readonly decisionId?: DashedUuid;
+  readonly reconciledBy?: string;
+  readonly evidence?: string;
+  readonly failureCode?: string;
+}
+
+export interface JobWorkHistoryV1 {
+  readonly schemaVersion: 1;
+  readonly receipt: ReceiptV1;
+  readonly recordedFromAdmission: boolean;
+  readonly entries: ReadonlyArray<JobWorkHistoryEntryV1>;
+  readonly nextAfter?: SequenceNumber;
+}
+
 export interface JobWorkerLaunchHistoryV1 {
   readonly schemaVersion: 1;
   readonly receipt: ReceiptV1;
@@ -552,6 +578,8 @@ export interface WireTypes {
   readonly JobStateV1: JobStateV1;
   readonly JobStatusV1: JobStatusV1;
   readonly JobTenantCountsV1: JobTenantCountsV1;
+  readonly JobWorkHistoryEntryV1: JobWorkHistoryEntryV1;
+  readonly JobWorkHistoryV1: JobWorkHistoryV1;
   readonly JobWorkerLaunchHistoryV1: JobWorkerLaunchHistoryV1;
   readonly JobWorkerLaunchStateV1: JobWorkerLaunchStateV1;
   readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
@@ -616,6 +644,8 @@ export const schemaIds = {
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
   JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
   JobTenantCountsV1: "https://schemas.lvlup.software/bifrost/v1/JobTenantCountsV1.json",
+  JobWorkHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkHistoryEntryV1.json",
+  JobWorkHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkHistoryV1.json",
   JobWorkerLaunchHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
   JobWorkerLaunchStateV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
   JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
@@ -2244,6 +2274,100 @@ export const schemaDocuments = {
       "superseded"
     ],
     "description": "A tenant's shared admission backlog and retained allocation states in one authorized physical pool.",
+    "additionalProperties": false
+  },
+  "JobWorkHistoryEntryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkHistoryEntryV1.json",
+    "type": "object",
+    "properties": {
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "kind": {
+        "type": "string"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "state": {
+        "type": "string"
+      },
+      "attempts": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "failureCount": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "waitCount": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "waitReason": {
+        "type": "string"
+      },
+      "nextEligibleAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "externalDeadline": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "dependencyPermitHeld": {
+        "type": "boolean"
+      },
+      "decisionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "reconciledBy": {
+        "type": "string"
+      },
+      "evidence": {
+        "type": "string"
+      },
+      "failureCode": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "revision",
+      "kind",
+      "recordedAt"
+    ],
+    "description": "A committed mutation of one native durable work receipt. Each revision retains the state known at that mutation.",
+    "additionalProperties": false
+  },
+  "JobWorkHistoryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobWorkHistoryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "receipt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json"
+      },
+      "recordedFromAdmission": {
+        "type": "boolean"
+      },
+      "entries": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/JobWorkHistoryEntryV1.json"
+        },
+        "maxItems": 200
+      },
+      "nextAfter": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "receipt",
+      "recordedFromAdmission",
+      "entries"
+    ],
+    "description": "One work-scoped sequence across admission, lease, supervisor and outcome writes. Older work can have a partial recorded prefix.",
     "additionalProperties": false
   },
   "JobWorkerLaunchHistoryV1": {

@@ -485,6 +485,32 @@ public sealed record JobTenantCountsV1(
     long? RetryDue = null,
     long? Unclassified = null);
 
+/// <summary>A committed mutation of one native durable work receipt. Each revision retains the state known at that mutation.</summary>
+public sealed record JobWorkHistoryEntryV1(
+    long Revision,
+    string Kind,
+    DateTimeOffset RecordedAt,
+    string? State = null,
+    long? Attempts = null,
+    long? FailureCount = null,
+    long? WaitCount = null,
+    string? WaitReason = null,
+    DateTimeOffset? NextEligibleAt = null,
+    DateTimeOffset? ExternalDeadline = null,
+    bool? DependencyPermitHeld = null,
+    string? DecisionId = null,
+    string? ReconciledBy = null,
+    string? Evidence = null,
+    string? FailureCode = null);
+
+/// <summary>One work-scoped sequence across admission, lease, supervisor and outcome writes. Older work can have a partial recorded prefix.</summary>
+public sealed record JobWorkHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    bool RecordedFromAdmission,
+    JobWorkHistoryEntryV1[] Entries,
+    long? NextAfter = null);
+
 /// <summary>A bounded page of supervisor launches for one retained admission, ordered by launch number.</summary>
 public sealed record JobWorkerLaunchHistoryV1(
     long SchemaVersion,
@@ -697,6 +723,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobStateV1))]
 [JsonSerializable(typeof(JobStatusV1))]
 [JsonSerializable(typeof(JobTenantCountsV1))]
+[JsonSerializable(typeof(JobWorkHistoryEntryV1))]
+[JsonSerializable(typeof(JobWorkHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchStateV1))]
 [JsonSerializable(typeof(JobWorkerLaunchV1))]

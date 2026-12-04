@@ -518,6 +518,33 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.ToTable("workflow_pending", "strategos_allocation");
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkHistoryRecord", b =>
+                {
+                    b.Property<string>("Tenant").IsRequired()
+                        .HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<Guid>("WorkId")
+                        .HasColumnType("uuid").HasColumnName("work_id");
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint").HasColumnName("revision");
+                    b.Property<string>("Kind").IsRequired()
+                        .HasColumnType("text").HasColumnName("kind");
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone").HasColumnName("recorded_at");
+                    b.Property<string>("Snapshot").IsRequired()
+                        .HasColumnType("jsonb").HasColumnName("snapshot");
+                    b.Property<bool>("FromAdmission")
+                        .HasColumnType("boolean").HasColumnName("from_admission");
+                    b.Property<Guid?>("DecisionId")
+                        .HasColumnType("uuid").HasColumnName("decision_id");
+                    b.Property<string>("Actor")
+                        .HasColumnType("text").HasColumnName("actor");
+                    b.Property<string>("Evidence")
+                        .HasColumnType("text").HasColumnName("evidence");
+                    b.HasKey("Tenant", "WorkId", "Revision").HasName("work_history_pkey");
+                    b.ToTable("work_history", "strategos_allocation", t =>
+                        t.HasCheckConstraint("work_history_revision_check", "(revision > 0)"));
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkloadReceipt", b =>
                 {
                     b.Property<Guid>("PermitId")
@@ -563,6 +590,12 @@ namespace Bifrost.Schema.Allocator.Migrations
 
                             t.HasCheckConstraint("workload_receipt_mutation_check", "(mutation = ANY (ARRAY[1, 2]))");
                         });
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.WorkHistoryRecord", b =>
+                {
+                    b.HasOne("Bifrost.Schema.Allocator.Intent", null).WithMany().HasForeignKey("Tenant", "WorkId")
+                        .HasPrincipalKey("Tenant", "WorkId").IsRequired().HasConstraintName("work_history_tenant_work_id_fkey");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Allocator.AttemptEvent", b =>

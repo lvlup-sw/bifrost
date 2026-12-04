@@ -50,6 +50,18 @@ and `published.nupkg` in that directory. `npm-replay` compares `published.tgz` i
 verified Contracts archive and prints `present` or `missing`. `confirm-replay CAPTURE ARCHIVE_NAME` reads ordered
 responses in the package's `conflict/` directory. A `.missing` file represents a poll before the package
 became visible. A `.nupkg` response must carry the certified repository, identity and commit.
+
+The historical verifier also supports the original release environment and read-only provider requests.
+Use `historical-release v1|v2 TAGGED_SOURCE verify` for a full verification, `roster` for the local
+package directory, `confirm-replay ARCHIVE_NAME` for a NuGet conflict, and `npm-replay-state` for the
+revision-two Contracts tarball. Use the original workflow's `RELEASE_*` dispatch values, Buildkite
+organization, pipeline and pipeline ID, package directory, and optional GitHub step summary. Full
+verification reads the Buildkite token from `BUILDKITE_RELEASE_READ_TOKEN`. Revision two also reads
+the controller enrollment from `BIFROST_RELEASE_CONTROL_SHA` and the Contracts version from the tagged
+source. The verifier uses GET requests for Buildkite and the registries. It forwards authorization only
+to the Buildkite API, requests a fresh redirect on a storage retry, and stages verified bytes before installing
+the complete directory. For an inspectable capture of the Buildkite responses alone, use
+`historical-handoff acquire CAPTURE EMPTY_OUTPUT` with just the dispatched `dispatch.json` in the capture directory.
 ## Migrating a portable calendar
 
 The legacy portable definition coalesces missed occurrences by default. Set

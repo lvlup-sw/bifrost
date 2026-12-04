@@ -96,6 +96,7 @@ internal sealed partial class ParityScenario(string requestId, bool full)
         if (report)
         {
             Console.WriteLine($"occurrence_state={receipt.Status}");
+            if (receipt.Reason is { } reason) Console.WriteLine($"occurrence_reason={reason}");
             if (receipt.WorkId is { } workId)
             {
                 Console.WriteLine($"work_id={workId:D}");

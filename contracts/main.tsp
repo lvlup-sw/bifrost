@@ -668,3 +668,31 @@ model JobExternalWaitHistoryV1 {
   @maxItems(200) entries: JobExternalWaitV1[];
   nextAfter?: SequenceNumber;
 }
+
+@doc("A committed mutation of one native durable work receipt. Each revision retains the state known at that mutation.")
+model JobWorkHistoryEntryV1 {
+  revision: SequenceNumber;
+  kind: string;
+  recordedAt: UtcInstant;
+  state?: string;
+  attempts?: NonnegativeInteger;
+  failureCount?: NonnegativeInteger;
+  waitCount?: NonnegativeInteger;
+  waitReason?: string;
+  nextEligibleAt?: UtcInstant;
+  externalDeadline?: UtcInstant;
+  dependencyPermitHeld?: boolean;
+  decisionId?: DashedUuid;
+  reconciledBy?: string;
+  evidence?: string;
+  failureCode?: string;
+}
+
+@doc("One work-scoped sequence across admission, lease, supervisor and outcome writes. Older work can have a partial recorded prefix.")
+model JobWorkHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  recordedFromAdmission: boolean;
+  @maxItems(200) entries: JobWorkHistoryEntryV1[];
+  nextAfter?: SequenceNumber;
+}

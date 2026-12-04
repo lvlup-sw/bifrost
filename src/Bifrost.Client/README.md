@@ -66,3 +66,7 @@ increase its observation count while preserving the failure budget.
 
 
 `FindDependencyHistoryAsync(tenant, job, workId, after, limit)` returns current retained dependency ownership and a page of committed supervisor transitions. Use `nextAfter` for the next page. `recordedFromFirstLaunch` is false for work whose earlier launches predate recording. The dispatcher authorizes the original receipt on each read. Claim-only capacity is released on park and is excluded from retained ownership.
+
+`Inspection.FindWorkHistoryAsync(tenant, job, workId, after, limit)` pages the immutable native work timeline by its exclusive, per-work revision. The revision orders admission, lease grants and observed expirations, supervisor state and committed outcomes in their PostgreSQL write order. Each entry carries the state, counters and external dependency facts known at that revision. The failure code uses the native classifications `ExecutionFailed` and `DeadlineElapsed`. Reconciliation identity and evidence require the current grant for that exact decision.
+
+Existing native receipts can have `recordedFromAdmission: false`; earlier mutations have no shared revision and cannot be backfilled from timestamps. Quiesce pre-v17 writers before admitting new work for a complete cutover. Read portable archive receipts with `ReadArchivedHistoryAsync` to retain their original revisions, state codes and source-defined failure codes.

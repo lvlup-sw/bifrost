@@ -182,7 +182,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     {
                         var refused = prior with { Phase = SupervisorLaunchPhase.Closed, ClosedAt = now, Outcome = AllocationOutcomeKind.ReviewRequired,
                             Reason = "The yielded handler lacks current authority for another effect observation." };
-                        refused = RecordDependencyTransition(context, refused, now.Value);
+                        refused = await RecordDependencyTransitionAsync(context, refused, now.Value, ct).ConfigureAwait(false);
                         await RecordSupervisorStateAsync(context.Transaction, refused, ct).ConfigureAwait(false);
                         var refusedBudget = await LockBudgetAsync(context, ct).ConfigureAwait(false);
                         StoreClosure(context, refusedBudget, prior, refused, prior.ActualSpend!.Value);
@@ -272,8 +272,8 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     throw new InvalidOperationException("The resumable handler must retain its exact original effect or effect-free declaration.");
                 if (resume)
                 {
-                    last = RecordDependencyTransition(context, last! with { Phase = SupervisorLaunchPhase.Closed,
-                        ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value);
+                    last = await RecordDependencyTransitionAsync(context, last! with { Phase = SupervisorLaunchPhase.Closed,
+                        ClosedAt = now, Outcome = AllocationOutcomeKind.Succeeded, DependencyHeld = false }, now.Value, ct).ConfigureAwait(false);
                     context.Documents.Store(last);
                 }
 
@@ -296,7 +296,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     DependencyHeld = visit.Route.DependencyQuota is not null,
                     ReleaseDependencyWhileParked = visit.ExternalWork is { } external ? !external.RetainDependencyPermit : visit.Route.ReleaseDependencyWhileParked,
                 };
-                launch = RecordDependencyTransition(context, launch, now.Value);
+                launch = await RecordDependencyTransitionAsync(context, launch, now.Value, ct).ConfigureAwait(false);
                 await RecordSupervisorStateAsync(context.Transaction, launch, ct).ConfigureAwait(false);
                 context.Documents.Insert(launch);
                 context.Documents.Store(budget with { Cpu = budget.Cpu + 1, Providers = budget.Providers + 1, Spend = budget.Spend + limits.LaunchSpend });
@@ -451,7 +451,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 Reason = "The retired launch was stopped by the supervisor.",
                 ClosedAt = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false),
             };
-            retired = RecordDependencyTransition(context, retired, retired.ClosedAt!.Value);
+            retired = await RecordDependencyTransitionAsync(context, retired, retired.ClosedAt!.Value, ct).ConfigureAwait(false);
             await RecordSupervisorStateAsync(context.Transaction, retired, ct).ConfigureAwait(false);
             StoreClosure(context, budget, launch, retired, actualSpend);
             await context.ObserveWriteAsync("supervisor-retired-launch-closed", ct).ConfigureAwait(false);
@@ -530,7 +530,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     WaitReason = reason,
                     WaitCount = launch.WaitCount + 1,
                 };
-                waiting = RecordDependencyTransition(context, waiting, now!.Value);
+                waiting = await RecordDependencyTransitionAsync(context, waiting, now!.Value, ct).ConfigureAwait(false);
                 await RecordSupervisorStateAsync(context.Transaction, waiting, ct).ConfigureAwait(false);
                 context.Documents.Store(waiting);
             }
@@ -613,7 +613,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 ResultJson = resultJson,
                 InferenceCandidate = outcome == AllocationOutcomeKind.Succeeded ? candidate : null,
             };
-            closed = RecordDependencyTransition(context, closed, now!.Value);
+            closed = await RecordDependencyTransitionAsync(context, closed, now!.Value, ct).ConfigureAwait(false);
             await RecordSupervisorStateAsync(context.Transaction, closed, ct).ConfigureAwait(false);
             StoreClosure(context, budget, launch, closed, actualSpend);
             await context.ObserveWriteAsync("supervisor-launch-closed", ct).ConfigureAwait(false);
@@ -635,12 +635,38 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             (work.ActiveGeneration > address.Generation || work.CurrentOutcome is not null);
     }
 
-    private static WorkflowSupervisorLaunch RecordDependencyTransition(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, DateTimeOffset at)
+    private static async Task<WorkflowSupervisorLaunch> RecordDependencyTransitionAsync(WorkflowTransactionContext context, WorkflowSupervisorLaunch launch, DateTimeOffset at, CancellationToken cancellationToken)
     {
         long revision = checked(launch.DependencyRevision + 1);
         var transition = new WorkflowDependencyTransition($"{launch.WorkId:N}/{revision}", launch.WorkId, revision, launch.Number, at,
             launch.Phase, launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome is null,
             HasRetainedPermit(launch), launch.WaitCount);
+        var state = launch.Phase switch
+        {
+            SupervisorLaunchPhase.Reserved => "running",
+            SupervisorLaunchPhase.ExternalWait => "external-wait",
+            _ when launch.RetryAt.HasValue => "retry-pending",
+            _ => "launch-closed",
+        };
+        await using var command = new NpgsqlCommand("""
+            SELECT strategos_allocation.record_work_history($1, $2, $3, $4, jsonb_build_object(
+                'state', $3::text, 'waits', $5::bigint, 'waitReason', $6::text, 'eligible', $7::timestamptz,
+                'deadline', $8::timestamptz, 'permit', $9::boolean, 'launch', $10::integer,
+                'failureCode', CASE WHEN $11 THEN 'ExecutionFailed' END), $11)
+            """, context.Transaction.Connection, context.Transaction);
+        command.Parameters.AddWithValue(launch.Request.Address.Tenant);
+        command.Parameters.AddWithValue(launch.WorkId);
+        command.Parameters.AddWithValue(state);
+        command.Parameters.AddWithValue(at);
+        command.Parameters.AddWithValue(checked((launch.Request.DurableProgress?.WaitCount ?? 0) + launch.WaitCount));
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.Text, (object?)launch.WaitReason ?? DBNull.Value);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)(launch.RetryAt ??
+            (launch.Phase == SupervisorLaunchPhase.ExternalWait ? launch.RecheckAt : null)) ?? DBNull.Value);
+        command.Parameters.AddWithValue(NpgsqlTypes.NpgsqlDbType.TimestampTz, (object?)launch.ExternalDeadline ?? DBNull.Value);
+        command.Parameters.AddWithValue(transition.PermitHeld);
+        command.Parameters.AddWithValue(launch.Number);
+        command.Parameters.AddWithValue(launch.Phase == SupervisorLaunchPhase.Closed && launch.Outcome == AllocationOutcomeKind.Failed);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         context.Documents.Insert(transition);
         return launch with { DependencyRevision = revision };
     }

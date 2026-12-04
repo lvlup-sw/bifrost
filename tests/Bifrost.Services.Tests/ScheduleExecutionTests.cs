@@ -321,6 +321,7 @@ public sealed class ScheduleExecutionTests
 
             var refused = (await operations.ReadOccurrenceAsync(scope, second.OccurrenceId!, limit.Token))!;
             await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+            await Assert.That(refused.Reason).IsEqualTo("Full");
             await Assert.That(refused.WorkId).IsNull();
             await Assert.That(health.Read()).IsEqualTo(new LocalScheduleHealthSnapshot(LocalScheduleHealthState.Running, 2, 1));
         }

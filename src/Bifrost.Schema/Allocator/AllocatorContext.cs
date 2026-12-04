@@ -33,6 +33,26 @@ internal partial class AllocatorContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<WorkHistoryRecord>(entity =>
+        {
+            entity.ToTable("work_history", "strategos_allocation", table =>
+                table.HasCheckConstraint("work_history_revision_check", "(revision > 0)"));
+            entity.HasKey(e => new { e.Tenant, e.WorkId, e.Revision }).HasName("work_history_pkey");
+            entity.HasOne<Intent>().WithMany().HasPrincipalKey(i => new { i.Tenant, i.WorkId })
+                .HasForeignKey(e => new { e.Tenant, e.WorkId }).OnDelete(DeleteBehavior.ClientSetNull)
+                .HasConstraintName("work_history_tenant_work_id_fkey");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.WorkId).HasColumnName("work_id");
+            entity.Property(e => e.Revision).HasColumnName("revision");
+            entity.Property(e => e.Kind).HasColumnName("kind");
+            entity.Property(e => e.RecordedAt).HasColumnName("recorded_at");
+            entity.Property(e => e.Snapshot).HasColumnName("snapshot").HasColumnType("jsonb");
+            entity.Property(e => e.FromAdmission).HasColumnName("from_admission");
+            entity.Property(e => e.DecisionId).HasColumnName("decision_id");
+            entity.Property(e => e.Actor).HasColumnName("actor");
+            entity.Property(e => e.Evidence).HasColumnName("evidence");
+        });
+
         modelBuilder.Entity<AttemptEvent>(entity =>
         {
             entity.HasKey(e => new { e.Tenant, e.WorkId, e.Sequence }).HasName("attempt_event_pkey");
