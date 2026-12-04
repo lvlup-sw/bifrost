@@ -18,7 +18,7 @@ export const DATA_MODULES = [
     published: "design-units/lifecycle.json",
     // The doc comment of the constant.
     summary:
-      "The lifecycle of a design unit as a table: its states, and the event type of the ledger row " +
-      "that moves a unit from one state to the next.",
+      "The lifecycle of a design unit as a table: its states, the facts of a unit that the guards read, " +
+      "and each transition with the event type of the ledger row that triggers it and its guard.",
   },
 ];
