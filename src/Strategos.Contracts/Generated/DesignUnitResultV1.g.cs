@@ -26,12 +26,12 @@ public sealed class DesignUnitResultV1JsonConverter : JsonConverter<DesignUnitRe
         var root = document.RootElement;
         if (root.ValueKind != JsonValueKind.Object) throw new JsonException("Expected a structural union object.");
         var match = -1;
-        if (root.TryGetProperty("kind", out var token0Kind) && token0Kind.ValueKind == JsonValueKind.String && token0Kind.GetString() == "task" && root.TryGetProperty("reference", out _) && root.TryGetProperty("batchId", out _) && root.TryGetProperty("status", out _) && root.TryGetProperty("evidence", out _) && root.TryGetProperty("verification", out _) && root.TryGetProperty("integrationTip", out _) && root.TryGetProperty("choices", out _))
+        if (root.TryGetProperty("kind", out var token0Kind) && token0Kind.ValueKind == JsonValueKind.String && token0Kind.GetString() == "task" && root.TryGetProperty("reference", out _) && root.TryGetProperty("batchId", out _) && root.TryGetProperty("status", out _) && root.TryGetProperty("evidence", out _) && root.TryGetProperty("verification", out _) && root.TryGetProperty("choices", out _))
         {
             if (match != -1) throw new JsonException("Ambiguous structural union.");
             match = 0;
         }
-        if (root.TryGetProperty("kind", out var token1Kind) && token1Kind.ValueKind == JsonValueKind.String && token1Kind.GetString() == "requirement" && root.TryGetProperty("reference", out _) && root.TryGetProperty("batchId", out _) && root.TryGetProperty("evidence", out _) && root.TryGetProperty("integrationTip", out _))
+        if (root.TryGetProperty("kind", out var token1Kind) && token1Kind.ValueKind == JsonValueKind.String && token1Kind.GetString() == "requirement" && root.TryGetProperty("reference", out _) && root.TryGetProperty("batchId", out _) && root.TryGetProperty("evidence", out _))
         {
             if (match != -1) throw new JsonException("Ambiguous structural union.");
             match = 1;

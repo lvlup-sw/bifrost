@@ -13,7 +13,8 @@ namespace Strategos.Contracts.Generated;
 
 /// <summary>
 /// The result of a requirement: the fold of the results of its tasks. It holds
-/// the evidence and the integration tip of the batch.
+/// the evidence and, when the settlement observed one, the integration tip of
+/// the batch.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DesignRequirementResultV1 : DesignUnitResultV1, IJsonOnDeserialized, IJsonOnSerializing
@@ -47,11 +48,11 @@ public sealed record DesignRequirementResultV1 : DesignUnitResultV1, IJsonOnDese
     public IReadOnlyList<DesignEvidenceV1> Evidence { get; init; } = default!;
 
     /// <summary>
-    /// The integration tip that the settlement observed.
+    /// The integration tip that the settlement observed. Omitted when the
+    /// settlement observed none, as on a task result.
     /// </summary>
     [JsonPropertyName("integrationTip")]
-    [JsonRequired]
-    public string IntegrationTip { get; init; } = default!;
+    public string? IntegrationTip { get; init; }
 
     void IJsonOnDeserialized.OnDeserialized() =>
         ValidateRequiredReferences();
@@ -65,7 +66,6 @@ public sealed record DesignRequirementResultV1 : DesignUnitResultV1, IJsonOnDese
         global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(Reference, "DesignRequirementResultV1.reference");
         global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(BatchId, "DesignRequirementResultV1.batchId");
         global::Strategos.Contracts.ContractJsonValidation.RequireNoNullElements(Evidence, "DesignRequirementResultV1.evidence");
-        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(IntegrationTip, "DesignRequirementResultV1.integrationTip");
         if (Kind != "requirement")
         {
             throw new global::System.Text.Json.JsonException("DesignRequirementResultV1.kind violates its declared constraint.");

@@ -86,6 +86,35 @@
     "rule": "A failed verification names the leaf that failed."
   },
   {
+    "name": "task-result-without-integration-tip",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/status": "failed",
+      "/evidence": [],
+      "/verification": [
+        {
+          "outcome": "failed",
+          "failedLeaf": "unit-tests"
+        }
+      ],
+      "/choices": []
+    },
+    "unset": [
+      "/integrationTip"
+    ],
+    "valid": true,
+    "rule": "A task result has no integration tip when the settlement observed none, as for a batch that accepted no task."
+  },
+  {
+    "name": "requirement-result-without-integration-tip",
+    "base": "DesignUnitResultV1/requirement.json",
+    "unset": [
+      "/integrationTip"
+    ],
+    "valid": true,
+    "rule": "A requirement result has no integration tip when the capsule has no integration."
+  },
+  {
     "name": "requirement-touches-files",
     "base": "DesignUnitV1/requirement.json",
     "set": {

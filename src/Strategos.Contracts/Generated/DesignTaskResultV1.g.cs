@@ -60,11 +60,13 @@ public sealed record DesignTaskResultV1 : DesignUnitResultV1, IJsonOnDeserialize
     public IReadOnlyList<DesignVerificationV1> Verification { get; init; } = default!;
 
     /// <summary>
-    /// The integration tip that the settlement observed.
+    /// The integration tip that the settlement observed. Omitted when the
+    /// settlement observed none, for example when the compiler or the settlement
+    /// contract of the capsule has no integration, or when the batch accepted no
+    /// task.
     /// </summary>
     [JsonPropertyName("integrationTip")]
-    [JsonRequired]
-    public string IntegrationTip { get; init; } = default!;
+    public string? IntegrationTip { get; init; }
 
     /// <summary>
     /// Each choice that the agent stated in the claim. Empty when it stated none.
@@ -86,7 +88,6 @@ public sealed record DesignTaskResultV1 : DesignUnitResultV1, IJsonOnDeserialize
         global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(BatchId, "DesignTaskResultV1.batchId");
         global::Strategos.Contracts.ContractJsonValidation.RequireNoNullElements(Evidence, "DesignTaskResultV1.evidence");
         global::Strategos.Contracts.ContractJsonValidation.RequireNoNullElements(Verification, "DesignTaskResultV1.verification");
-        global::Strategos.Contracts.ContractJsonValidation.RequireNotNull(IntegrationTip, "DesignTaskResultV1.integrationTip");
         global::Strategos.Contracts.ContractJsonValidation.RequireNoNullElements(Choices, "DesignTaskResultV1.choices");
         if (Kind != "task")
         {

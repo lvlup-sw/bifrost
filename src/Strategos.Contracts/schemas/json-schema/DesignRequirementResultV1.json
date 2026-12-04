@@ -31,16 +31,15 @@
             "type": "string",
             "minLength": 1,
             "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
-            "description": "The integration tip that the settlement observed."
+            "description": "The integration tip that the settlement observed. Omitted when the\nsettlement observed none, as on a task result."
         }
     },
     "required": [
         "kind",
         "reference",
         "batchId",
-        "evidence",
-        "integrationTip"
+        "evidence"
     ],
-    "description": "The result of a requirement: the fold of the results of its tasks. It holds\nthe evidence and the integration tip of the batch.",
+    "description": "The result of a requirement: the fold of the results of its tasks. It holds\nthe evidence and, when the settlement observed one, the integration tip of\nthe batch.",
     "additionalProperties": false
 }

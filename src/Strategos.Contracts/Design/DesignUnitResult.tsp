@@ -120,10 +120,15 @@ model DesignTaskResultV1 {
   /** The verification results of the task. Empty when no verification ran. */
   verification: DesignVerificationV1[];
 
-  /** The integration tip that the settlement observed. */
+  /**
+   * The integration tip that the settlement observed. Omitted when the
+   * settlement observed none, for example when the compiler or the settlement
+   * contract of the capsule has no integration, or when the batch accepted no
+   * task.
+   */
   @minLength(1)
   @pattern(designCommitPattern)
-  integrationTip: string;
+  integrationTip?: string;
 
   /** Each choice that the agent stated in the claim. Empty when it stated none. */
   choices: DesignChoiceV1[];
@@ -131,7 +136,8 @@ model DesignTaskResultV1 {
 
 /**
  * The result of a requirement: the fold of the results of its tasks. It holds
- * the evidence and the integration tip of the batch.
+ * the evidence and, when the settlement observed one, the integration tip of
+ * the batch.
  */
 @extension("additionalProperties", false)
 model DesignRequirementResultV1 {
@@ -142,10 +148,13 @@ model DesignRequirementResultV1 {
   /** The evidence of the tasks of the requirement. */
   evidence: DesignEvidenceV1[];
 
-  /** The integration tip that the settlement observed. */
+  /**
+   * The integration tip that the settlement observed. Omitted when the
+   * settlement observed none, as on a task result.
+   */
   @minLength(1)
   @pattern(designCommitPattern)
-  integrationTip: string;
+  integrationTip?: string;
 }
 
 /** The result of a delegated decision: what the agent chose. */

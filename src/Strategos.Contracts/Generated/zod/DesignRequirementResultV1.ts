@@ -13,7 +13,7 @@ export const DesignRequirementResultV1Schema = z.strictObject({
     "reference": z.string().min(1).regex(new RegExp("^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$")),
     "batchId": z.string().min(1).regex(new RegExp("\\S")),
     "evidence": z.array(DesignEvidenceV1Schema),
-    "integrationTip": z.string().min(1).regex(new RegExp("^[0-9a-f]{40}(?:[0-9a-f]{24})?$")),
+    "integrationTip": z.string().min(1).regex(new RegExp("^[0-9a-f]{40}(?:[0-9a-f]{24})?$")).optional(),
   });
 
 export type DesignRequirementResultV1 = z.infer<typeof DesignRequirementResultV1Schema>;

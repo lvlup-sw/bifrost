@@ -42,7 +42,7 @@
             "type": "string",
             "minLength": 1,
             "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
-            "description": "The integration tip that the settlement observed."
+            "description": "The integration tip that the settlement observed. Omitted when the\nsettlement observed none, for example when the compiler or the settlement\ncontract of the capsule has no integration, or when the batch accepted no\ntask."
         },
         "choices": {
             "type": "array",
@@ -59,7 +59,6 @@
         "status",
         "evidence",
         "verification",
-        "integrationTip",
         "choices"
     ],
     "description": "The result of a task: what settle holds for its claim.",

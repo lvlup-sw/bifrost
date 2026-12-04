@@ -18,7 +18,7 @@ export const DesignTaskResultV1Schema = z.strictObject({
     "status": DesignTaskClaimStatusV1Schema,
     "evidence": z.array(DesignEvidenceV1Schema),
     "verification": z.array(DesignVerificationV1Schema),
-    "integrationTip": z.string().min(1).regex(new RegExp("^[0-9a-f]{40}(?:[0-9a-f]{24})?$")),
+    "integrationTip": z.string().min(1).regex(new RegExp("^[0-9a-f]{40}(?:[0-9a-f]{24})?$")).optional(),
     "choices": z.array(DesignChoiceV1Schema),
   });
 
