@@ -9,6 +9,7 @@ public static partial class InstalledRenderer
     {
         var pool = service.Pool("logical");
         service.Job("double", 1, new Schema<int>("number"), new Schema<int>("number"))
-            .In(pool).Handler("double.execute").RequiresDependency(Dependency);
+            .In(pool).Handler("double.execute").RequiresDependency(Dependency)
+            .RetryDurableStandaloneAttempts(2, TimeSpan.FromSeconds(1));
     }
 }

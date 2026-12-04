@@ -17,6 +17,7 @@ public sealed class JobBuilder<TRequest, TResult>
     private JobRecovery recovery;
     private string? dependency;
     private TimeSpan? retention;
+    private RetryPolicy? standaloneRetry;
     private BindingReference? handler;
 
     internal JobBuilder(ServiceBuilder service, VersionedKey key, Schema<TRequest> input, Schema<TResult> result)
@@ -54,6 +55,17 @@ public sealed class JobBuilder<TRequest, TResult>
         return this;
     }
 
+    /// <summary>Sets the attempt limit and delay for a durable standalone invocation of this job.</summary>
+    /// <remarks>The supervisor must confirm termination and safe effect replay before another attempt.
+    /// Workflow nodes retain their own retry policy. The default is one attempt.</remarks>
+    public JobBuilder<TRequest, TResult> RetryDurableStandaloneAttempts(int maxAttempts, TimeSpan delay)
+    {
+        PortablePlatform.ThrowIfNegativeOrZero(maxAttempts, nameof(maxAttempts));
+        PortablePlatform.ThrowIfLessThan(delay, TimeSpan.Zero, nameof(delay));
+        this.standaloneRetry = new(maxAttempts, delay);
+        return this;
+    }
+
     /// <summary>Declares a dependency whose limits are supplied by deployment.</summary>
     public JobBuilder<TRequest, TResult> RequiresDependency(string dependency)
     {
@@ -84,5 +96,8 @@ public sealed class JobBuilder<TRequest, TResult>
         this.recovery,
         this.dependency,
         this.retention,
-        this.handler ?? ServiceBuilder.DeclareBinding(this.Key.Name, this.Result.Id, this.Input.Id));
+        this.handler ?? ServiceBuilder.DeclareBinding(this.Key.Name, this.Result.Id, this.Input.Id))
+    {
+        StandaloneRetry = this.standaloneRetry,
+    };
 }

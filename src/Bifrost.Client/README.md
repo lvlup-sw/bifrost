@@ -63,3 +63,6 @@ wait reason, next check, original external deadline, and number of polls observe
 under the same launch. The page carries the retained work receipt. Use its
 `NextAfter` launch number for continuation. Repeated polls in one launch
 increase its observation count while preserving the failure budget.
+
+
+`FindDependencyHistoryAsync(tenant, job, workId, after, limit)` returns current retained dependency ownership and a page of committed supervisor transitions. Use `nextAfter` for the next page. `recordedFromFirstLaunch` is false for work whose earlier launches predate recording. The dispatcher authorizes the original receipt on each read. Claim-only capacity is released on park and is excluded from retained ownership.

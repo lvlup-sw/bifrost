@@ -265,6 +265,24 @@ public sealed record JobCapabilitiesV1(
     bool Scheduling,
     bool Management);
 
+/// <summary>Current retained permit ownership and the available immutable supervisor transitions for this receipt.</summary>
+public sealed record JobDependencyHistoryV1(
+    long SchemaVersion,
+    ReceiptV1 Receipt,
+    bool PermitHeld,
+    bool RecordedFromFirstLaunch,
+    JobDependencyTransitionV1[] Entries,
+    long? NextAfter = null);
+
+/// <summary>A committed supervisor transition and retained dependency ownership at this revision.</summary>
+public sealed record JobDependencyTransitionV1(
+    long Revision,
+    long Launch,
+    DateTimeOffset RecordedAt,
+    JobWorkerLaunchStateV1 State,
+    bool PermitHeld,
+    long WaitCount);
+
 /// <summary>The recorded result of a committed replacement decision.</summary>
 public sealed record JobEffectFreeRerunReceiptWireV1(
     long SchemaVersion,
@@ -658,6 +676,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobAttemptHistoryV1))]
 [JsonSerializable(typeof(JobAttemptHistoryV2))]
 [JsonSerializable(typeof(JobCapabilitiesV1))]
+[JsonSerializable(typeof(JobDependencyHistoryV1))]
+[JsonSerializable(typeof(JobDependencyTransitionV1))]
 [JsonSerializable(typeof(JobEffectFreeRerunReceiptWireV1))]
 [JsonSerializable(typeof(JobEffectFreeRerunRequestWireV1))]
 [JsonSerializable(typeof(JobExternalWaitHistoryV1))]

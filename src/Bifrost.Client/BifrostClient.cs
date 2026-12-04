@@ -242,6 +242,24 @@ public sealed partial class BifrostClient
             ? page : throw new HttpRequestException("The server returned an invalid external wait history.");
     }
 
+    /// <summary>Reads the retained permit and committed dependency transitions from an exact retained work receipt.</summary>
+    public async Task<JobDependencyHistoryV1?> FindDependencyHistoryAsync(string tenant, JobKeyV1 job, Guid workId,
+        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        ValidateWorkId(job, workId);
+        if (!JobOutcomeHistoryPaging.IsValid(after, limit))
+        {
+            throw new ArgumentOutOfRangeException(nameof(limit));
+        }
+
+        var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.DependencyHistoryPath(job, workId, after, limit);
+        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        var page = await ReadJobResponseAsync<JobDependencyHistoryV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
+            ? page : throw new HttpRequestException("The server returned an invalid dependency history.");
+    }
+
     /// <summary>Finds authorized retained work from one native physical allocation pool.</summary>
     /// <remarks>Use the returned cursor with the same query and credentials to read the next page.</remarks>
     public Task<JobPoolSearchPageV1?> SearchPoolAsync(JobPoolSearchV1 query, CancellationToken cancellationToken = default) =>

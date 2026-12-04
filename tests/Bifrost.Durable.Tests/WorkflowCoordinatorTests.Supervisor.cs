@@ -280,7 +280,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ExactReconciledRetryUsesTheSameEffectIdentityAndSeparateLaunch()
     {
         var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = WorkerEffectDecision.SafeToRetry };
-        var limits = NewSupervisorLimits();
+        var limits = NewSupervisorLimits() with { IncludeHandlerProgress = true };
         await using var fixture = await Fixture.StartAsync(supervisedRunner: runner, supervisedLimits: limits, supervisedRetry: true);
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
@@ -297,6 +297,8 @@ public sealed partial class WorkflowCoordinatorTests
         var next = await supervisor.AdvanceAsync(claim);
         await Assert.That(next.LaunchId).IsNotEqualTo(original.LaunchId);
         await Assert.That(runner.EffectIdFor(next.LaunchId!.Value)).IsEqualTo(runner.EffectIdFor(original.LaunchId.Value));
+        await Assert.That(runner.ProgressFor(original.LaunchId.Value)).IsEqualTo(new DurableAttemptProgress(1, 0, 0, null));
+        await Assert.That(runner.ProgressFor(next.LaunchId.Value)).IsEqualTo(new DurableAttemptProgress(1, 1, 0, null));
         runner.Fail(next.LaunchId.Value);
         await Assert.That((await supervisor.AdvanceAsync(claim)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await Assert.That(runner.StartCount).IsEqualTo(2);
@@ -727,6 +729,8 @@ public sealed partial class WorkflowCoordinatorTests
             .FirstOrDefault(value => value.Request.Address == address).Request?.LaunchId;
 
         public int CountFor(DispatchAddress address) => this.launches.Values.Count(value => value.Request.Address == address);
+
+        public DurableAttemptProgress? ProgressFor(Guid launchId) => this.launches[launchId].Request.DurableProgress;
 
         public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 

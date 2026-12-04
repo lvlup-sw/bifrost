@@ -61,6 +61,11 @@ internal static class NamedDependencies
                 throw new InvalidOperationException("The worker started a duplicate or unidentified job.");
             }
 
+            if (input is >= 5000 and <= 5002 && attempt.DurableProgress is not { Attempt: >= 1, WaitCount: 0, FailureCount: 0, ExternalDeadline: not null })
+                throw new InvalidOperationException("Typed handler lacked its pinned durable counters and original external horizon.");
+            if (input == 5002 && attempt.DurableProgress!.ExternalDeadline < DateTimeOffset.UtcNow.AddSeconds(50))
+                throw new InvalidOperationException("The handler substituted its execution cutoff for the longer external horizon.");
+
             if (input is 1 or 3)
             {
                 await resume.Task.WaitAsync(token);
@@ -103,7 +108,7 @@ internal static class NamedDependencies
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
-                    TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)));
+                    TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
@@ -408,34 +413,36 @@ internal static class NamedDependencies
             await history.ExecuteNonQueryAsync(ct);
         }
 
-        var table = partition + "doc.mt_doc_workflowdependencybucket";
-        // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
-        await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
+        foreach (var table in new[] { partition + "doc.mt_doc_workflowdependencybucket", partition + "doc.mt_doc_workflowdependencytransition" })
         {
-            await remove.ExecuteNonQueryAsync(ct);
-        }
-        await GrantAsync();
-        using (var old = createRuntime())
-        {
-            try
+            // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
+            await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
             {
-                await old.StartAsync(ct);
-                throw new InvalidOperationException("Named-resource listeners started without the quota table.");
+                await remove.ExecuteNonQueryAsync(ct);
             }
-            catch (Exception error) when (MissingTable(error))
+            await GrantAsync();
+            using (var old = createRuntime())
             {
+                try
+                {
+                    await old.StartAsync(ct);
+                    throw new InvalidOperationException("Named-resource listeners started without the quota table.");
+                }
+                catch (Exception error) when (MissingTable(error))
+                {
+                }
+            }
+            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await GrantAsync();
+            await using var runtime = new NpgsqlConnection(restricted);
+            await runtime.OpenAsync(ct);
+            await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, '{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
+            if (await check.ExecuteScalarAsync(ct) is not true)
+            {
+                throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
             }
         }
-        await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
-        await GrantAsync();
-        await using var runtime = new NpgsqlConnection(restricted);
-        await runtime.OpenAsync(ct);
-        await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, '{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
-        if (await check.ExecuteScalarAsync(ct) is not true)
-        {
-            throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
-        }
-        Console.WriteLine("PASS missing quota table prevented host startup, migration owner upgraded document storage, and runtime has DML-only grants.");
+        Console.WriteLine("PASS missing quota and transition tables each prevented host startup, migration owner upgraded document storage, and runtime has DML-only grants.");
     }
 
     private static bool MissingTable(Exception error) =>

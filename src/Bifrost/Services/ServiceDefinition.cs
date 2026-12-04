@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 
 #if STRATEGOS_ANALYZER
 namespace Strategos.Generators.ServiceModel;
@@ -94,7 +95,12 @@ public sealed record JobDefinition(
     JobRecovery Recovery,
     string? Dependency,
     TimeSpan? ReceiptRetention,
-    BindingReference? Handler);
+    BindingReference? Handler)
+{
+    /// <summary>The authored retry policy for durable standalone invocations, when supplied.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RetryPolicy? StandaloneRetry { get; init; }
+}
 
 /// <summary>Controls whether ambiguous attempts may be replayed.</summary>
 public enum JobRecovery

@@ -95,6 +95,13 @@ public static partial class JobHttpEndpoints
                     ReadExternalWaitHistoryAsync(context, new(service, job, version), workId));
         }
 
+        if (registered?.IsService(typeof(IRemoteJobDependencyHistory)) == true)
+        {
+            group.MapGet(JobHttpProtocol.DependencyHistoryPattern,
+                (HttpContext context, string service, string job, long version, Guid workId) =>
+                    ReadDependencyHistoryAsync(context, new(service, job, version), workId));
+        }
+
         if (registered?.IsService(typeof(IRemoteJobWorkerLaunchHistory)) == true)
         {
             group.MapGet(JobHttpProtocol.WorkerLaunchHistoryPattern,

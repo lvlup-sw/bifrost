@@ -41,6 +41,8 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
     public WorkflowWorkClass? WorkClass { get; init; }
 
+    internal RetryPolicy? StandaloneRetry { get; init; }
+
     internal PoolWorkClass AllocationClass => WorkClass switch
     {
         WorkflowWorkClass.Batch => PoolWorkClass.Batch,
@@ -193,7 +195,11 @@ public sealed class DurableDispatchRoutes
             }
 
             return (route.GraphDigest, route.Job);
-        }, route => route with { LogicalDependency = null, Dependency = jobs[route.GraphDigest].Jobs[route.Job].Dependency });
+        }, route =>
+        {
+            var job = jobs[route.GraphDigest].Jobs[route.Job];
+            return route with { LogicalDependency = null, Dependency = job.Dependency, StandaloneRetry = job.StandaloneRetry };
+        });
 
         var quotas = new Dictionary<string, DurableDependencyQuota?>(StringComparer.Ordinal);
         foreach (var ((graph, job), route) in this.routes)

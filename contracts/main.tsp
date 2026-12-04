@@ -640,6 +640,27 @@ model JobExternalWaitV1 {
   closed: boolean;
 }
 
+@doc("A committed supervisor transition and retained dependency ownership at this revision.")
+model JobDependencyTransitionV1 {
+  revision: SequenceNumber;
+  launch: SequenceNumber;
+  recordedAt: UtcInstant;
+  state: JobWorkerLaunchStateV1;
+  permitHeld: boolean;
+  waitCount: NonnegativeInteger;
+}
+
+@doc("Current retained permit ownership and the available immutable supervisor transitions for this receipt.")
+model JobDependencyHistoryV1 {
+  schemaVersion: 1;
+  receipt: ReceiptV1;
+  permitHeld: boolean;
+  @doc("False when existing launches predate transition recording.")
+  recordedFromFirstLaunch: boolean;
+  @maxItems(200) entries: JobDependencyTransitionV1[];
+  nextAfter?: SequenceNumber;
+}
+
 @doc("A receipt-bound page of external waits, ordered by original launch number.")
 model JobExternalWaitHistoryV1 {
   schemaVersion: 1;

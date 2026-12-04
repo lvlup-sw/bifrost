@@ -94,7 +94,11 @@ public sealed class DurableStandaloneJobStore(
                     var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
                         activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
                     var intent = new DispatchIntent(run, "standalone", id, id, compiled.Key, compiled.InputSchema, compiled.ResultSchema,
-                        scope, deadline, [.. JsonSerializer.SerializeToUtf8Bytes(start.Input)]) { Executable = activation.Manifest.GetExecutable(compiled.Key) };
+                        scope, deadline, [.. JsonSerializer.SerializeToUtf8Bytes(start.Input)])
+                    {
+                        Executable = activation.Manifest.GetExecutable(compiled.Key),
+                        AuthoredRetry = routes.Find(run.GraphDigest, compiled.Key)?.StandaloneRetry,
+                    };
                     var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
                     var allocation = DurableDispatchRoutes.Request(visit);
                     var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,

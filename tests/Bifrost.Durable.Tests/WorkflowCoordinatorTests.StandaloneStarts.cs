@@ -16,6 +16,55 @@ namespace Strategos.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
+    [Arguments(false, WorkerEffectDecision.SafeToRetry, 1, AllocationOutcomeKind.Failed)]
+    [Arguments(true, WorkerEffectDecision.SafeToRetry, 2, AllocationOutcomeKind.Failed)]
+    [Arguments(true, WorkerEffectDecision.Unknown, 1, AllocationOutcomeKind.ReviewRequired)]
+    public async Task StandaloneRetriesOnlyWithAnAuthoredBudgetAndConfirmedSafeEffect(
+        bool retry, WorkerEffectDecision decision, int expectedAttempts, AllocationOutcomeKind terminal)
+    {
+        var service = Service.Create("one-job");
+        var schema = new Schema<int>(Schema);
+        var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
+        if (retry)
+        {
+            declaration.RetryDurableStandaloneAttempts(2, TimeSpan.Zero);
+        }
+
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        var job = compiled.Worker.Jobs.Single();
+        var key = new JobKeyV1(compiled.Worker.Header.ServiceKey, job.Key.Name, job.Key.Version);
+        var runner = new SupervisorRunner { LoseResponse = false, EffectDecision = decision };
+        await using var fixture = await Fixture.StartAsync(service: compiled, allocationLimits: new(4, 4),
+            supervisedRunner: runner, supervisedLimits: NewSupervisorLimits(), configureProducer: services =>
+            {
+                services.AddSingleton<IJobStartPolicy>(new ProducerPolicy());
+                services.AddSingleton(RemoteJobInput.Create(key, job.InputSchema, FixtureFairnessJson.Default.Int32));
+                services.AddDurableJobStarts(compiled.JobsFor(ServiceRole.Worker));
+            });
+        var supervisor = fixture.Supervisor;
+        runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
+        await using var scope = fixture.OpenEffectScope();
+        var caller = new RemoteJobPrincipal("retry-" + Guid.NewGuid().ToString("N"), "author");
+        var result = await scope.ServiceProvider.GetRequiredService<IStandaloneJobStore>()
+            .StartAsync(caller, new(1, key, "delivery", job.InputSchema, Json(2)), default);
+        await Assert.That(result).IsTypeOf<JobStartResult.Accepted>();
+        var start = (JobStartResult.Accepted)result;
+        var visit = (await fixture.ReadVisitAsync(Guid.Parse(start.Receipt.InvocationId)))!.Visit;
+        await Assert.That(visit.Intent.AuthoredRetry?.MaxAttempts).IsEqualTo(retry ? (int?)2 : null);
+        var claim = (await supervisor.ClaimAsync(visit.Intent.Address, Guid.Parse(start.Receipt.WorkId), default))!;
+        for (int attempt = 1; attempt <= expectedAttempts; attempt++)
+        {
+            var launch = await supervisor.AdvanceAsync(claim);
+            runner.Fail(launch.LaunchId!.Value);
+            var observed = await supervisor.AdvanceAsync(claim);
+            await Assert.That(observed.Disposition).IsEqualTo(attempt == expectedAttempts ? SupervisorDisposition.Committed : SupervisorDisposition.Waiting);
+        }
+
+        await Assert.That(runner.StartCount).IsEqualTo(expectedAttempts);
+        await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind).IsEqualTo(terminal);
+    }
+
+    [Test]
     public async Task StandaloneProducerCommitsOnceAndReadsOnlyItsRetainedFencedResult()
     {
         var service = Service.Create("one-job");

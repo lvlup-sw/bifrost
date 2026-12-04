@@ -20,6 +20,25 @@ public sealed class ServiceCompilerTests
         Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter() },
     };
 
+    [Test]
+    public async Task DurableStandaloneAttemptsRoundTripAndValidatePortableBudgets()
+    {
+        var declaration = Service.Create("standalone");
+        var number = new Schema<int>("number");
+        var job = declaration.Job("execute", 1, number, number).In(declaration.Pool("work")).Handler("execute");
+        var original = ServiceCompiler.Compile(declaration.Build()).Service!;
+        await Assert.That(original.PortableJson.Contains("standaloneRetry", StringComparison.Ordinal)).IsFalse();
+        job.RetryDurableStandaloneAttempts(5, TimeSpan.FromSeconds(3));
+        var authored = ServiceCompiler.Compile(declaration.Build()).Service!;
+        var imported = ServiceCompiler.CompileJson(authored.PortableJson).Service!;
+        await Assert.That(imported.Digest).IsEqualTo(authored.Digest);
+        await Assert.That(imported.Digest == original.Digest).IsFalse();
+        await Assert.That(imported.Dispatcher.Jobs.Single().StandaloneRetry).IsEqualTo(new RetryPolicy(5, TimeSpan.FromSeconds(3)));
+        var invalid = authored.Graph with { Jobs = [authored.Graph.Jobs.Single() with { StandaloneRetry = new(0, TimeSpan.Zero) }] };
+        await Assert.That(ServiceCompiler.Compile(invalid).Diagnostics.Any(d => d.Code == "BF103")).IsTrue();
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(job.RetryDurableStandaloneAttempts(1, TimeSpan.FromTicks(-1))));
+    }
+
     /// <summary>Validates the shared schedule grammar and normalizes omitted portable zones to UTC.</summary>
     /// <returns>A task that completes after the assertions have run.</returns>
     [Test]

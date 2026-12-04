@@ -28,6 +28,7 @@ internal static class JobHttpProtocol
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
     internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
+    internal const string DependencyHistoryPattern = WorkPattern + "/dependency-history";
     internal const string ExternalWaitHistoryPattern = WorkPattern + "/external-waits";
     internal const string WorkerLaunchHistoryPattern = WorkPattern + "/launches";
     internal const string OperationHeader = "Idempotency-Key";
@@ -133,6 +134,9 @@ internal static class JobHttpProtocol
         WorkPath(job, workId) + (includeFinished ? "/attempts/v2" : "/attempts") +
         string.Create(CultureInfo.InvariantCulture, $"?after={after}&limit={limit}");
 
+    internal static string DependencyHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/dependency-history?after={after}&limit={limit}");
+
     internal static string ExternalWaitHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/external-waits?after={after}&limit={limit}");
 
@@ -237,6 +241,20 @@ internal static class JobHttpProtocol
         }
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    internal static bool Matches(string tenant, JobKeyV1 job, Guid workId, long after, int limit, JobDependencyHistoryV1 page)
+    {
+        if (page.SchemaVersion != 1 || !Matches(job, workId, page.Receipt) || page.Receipt.TenantId != tenant ||
+            page.Entries is null || page.Entries.Length > limit) return false;
+        foreach (var item in page.Entries)
+        {
+            if (item is null || item.Revision <= after || item.Launch <= 0 || item.WaitCount < 0 || !Enum.IsDefined(item.State) ||
+                (item.PermitHeld && item.State is JobWorkerLaunchStateV1.Closed or JobWorkerLaunchStateV1.Retired)) return false;
+            after = item.Revision;
+        }
+
+        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == after);
     }
 
     internal static bool Matches(string tenant, JobKeyV1 job, Guid workId, long after, int limit, JobExternalWaitHistoryV1 page)

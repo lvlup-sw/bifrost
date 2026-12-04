@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Bifrost.Contracts;
 
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services.Compilation;
 
@@ -12,6 +13,9 @@ namespace Strategos.Durable.Workflow.Supervisor;
 /// <summary>Independent deployment limits for isolated job execution.</summary>
 public sealed record SupervisorLimits
 {
+    /// <summary>Enroll runners that accept dispatcher-recorded progress in their strict launch payload.</summary>
+    public bool IncludeHandlerProgress { get; init; }
+
     /// <summary>Configures a durable shared budget and its independent limits.</summary>
     public SupervisorLimits(string budget, int cpuSlots, int providerPermits, long spendLimit, long launchSpend,
         int waitSlots, TimeSpan externalWait, TimeSpan heartbeatLease, TimeSpan executionTimeout)
@@ -81,6 +85,9 @@ public sealed record IsolatedWorkerRequest(
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
+    /// <summary>The counters and external horizon pinned when the supervisor issued this handler invocation.</summary>
+    public DurableAttemptProgress? DurableProgress { get; init; }
+
     /// <summary>The independent epoch the runner must verify at actual container or effect acceptance.</summary>
     public RecoveryEpoch? RecoveryEpoch { get; init; }
 

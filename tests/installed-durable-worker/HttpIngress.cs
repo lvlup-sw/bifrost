@@ -39,6 +39,12 @@ internal static class HttpIngress
         using var rejection = JsonDocument.Parse(await invalidResponse.Content.ReadAsByteArrayAsync(ct));
         Require(invalidResponse.StatusCode == HttpStatusCode.BadRequest && rejection.RootElement.GetProperty("code").GetString() == "invalid_request",
             "missing key returns the stable invalid_request error before admission");
+        using var anonymous = new HttpClient { BaseAddress = http.BaseAddress };
+        var receiptKey = WireJson.Serialize(new JobStartKeyV1(1, job.Key, "one"));
+        using var lookup = new ByteArrayContent(receiptKey);
+        lookup.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        using var unauthenticated = await anonymous.PostAsync("/bifrost/v1/jobs/start/receipt", lookup, ct);
+        Require(unauthenticated.StatusCode == HttpStatusCode.Unauthorized, "receipt lookup requires authentication");
         using var viewer = Connect(app, new HttpClientHandler(), "viewer");
         Require(await new BifrostClient(viewer).Jobs(WorkerJson.Default.Options).RecoverAsync(job, "one", ct)
             is JobStartResult.Rejected { Reason: JobStartFailure.Forbidden }, "current actor grant protects replay");
@@ -85,6 +91,9 @@ internal static class HttpIngress
         using var http = Connect(app, new HttpClientHandler(), "fixture");
         var client = new JobClient(new BifrostClient(http), WorkerJson.Default.Options);
         var work = Guid.Parse(receipt.WorkId);
+        var history = await new BifrostClient(http).FindDependencyHistoryAsync(receipt.TenantId, job.Key, work, cancellationToken: ct);
+        Require(history is { PermitHeld: false } && history.Receipt == receipt &&
+            history.Entries.LastOrDefault()?.State == JobWorkerLaunchStateV1.Closed, "HTTP authenticated dependency history retained the producer receipt and closure");
         Require(await client.RecoverAsync(job, "two", ct) == new JobStartResult.Accepted(receipt, true) &&
             (await client.GetStatusAsync(job, work, ct))?.Receipt == receipt && (await client.GetResultAsync(job, work, ct))?.Value == 12,
             "HTTP recovery, status and typed result after restart");
@@ -98,6 +107,7 @@ internal static class HttpIngress
         builder.WebHost.ConfigureKestrel(kestrel => kestrel.Listen(IPAddress.Loopback, 0));
         builder.Services.AddSingleton(principal);
         builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, Authentication>("fixture", _ => { });
+        builder.Services.AddSingleton(services.GetRequiredService<IRemoteJobDependencyHistory>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobStore>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobResults>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobCapabilities>());
