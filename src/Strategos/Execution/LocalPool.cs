@@ -87,7 +87,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 this.RequireHistory().KeepCommand(attempt.WorkId, () =>
                 {
                     var replacement = restore();
-                    return ancestry => this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry).Ticket?.WorkId;
+                    return ancestry =>
+                    {
+                        var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry);
+                        return (admitted.Outcome, admitted.Ticket?.WorkId);
+                    };
                 });
             }
 
@@ -136,24 +140,28 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
-    internal LocalWorkReplacement? RerunStoppedWork(string tenant, Guid id, LocalWorkDecision decision)
+    internal LocalWorkRerunResult RerunStoppedWork(string tenant, Guid id, LocalWorkDecision decision)
     {
         ValidateDecision(decision);
         var journal = this.RequireHistory();
-        Func<Func<LocalWorkLineage, Guid?>> prepare;
+        Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>> prepare;
         lock (this.gate)
         {
             var item = journal.Find(tenant, id);
-            if (item?.Replacement is { } prior)
+            if (item is null || item.Replacement is not null)
             {
-                return prior.Decision == decision ? prior : null;
+                return Existing(item);
             }
 
-            if (item is null || item.Current.State != LocalWorkState.Cancelled || item.Current.Revision != decision.ExpectedRevision ||
-                item.History.Any(change => change.State == LocalWorkState.Running) || item.Decision?.ActionId == decision.ActionId ||
+            if (item.Current.Revision != decision.ExpectedRevision || item.Decision?.ActionId == decision.ActionId)
+            {
+                return new(LocalWorkRerunStatus.Conflict);
+            }
+
+            if (item.Current.State != LocalWorkState.Cancelled || item.History.Any(change => change.State == LocalWorkState.Running) ||
                 journal.Command(id) is not { } command)
             {
-                return null;
+                return new(LocalWorkRerunStatus.Ineligible);
             }
 
             prepare = command;
@@ -165,17 +173,27 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var item = journal.Find(tenant, id);
             if (item is null || item.Replacement is not null)
             {
-                return item?.Replacement?.Decision == decision ? item.Replacement : null;
+                return Existing(item);
             }
 
-            if (issue(new(id, item.Lineage?.Root ?? id)) is not { } child)
+            var admission = issue(new(id, item.Lineage?.Root ?? id));
+            if (admission.WorkId is not { } child)
             {
-                return null;
+                return new(admission.Outcome switch
+                {
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull => LocalWorkRerunStatus.Full,
+                    LocalAdmissionOutcome.DeadlineElapsed => LocalWorkRerunStatus.DeadlineElapsed,
+                    _ => LocalWorkRerunStatus.Ineligible,
+                });
             }
 
             journal.RecordReplacement(item, decision, child, clock.GetUtcNow());
-            return new(decision, child);
+            return new(LocalWorkRerunStatus.Issued, new(decision, child));
         }
+
+        LocalWorkRerunResult Existing(LocalWorkSnapshot? item) =>
+            item is null ? new(LocalWorkRerunStatus.NotFound) :
+            item.Replacement?.Decision == decision ? new(LocalWorkRerunStatus.Issued, item.Replacement) : new(LocalWorkRerunStatus.Conflict);
     }
 
     private static void ValidateDecision(LocalWorkDecision decision)

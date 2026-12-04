@@ -70,9 +70,22 @@ internal sealed partial class LocalWorkManagement
         }
 
         var decision = new LocalWorkDecision(decisionId, work.Replacement?.Decision.ExpectedRevision ?? work.Current.Revision, principal.ActorId, request.Reason);
-        var child = dispatcher.RerunStoppedWork(found.Pool, principal.TenantId, parentWorkId, decision);
-        return ValueTask.FromResult(child is null ? new RemoteJobEffectFreeRerun(RemoteJobEffectFreeRerunStatus.Conflict) :
-            new RemoteJobEffectFreeRerun(RemoteJobEffectFreeRerunStatus.Recorded, new(1, job, parentWorkId, child.Child, decisionId, 2)));
+        var result = dispatcher.TryRerunStoppedWork(found.Pool, principal.TenantId, parentWorkId, decision);
+        if (result.Replacement is { } child)
+        {
+            return ValueTask.FromResult(new RemoteJobEffectFreeRerun(RemoteJobEffectFreeRerunStatus.Recorded,
+                new(1, job, parentWorkId, child.Child, decisionId, 2)));
+        }
+
+        return ValueTask.FromResult(new RemoteJobEffectFreeRerun(result.Status switch
+        {
+            LocalWorkRerunStatus.NotFound => RemoteJobEffectFreeRerunStatus.NotFound,
+            LocalWorkRerunStatus.Conflict => RemoteJobEffectFreeRerunStatus.Conflict,
+            LocalWorkRerunStatus.Ineligible => RemoteJobEffectFreeRerunStatus.Ineligible,
+            LocalWorkRerunStatus.Full => RemoteJobEffectFreeRerunStatus.Full,
+            LocalWorkRerunStatus.DeadlineElapsed => RemoteJobEffectFreeRerunStatus.DeadlineElapsed,
+            _ => throw new InvalidOperationException("The local dispatcher returned a replacement without a receipt."),
+        }));
     }
 
     public ValueTask<JobRerunLineageV1?> FindRerunLineageAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,

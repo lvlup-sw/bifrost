@@ -148,9 +148,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive) || request.Generation is < 1 or > 9007199254740991 ||
-            request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512)
+            request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512 ||
+            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || Encoding.UTF8.GetByteCount(scope) > 512)))
         {
-            throw new ArgumentException("Dispatch requires a valid tenant, invocation, effect identity and supported class.", nameof(request));
+            throw new ArgumentException("Dispatch requires a valid tenant, optional workflow scope, generation, invocation, effect identity and supported class.", nameof(request));
         }
 
         if (request.AttemptTimeout is { } timeout && (timeout <= TimeSpan.Zero || timeout > MaximumAttemptTimeout))
@@ -198,6 +199,10 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     /// <summary>Reissues a frozen command only when the original was cancelled before execution. Exact replay returns the same child.</summary>
     public LocalWorkReplacement? RerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
+        this.TryRerunStoppedWork(pool, tenant, workId, decision).Replacement;
+
+    /// <summary>Replays a retained unstarted command, reporting full, expired, conflict or ineligible distinctly.</summary>
+    public LocalWorkRerunResult TryRerunStoppedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
         this.RequirePool(pool).RerunStoppedWork(tenant, workId, decision);
 
     /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>

@@ -53,6 +53,26 @@ public sealed record LocalWorkLineage(Guid Parent, Guid Root);
 /// <summary>The exact committed replacement for a reviewed local item.</summary>
 public sealed record LocalWorkReplacement(LocalWorkDecision Decision, Guid Child);
 
+/// <summary>Describes whether a reviewed local replacement could commit.</summary>
+public enum LocalWorkRerunStatus
+{
+    /// <summary>The replacement committed or exactly replayed.</summary>
+    Issued,
+    /// <summary>The original is unavailable to the tenant.</summary>
+    NotFound,
+    /// <summary>The decision or revision differs from the recorded one.</summary>
+    Conflict,
+    /// <summary>The original lacks a safe retained command.</summary>
+    Ineligible,
+    /// <summary>The original admission deadline is past.</summary>
+    DeadlineElapsed,
+    /// <summary>The original route's current quota cannot admit another item.</summary>
+    Full,
+}
+
+/// <summary>The fenced replacement result and committed child, if any.</summary>
+public sealed record LocalWorkRerunResult(LocalWorkRerunStatus Status, LocalWorkReplacement? Replacement = null);
+
 /// <summary>A revision-fenced local operator decision.</summary>
 public sealed record LocalWorkDecision(Guid ActionId, long ExpectedRevision, string Actor, string Reason);
 
@@ -79,11 +99,11 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 {
     private readonly Dictionary<Guid, LocalWorkSnapshot> items = [];
     private readonly Queue<Guid> terminal = [];
-    private readonly Dictionary<Guid, Func<Func<LocalWorkLineage, Guid?>>> commands = [];
+    private readonly Dictionary<Guid, Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>>> commands = [];
 
-    internal void KeepCommand(Guid id, Func<Func<LocalWorkLineage, Guid?>> prepare) => this.commands.Add(id, prepare);
+    internal void KeepCommand(Guid id, Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>> prepare) => this.commands.Add(id, prepare);
 
-    internal Func<Func<LocalWorkLineage, Guid?>>? Command(Guid id) => this.commands.GetValueOrDefault(id);
+    internal Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>>? Command(Guid id) => this.commands.GetValueOrDefault(id);
 
     internal void RecordReplacement(LocalWorkSnapshot original, LocalWorkDecision decision, Guid child, DateTimeOffset now) =>
         this.items[original.WorkId] = original with
@@ -136,6 +156,7 @@ internal sealed class LocalWorkHistory(int terminalLimit)
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 101);
         var position = after is { } id ? this.Find(tenant, id) : null;
         if (after is not null && (position is null || position.Job != query.Job ||
+            (query.Class.HasValue && position.Class != query.Class) || position.History[0].At < query.From || position.History[0].At >= query.Before ||
             (scope is not null && (position.Origin?.Scope != scope || position.Origin.Generation != generation))))
         {
             return null;
