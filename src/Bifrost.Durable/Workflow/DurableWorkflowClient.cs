@@ -109,7 +109,7 @@ public sealed partial class DurableCoordinator
                 var occupied = await context.Documents.LoadAsync<WorkflowRunDocument>(id, token).ConfigureAwait(false);
                 if (!generation.Active || occupied is not null)
                 {
-                    return new WorkflowStartResult.Rejected(JobStartFailure.InvalidRequest);
+                    return new WorkflowStartResult.Rejected(JobStartFailure.Conflict);
                 }
 
                 await using var clock = new NpgsqlCommand("select clock_timestamp()", context.Transaction.Connection, context.Transaction);
