@@ -16,6 +16,19 @@ internal static class Program
 
     private static void Main()
     {
+        var index = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(index, """{"versions":["1.10.0","1.9.99","01.11.0","2.0.0-beta.1","1.10.0+local"]}""");
+            Require(Release.Program.LatestStable(index) == "1.10.0", "Stable schema baseline selection differs.");
+            File.WriteAllText(index, """{"versions":["1.10.0-beta.1"]}""");
+            Require(Release.Program.Main(["latest-stable", index]) == 1, "Missing stable baseline passed.");
+        }
+        finally
+        {
+            File.Delete(index);
+        }
+
         using var stream = typeof(Release.Program).Assembly.GetManifestResourceStream("release-roster.json")!;
         using var roster = JsonDocument.Parse(stream);
         var names = new HashSet<string>(StringComparer.Ordinal);
