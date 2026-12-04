@@ -51,21 +51,49 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         return claim;
     }
 
-    internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, bool ExpiredUnstarted = false);
+    internal sealed record BeginResult(SupervisorDisposition Disposition, WorkflowSupervisorLaunch? Launch, bool ExpiredUnstarted = false)
+    {
+        internal string? BusyDependency { get; init; }
+    }
 
-    internal Task<BeginResult> BeginAsync(
-        SupervisedClaim claim, CancellationToken cancellationToken) =>
+    internal async Task<BeginResult> BeginAsync(SupervisedClaim claim, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var result = await this.BeginOnceAsync(claim, cancellationToken).ConfigureAwait(false);
+            if (result.BusyDependency is not { } resource) return result;
+            // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
+            await DurableDependencyAdministration.WaitForRenewalAsync(transactions.DataSource, resource, claim, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private Task<BeginResult> BeginOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
             {
-                var now = await RenewAsync(context, claim, limits.HeartbeatLease, ct).ConfigureAwait(false);
-                var visit = now is null ? null : await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct)
-                    .ConfigureAwait(false);
+                var address = claim.Address;
+                var generation = await PostgresAllocator.LockGenerationAsync(context.Transaction, address.Tenant, address.Scope, ct).ConfigureAwait(false);
+                if (generation != address.Generation) return new(SupervisorDisposition.LeaseLost, null);
+                var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct).ConfigureAwait(false);
                 if (visit?.Visit.Intent.Address != claim.Address || visit.Visit.WorkId != claim.WorkId ||
                     visit.Visit.Phase != DispatchPhase.AwaitingOutcome)
                 {
                     return new(SupervisorDisposition.LeaseLost, null);
                 }
+
+                if (visit.Route.SerializeRenewalWithDependency && visit.Route.Dependency is { } resource &&
+                    !await DurableDependencyAdministration.TryLockAsync(context.Transaction, resource, ct).ConfigureAwait(false))
+                {
+                    // A zero-duration fence checks current ownership without extending the lease behind a busy quota.
+                    var current = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+                        claim.WorkId, claim.LeaseId, null, ct).ConfigureAwait(false);
+                    return current is null ? new(SupervisorDisposition.LeaseLost, null) :
+                        new(SupervisorDisposition.Waiting, null) { BusyDependency = resource };
+                }
+
+                var now = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
+                    claim.WorkId, claim.LeaseId, limits.HeartbeatLease, ct).ConfigureAwait(false);
+                if (now is null) return new(SupervisorDisposition.LeaseLost, null);
 
                 if (visit.Route.DependencyQuota is null && visit.Route.Dependency is { } dependency && dependency != limits.Budget)
                 {

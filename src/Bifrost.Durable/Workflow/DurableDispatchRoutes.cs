@@ -32,6 +32,9 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
     public DurableDependencyQuota? DependencyQuota { get; init; }
 
+    /// <summary>Require the original work inbox resource lock rule when extending the supervisor lease for this visit.</summary>
+    public bool SerializeRenewalWithDependency { get; init; }
+
     /// <summary>Release the named dependency while parked and reacquire it on the next provider observation.</summary>
     public bool ReleaseDependencyWhileParked { get; init; }
 
@@ -135,9 +138,9 @@ public sealed class DurableDispatchRoutes
             }
 
             if ((route.DependencyQuota is not null && job.Dependency is null) ||
-                (route.ReleaseDependencyWhileParked && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
+                ((route.ReleaseDependencyWhileParked || route.SerializeRenewalWithDependency) && route.DependencyQuota is null && !this.dependencies.ContainsKey((route.GraphDigest, route.Job))))
             {
-                throw new ArgumentException("A named quota requires a declared dependency and claim-only mode requires its quota.", nameof(routes));
+                throw new ArgumentException("A named quota requires a declared dependency and the configured parking and renewal modes require its quota.", nameof(routes));
             }
 
             route.DependencyQuota?.Validate();
@@ -290,7 +293,8 @@ public sealed class DurableDispatchRoutes
         if (replay is not null)
         {
             route = route with { LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
-                DependencyQuota = replay.Route.DependencyQuota, ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
+                DependencyQuota = replay.Route.DependencyQuota, SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
+                ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
         }
         else if (dependencies.TryGetValue((route.GraphDigest, route.Job), out var resource))
         {

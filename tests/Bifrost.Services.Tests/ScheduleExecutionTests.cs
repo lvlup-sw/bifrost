@@ -424,7 +424,16 @@ public sealed class ScheduleExecutionTests
         var wake = (await journal.ReadDueAsync(spec.Scope.Service, now.AddSeconds(5), 1, ct)).Single();
         await journal.ReconcileAsync(wake, now.AddSeconds(5), ct);
         await Assert.That(await fastNext.WaitAsync(ct)).IsTrue();
-        var missed = fast.Current.Items.Single(entry => entry.Change == LocalScheduleChange.Missed);
+        // Reconciliation records the occurrence before the miss. A live reader may
+        // wake between those writes and receive the notices in separate pages.
+        var notices = fast.Current.Items.ToList();
+        if (notices.All(entry => entry.Change != LocalScheduleChange.Missed))
+        {
+            await Assert.That(await fast.MoveNextAsync().AsTask().WaitAsync(ct)).IsTrue();
+            notices.AddRange(fast.Current.Items);
+        }
+
+        var missed = notices.Single(entry => entry.Change == LocalScheduleChange.Missed);
         await Assert.That(missed.MissedCount).IsEqualTo(4L);
         await Assert.That(missed.MissedPolicy).IsEqualTo(MissedOccurrencePolicy.Coalesce);
         var fastMutation = fast.MoveNextAsync().AsTask();

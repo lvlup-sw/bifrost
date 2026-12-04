@@ -23,6 +23,8 @@ namespace Strategos.Durable.Workflow;
 public sealed partial class WorkflowTransactions
 {
     private readonly NpgsqlDataSource dataSource;
+
+    internal NpgsqlDataSource DataSource => this.dataSource;
     private readonly IDocumentStore documents;
     private readonly IWolverineRuntime runtime;
     private readonly ILogger<WorkflowTransactions> logger;

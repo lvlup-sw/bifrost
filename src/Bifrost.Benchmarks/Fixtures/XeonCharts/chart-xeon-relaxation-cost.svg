@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" font-family="ui-sans-serif, system-ui, sans-serif" role="img" aria-label="Relaxation cost — expected rank error vs core count">
+<text x="380.0" y="26.0" font-size="15" text-anchor="middle" fill="#8b949e" font-weight="bold">The relaxation cost — expected dequeue rank error scales with the machine</text>
+<text x="380.0" y="45.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">Rank error ~ (5/6)·n, n = RoundUpPow2(4 × ProcessorCount) · the quality price for the scalability above</text>
+<line x1="80" y1="372.0" x2="730" y2="372.0" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="72.0" y="376.0" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">0</text>
+<line x1="80" y1="306.3" x2="730" y2="306.3" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="72.0" y="310.3" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">100</text>
+<line x1="80" y1="240.7" x2="730" y2="240.7" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="72.0" y="244.7" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">200</text>
+<line x1="80" y1="175.0" x2="730" y2="175.0" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="72.0" y="179.0" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">300</text>
+<line x1="80" y1="109.4" x2="730" y2="109.4" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="72.0" y="113.4" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">400</text>
+<text x="22.0" y="221.0" font-size="12" text-anchor="middle" fill="#8b949e" transform="rotate(-90 22.0 221.0)">expected rank error</text>
+<text x="80.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">4</text>
+<text x="210.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">8</text>
+<text x="340.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">16</text>
+<text x="470.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">32</text>
+<text x="600.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">64</text>
+<text x="730.0" y="390.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">128</text>
+<text x="405.0" y="410.0" font-size="12" text-anchor="middle" fill="#8b949e" font-weight="normal">ProcessorCount</text>
+<!-- measurements -->
+</svg>
