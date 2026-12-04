@@ -20,7 +20,7 @@ public static class DurableDependencyAdministration
         expected.Validate();
         replacement.Validate();
         var routes = services.GetRequiredService<DurableDispatchRoutes>();
-        if (!routes.NamedDependencies.Any(route => route.Dependency == key && route.DependencyQuota == replacement))
+        if (!routes.NamedDependencies.TryGetValue(key, out var enrolled) || enrolled != replacement)
         {
             throw new InvalidOperationException("Register the replacement quota on the deployment host before changing it.");
         }

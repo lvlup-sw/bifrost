@@ -20,6 +20,36 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["revision2-verify", var sourceTree, var archivesDirectory, var probeDirectory, var dependenciesDirectory, .. var options])
+        {
+            try
+            {
+                RevisionTwoConsumers.Verify(sourceTree, archivesDirectory, probeDirectory, dependenciesDirectory, options);
+                return 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException
+                or InvalidOperationException or JsonException or System.ComponentModel.Win32Exception)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+        }
+
+        if (args is ["revision2-pack", var original, var feed, var version, var dependencySourcePath, var index])
+        {
+            try
+            {
+                RevisionTwoFeed.Pack(original, feed, version, dependencySourcePath, index);
+                return 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException
+                or InvalidOperationException or JsonException or System.ComponentModel.Win32Exception)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+        }
+
         if (args is ["revision2-roles", var componentRepository])
         {
             try

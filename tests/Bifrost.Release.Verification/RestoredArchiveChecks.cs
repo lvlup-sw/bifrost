@@ -10,6 +10,7 @@ internal static class RestoredArchiveChecks
 {
     internal static void Run()
     {
+        VerifyZipIntegrity();
         const string Identity = "LevelUp.Bifrost.Contracts/0.1.0";
         var relative = Identity.ToLowerInvariant();
         var name = relative.Replace('/', '.') + ".nupkg";
@@ -54,5 +55,37 @@ internal static class RestoredArchiveChecks
         {
             temp.Delete(recursive: true);
         }
+    }
+
+    private static void VerifyZipIntegrity()
+    {
+        using var source = new MemoryStream();
+        using (var zip = new ZipArchive(source, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var file = zip.CreateEntry("fixture.txt", CompressionLevel.NoCompression).Open();
+            file.Write("checked archive payload"u8);
+        }
+
+        source.Position = 0;
+        using (var good = new ZipArchive(source, ZipArchiveMode.Read, leaveOpen: true))
+        {
+            PackageConsumers.RevisionTwoFeed.VerifyEntries(good);
+        }
+
+        var bytes = source.ToArray();
+        var offset = bytes.AsSpan().IndexOf("checked archive payload"u8);
+        bytes[offset] ^= 1;
+        using var changed = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        try
+        {
+            PackageConsumers.RevisionTwoFeed.VerifyEntries(changed);
+        }
+        catch (InvalidDataException)
+        {
+            Console.WriteLine("Verified ZIP entries and rejected a changed stored payload.");
+            return;
+        }
+
+        throw new InvalidDataException("Damaged ZIP data passed verification.");
     }
 }

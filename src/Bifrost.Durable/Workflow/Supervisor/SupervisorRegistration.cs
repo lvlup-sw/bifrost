@@ -82,10 +82,10 @@ public static class SupervisorRegistration
             await services.GetRequiredService<AttemptSupervisor>()
                 .VerifyRecoveryConfigurationAsync(services.GetService<RecoveryRuntimeSession>(), cancellationToken).ConfigureAwait(false);
             await using var read = services.GetRequiredService<IDocumentStore>().QuerySession();
-            foreach (var route in routes.NamedDependencies)
+            foreach (var (key, quota) in routes.NamedDependencies)
             {
-                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(route.Dependency!, cancellationToken).ConfigureAwait(false);
-                bucket?.RequireQuota(route.DependencyQuota!);
+                var bucket = await read.LoadAsync<WorkflowDependencyBucket>(key, cancellationToken).ConfigureAwait(false);
+                bucket?.RequireQuota(quota);
             }
 
             if (services.GetService<SupervisorPollingPolicy>() is { } polling &&

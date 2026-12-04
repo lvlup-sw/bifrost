@@ -123,6 +123,10 @@ public sealed class DurableStandaloneJobStore(
                     return new JobStartResult.Accepted(ProducerReceipt(visit, receipt), false);
                 }, cancellationToken).ConfigureAwait(false);
         }
+        catch (UnregisteredDependencyException)
+        {
+            return new JobStartResult.Rejected(JobStartFailure.InvalidRequest);
+        }
         catch (AdmissionRejected reject)
         {
             return new JobStartResult.Rejected(reject.Reason);

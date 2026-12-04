@@ -48,6 +48,7 @@ internal static class NamedDependencies
         var seen = new ConcurrentDictionary<int, long>();
         var heldByInput = new Dictionary<int, TaskCompletionSource>
         {
+            [6000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
             [5000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
             [5001] = new(TaskCreationOptions.RunContinuationsAsynchronously),
         };
@@ -89,7 +90,7 @@ internal static class NamedDependencies
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
         var tenant = new AsyncLocal<string?>();
-        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null)
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
@@ -98,7 +99,7 @@ internal static class NamedDependencies
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external]))
+                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource]))
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
@@ -370,6 +371,12 @@ internal static class NamedDependencies
         await PerVisitExternalPolicy.VerifyAsync(database, partition, compiled.Digest, retained,
             (selector, run) => Dispatcher(visits, database, run ? null : false, selector), StartedAsync,
             seen.ContainsKey, value => heldByInput[value].TrySetResult(), ct);
+        partition = "k" + Guid.NewGuid().ToString("N");
+        var dynamicRoutes = visits.Select(route => route with { Pool = partition,
+            DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();
+        await PerItemResourceProof.VerifyAsync(database, partition, compiled.Digest, retained,
+            (binding, run) => Dispatcher(dynamicRoutes, database, run ? null : false, resource: binding),
+            StartedAsync, seen.ContainsKey, () => heldByInput[6000].TrySetResult(), ct);
         await worker.StopAsync(ct);
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
