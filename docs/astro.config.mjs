@@ -30,7 +30,7 @@ export default defineConfig({
       logo: { src: './src/assets/logo.svg' },
       favicon: '/logo.svg',
       social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/strategos' },
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/bifrost' },
       ],
       editLink: {
         baseUrl: 'https://github.com/lvlup-sw/bifrost/edit/main/docs/',
