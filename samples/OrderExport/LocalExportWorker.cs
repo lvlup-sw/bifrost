@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -14,20 +15,22 @@ namespace Strategos.Samples.OrderExport;
 internal sealed class LocalExportWorker(string artifacts, ActivationManifest activation, ExportGenerationFence fence)
     : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {
-    private readonly Dictionary<Guid, Launch> launches = [];
+    private readonly ConcurrentDictionary<Guid, LaunchSlot> launches = new();
+    private int starts;
+    private int dropNextStart;
 
     public bool EnforcesLaunchAuthority => true;
 
-    internal bool DropNextStart { get; set; }
+    internal bool DropNextStart { set => Interlocked.Exchange(ref this.dropNextStart, value ? 1 : 0); }
 
     internal Func<Guid, CancellationToken, Task>? BeforeCandidateCommit { get; set; }
 
-    internal int Starts { get; private set; }
+    internal int Starts => Volatile.Read(ref this.starts);
 
     internal AttemptSupervisor Supervisor { get; set; } = null!;
 
     public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken) =>
-        ValueTask.FromResult(this.launches.TryGetValue(launchId, out var launch)
+        ValueTask.FromResult(this.launches.TryGetValue(launchId, out var slot) && slot.Current is { } launch
             ? launch.Observation : new IsolatedWorkerObservation(IsolatedWorkerState.Missing));
 
     public async ValueTask<IsolatedWorkerObservation> StartAsync(
@@ -40,7 +43,8 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         }
 
         await this.RequireLaunchAuthorityAsync(request.LaunchId, authority, cancellationToken);
-        if (this.launches.TryGetValue(request.LaunchId, out var prior))
+        var slot = this.launches.GetOrAdd(request.LaunchId, static _ => new LaunchSlot());
+        if (slot.Current is { } prior)
         {
             return prior.Observation;
         }
@@ -73,34 +77,41 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
 
             return await fence.ExecuteAsync(request.Address.Tenant, request.Address.Scope, async (_, guardedToken) =>
             {
-                await this.RequireLaunchAuthorityAsync(request.LaunchId, authority, guardedToken);
-                if (this.launches.TryGetValue(request.LaunchId, out var accepted))
+                await slot.Gate.WaitAsync(guardedToken);
+                try
                 {
-                    return accepted.Observation;
-                }
+                    await this.RequireLaunchAuthorityAsync(request.LaunchId, authority, guardedToken);
+                    if (slot.Current is { } accepted)
+                    {
+                        return accepted.Observation;
+                    }
 
-                guardedToken.ThrowIfCancellationRequested();
-                await CommitImmutableAsync(temporary, path, bytes, guardedToken);
-                this.launches.Add(request.LaunchId, launch);
-                this.Starts++;
-                if (this.DropNextStart)
+                    guardedToken.ThrowIfCancellationRequested();
+                    await CommitImmutableAsync(temporary, path, bytes, guardedToken);
+                    slot.Current = launch;
+                    Interlocked.Increment(ref this.starts);
+                    if (Interlocked.Exchange(ref this.dropNextStart, 0) != 0)
+                    {
+                        throw new WorkerLaunchUncertainException("The controlled runner lost its response after storing the launch.");
+                    }
+
+                    return running;
+                }
+                finally
                 {
-                    this.DropNextStart = false;
-                    throw new WorkerLaunchUncertainException("The controlled runner lost its response after storing the launch.");
+                    slot.Gate.Release();
                 }
-
-                return running;
             }, token);
         }, cancellationToken);
     }
 
     public async ValueTask<IsolatedWorkerObservation> StopAsync(Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken) =>
         await this.Supervisor.VerifyStopAuthorityAsync(authority, launchId, cancellationToken)
-            ? this.Stop(launchId) : new(IsolatedWorkerState.Unknown);
+            ? await this.RecordStopAsync(launchId, cancellationToken) : new(IsolatedWorkerState.Unknown);
 
     public async ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
         await this.Supervisor.VerifyRetirementAuthorityAsync(launchId, cancellationToken)
-            ? this.Stop(launchId) : new(IsolatedWorkerState.Unknown);
+            ? await this.RecordStopAsync(launchId, cancellationToken) : new(IsolatedWorkerState.Unknown);
 
     public async ValueTask<bool> VerifyAsync(
         IsolatedWorkerRequest request, WorkerResultArtifact artifact, JsonElement result, CancellationToken cancellationToken)
@@ -123,20 +134,33 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
         WorkflowTransactionContext context, SupervisedClaim claim, IsolatedWorkerRequest request, CancellationToken cancellationToken) =>
         ValueTask.FromResult(WorkerEffectDecision.SafeToRetry);
 
-    internal void Complete(Guid id)
+    internal async Task CompleteAsync(Guid id, CancellationToken cancellationToken)
     {
-        var launch = this.launches[id];
-        if (launch is not { Request: { } request, Candidate: { } output, Observation.State: IsolatedWorkerState.Running })
+        var slot = this.launches[id];
+        await slot.Gate.WaitAsync(cancellationToken);
+        try
         {
-            throw new InvalidOperationException("The launch has no running CSV candidate.");
-        }
+            if (slot.Current is { Observation.State: IsolatedWorkerState.Stopped })
+            {
+                return;
+            }
 
-        this.launches[id] = launch with
+            if (slot.Current is not { Request: { } request, Candidate: { } output, Observation.State: IsolatedWorkerState.Running } launch)
+            {
+                throw new InvalidOperationException("The launch has no running CSV candidate.");
+            }
+
+            slot.Current = launch with
+            {
+                Observation = new(IsolatedWorkerState.Succeeded, 1, new(output.Artifact, id.ToString("N")),
+                    JsonSerializer.SerializeToElement(output, ExportJson.Default.ExportResult), request.ActivationId,
+                    request.Executable.ArtifactDigest),
+            };
+        }
+        finally
         {
-            Observation = new(IsolatedWorkerState.Succeeded, 1, new(output.Artifact, id.ToString("N")),
-                JsonSerializer.SerializeToElement(output, ExportJson.Default.ExportResult), request.ActivationId,
-                request.Executable.ArtifactDigest),
-        };
+            slot.Gate.Release();
+        }
     }
 
     internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
@@ -202,12 +226,27 @@ internal sealed class LocalExportWorker(string artifacts, ActivationManifest act
     private static string Location(IsolatedWorkerRequest request) =>
         $"{new OperationKey(request.Address.Tenant).Value}/{request.LaunchId:N}.csv";
 
-    private IsolatedWorkerObservation Stop(Guid id)
+    private async ValueTask<IsolatedWorkerObservation> RecordStopAsync(Guid id, CancellationToken cancellationToken)
     {
-        var prior = this.launches.GetValueOrDefault(id);
-        var stopped = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, prior?.Observation.ActualSpend ?? 0L);
-        this.launches[id] = new(prior?.Request, stopped, prior?.Candidate);
-        return stopped;
+        var slot = this.launches.GetOrAdd(id, static _ => new LaunchSlot());
+        await slot.Gate.WaitAsync(cancellationToken);
+        try
+        {
+            var prior = slot.Current;
+            var stopped = new IsolatedWorkerObservation(IsolatedWorkerState.Stopped, prior?.Observation.ActualSpend ?? 0L);
+            slot.Current = new(prior?.Request, stopped, prior?.Candidate);
+            return stopped;
+        }
+        finally
+        {
+            slot.Gate.Release();
+        }
+    }
+
+    private sealed class LaunchSlot
+    {
+        internal readonly SemaphoreSlim Gate = new(1, 1);
+        internal volatile Launch? Current;
     }
 
     private sealed record Launch(IsolatedWorkerRequest? Request, IsolatedWorkerObservation Observation, ExportResult? Candidate);

@@ -119,7 +119,13 @@ internal sealed class AdvisoryPublisher(
                     ? PublicationDisposition.Published : PublicationDisposition.Stale;
             }
 
-            if (lease.Pending is not null || check?.Fingerprint == fingerprint)
+            if (lease.Pending is not null &&
+                !await this.SettlePredecessorSlotAsync(anchor, review, lease, check, cancellationToken).ConfigureAwait(false))
+            {
+                return PublicationDisposition.Reconcile;
+            }
+
+            if (check?.Fingerprint == fingerprint)
             {
                 return PublicationDisposition.Reconcile;
             }
@@ -174,6 +180,27 @@ internal sealed class AdvisoryPublisher(
         {
             await slots.ReleaseAsync(lease).ConfigureAwait(false);
         }
+    }
+
+    private async Task<bool> SettlePredecessorSlotAsync(WorkflowPublicationAnchor current, ReviewSnapshot review,
+        AdvisorySlots.SlotLease lease, ExistingCheck? check, CancellationToken cancellationToken)
+    {
+        if (check is null || check.Fingerprint != lease.Pending || lease.Generation is not { } generation ||
+            generation >= review.Generation)
+        {
+            return false;
+        }
+
+        var original = await states.ReadPredecessorAsync(current.Run, generation, review.Head, cancellationToken).ConfigureAwait(false);
+        if (original is null || await effects.ReadPublicationAnchorAsync(original, cancellationToken).ConfigureAwait(false) is not { } anchor)
+        {
+            return false;
+        }
+
+        var prior = await effects.ReadPublicationCaseAsync(anchor, new(anchor.Outcome.Address.InvocationId, lease.Key),
+            cancellationToken).ConfigureAwait(false);
+        return prior is not null && await this.ObserveCheckAsync(anchor, prior, check, cancellationToken).ConfigureAwait(false) &&
+            await slots.ObserveAsync(lease, check.Id, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<bool> ObservePriorAsync(ReviewSnapshot current, WorkflowEffectCase prior, CancellationToken cancellationToken)
@@ -263,7 +290,7 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
             VALUES ($1,$2,statement_timestamp()+interval '1 minute')
             ON CONFLICT(slot) DO UPDATE SET owner = excluded.owner, until_at = excluded.until_at
                 WHERE advisory_slot.owner IS NULL OR advisory_slot.until_at <= statement_timestamp()
-            RETURNING pending, check_id
+            RETURNING pending, check_id, reviewed_generation
             """);
         command.Parameters.AddWithValue(slot);
         command.Parameters.AddWithValue(owner);
@@ -274,7 +301,8 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
         }
 
         return new(slot, owner, await result.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : result.GetString(0),
-            await result.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(1));
+            await result.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(1),
+            await result.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : result.GetInt64(2));
     }
 
     internal async Task<bool> BeginWriteAsync(
@@ -334,5 +362,5 @@ internal sealed class AdvisorySlots(NpgsqlDataSource database)
         command.Parameters.AddWithValue(lease.Owner);
     }
 
-    internal sealed record SlotLease(string Key, Guid Owner, string? Pending, long? CheckId);
+    internal sealed record SlotLease(string Key, Guid Owner, string? Pending, long? CheckId, long? Generation);
 }

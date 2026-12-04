@@ -251,6 +251,22 @@ internal sealed class AssuranceStateReader(NpgsqlDataSource database, IDocumentS
         return state.Snapshot == review ? (row.Run, state) : null;
     }
 
+    internal async Task<WorkflowRunIdentity?> ReadPredecessorAsync(WorkflowRunIdentity current, long generation, string slotHead,
+        CancellationToken cancellationToken)
+    {
+        var key = current with { Generation = generation };
+        await using var read = documents.QuerySession();
+        var row = await read.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(key), cancellationToken).ConfigureAwait(false);
+        if (row is null || row.Run.Tenant != key.Tenant || row.Run.Scope != key.Scope ||
+            row.Run.Workflow != key.Workflow || row.Run.Generation != generation)
+        {
+            return null;
+        }
+
+        var snapshot = AssuranceJson.Read<ReviewState>(row.State).Snapshot;
+        return snapshot.Scope == current.Scope && snapshot.Generation == generation && snapshot.Head == slotHead ? row.Run : null;
+    }
+
     internal async Task<ReviewSnapshot?> ReadPinnedSnapshotAsync(WorkflowRunIdentity run, CancellationToken cancellationToken)
     {
         var row = await this.LoadRunAsync(run, cancellationToken).ConfigureAwait(false);

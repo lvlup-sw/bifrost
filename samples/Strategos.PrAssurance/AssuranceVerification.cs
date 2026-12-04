@@ -161,11 +161,16 @@ internal static partial class AssuranceVerification
         endpoint.SettleDelayedCreate();
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Stale &&
             endpoint.Writes == 1, "An old head still had publication authority after the delayed creation settled.");
+        var originalCheck = endpoint.Checks.Single();
+        controls.AdmissionsPaused = false;
+        newest = await ingress.AcceptAsync(submitter, newestEvent with { Generation = 3, Policy = "review-v2" }, ct).ConfigureAwait(false);
+        await WaitForAsync(() => EvidenceAsync(reads, newest.Snapshot, ct), "same-head successor evidence", ct).ConfigureAwait(false);
         endpoint.HeadSha = CurrentHead;
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published &&
             await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Published,
             "The reconstructed publisher did not reconcile and replay the existing authoritative slot.");
-        Require(endpoint.Writes == 1 && endpoint.Checks is [{ Conclusion: "neutral" }] && endpoint.Checks[0].Head == CurrentHead &&
+        Require(endpoint.Writes == 2 && endpoint.Checks.Single().Id == originalCheck.Id && endpoint.Checks[0].Summary != originalCheck.Summary &&
+            endpoint.Checks is [{ Conclusion: "neutral" }] && endpoint.Checks[0].Head == CurrentHead &&
             endpoint.Checks[0].Summary.Contains("Use spaces for readable formatting", StringComparison.Ordinal) &&
             !endpoint.Checks[0].Summary.Contains("sha256:", StringComparison.Ordinal),
             "Exactly one eligible advisory check must expose bounded notes, without a private artifact address.");
@@ -189,9 +194,9 @@ internal static partial class AssuranceVerification
             "The shared journal did not retain the exact authorized check receipt after publisher restart.");
         endpoint.Checks.Add(unique with { Id = unique.Id + 1 });
         Require(await NewPublisher().PublishAsync(publisher, newest.Snapshot, ct).ConfigureAwait(false) == PublicationDisposition.Reconcile &&
-            endpoint.Writes == 1, "Multiple authoritative check matches allowed another write.");
+            endpoint.Writes == 2, "Multiple authoritative check matches allowed another write.");
         endpoint.Checks.RemoveAt(1);
-        Console.WriteLine($"PR Assurance verified {compiled.Digest}. Generations=2. Launches={runner.Starts}. Advisory checks={endpoint.Checks.Count}. Writes={endpoint.Writes}.");
+        Console.WriteLine($"PR Assurance verified {compiled.Digest}. Generations=3. Launches={runner.Starts}. Advisory checks={endpoint.Checks.Count}. Writes={endpoint.Writes}.");
     }
 
     private static async Task<Guid?> ReadWorkAsync(AssuranceStateReader reader, Guid invocation, CancellationToken ct) =>
@@ -355,6 +360,15 @@ internal static partial class AssuranceVerification
 
             this.Writes++;
             var body = await request.Content!.ReadFromJsonAsync<JsonElement>(cancellationToken: cancellationToken).ConfigureAwait(false);
+            if (request.Method == HttpMethod.Patch)
+            {
+                var prior = this.Checks.Single();
+                Require(path == $"/repos/fixture/notes/check-runs/{prior.Id}" && body.GetProperty("external_id").GetString() == prior.Slot,
+                    "The replacement generation must update the original authoritative check.");
+                this.Checks[0] = prior with { Summary = body.GetProperty("output").GetProperty("summary").GetString()! };
+                return Response(new { id = prior.Id });
+            }
+
             Require(path == "/repos/fixture/notes/check-runs" && request.Method == HttpMethod.Post,
                 "The fixture expected exactly one advisory creation for the correct repository.");
             var check = new FixtureCheck(900, body.GetProperty("external_id").GetString()!, body.GetProperty("head_sha").GetString()!,

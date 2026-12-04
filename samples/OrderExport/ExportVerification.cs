@@ -32,7 +32,8 @@ internal static class ExportVerification
         var scratch = Directory.CreateTempSubdirectory("strategos-order-export-");
         try
         {
-            await VerifyAsync(compiled, connection, scratch.FullName, cancellationToken);
+            await VerifyAsync(compiled, connection, scratch.FullName, 1, cancellationToken);
+            await VerifyAsync(compiled, connection, scratch.FullName, 2, cancellationToken);
         }
         finally
         {
@@ -40,7 +41,7 @@ internal static class ExportVerification
         }
     }
 
-    private static async Task VerifyAsync(CompiledService graph, string connection, string scratch, CancellationToken ct)
+    private static async Task VerifyAsync(CompiledService graph, string connection, string scratch, int slots, CancellationToken ct)
     {
         var worker = graph.Worker.Jobs.Single();
         var requirements = RoleArtifacts.Requirements(graph.Coordinator);
@@ -65,11 +66,11 @@ internal static class ExportVerification
         {
             options.Services.AddSingleton(catalog);
             options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
-            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, worker.Key, pool, new(1, 1))]));
+            options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, worker.Key, pool, new(slots, slots))]));
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(runner);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(runner);
             options.Services.AddSingleton<IWorkerEffectReconciler>(runner);
-            options.Services.AddSingleton(new SupervisorLimits(pool, 1, 1, 8, 2, 1,
+            options.Services.AddSingleton(new SupervisorLimits(pool, slots, slots, 8, 2, 1,
                 TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(20), TimeSpan.FromMinutes(2)));
             options.UseStrategosDurableWorkflow(connection, schema + "docs", schema + "messages", schema + "queues",
                 Check(requirements), Check(RoleArtifacts.Requirements(graph.Dispatcher)));
@@ -90,6 +91,12 @@ internal static class ExportVerification
             var effects = services.GetRequiredService<WorkflowEffectJournal>();
             var publisher = new ExportPublication(fence, documents, candidates, destination, effects);
             string sourcePath = Path.Combine(scratch, "source.json");
+            if (slots == 2)
+            {
+                await VerifyConcurrentStartsAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents, sourcePath, ct);
+                return;
+            }
+
             await VerifyFlowAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
                 host.Services, sourcePath, destination, destinationPath, effects, fault, ct);
             await VerifyCandidateFenceAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
@@ -149,7 +156,7 @@ internal static class ExportVerification
         {
         }
 
-        runner.Complete(oldLaunch.LaunchId!.Value);
+        await runner.CompleteAsync(oldLaunch.LaunchId!.Value, ct);
         Require((await supervisor.AdvanceAsync(oldClaim, ct)).Disposition == SupervisorDisposition.LeaseLost &&
                 (await publisher.PublishAsync(oldRun, paused: false, advisory: false, ct)).Disposition == PublicationDisposition.Superseded &&
                 await supervisor.SweepRetiredAsync(1, ct) == 1,
@@ -167,7 +174,7 @@ internal static class ExportVerification
             "The changed source fixture must have different bytes of the same length.");
         await RequireSourceRefusedAsync(sourcePath, newSource.Identity, ct);
 
-        runner.Complete(uncertain.LaunchId!.Value);
+        await runner.CompleteAsync(uncertain.LaunchId!.Value, ct);
         await using var replacement = services.CreateAsyncScope();
         var finished = await replacement.ServiceProvider.GetRequiredService<AttemptSupervisor>().AdvanceAsync(claim, ct);
         Require(finished.Disposition == SupervisorDisposition.Committed && finished.LaunchId == uncertain.LaunchId && runner.Starts == 2,
@@ -225,7 +232,7 @@ internal static class ExportVerification
             ?? throw new InvalidOperationException("The new export receipt was not claimed.");
         var newestLaunch = await supervisor.AdvanceAsync(newestClaim, ct);
         Require(newestLaunch.LaunchId.HasValue && runner.Starts == 3, "The newer worker did not launch exactly once.");
-        runner.Complete(newestLaunch.LaunchId!.Value);
+        await runner.CompleteAsync(newestLaunch.LaunchId!.Value, ct);
         Require((await supervisor.AdvanceAsync(newestClaim, ct)).Disposition == SupervisorDisposition.Committed,
             "The newer export did not retain its successful result.");
         var newestResult = await WaitForResultAsync(documents, newestRun, ct);
@@ -321,6 +328,48 @@ internal static class ExportVerification
                 File.Exists(LocalExportWorker.FilePath(candidates, $"{Tenant}/{active.LaunchId:N}.csv")),
             "The valid replacement never exposed its own candidate.");
         Console.WriteLine("Order export verified that supersession after staging blocks candidate acceptance and clears temporary bytes.");
+    }
+
+    private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix, DurableCoordinator coordinator,
+        AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
+        string sourcePath, CancellationToken ct)
+    {
+        var source = await CaptureSourceAsync(sourcePath, "snapshot/parallel", [new("order-parallel", 1)], ct);
+        var captured = DateTimeOffset.UtcNow;
+        var claims = new List<SupervisedClaim>();
+        foreach (string scope in new[] { "east", "west" })
+        {
+            var run = new WorkflowRunIdentity(Tenant, scope + suffix, 1, OrderExportDefinition.Workflow, graph.Digest);
+            var intent = await publisher.StartAsync(coordinator, run,
+                new(scope, 1, captured.AddMinutes(2), source.Identity, source.Rows), new(captured, "{}"), ct)
+                ?? throw new InvalidOperationException("The independent export did not dispatch.");
+            var work = await WaitForWorkAsync(documents, intent.InvocationId, ct);
+            claims.Add(await supervisor.ClaimAsync(intent.Address, work, ct)
+                ?? throw new InvalidOperationException("The independent export was not claimed."));
+        }
+
+        int staged = 0;
+        var bothStaged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runner.BeforeCandidateCommit = async (_, token) =>
+        {
+            if (Interlocked.Increment(ref staged) == 2)
+            {
+                bothStaged.SetResult();
+            }
+
+            await bothStaged.Task.WaitAsync(token);
+        };
+        var launches = await Task.WhenAll(claims.Select(claim => supervisor.AdvanceAsync(claim, ct)));
+        Require(runner.Starts == 2 && launches.All(result => result is { LaunchId: not null, Disposition: SupervisorDisposition.Waiting }) &&
+            launches[0].LaunchId != launches[1].LaunchId, "Independent staged candidates must both be accepted.");
+        var first = launches[0].LaunchId!.Value;
+        var second = launches[1].LaunchId!.Value;
+        await Task.WhenAll(runner.StopAsync(first, claims[0], ct).AsTask(), runner.CompleteAsync(first, ct), runner.CompleteAsync(second, ct));
+        await runner.CompleteAsync(first, ct);
+        Require((await runner.LookupAsync(first, ct)).State == IsolatedWorkerState.Stopped &&
+            (await runner.LookupAsync(second, ct)).State == IsolatedWorkerState.Succeeded,
+            "The stopped export must stay stopped while the independent export completes.");
+        Console.WriteLine("Order export verified concurrent independent starts and terminal stop during completion.");
     }
 
     private static async Task<WorkflowEffectCase?> ReadCaseAsync(
