@@ -47,7 +47,7 @@ public sealed record TypedJob<TRequest, TResult>
 public sealed record JobAttemptContext(
     string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
 {
-    /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
+    /// <summary>Admission metadata for a producer, schedule or operator replacement, when supplied by the dispatcher.</summary>
     public DurableSubmittedWork? SubmittedWork { get; init; }
 
     /// <summary>The previous completed launch for an explicitly authorized resume callback.</summary>
@@ -68,12 +68,33 @@ public sealed record JobAttemptContext(
     public ActivatedJobExecutable? Executable { get; init; }
 }
 
-/// <summary>The original immediate delivery envelope supplied to an authorized isolated job handler.</summary>
+/// <summary>The authority that admitted this work item.</summary>
+public enum DurableSubmissionSource
+{
+    /// <summary>An immediate producer delivery.</summary>
+    Immediate = 0,
+
+    /// <summary>A recorded schedule occurrence.</summary>
+    Schedule = 1,
+
+    /// <summary>An authorized operator replacement.</summary>
+    Rerun = 2,
+}
+
+/// <summary>The persisted delivery envelope supplied to an authorized isolated job handler.</summary>
 public sealed record DurableSubmittedWork(string Tenant, string? Subkey, string DeliveryKey, string HandlerId, int HandlerVersion,
     PoolWorkClass WorkClass, DateTimeOffset? AdmissionDeadline, DateTimeOffset? NotBefore, string? Dependency,
     int MaximumFailures, bool ReplayExpiredClaims, TimeSpan? ExternalLifetime, bool RetainDependencyPermit)
 {
-    /// <summary>The trusted schedule key, or null for an immediate submission.</summary>
+    /// <summary>The operator decision that admitted this replacement, when present.</summary>
+    public Guid? RerunDecisionId { get; init; }
+
+    /// <summary>The admission source of the current work item, preserved across its attempts.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DurableSubmissionSource Source => this.RerunDecisionId.HasValue ? DurableSubmissionSource.Rerun :
+        this.ScheduleKey is not null ? DurableSubmissionSource.Schedule : DurableSubmissionSource.Immediate;
+
+    /// <summary>The trusted schedule key for a scheduled delivery.</summary>
     public string? ScheduleKey { get; init; }
 
     /// <summary>Whether the original recorded schedule finalizes capacity rejection.</summary>

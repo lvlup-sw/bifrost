@@ -242,17 +242,36 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
 
                 var progress = limits.IncludeHandlerProgress || visit.Route.HandlerReentryPolicy is not null
                     ? await ReadProgressAsync(context, claim, last, visit.ExternalDeadline, visit.Route.HandlerReentryPolicy is not null, ct).ConfigureAwait(false) : null;
+                var rerunDecision = visit.RerunDecisionId;
+                if (rerunDecision is null && visit.Origin is not null && visit.RerunLineage is { } lineage)
+                {
+                    // Releases before the child carried the decision key recorded the same mapping on its parent.
+                    var parentId = await PostgresAllocator.FindRetainedInvocationAsync(context.Transaction, claim.Address.Tenant, lineage.ParentWorkId, ct).ConfigureAwait(false);
+                    var parent = parentId is { } retained ? await context.Documents.LoadAsync<WorkflowVisitDocument>(retained, ct).ConfigureAwait(false) : null;
+                    var issued = parent?.IssuedRerun;
+                    if (issued?.Receipt.Child != claim.Address || issued.Receipt.Allocation.WorkId != claim.WorkId ||
+                        issued.Receipt.Lineage != lineage || issued.Request.ParentWorkId != lineage.ParentWorkId)
+                        throw new InvalidOperationException("The retained parent cannot establish this producer replacement's admission identity.");
+                    rerunDecision = issued.Request.DecisionId;
+                    context.Documents.Store(visit with { RerunDecisionId = rerunDecision });
+                }
+
                 var request = new IsolatedWorkerRequest(id, claim.Address, effect, activation, executable,
                     intent.InputSchema, intent.ResultSchema, input, executionDeadline,
                     limits.LaunchSpend)
                 {
-                    SubmittedWork = visit.Origin is { } origin && (visit.Submission is not null || origin.Schedule is not null)
-                        ? new(claim.Address.Tenant, visit.FairnessKey, origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
+                    SubmittedWork = visit.Origin is { } origin
+                        ? new(claim.Address.Tenant, visit.FairnessKey, rerunDecision?.ToString("N") ?? origin.Key.DeliveryKey, executable.Handler, executable.Job.Version,
                             visit.Route.AllocationClass, visit.Submission?.Deadline ?? (origin.Schedule is not null ? intent.AdmissionDeadline : null),
                             visit.Submission?.NotBefore, visit.Route.Dependency,
                             intent.AuthoredRetry?.MaxAttempts ?? 1, visit.Submission?.ReplayExpiredClaims ?? true,
                             visit.ExternalWork?.Lifetime, visit.ExternalWork?.RetainDependencyPermit ?? false)
-                            { ScheduleKey = origin.Schedule?.Key, FinalizeOnFull = origin.Schedule?.RejectOnFull ?? false } : null,
+                            {
+                                RerunDecisionId = rerunDecision,
+                                ScheduleKey = rerunDecision is null ? origin.Schedule?.Key : null,
+                                FinalizeOnFull = rerunDecision is null && origin.Schedule?.RejectOnFull == true,
+                            }
+                        : null,
                     HandlerReentryPolicy = visit.Route.HandlerReentryPolicy,
                     PreviousYield = resume ? last!.Id : last?.Request.PreviousYield,
                     DurableProgress = progress,

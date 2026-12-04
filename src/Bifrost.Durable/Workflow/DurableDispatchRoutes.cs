@@ -313,7 +313,7 @@ public sealed class DurableDispatchRoutes
 
         if (replay is not null)
         {
-            route = route with { WorkClass = replay.Route.WorkClass, LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
+            route = route with { StandaloneRetry = replay.Route.StandaloneRetry, WorkClass = replay.Route.WorkClass, LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
                 DependencyQuota = replay.Route.DependencyQuota, HandlerReentryPolicy = replay.Route.HandlerReentryPolicy,
                 SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
                 ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };

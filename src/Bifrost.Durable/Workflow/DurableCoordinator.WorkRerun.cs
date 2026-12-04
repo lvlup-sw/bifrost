@@ -355,6 +355,7 @@ public sealed partial class DurableCoordinator
         context.Documents.Insert(child.LinkReceipt(receipt, transfer is null ? null : parent.ExternalDeadline) with
         {
             RerunLineage = ancestry,
+            RerunDecisionId = request.DecisionId,
             InheritedEffectId = effectId,
             EffectTransfer = transfer,
         });

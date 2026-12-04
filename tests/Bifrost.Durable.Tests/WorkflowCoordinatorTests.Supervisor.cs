@@ -732,6 +732,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public DurableAttemptProgress? ProgressFor(Guid launchId) => this.launches[launchId].Request.DurableProgress;
 
+        public IsolatedWorkerRequest RequestFor(Guid launchId) => this.launches[launchId].Request;
+
         public Guid EffectIdFor(Guid launchId) => this.launches[launchId].Request.EffectId;
 
         public void Wait(Guid launchId, DateTimeOffset? recheckAt = null) =>

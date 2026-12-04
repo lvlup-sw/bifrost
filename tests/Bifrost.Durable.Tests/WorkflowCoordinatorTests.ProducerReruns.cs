@@ -8,6 +8,7 @@ using Strategos.Durable.Workflow.Supervisor;
 using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Services.Scheduling;
 using Strategos.Execution;
+using Strategos.Execution.Continuation;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -25,6 +26,7 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Service.Create("one-job-" + Guid.NewGuid().ToString("N"));
         var schema = new Schema<int>(Schema);
         var declaration = service.Job("execute", 1, schema, schema).In(service.Pool("logical")).Handler("durable.execute");
+        declaration.RetryDurableStandaloneAttempts(2, TimeSpan.Zero);
         service.Schedule("invoice", 1, declaration, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("daily.input", ProjectInvoice);
         var compiled = ServiceCompiler.Compile(service.Build()).Service!;
         var job = compiled.Worker.Jobs.Single();
@@ -82,7 +84,10 @@ public sealed partial class WorkflowCoordinatorTests
         var parent = (await fixture.ReadVisitAsync(invocation))!;
         var claim = (await supervisor.ClaimAsync(parent.Visit.Intent.Address, work, ct))!;
         var launch = await supervisor.AdvanceAsync(claim, ct);
-        runner.Succeed(launch.LaunchId!.Value, 13);
+        var (original, originalResult) = await DispatchTypedAsync(launch.LaunchId!.Value, 13);
+        await Assert.That(original.SubmittedWork?.Source).IsEqualTo(scheduled ? DurableSubmissionSource.Schedule : DurableSubmissionSource.Immediate);
+        await Assert.That(original.SubmittedWork?.DeliveryKey).IsEqualTo(occurrence ?? "invoice");
+        runner.Succeed(launch.LaunchId.Value, originalResult);
         await Assert.That((await supervisor.AdvanceAsync(claim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         var action = new WorkflowWorkRerun(claim.Address, claim.WorkId, Guid.NewGuid(), 1, "Verified no send.");
         var issuer = firstScope.ServiceProvider.GetRequiredService<DurableWorkReruns>();
@@ -120,12 +125,60 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(parent.Visit.Intent.Run)).IsEqualTo(2L);
         if (scheduled)
         {
+            // Previously issued children stored the decision on the parent only.
+            var previous = (await fixture.ReadVisitAsync(child.Child.InvocationId))!;
+            await using var documents = fixture.Documents.LightweightSession();
+            documents.Store(previous with { RerunDecisionId = null });
+            await documents.SaveChangesAsync(ct);
+        }
+
+        plan.AllowEffectFree = true;
+        var recovered = nextScope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+        var childClaim = (await recovered.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
+        var attempt = await recovered.AdvanceAsync(childClaim, ct);
+        var (firstAttempt, _) = await DispatchTypedAsync(attempt.LaunchId!.Value, 27);
+        await Assert.That(firstAttempt.SubmittedWork?.Source).IsEqualTo(DurableSubmissionSource.Rerun);
+        await Assert.That(firstAttempt.SubmittedWork?.DeliveryKey).IsEqualTo(action.DecisionId.ToString("N"));
+        await Assert.That(firstAttempt.SubmittedWork?.RerunDecisionId).IsEqualTo(action.DecisionId);
+        await Assert.That(firstAttempt.SubmittedWork!.ScheduleKey).IsNull();
+        await Assert.That(firstAttempt.EffectId).IsEqualTo(original.EffectId);
+        await Assert.That(firstAttempt.WorkId).IsEqualTo(child.Allocation.WorkId);
+        await Assert.That((await fixture.ReadVisitAsync(child.Child.InvocationId))!.RerunDecisionId).IsEqualTo(action.DecisionId);
+        runner.Fail(attempt.LaunchId.Value);
+        await Assert.That((await recovered.AdvanceAsync(childClaim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Waiting);
+        var retried = await recovered.AdvanceAsync(childClaim, ct);
+        var (retry, retryResult) = await DispatchTypedAsync(retried.LaunchId!.Value, 27);
+        await Assert.That(retry.SubmittedWork).IsEqualTo(firstAttempt.SubmittedWork);
+        await Assert.That(retry.WorkId).IsEqualTo(firstAttempt.WorkId);
+        await Assert.That(retry.EffectId).IsEqualTo(firstAttempt.EffectId);
+        await Assert.That(retry.AttemptId).IsNotEqualTo(firstAttempt.AttemptId);
+        runner.Succeed(retried.LaunchId.Value, retryResult);
+        await Assert.That((await recovered.AdvanceAsync(childClaim, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
+
+        if (scheduled)
+        {
             await Assert.That((await journal.TriggerAsync(schedule, new(1, 0), "invoice", DateTimeOffset.UtcNow, ct)).OccurrenceId).IsEqualTo(occurrence);
             await Assert.That((await journal.ReadOccurrenceAsync(schedule, occurrence!, ct))!.WorkId).IsEqualTo(work);
         }
         else
         {
             await Assert.That(Guid.Parse(((JobStartResult.Accepted)await store.StartAsync(caller, request, ct)).Receipt.WorkId)).IsEqualTo(work);
+        }
+
+        async Task<(JobAttemptContext Context, int Result)> DispatchTypedAsync(Guid launchId, int output)
+        {
+            var activation = firstScope.ServiceProvider.GetRequiredService<WorkflowActivationCatalog>().Current.Manifest;
+            var services = new ServiceCollection();
+            JobAttemptContext? received = null;
+            services.AddBifrostDurableWorker(compiled.Worker, activation, activation.Workers, FixtureFairnessJson.Default.Options)
+                .Bind(new JobHandle<int, int>(key, job.InputSchema, job.ResultSchema), (_, input, context, _) =>
+                {
+                    received = context;
+                    return ValueTask.FromResult(input == 2 ? output : throw new InvalidOperationException("Unexpected dispatch input."));
+                });
+            await using var worker = services.BuildServiceProvider();
+            var result = await worker.GetRequiredService<DurableWorkerHandlers>().InvokeAsync(runner.RequestFor(launchId), ct);
+            return (received!, result.GetInt32());
         }
     }
 

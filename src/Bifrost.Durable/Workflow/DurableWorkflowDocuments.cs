@@ -91,6 +91,9 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The original parent and root work of this replacement.</summary>
     public WorkflowWorkLineage? RerunLineage { get; init; }
 
+    /// <summary>The operator admission key for a replacement, committed with its parent decision.</summary>
+    public Guid? RerunDecisionId { get; init; }
+
     /// <summary>The original journal case authorized for this replacement.</summary>
     public WorkflowEffectTransfer? EffectTransfer { get; init; }
 
