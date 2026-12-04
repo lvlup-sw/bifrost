@@ -1,0 +1,111 @@
+{
+  "suites": {
+    "Bifrost.Tests": [
+      "HistoryToolsTests",
+      "LifecycleInvariantTests",
+      "LifecycleIdentityTests",
+      "LifecycleOutcomeInvariantTests",
+      "PriorityScalingInvariantTests",
+      "PriorityVirtualTimePropertyTests",
+      "AutoscalingClockInvariantTests",
+      "AutoscalingLifecycleInvariantTests",
+      "WorkerRetirementTests",
+      "HostedTeardownRegressionTests"
+    ],
+    "Bifrost.Tests.Concurrency": [
+      "GeneratedQueueInvariantTests",
+      "QueueReplayTests",
+      "ObservedEmptyInvariantTests",
+      "ComparerClearRefillRegressionTests"
+    ],
+    "Bifrost.Tests.Scheduling": [
+      "CronCoalesceTests",
+      "JobMutationGatesTests",
+      "CheckpointOrderingTests",
+      "IntervalInvariantTests",
+      "IntervalDateBoundaryTests",
+      "IntervalMutationAdequacyTests",
+      "SchedulerReplayTests",
+      "SystematicRegistryTests",
+      "SystematicRegistryRaceTests",
+      "SystematicRegistryRestartTests",
+      "SystematicRegistryIdleBarrierTests",
+      "SystematicRegistryCheckpointRaceTests",
+      "SystematicRegistryRestartReplayTests"
+    ]
+  },
+  "lifecycle": [
+    [
+      "drain-aborts",
+      "src/Bifrost/WorkOrchestrator.cs",
+      "return Completion.WaitAsync(ct);",
+      "return AbortAsync(ct);",
+      "O1_O2_GatedLifecycleHistories"
+    ],
+    [
+      "extra-admission-retry",
+      "src/Bifrost.Resilience/ResiliencyPolicyGenerator.cs",
+      "retryCount: settings.RetryCount,",
+      "retryCount: settings.RetryCount + 1,",
+      "R1_AdmissionRetryBudgetsAndEffectIdentities"
+    ],
+    [
+      "drop-write",
+      "src/Bifrost/DeadLetter/DeadLetterQueue.cs",
+      "            dropped = buffer.Count == _capacity;",
+      "            dropped = buffer.Count == _capacity;\n            if (dropped) return ValueTask.CompletedTask;",
+      "D1_GeneratedSequentialDropOldestLedger"
+    ]
+  ],
+  "controls": {
+    "fifo": {
+      "fault": "fifo-drop-extra.patch",
+      "project": "src/Bifrost.Tests",
+      "request": "src/Bifrost.Tests/Systematic/Testgen/Campaign/fifo-property.testgen.json",
+      "cls": "FifoPropertyTests",
+      "replay_cls": "FifoReplayTests",
+      "replay_path": "src/Bifrost.Tests/Systematic/Testgen/Campaign/FifoReplayTests.cs"
+    },
+    "translate": {
+      "fault": "coalesce-earliest.patch",
+      "project": "src/Bifrost.Tests.Scheduling",
+      "request": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/coalesce-translate.testgen.json",
+      "cls": "CoalesceTranslateTests",
+      "replay_cls": "CoalesceTranslateReplayTests",
+      "replay_path": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/CoalesceTranslateReplayTests.cs",
+      "expect_fail": false
+    },
+    "advance": {
+      "fault": "coalesce-earliest.patch",
+      "project": "src/Bifrost.Tests.Scheduling",
+      "request": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/coalesce-advance.testgen.json",
+      "cls": "CoalesceAdvanceTests",
+      "replay_cls": "CoalesceAdvanceReplayTests",
+      "replay_path": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/CoalesceAdvanceReplayTests.cs"
+    },
+    "differential": {
+      "fault": "coalesce-earliest.patch",
+      "project": "src/Bifrost.Tests.Scheduling",
+      "request": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/coalesce-differential.testgen.json",
+      "cls": "CoalesceDifferentialTests",
+      "replay_cls": "CoalesceDifferentialReplayTests",
+      "replay_path": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/CoalesceDifferentialReplayTests.cs"
+    },
+    "differential-exclusive": {
+      "fault": "coalesce-exclusive.patch",
+      "project": "src/Bifrost.Tests.Scheduling",
+      "request": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/coalesce-differential.testgen.json",
+      "cls": "CoalesceDifferentialTests",
+      "replay_cls": "CoalesceDifferentialReplayTests",
+      "replay_path": "src/Bifrost.Tests.Scheduling/Testgen/Campaign/CoalesceDifferentialReplayTests.cs"
+    },
+    "worker": {
+      "fault": "worker-idle-count.patch",
+      "project": "src/Bifrost.Tests",
+      "request": "src/Bifrost.Tests/Systematic/Testgen/Campaign/worker-registry.testgen.json",
+      "cls": "WorkerRegistryCampaignTests",
+      "replay_cls": "WorkerRegistryReplayTests",
+      "replay_path": "src/Bifrost.Tests/Systematic/Testgen/Campaign/WorkerRegistryReplayTests.cs"
+    }
+  }
+}
