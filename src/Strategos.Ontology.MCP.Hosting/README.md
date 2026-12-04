@@ -104,14 +104,18 @@ rules again on each page. Existing scoped traversal cursors from earlier hosts
 require a fresh first page. A provider without scoped association reads keeps
 the tool unavailable.
 
-An `ontology_query` filter can match one declared, stored property. Use
+An `ontology_query` filter compares declared, stored properties. Use
 single-quoted equality for strings, such as `Symbol == 'AAPL'`. For decimal
 properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted fixed-point
 literal, such as `Amount > 0`. The literal must be exactly representable as a
-.NET decimal. Structural reads apply it to the root before traversing any link. Semantic reads apply it
-before either ranking leg. For a structural query with one direct
-`traverseLink`, use `targetFilter` to compare a declared property of the
-visible linked objects before paging. For example, `filter: "Symbol == 'AAPL'"`,
+.NET decimal. Combine comparisons with `&&` and `||`. Conjunctions bind more
+tightly than disjunctions. Parentheses and negation are outside this grammar.
+An operator inside a quoted string is part of the string value.
+
+Structural reads apply the filter to the root before traversing any link.
+Semantic reads apply it before either ranking leg. For a structural query
+with one direct `traverseLink`, use `targetFilter` with the same syntax
+to filter the visible linked objects before paging. For example, `filter: "Symbol == 'AAPL'"`,
 `traverseLink: "Orders"`, and `targetFilter: "Amount > 0"` select visible
 positive orders linked to that visible position. Repeat both filters on
 continuation requests. Use `include: "Properties"` to request the default

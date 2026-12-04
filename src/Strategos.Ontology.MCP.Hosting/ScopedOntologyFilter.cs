@@ -20,31 +20,21 @@ internal static class ScopedOntologyFilter
             return null;
         }
 
-        var (name, comparison, literal) = ReadComparison(filter);
-        var declared = descriptor.Properties.FirstOrDefault(candidate =>
-            candidate.Name == name && candidate.Kind == PropertyKind.Scalar && !candidate.IsComputed);
-        if (declared is null
-            || descriptor.ClrType is not { } type
-            || type.GetProperty(name) is not { PropertyType: var propertyType, GetMethod: { IsStatic: false } } property
-            || propertyType != declared.PropertyType || property.GetIndexParameters().Length != 0)
+        if (descriptor.ClrType is not { } type)
         {
             throw Unsupported();
         }
 
-        var value = propertyType switch
-        {
-            _ when propertyType == typeof(string) && comparison == ExpressionType.Equal => Expression.Constant(ReadString(literal)),
-            _ when propertyType == typeof(decimal) => Expression.Constant(ReadDecimal(literal)),
-            _ => throw Unsupported(),
-        };
+        RequireFilterText(filter);
         var row = Expression.Parameter(type, "row");
-        return Expression.Lambda(Expression.MakeBinary(comparison, Expression.Property(row, property), value), row);
+        return Expression.Lambda(BindPredicate(descriptor, row, filter), row);
     }
 
     internal static string RequireSourceId(ObjectTypeDescriptor descriptor, string? filter)
     {
         if (filter is not null)
         {
+            RequireFilterText(filter);
             var (name, comparison, literal) = ReadComparison(filter);
             if (comparison == ExpressionType.Equal
                 && descriptor.KeyProperty is { PropertyType: var type } key && type == typeof(string) && key.Name == name)
@@ -56,13 +46,83 @@ internal static class ScopedOntologyFilter
         throw new McpProtocolException("LinkedObjects requires equality on the source's declared string key.", McpErrorCode.InvalidParams);
     }
 
-    private static (string Name, ExpressionType Comparison, string Literal) ReadComparison(string filter)
+    [RequiresUnreferencedCode("The filter reads a declared property of a runtime ontology type.")]
+    private static Expression BindPredicate(ObjectTypeDescriptor descriptor, ParameterExpression row, string filter)
+    {
+        Expression? alternatives = null;
+        Expression? conjunction = null;
+        bool quoted = false;
+        int start = 0;
+        for (int index = 0; index < filter.Length; index++)
+        {
+            char next = filter[index];
+            if (next == '\'')
+            {
+                quoted = !quoted;
+            }
+
+            if (quoted || next is not ('&' or '|'))
+            {
+                continue;
+            }
+
+            if (index + 1 == filter.Length || filter[index + 1] != next)
+            {
+                throw Unsupported();
+            }
+
+            var comparison = BindComparison(descriptor, row, filter[start..index]);
+            conjunction = Append(conjunction, comparison, ExpressionType.AndAlso);
+            if (next == '|')
+            {
+                alternatives = Append(alternatives, conjunction, ExpressionType.OrElse);
+                conjunction = null;
+            }
+
+            index++;
+            start = index + 1;
+        }
+
+        var last = BindComparison(descriptor, row, filter[start..]);
+        var finalClause = Append(conjunction, last, ExpressionType.AndAlso);
+        return Append(alternatives, finalClause, ExpressionType.OrElse);
+    }
+
+    private static Expression Append(Expression? left, Expression right, ExpressionType operation) =>
+        left is null ? right : Expression.MakeBinary(operation, left, right);
+
+    [RequiresUnreferencedCode("The filter reads a declared property of a runtime ontology type.")]
+    private static Expression BindComparison(ObjectTypeDescriptor descriptor, ParameterExpression row, string filter)
+    {
+        var (name, comparison, literal) = ReadComparison(filter);
+        var declared = descriptor.Properties.FirstOrDefault(candidate =>
+            candidate.Name == name && candidate.Kind == PropertyKind.Scalar && !candidate.IsComputed);
+        if (declared is null
+            || row.Type.GetProperty(name) is not { PropertyType: var propertyType, GetMethod: { IsStatic: false } } property
+            || propertyType != declared.PropertyType || property.GetIndexParameters().Length != 0)
+        {
+            throw Unsupported();
+        }
+
+        var value = propertyType switch
+        {
+            _ when propertyType == typeof(string) && comparison == ExpressionType.Equal => Expression.Constant(ReadString(literal)),
+            _ when propertyType == typeof(decimal) => Expression.Constant(ReadDecimal(literal)),
+            _ => throw Unsupported(),
+        };
+        return Expression.MakeBinary(comparison, Expression.Property(row, property), value);
+    }
+
+    private static void RequireFilterText(string filter)
     {
         if (filter.Length > 4096 || filter.Contains('\0'))
         {
             throw Unsupported();
         }
+    }
 
+    private static (string Name, ExpressionType Comparison, string Literal) ReadComparison(string filter)
+    {
         int separator = filter.AsSpan().IndexOfAny('=', '<', '>');
         if (separator < 1 || separator == filter.Length - 1)
         {
@@ -122,5 +182,5 @@ internal static class ScopedOntologyFilter
     }
 
     private static McpProtocolException Unsupported() =>
-        new("A scoped filter requires one declared stored property with string equality or a decimal comparison.", McpErrorCode.InvalidParams);
+        new("A scoped filter requires declared stored property comparisons with string equality or decimal operators. Join comparisons with && or ||.", McpErrorCode.InvalidParams);
 }
