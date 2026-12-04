@@ -143,7 +143,70 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindReceiptAsync(parked)).IsNull();
     }
 
-    private static CompiledService CompileApprovalFork(bool child)
+    [Test]
+    public async Task ParkedForkArmRecoversItsSuccessorWhileItsSiblingCompletes()
+    {
+        await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(2, 2),
+            allocationLimits: new(8, 8), service: CompileApprovalFork(child: false, chained: true));
+        var run = fixture.NewRun();
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        await fixture.Coordinator.StartAsync(run, Json(2), inputs);
+        var waiting = (await fixture.ReadRunAsync(run))!;
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "approver", true, new HashSet<string> { "review.accept" });
+        await fixture.Coordinator.DecideApprovalAsync(waiting.Run, waiting.CursorId!.Value, decision);
+        var root = (await fixture.ReadRunAsync(run))!;
+        using var documents = fixture.Documents.QuerySession();
+        var frame = (await documents.LoadAsync<WorkflowForkDocument>(root.CursorId!.Value))!;
+        var proofs = new List<OutcomeNotification>();
+        foreach (var arm in frame.Arms)
+        {
+            var visit = (await fixture.ReadVisitAsync(arm.Invocation!.Value))!.Visit.Intent;
+            var work = (await fixture.Dispatcher.AdmitAsync(new(visit.Address))).Receipt!.WorkId;
+            var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
+            var outcome = await fixture.Writer.CompleteAsync(visit.Address, work, lease.LeaseId,
+                new(AllocationOutcomeKind.Succeeded), new(Schema, Json(3)));
+            proofs.Add(new(visit.Address, work, outcome.Receipt!.Revision));
+        }
+
+        var blockers = new List<DispatchIntent>();
+        for (var i = 0; i < 2; i++)
+        {
+            blockers.Add((await fixture.Coordinator.StartAsync(run with
+            {
+                Scope = Guid.NewGuid().ToString("N"),
+                Workflow = new VersionedKey("filler", 1),
+            }, Json(1), inputs))!);
+        }
+
+        var successor = (await fixture.Coordinator.ResumeAsync(proofs[0])).Mutation!.NextIntent!;
+        await Assert.That(successor.Node).IsEqualTo("left-next");
+        await Assert.That((await fixture.ReadVisitAsync(successor.InvocationId))!.PendingOverloaded).IsTrue();
+        await Assert.That((await fixture.Coordinator.ResumeAsync(proofs[1])).Mutation!.NextIntent).IsNull();
+        await Assert.That((await fixture.ReadRunAsync(run))!.CursorId).IsEqualTo(root.CursorId);
+        var grant = new HashSet<string> { DurableCoordinator.RecoverPendingGrant };
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(root.Run, successor.Address, "operator", grant))
+            .IsEqualTo(DurablePendingRecovery.Full);
+        var filler = blockers[0];
+        var fillerWork = (await fixture.Dispatcher.AdmitAsync(new(filler.Address))).Receipt!.WorkId;
+        var fillerLease = (await fixture.ClaimAsync(run.Tenant, fillerWork))!;
+        await fixture.Writer.CompleteAsync(filler.Address, fillerWork, fillerLease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(1)));
+        await Assert.That(await fixture.Coordinator.RecoverPendingAdmissionAsync(root.Run, successor.Address, "operator", grant))
+            .IsEqualTo(DurablePendingRecovery.Queued);
+        await fixture.Dispatcher.AdmitAsync(new(blockers[1].Address));
+        var recovered = (await fixture.ReadVisitAsync(successor.InvocationId))!;
+        var admission = await fixture.Dispatcher.AdmitAsync(new(successor.Address, WakeToken: recovered.WakeToken));
+        await Assert.That(admission.Status).IsEqualTo(AdmissionStatus.Accepted);
+        var remaining = admission.Receipt!.WorkId;
+        var claimed = (await fixture.ClaimAsync(run.Tenant, remaining))!;
+        var final = await fixture.Writer.CompleteAsync(successor.Address, remaining, claimed.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(5)));
+        await fixture.Coordinator.ResumeAsync(new(successor.Address, remaining, final.Receipt!.Revision));
+        await Assert.That((await fixture.ReadRunAsync(run))!.TerminalOutcome).IsEqualTo(EdgeKind.Success);
+        await Assert.That(await fixture.CountIntentsAsync(run)).IsEqualTo(3L);
+    }
+
+    private static CompiledService CompileApprovalFork(bool child, bool chained = false)
     {
         var definition = Service.Create("durable-approval-fork-proof");
         var number = new Schema<int>(Schema);
@@ -165,10 +228,16 @@ public sealed partial class WorkflowCoordinatorTests
 
         forks.Fork("split", "left", "right")
             .Dispatch("left", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "join"))
+                .OnSuccess("durable.reduce", Reduce, chained ? "left-next" : "join"))
             .Dispatch("right", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "join"))
-            .JoinAll("join", "done", "durable.merge", Merge, "left", "right")
+                .OnSuccess("durable.reduce", Reduce, "join"));
+        if (chained)
+        {
+            forks.Dispatch("left-next", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                .OnSuccess("durable.reduce", Reduce, "join"));
+        }
+
+        forks.JoinAll("join", "done", "durable.merge", Merge, chained ? "left-next" : "left", "right")
             .End("done");
         var compilation = ServiceCompiler.Compile(definition.Build());
         return compilation.Service ?? throw new InvalidOperationException(string.Join(Environment.NewLine, compilation.Diagnostics));
