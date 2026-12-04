@@ -1,3 +1,5 @@
+using System.Globalization;
+
 using Npgsql;
 
 namespace Strategos.Quartz;
@@ -77,14 +79,31 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
         var pin = reader.IsDBNull(13) ? null : new PortableScheduleDeliveryPin(OptionalId(reader, 14),
             reader.IsDBNull(15) ? null : reader.GetString(15), reader.GetFieldValue<DateTimeOffset>(13));
         var inbox = reader.IsDBNull(16) ? null : new PortableScheduleInboxEvidence(reader.GetGuid(16), OptionalTime(reader, 17),
-            reader.IsDBNull(18) ? null : (LegacyQuartzInboxWorkState)reader.GetInt32(18));
+            reader.IsDBNull(18) ? null : (PortableScheduleInboxWorkState)reader.GetInt32(18));
         var row = new PortableScheduleDeliveryEvidence(reader.GetString(2), reader.GetString(3),
             reader.IsDBNull(4) ? null : reader.GetString(4), reader.GetBoolean(5), OptionalTime(reader, 6), OptionalTime(reader, 7),
             reader.GetFieldValue<DateTimeOffset>(8), reader.GetFieldValue<DateTimeOffset>(9),
             (PortableScheduleDeliveryState)reader.GetInt16(10), OptionalId(reader, 11), OptionalTime(reader, 12),
-            pin, inbox, PortableScheduleDeliveryLink.Inconsistent);
+            pin, inbox, PortableScheduleDeliveryLink.Inconsistent)
+        {
+            SettlementReason = reader.IsDBNull(21) ? null : reader.GetString(21),
+            Rejection = ReadRejection(reader),
+        };
         return row with { Link = reader.GetBoolean(20) ? Classify(row, identity, reader.IsDBNull(19) ? null : reader.GetInt16(19))
             : PortableScheduleDeliveryLink.Inconsistent };
+    }
+
+    private static PortableScheduleRejectionEvidence? ReadRejection(NpgsqlDataReader reader)
+    {
+        if (reader.IsDBNull(22))
+        {
+            return null;
+        }
+
+        bool matches = reader.GetBoolean(23) && !reader.IsDBNull(24) &&
+            DateTimeOffset.TryParseExact(reader.GetString(24), "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var deadline) &&
+            deadline.Offset == TimeSpan.Zero && deadline == reader.GetFieldValue<DateTimeOffset>(9);
+        return new((PortableScheduleRejectionOutcome)reader.GetInt32(22), matches);
     }
 
     private static DateTimeOffset? OptionalTime(NpgsqlDataReader reader, int ordinal) =>
@@ -97,9 +116,14 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
         if ((row.NominalAt is null && row.ManualRequestId is null) || row.RecordedAt >= row.AdmissionDeadline ||
             row.OccurrenceId != PortableScheduleSourceIdentity.OccurrenceId(identity, row.NominalAt, row.ManualRequestId) ||
             (row.Inbox is { } inbox && (inbox.AdmissionDeadline != row.AdmissionDeadline ||
-                inbox.WorkState is null or <= LegacyQuartzInboxWorkState.Unknown or > LegacyQuartzInboxWorkState.Cancelled)))
+                inbox.WorkState is null or < PortableScheduleInboxWorkState.Pending or > PortableScheduleInboxWorkState.Waiting)))
         {
             return PortableScheduleDeliveryLink.Inconsistent;
+        }
+
+        if (row.Rejection is { } rejection)
+        {
+            return ClassifyRejection(row, rejection, pinOutcome);
         }
 
         return row switch
@@ -110,8 +134,9 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                 when pinOutcome == 1 && pinId == admittedId && row.SettledWorkId is null && row.Pin.RejectionCode is null =>
                 PortableScheduleDeliveryLink.PinnedAdmission,
             { State: PortableScheduleDeliveryState.Pending, Pin.RejectionCode.Length: > 0, Inbox: null }
-                when pinOutcome == 2 && row.SettledWorkId is null && row.Pin.WorkId is null =>
-                PortableScheduleDeliveryLink.PinnedRejection,
+                when pinOutcome == 2 && row.SettledWorkId is null && row.Pin.WorkId is null &&
+                    row.Pin.RejectionCode is nameof(PortableScheduleRejectionOutcome.Full) or nameof(PortableScheduleRejectionOutcome.DeadlineElapsed) =>
+                PortableScheduleDeliveryLink.RejectionEvidenceUnavailable,
             { State: PortableScheduleDeliveryState.Admitted, Pin: null, SettledWorkId: { } settledId, Inbox.WorkId: var receiptId }
                 when settledId == receiptId =>
                 PortableScheduleDeliveryLink.SettledAdmission,
@@ -120,6 +145,31 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
             { Pin: null, SettledWorkId: null, Inbox: null } when row.State is PortableScheduleDeliveryState.Rejected
                 or PortableScheduleDeliveryState.ExpiredNeedsReview or PortableScheduleDeliveryState.Throttled =>
                 PortableScheduleDeliveryLink.RecordedWithoutAdmission,
+            _ => PortableScheduleDeliveryLink.Inconsistent,
+        };
+    }
+
+    private static PortableScheduleDeliveryLink ClassifyRejection(PortableScheduleDeliveryEvidence row,
+        PortableScheduleRejectionEvidence rejection, short? pinOutcome)
+    {
+        if (!rejection.InputMatches || row.Inbox is not null || row.SettledWorkId is not null || row.ArchivedManualReceipt)
+        {
+            return PortableScheduleDeliveryLink.Inconsistent;
+        }
+
+        var settled = rejection.Outcome switch
+        {
+            PortableScheduleRejectionOutcome.Full => PortableScheduleDeliveryState.Rejected,
+            PortableScheduleRejectionOutcome.DeadlineElapsed => PortableScheduleDeliveryState.ExpiredNeedsReview,
+            _ => (PortableScheduleDeliveryState?)null,
+        };
+        return row switch
+        {
+            { State: PortableScheduleDeliveryState.Pending, Pin: { WorkId: null, RejectionCode: { } code } }
+                when pinOutcome == 2 && settled is not null && code == rejection.Outcome.ToString() =>
+                PortableScheduleDeliveryLink.PinnedRejection,
+            { Pin: null } when row.State == settled && row.SettlementReason == rejection.Outcome.ToString() =>
+                PortableScheduleDeliveryLink.SettledRejection,
             _ => PortableScheduleDeliveryLink.Inconsistent,
         };
     }
@@ -136,7 +186,7 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                     AND rt.provider COLLATE pg_catalog."C" = 'postgresql' AND sn.provider COLLATE pg_catalog."C" = 'postgresql'
                 LIMIT 2
             ), revision AS (
-                SELECT pool FROM "{schema}".schedule_revision
+                SELECT pool, definition FROM "{schema}".schedule_revision
                 WHERE (SELECT count(*) FROM binding) = 1 AND tenant COLLATE pg_catalog."C" = $3
                     AND schedule_id COLLATE pg_catalog."C" = $4 AND generation = $5 AND version = $6
                 LIMIT 2
@@ -146,13 +196,13 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
                 SELECT * FROM (
                     SELECT o.occurrence_id, o.pool, o.manual_request_id, false AS archived, o.nominal_at, o.due_at,
                         o.recorded_at, o.admission_deadline, o.state, o.work_id, o.delivery_lease_until,
-                        o.pool COLLATE pg_catalog."C" = rev.pool AS revision_pool_matches
+                        o.pool COLLATE pg_catalog."C" = rev.pool AS revision_pool_matches, o.reason, o.delivery
                     FROM "{schema}".occurrence o CROSS JOIN revision rev
                     WHERE (SELECT found FROM known) AND o.tenant COLLATE pg_catalog."C" = $3 AND o.schedule_id COLLATE pg_catalog."C" = $4
                         AND o.generation = $5 AND o.schedule_version = $6 AND o.occurrence_id COLLATE pg_catalog."C" > $7
                     UNION ALL
                     SELECT m.occurrence_id, rev.pool, m.manual_request_id, true, NULL, NULL,
-                        m.recorded_at, m.admission_deadline, m.state, m.work_id, NULL, true
+                        m.recorded_at, m.admission_deadline, m.state, m.work_id, NULL, true, m.reason, NULL
                     FROM "{schema}".schedule_manual_receipt m CROSS JOIN revision rev
                     WHERE (SELECT found FROM known) AND m.tenant COLLATE pg_catalog."C" = $3 AND m.schedule_id COLLATE pg_catalog."C" = $4
                         AND m.generation = $5 AND m.schedule_version = $6 AND m.occurrence_id COLLATE pg_catalog."C" > $7
@@ -160,8 +210,23 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
             )
             SELECT known.found, statement_timestamp(), q.occurrence_id, q.pool, q.manual_request_id, q.archived, q.nominal_at, q.due_at,
                 q.recorded_at, q.admission_deadline, q.state, q.work_id, q.delivery_lease_until,
-                p.recorded_at, p.work_id, p.rejection_code, r.work_id, r.last_admit_at, w.state, p.outcome, q.revision_pool_matches
+                p.recorded_at, p.work_id, p.rejection_code, r.work_id, r.last_admit_at, w.state, p.outcome, q.revision_pool_matches,
+                q.reason, reject.outcome, COALESCE(
+                    CASE WHEN jsonb_typeof(reject.portable_input) = 'array'
+                        THEN jsonb_array_length(reject.portable_input) = 9 ELSE false END
+                    AND reject.portable_input -> 0 = 'null'::jsonb
+                    AND reject.portable_input -> 1 = rev.definition -> 'Handler' -> 'Id'
+                    AND reject.portable_input -> 2 = rev.definition -> 'Handler' -> 'Version'
+                    AND reject.portable_input -> 3 = rev.definition -> 'Class'
+                    AND reject.portable_input -> 5 = to_jsonb(q.delivery = 1)
+                    AND (reject.outcome <> 4 OR q.delivery = 1)
+                    AND reject.portable_input -> 6 = 'null'::jsonb
+                    AND reject.portable_input -> 7 = 'null'::jsonb
+                    AND reject.portable_input -> 8 = rev.definition -> 'Payload'
+                    AND q.delivery IN (0, 1) AND to_jsonb(q.delivery) = rev.definition -> 'Delivery', false),
+                reject.portable_input ->> 4
             FROM known LEFT JOIN page q ON known.found
+            LEFT JOIN revision rev ON known.found
             LEFT JOIN "{schema}".occurrence_receipt_pin p
                 ON q.revision_pool_matches AND p.occurrence_id COLLATE pg_catalog."C" = q.occurrence_id AND p.pool COLLATE pg_catalog."C" = q.pool
                     AND p.tenant COLLATE pg_catalog."C" = $3
@@ -170,6 +235,9 @@ public sealed class PortableScheduleDeliveryReader(NpgsqlDataSource source)
             LEFT JOIN "{schema}".work w ON w.work_id = r.work_id AND w.tenant COLLATE pg_catalog."C" = r.tenant
                 AND w.pool COLLATE pg_catalog."C" = r.pool AND w.source = 1 AND w.request_id COLLATE pg_catalog."C" = r.request_id
                 AND w.last_admit_at IS NOT DISTINCT FROM r.last_admit_at
+            LEFT JOIN "{schema}".scheduled_admission_rejection reject
+                ON q.revision_pool_matches AND reject.occurrence_id COLLATE pg_catalog."C" = q.occurrence_id
+                    AND reject.pool COLLATE pg_catalog."C" = q.pool AND reject.tenant COLLATE pg_catalog."C" = $3
             ORDER BY q.occurrence_id COLLATE pg_catalog."C" LIMIT $8
             """;
         var command = transaction is null ? this.source.CreateCommand(sql) : new NpgsqlCommand(sql, transaction.Connection, transaction);

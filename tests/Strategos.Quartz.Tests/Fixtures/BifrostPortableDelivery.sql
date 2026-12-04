@@ -160,3 +160,33 @@ CREATE TABLE bifrost_v3_handover_fixture.occurrence_receipt_pin (
 
 CREATE INDEX occurrence_receipt_work_idx ON bifrost_v3_handover_fixture.occurrence_receipt_pin (work_id)
     WHERE work_id IS NOT NULL;
+
+-- Source: lvlup-sw/bifrost cd3427d9e4b2f3ad84a1c62ae8325801423a0ee4, Parity_Dispatch.sql and Parity_ExternalWait.sql.
+CREATE TABLE bifrost_v3_handover_fixture.scheduled_admission_rejection (
+    occurrence_id text COLLATE "C" PRIMARY KEY,
+    pool text COLLATE "C" NOT NULL,
+    tenant text COLLATE "C" NOT NULL,
+    outcome integer NOT NULL CHECK (outcome IN (4, 5)),
+    portable_input jsonb NOT NULL,
+    FOREIGN KEY (occurrence_id, pool, tenant) REFERENCES bifrost_v3_handover_fixture.occurrence (occurrence_id, pool, tenant) ON DELETE CASCADE
+);
+
+ALTER TABLE bifrost_v3_handover_fixture.work
+    DROP CONSTRAINT work_state_check,
+    ADD CHECK (state BETWEEN 0 AND 7),
+    ADD COLUMN failure_count integer NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
+    ADD COLUMN wait_count bigint NOT NULL DEFAULT 0 CHECK (wait_count >= 0),
+    ADD COLUMN wait_reason text COLLATE "C" CHECK (octet_length(wait_reason) BETWEEN 1 AND 128),
+    ADD COLUMN external_lifetime_ticks bigint CHECK (external_lifetime_ticks >= 10),
+    ADD COLUMN external_deadline timestamptz,
+    ADD COLUMN retain_dependency_permit boolean NOT NULL DEFAULT false,
+    ADD COLUMN external_may_be_running boolean NOT NULL DEFAULT false,
+    ADD COLUMN external_deadline_elapsed boolean NOT NULL DEFAULT false,
+    ADD COLUMN external_stop_actor text COLLATE "C",
+    ADD COLUMN external_stop_evidence text,
+    ADD CHECK ((external_lifetime_ticks IS NULL) = (external_deadline IS NULL)),
+    ADD CHECK (external_deadline IS NULL OR external_deadline > accepted_at),
+    ADD CHECK (NOT retain_dependency_permit OR (external_deadline IS NOT NULL AND dependency_key IS NOT NULL)),
+    ADD CHECK (NOT external_may_be_running OR external_deadline IS NOT NULL),
+    ADD CHECK ((state = 7) = (wait_reason IS NOT NULL)),
+    ADD CHECK (state <> 7 OR (next_eligible_at IS NOT NULL AND external_deadline IS NOT NULL AND next_eligible_at < external_deadline));

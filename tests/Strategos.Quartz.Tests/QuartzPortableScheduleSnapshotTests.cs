@@ -25,7 +25,7 @@ public sealed partial class QuartzWakeTests
             await SeedPortableDeliveryFixtureAsync(writer, ct);
             await RunFixtureSqlAsync(writer, """
                 INSERT INTO bifrost_v3_handover_fixture.schedule_revision (tenant, schedule_id, generation, version, pool, definition, created_at)
-                SELECT tenant, 'snapshot', generation, revisions.version, pool, definition, revisions.created_at::timestamptz
+                SELECT tenant, 'snapshot', generation, revisions.version, pool, jsonb_set(definition, '{Delivery}', '0'), revisions.created_at::timestamptz
                 FROM bifrost_v3_handover_fixture.schedule_revision
                 CROSS JOIN (VALUES (6, '2025-12-31 23:00:00Z'), (7, '2026-01-01 00:00:00Z')) AS revisions(version, created_at)
                 WHERE schedule_id = 'plain' AND schedule_revision.version = 7;

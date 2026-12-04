@@ -72,3 +72,10 @@ repeatable-read transaction. `Truncated` means the requested bound excluded revi
 Do not extend that snapshot with a later standalone delivery page. The revision horizon identifies
 older retained revisions for separate reconciliation. A later capture can observe a new wake,
 new deliveries, or retention after the first snapshot.
+
+Definitive capacity and deadline rejections are checked against the original
+`scheduled_admission_rejection` ledger. The reader compares the authored handler and payload,
+delivery policy, original deadline, pin, and settlement while keeping command payloads within
+PostgreSQL. It reports an unverified pin or contradictory input explicitly. The original ledger
+cascades when its occurrence is removed, so an archived manual receipt can preserve the scheduler's
+settlement without independently proving the earlier inbox rejection.
