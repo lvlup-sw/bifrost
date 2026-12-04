@@ -24,23 +24,28 @@ and carry a line here.
   property, link, lifecycle state and trigger event).
   - `DesignUnitV1`: a requirement, task, section or decision, with its reference
     (`<feature>#<id>@<design version>`), title, text and digest. A task lists the paths
-    it `touches`. A decision has `question`, `default`, `status` (`approved`, `answered`,
-    `delegated`), `answer` for `answered`, `appliesTo`, `round`, optional `supersedes`
-    and an optional `check`: `DesignDecisionCheckV1`, a `testgen` table with an open
-    `domain`, or a `test` path.
+    it `touches`. A requirement, a task and a decision can have `supersedes`. A decision
+    has `question`, `default`, `status` (`approved`, `answered`, `delegated`), `answer`
+    for `answered`, `appliesTo`, `round` and an optional `check`:
+    `DesignDecisionCheckV1`, a `testgen` table with an open `domain`, or a `test` path.
   - `DesignUnitLinkV1`: `implements`, `appliesTo`, `supersedes` and `touches` links. The
     target of a `touches` link is a repository path. Other targets are unit references.
   - `DesignUnitStateV1`: the lifecycle state (`approved`, `settled`, `unresolved`,
-    `revised`, `superseded`), the ledger row that set it, and its time.
-  - `DesignUnitResultV1`: a task result (claim status, evidence, verification, integration
-    tip, choices), a requirement result, and a decision result at the `chosen`,
-    `settled-under` or `verified` level. A `verified` result has both commits and both
-    outcomes.
+    `revised`, `superseded`), the ledger row that set it (`streamId`, `sequence`,
+    `eventType`), and its time.
+  - `DesignUnitResultV1`: a task result (claim status, evidence, verification, choices,
+    and the integration tip when settle observed one), a requirement result, and a
+    decision result at the `chosen`, `settled-under` or `verified` level. A `verified`
+    result has both commits and both outcomes. A `settled-under` result can note that
+    its check cannot fail. Each decision level can hold the choices of the agent.
+    `DesignChoiceV1` names a decision unit by reference, or a delegated decision of the
+    capsule by its id.
 - Each unit kind, decision status, link kind and decision level is a closed arm of one
   `oneOf`. JSON Schema, the C# structural converters and the emitted Zod reject a field
   on a kind that does not own it. The reference grammar, the commit and digest patterns
   and the numeric bounds bind in JSON Schema and Zod only. The C# emitter does not lower
-  them.
+  them. C# also reads a non-object testgen `domain`, and reads an explicit `null` for an
+  optional member as absent. The corpus records each of these documents.
 - The C# emitter maps a required member with an empty schema (TypeSpec `unknown`) to a
   nullable `object` that is always written. A `null` testgen value now reads and writes
   the same on every arm.
@@ -48,9 +53,18 @@ and carry a line here.
   `DesignUnitCorpusTests` and `npm run check:design-units` read. The corpus does not ship
   in either package.
 
+### Fixed
+
+- The C# emitter lowers the non-blank pattern and `minLength` on the items of a string
+  list, as it does on a single string member. A blank `touches` path, an empty reference
+  in `appliesTo` or `supersedes`, and a blank segment in
+  `ActionRelationHoldsPredicateV1.linkPath` are now rejected by the C# records too.
+  JSON Schema and Zod already rejected them.
+
 The open fields of the process layer of `OntologicalRecordData` can take these models
-later. They are unchanged in this release. All additions are new documents, so no 0.18.0
-document changes and no allowlist entry is needed.
+later. They are unchanged in this release. All schema additions are new documents, so no
+0.18.0 schema changes and no allowlist entry is needed. The `linkPath` fix changes only
+the C# record, which now agrees with its 0.18.0 schema.
 
 ## [0.18.0]
 

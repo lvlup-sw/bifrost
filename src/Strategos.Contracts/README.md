@@ -180,10 +180,23 @@ units are links, and its state is a lifecycle state set by a trigger event.
 Each arm is closed, and the arms are disjoint on their `kind`, `status` and `level`
 constants. So only a task has `touches`, only an `answered` decision has an `answer` and
 must have one, and a `verified` result must hold both commits and both outcomes. JSON
-Schema, the C# structural converters and the Zod unions all enforce this. The reference
-grammar (`<feature>#<id>@<design version>`), the commit and digest patterns and the
-numeric bounds (`designVersion`, `round`, `sequence`) bind in JSON Schema and Zod only.
-The C# emitter lowers no pattern except the non-blank one, and no numeric bound.
+Schema, the C# structural converters and the Zod unions all enforce this. A state's
+trigger names its ledger row by `streamId` and `sequence`, because the ledger numbers rows
+per stream. A choice names a decision unit by reference in `decision`, or keeps the
+capsule id of a delegated decision in `delegatedDecision`.
+
+The C# arm accepts some documents that JSON Schema and Zod reject. Each one is a
+`csharp: "accepts"` case in the corpus:
+
+- The C# emitter lowers the non-blank pattern and `minLength` on a string member and on
+  the items of a string list. It lowers no other pattern, so the reference grammar
+  (`<feature>#<id>@<design version>`) and the commit and digest patterns are not checked
+  on C#. A reference list item only has to be non-empty there.
+- The C# emitter lowers no numeric bound (`designVersion`, `round`, `sequence`).
+- A testgen `domain` is a C# `object`, so C# also reads an array, a string or a number
+  there.
+- C# reads an explicit `null` for an optional member as an absent member and does not
+  write it back. The corpus lists such members in `csharpDrops`.
 
 `fixtures/design-units/` holds one example per arm and `cases.json`, which derives
 accepted and rejected variants from them. `npm run check:design-units` and
