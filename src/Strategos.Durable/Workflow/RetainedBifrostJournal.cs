@@ -12,6 +12,10 @@ public interface IRetainedBifrostJournalAccess
     /// <summary>Checks the current actor and tenant against the configured source schema, pool, work and requested audit capability.</summary>
     ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work,
         bool actionAudit, CancellationToken cancellationToken);
+
+    /// <summary>Grants the complete summary census of the exact source, tenant, pool, time window and filters.</summary>
+    ValueTask<bool> AllowsDiscoveryAsync(RemoteJobPrincipal principal, ArchivedWorkSearchV1 filter, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
 }
 
 /// <summary>Registers an authorized reader of the application's read-only Bifrost source.</summary>
@@ -23,13 +27,14 @@ public static class RetainedBifrostJournalRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddScoped<TAccess>();
-        return services.AddScoped<IRetainedBifrostJournal>(provider =>
-            new RetainedBifrostJournal(source, sourceSchema, provider.GetRequiredService<TAccess>()));
+        services.AddScoped(provider => new RetainedBifrostJournal(source, sourceSchema, provider.GetRequiredService<TAccess>()));
+        services.AddScoped<IRetainedBifrostJournal>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
+        return services.AddScoped<IRetainedBifrostDiscovery>(provider => provider.GetRequiredService<RetainedBifrostJournal>());
     }
 }
 
 /// <summary>Reads original Bifrost inbox or portable event revisions and committed actions from a host-bound source.</summary>
-public sealed class RetainedBifrostJournal : IRetainedBifrostJournal
+public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IRetainedBifrostDiscovery
 {
     private readonly NpgsqlDataSource source;
     private readonly string schema;

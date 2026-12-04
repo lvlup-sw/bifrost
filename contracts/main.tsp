@@ -498,3 +498,41 @@ model ArchivedWorkActionV1 {
   state: NonnegativeInteger;
   childWorkId?: DashedUuid;
 }
+
+@doc("A bounded query over one authorized original Bifrost work ledger.")
+model ArchivedWorkSearchV1 {
+  schemaVersion: 1;
+  sourceSchema: string;
+  tenant: string;
+  pool: string;
+  acceptedFrom: UtcInstant;
+  acceptedBefore: UtcInstant;
+  @minValue(1)
+  @maxValue(100)
+  limit: integer;
+  state?: NonnegativeInteger;
+  workClass?: NonnegativeInteger;
+  jobType?: string;
+  cursor?: WorkSearchCursor;
+}
+
+@doc("The original work identity, recorded class and current revision in one archived ledger.")
+model ArchivedWorkSummaryV1 {
+  workId: DashedUuid;
+  acceptedAt: UtcInstant;
+  workClass: NonnegativeInteger;
+  state: NonnegativeInteger;
+  revision: SequenceNumber;
+  jobType?: string;
+}
+
+@doc("Original work identities from a bounded discovery query, ordered by acceptance time and ID.")
+model ArchivedWorkPageV1 {
+  schemaVersion: 1;
+  sourceSchema: string;
+  tenant: string;
+  pool: string;
+  @maxItems(100)
+  items: ArchivedWorkSummaryV1[];
+  cursor?: WorkSearchCursor;
+}

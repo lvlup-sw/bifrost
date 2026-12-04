@@ -14,10 +14,11 @@ public static partial class JobHttpEndpoints
     public static RouteGroupBuilder MapBifrostArchivedWork(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
-        var group = endpoints.MapGroup(JobHttpProtocol.Prefix + JobHttpProtocol.ArchiveWork).RequireAuthorization();
-        group.MapGet("/history", (HttpContext context, string sourceSchema, Guid workId) =>
+        var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
+        group.MapPost("/archive/search", (HttpContext context) => SearchArchiveAsync(context));
+        group.MapGet(JobHttpProtocol.ArchiveWork + "/history", (HttpContext context, string sourceSchema, Guid workId) =>
             ReadArchiveAsync(context, sourceSchema, workId, null));
-        group.MapGet("/actions/{actionId:guid}", (HttpContext context, string sourceSchema, Guid workId, Guid actionId) =>
+        group.MapGet(JobHttpProtocol.ArchiveWork + "/actions/{actionId:guid}", (HttpContext context, string sourceSchema, Guid workId, Guid actionId) =>
             ReadArchiveAsync(context, sourceSchema, workId, actionId));
         return group;
     }

@@ -54,6 +54,34 @@ internal static class JobHttpProtocol
         action.SourceSchema == work.SourceSchema && action.Pool == work.Pool && action.Tenant == tenant &&
         action.WorkId == work.WorkId.ToString("D") && action.ActionId == actionId.ToString("D");
 
+    internal static bool Matches(ArchivedWorkSearchV1 query, ArchivedWorkPageV1 page)
+    {
+        if (page.SourceSchema != query.SourceSchema || page.Tenant != query.Tenant || page.Pool != query.Pool ||
+            page.Items is null || page.Items.Length > query.Limit || (page.Cursor is not null && page.Items.Length != query.Limit))
+        {
+            return false;
+        }
+
+        ArchivedWorkSummaryV1? previous = null;
+        var seen = new HashSet<Guid>();
+        foreach (var item in page.Items)
+        {
+            if (item is null || !Guid.TryParseExact(item.WorkId, "D", out var id) || id == Guid.Empty || !seen.Add(id) ||
+                item.AcceptedAt < query.AcceptedFrom || item.AcceptedAt >= query.AcceptedBefore ||
+                (query.State.HasValue && item.State != query.State) || (query.WorkClass.HasValue && item.WorkClass != query.WorkClass) ||
+                (query.JobType is not null && item.JobType != query.JobType) || (previous is not null &&
+                (item.AcceptedAt > previous.AcceptedAt || (item.AcceptedAt == previous.AcceptedAt &&
+                string.CompareOrdinal(item.WorkId, previous.WorkId) >= 0))))
+            {
+                return false;
+            }
+
+            previous = item;
+        }
+
+        return true;
+    }
+
     internal static string ClassSearchSegment(WorkflowWorkClass workClass) => workClass switch
     {
         WorkflowWorkClass.Batch => "/batch",

@@ -42,6 +42,37 @@ export interface ArchivedWorkHistoryV1 {
   readonly events: ReadonlyArray<ArchivedWorkEventV1>;
 }
 
+export interface ArchivedWorkPageV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly items: ReadonlyArray<ArchivedWorkSummaryV1>;
+  readonly cursor?: WorkSearchCursor;
+}
+
+export interface ArchivedWorkSearchV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly acceptedFrom: UtcInstant;
+  readonly acceptedBefore: UtcInstant;
+  readonly limit: number;
+  readonly state?: NonnegativeInteger;
+  readonly workClass?: NonnegativeInteger;
+  readonly jobType?: string;
+  readonly cursor?: WorkSearchCursor;
+}
+
+export interface ArchivedWorkSummaryV1 {
+  readonly workId: DashedUuid;
+  readonly acceptedAt: UtcInstant;
+  readonly workClass: NonnegativeInteger;
+  readonly state: NonnegativeInteger;
+  readonly revision: SequenceNumber;
+  readonly jobType?: string;
+}
 export interface ArchivedWorkWaitV1 {
   readonly failures: NonnegativeInteger;
   readonly waits: NonnegativeInteger;
@@ -367,6 +398,9 @@ export interface WireTypes {
   readonly ArchivedWorkActionV1: ArchivedWorkActionV1;
   readonly ArchivedWorkEventV1: ArchivedWorkEventV1;
   readonly ArchivedWorkHistoryV1: ArchivedWorkHistoryV1;
+  readonly ArchivedWorkPageV1: ArchivedWorkPageV1;
+  readonly ArchivedWorkSearchV1: ArchivedWorkSearchV1;
+  readonly ArchivedWorkSummaryV1: ArchivedWorkSummaryV1;
   readonly ArchivedWorkWaitV1: ArchivedWorkWaitV1;
   readonly ArtifactRefV1: ArtifactRefV1;
   readonly DispatchConflictV2: DispatchConflictV2;
@@ -414,6 +448,9 @@ export const schemaIds = {
   ArchivedWorkActionV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkActionV1.json",
   ArchivedWorkEventV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkEventV1.json",
   ArchivedWorkHistoryV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkHistoryV1.json",
+  ArchivedWorkPageV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkPageV1.json",
+  ArchivedWorkSearchV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSearchV1.json",
+  ArchivedWorkSummaryV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSummaryV1.json",
   ArchivedWorkWaitV1: "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkWaitV1.json",
   ArtifactRefV1: "https://schemas.lvlup.software/bifrost/v1/ArtifactRefV1.json",
   DispatchConflictV2: "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
@@ -615,6 +652,133 @@ export const schemaDocuments = {
       "events"
     ],
     "description": "A page of original events identified by the database-bound source, tenant, pool and work.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkPageV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkPageV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "sourceSchema": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "pool": {
+        "type": "string"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSummaryV1.json"
+        },
+        "maxItems": 100
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "sourceSchema",
+      "tenant",
+      "pool",
+      "items"
+    ],
+    "description": "Original work identities from a bounded discovery query, ordered by acceptance time and ID.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkSearchV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSearchV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "sourceSchema": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "pool": {
+        "type": "string"
+      },
+      "acceptedFrom": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "acceptedBefore": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "limit": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "workClass": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "jobType": {
+        "type": "string"
+      },
+      "cursor": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/WorkSearchCursor.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "sourceSchema",
+      "tenant",
+      "pool",
+      "acceptedFrom",
+      "acceptedBefore",
+      "limit"
+    ],
+    "description": "A bounded query over one authorized original Bifrost work ledger.",
+    "additionalProperties": false
+  },
+  "ArchivedWorkSummaryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSummaryV1.json",
+    "type": "object",
+    "properties": {
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "acceptedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "workClass": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "jobType": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "workId",
+      "acceptedAt",
+      "workClass",
+      "state",
+      "revision"
+    ],
+    "description": "The original work identity, recorded class and current revision in one archived ledger.",
     "additionalProperties": false
   },
   "ArchivedWorkWaitV1": {

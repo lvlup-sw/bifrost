@@ -719,5 +719,23 @@
     "contract": "ArchivedWorkActionV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"actionId\":\"different\",\"kind\":1,\"actor\":\"operator\",\"reason\":\"settled\",\"state\":3,\"resultingRevision\":3}"
+  },
+  {
+    "name": "original pool discovery",
+    "contract": "ArchivedWorkSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"acceptedFrom\":\"2028-02-29T12:00:00Z\",\"acceptedBefore\":\"2028-02-29T13:00:00Z\",\"limit\":5,\"state\":7,\"workClass\":2,\"jobType\":\"render\"}"
+  },
+  {
+    "name": "negative original page limit",
+    "contract": "ArchivedWorkSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"acceptedFrom\":\"2028-02-29T12:00:00Z\",\"acceptedBefore\":\"2028-02-29T13:00:00Z\",\"limit\":-1,\"state\":7,\"workClass\":2,\"jobType\":\"render\"}"
+  },
+  {
+    "name": "original pool page",
+    "contract": "ArchivedWorkPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"items\":[{\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"acceptedAt\":\"2028-02-29T12:05:00Z\",\"state\":7,\"workClass\":2,\"jobType\":\"render\",\"revision\":3}]}"
   }
 ]

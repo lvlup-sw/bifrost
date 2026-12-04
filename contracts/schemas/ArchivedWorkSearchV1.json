@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ArchivedWorkSearchV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "sourceSchema": {
+      "type": "string"
+    },
+    "tenant": {
+      "type": "string"
+    },
+    "pool": {
+      "type": "string"
+    },
+    "acceptedFrom": {
+      "$ref": "#/$defs/UtcInstant"
+    },
+    "acceptedBefore": {
+      "$ref": "#/$defs/UtcInstant"
+    },
+    "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 100
+    },
+    "state": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "workClass": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "jobType": {
+      "type": "string"
+    },
+    "cursor": {
+      "$ref": "#/$defs/WorkSearchCursor"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "sourceSchema",
+    "tenant",
+    "pool",
+    "acceptedFrom",
+    "acceptedBefore",
+    "limit"
+  ],
+  "description": "A bounded query over one authorized original Bifrost work ledger.",
+  "additionalProperties": false,
+  "$defs": {
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "UtcInstant": {
+      "type": "string",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+      "format": "date-time",
+      "description": "An absolute UTC instant with zero to seven fractional-second digits."
+    },
+    "WorkSearchCursor": {
+      "type": "string",
+      "maxLength": 512,
+      "pattern": "^[A-Za-z0-9_-]+(?![\\s\\S])",
+      "description": "An opaque continuation protected by the current host."
+    }
+  }
+}

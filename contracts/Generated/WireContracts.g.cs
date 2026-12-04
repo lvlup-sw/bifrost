@@ -47,6 +47,38 @@ public sealed record ArchivedWorkHistoryV1(
     bool HistoryExpired,
     ArchivedWorkEventV1[] Events);
 
+/// <summary>Original work identities from a bounded discovery query, ordered by acceptance time and ID.</summary>
+public sealed record ArchivedWorkPageV1(
+    long SchemaVersion,
+    string SourceSchema,
+    string Tenant,
+    string Pool,
+    ArchivedWorkSummaryV1[] Items,
+    string? Cursor = null);
+
+/// <summary>A bounded query over one authorized original Bifrost work ledger.</summary>
+public sealed record ArchivedWorkSearchV1(
+    long SchemaVersion,
+    string SourceSchema,
+    string Tenant,
+    string Pool,
+    DateTimeOffset AcceptedFrom,
+    DateTimeOffset AcceptedBefore,
+    long Limit,
+    long? State = null,
+    long? WorkClass = null,
+    string? JobType = null,
+    string? Cursor = null);
+
+/// <summary>The original work identity, recorded class and current revision in one archived ledger.</summary>
+public sealed record ArchivedWorkSummaryV1(
+    string WorkId,
+    DateTimeOffset AcceptedAt,
+    long WorkClass,
+    long State,
+    long Revision,
+    string? JobType = null);
+
 /// <summary>The external-job evidence committed with an original portable dispatch event.</summary>
 public sealed record ArchivedWorkWaitV1(
     long Failures,
@@ -480,6 +512,9 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(ArchivedWorkActionV1))]
 [JsonSerializable(typeof(ArchivedWorkEventV1))]
 [JsonSerializable(typeof(ArchivedWorkHistoryV1))]
+[JsonSerializable(typeof(ArchivedWorkPageV1))]
+[JsonSerializable(typeof(ArchivedWorkSearchV1))]
+[JsonSerializable(typeof(ArchivedWorkSummaryV1))]
 [JsonSerializable(typeof(ArchivedWorkWaitV1))]
 [JsonSerializable(typeof(ArtifactRefV1))]
 [JsonSerializable(typeof(DispatchConflictV2))]

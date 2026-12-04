@@ -36,3 +36,10 @@ Use `ReadArchivedHistoryAsync` and `ReadArchivedActionAsync` on an archive-enabl
 host. Supply the expected tenant, configured original source schema, pool and work
 ID. Resume original history with the last original revision. A pruned journal
 reports `HistoryExpired`. Native outcome and attempt cursors are distinct.
+
+Use `SearchArchivedWorkAsync` to discover original IDs by pool, source-native
+state or class code, original job type and a bounded UTC acceptance window.
+The service requires a separate grant for the entire summary query. Exact work
+history and action evidence keep their own grants. Preserve the query and actor
+when resuming with a protected continuation. Use a shared data-protection key
+ring for archive readers that serve the same source on multiple hosts.

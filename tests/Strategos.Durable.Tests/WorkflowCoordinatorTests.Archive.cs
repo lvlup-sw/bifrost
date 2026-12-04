@@ -3,6 +3,7 @@ using System.Net.Http.Headers;
 
 using Bifrost.AspNetCore;
 using Bifrost.Client;
+using Bifrost.Contracts;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -54,6 +55,21 @@ public sealed partial class WorkflowCoordinatorTests
             using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "producer-fixture");
             var client = new BifrostClient(http);
+            var begin = DateTimeOffset.UtcNow.AddHours(-1);
+            var query = new ArchivedWorkSearchV1(1, schema, "tenant-test", work.Pool, begin, begin.AddHours(2), 1, JobType: "invoice");
+            var page = (await client.SearchArchivedWorkAsync(query))!;
+            await Assert.That(page.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
+            await Assert.That(page.Cursor).IsNotNull();
+            var nextQuery = query with { Cursor = page.Cursor };
+            var nextPage = (await client.SearchArchivedWorkAsync(nextQuery))!;
+            await Assert.That(nextPage.Items.Single().WorkId).IsNotEqualTo(work.WorkId.ToString("D"));
+            await Assert.That(nextPage.Cursor).IsNull();
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.SearchArchivedWorkAsync(nextQuery with { State = 0 }));
+            var acceptedAt = page.Items[0].AcceptedAt;
+            var exact = query with { AcceptedFrom = acceptedAt, AcceptedBefore = acceptedAt.AddTicks(1) };
+            await Assert.That((await client.SearchArchivedWorkAsync(exact))!.Items.Single().WorkId).IsEqualTo(work.WorkId.ToString("D"));
+            await Assert.That((await client.SearchArchivedWorkAsync(query with { WorkClass = 1 }))!.Items).IsEmpty();
+
             var first = await client.ReadArchivedHistoryAsync("tenant-test", work, limit: 1);
             await Assert.That(first!.Events.Single().Revision).IsEqualTo(1L);
             var next = await client.ReadArchivedHistoryAsync("tenant-test", work, first.Events[0].Revision);
@@ -73,11 +89,14 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(await client.ReadArchivedHistoryAsync("tenant-test", work with { Pool = "Pool/A" })).IsNull();
 
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-actor-fixture");
+            await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
             var readWithoutAudit = await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 1);
             await Assert.That(readWithoutAudit!.Events.Single().External?.StopEvidence).IsNull();
             await Assert.That(await client.ReadArchivedActionAsync("tenant-test", work, actionId)).IsNull();
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", "other-tenant-fixture");
             await Assert.That(await client.ReadArchivedHistoryAsync("tenant-other", work)).IsNull();
+            await Assert.That((await client.SearchArchivedWorkAsync(query with { Tenant = "tenant-other" }))!.Items).IsEmpty();
+            await Assert.That(await client.SearchArchivedWorkAsync(query)).IsNull();
 
             await using var expire = source.CreateCommand($"""
                 DELETE FROM "{schema}".work_event;
@@ -98,6 +117,9 @@ public sealed partial class WorkflowCoordinatorTests
 
     private sealed class ArchiveFixtureAccess : IRetainedBifrostJournalAccess
     {
+        public ValueTask<bool> AllowsDiscoveryAsync(RemoteJobPrincipal principal, ArchivedWorkSearchV1 filter, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.ActorId == "producer");
+
         public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, bool actionAudit,
             CancellationToken cancellationToken) => ValueTask.FromResult(!actionAudit || principal.ActorId == "producer");
     }
@@ -117,8 +139,9 @@ public sealed partial class WorkflowCoordinatorTests
         string extraColumns = portable ? ", policy_generation, stripe, virtual_rank, revision" : string.Empty;
         string extraValues = portable ? ", 1, 0, 0, 2" : string.Empty;
         await using var item = source.CreateCommand($"""
-            INSERT INTO "{schema}".work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at{extraColumns})
-            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(){extraValues})
+            INSERT INTO "{schema}".work (pool, tenant, work_id, source, request_id, schema_version, work_class, payload, accepted_at, job_type{extraColumns})
+            VALUES ($1, 'tenant-test', $2, 0, 'original-request', 1, 0, jsonb_build_object(), now(), 'invoice'{extraValues}),
+                ($1, 'tenant-test', gen_random_uuid(), 0, 'another-request', 1, 0, jsonb_build_object(), now() - interval '1 minute', 'invoice'{extraValues})
             """);
         item.Parameters.AddWithValue(work.Pool);
         item.Parameters.AddWithValue(work.WorkId);
