@@ -199,7 +199,8 @@ The C# arm accepts some documents that JSON Schema and Zod reject. Each one is a
   write it back. The corpus lists such members in `csharpDrops`.
 
 `fixtures/design-units/` holds one example per arm and `cases.json`, which derives
-accepted and rejected variants from them. `npm run check:design-units` and
+accepted and rejected variants from them, and from the lifecycle table (base
+`lifecycle.json`). `npm run check:design-units` and
 `DesignUnitCorpusTests` read the same normalized corpus. The test requires the C#
 re-serialization of each accepted case to equal the Zod output.
 
@@ -207,22 +208,63 @@ re-serialization of each accepted case to equal the Zod output.
 
 `DesignUnitLifecycleV1` holds the lifecycle of a unit as data. The names follow the
 ontology lifecycle descriptors: `states` lists each state with `initial` and `terminal`,
-and `transitions` lists each transition with `from`, `to` and `trigger.eventType`. A
-transition names one trigger event type, so two event types that cause the same change
-would be two transitions with the same `from` and `to`. The transition into the first
-state has no `from`. A transition that the table does not hold does not occur.
+`facts` lists each fact of a unit that a guard reads, and `transitions` lists each
+transition with `from`, `to`, `trigger.eventType` and `guard`. A transition names one
+trigger event type, so two event types that cause the same change would be two
+transitions with the same `from` and `to`. The transition into the first state has no
+`from`.
 
-| From | To | Trigger event type |
+The table picks each state, by the rule "The lifecycle table picks each state" of the
+design (2026-12-04). A transition occurs when the unit is in `from` (has no state, for a
+transition with no `from`), a ledger row of the trigger event type commits, and the guard
+holds over the facts of the unit at that row. A fact that is absent admits no transition.
+For one state, one trigger and one set of facts, at most one guard holds. When no
+transition occurs, the state does not change, and a transition that the table does not
+hold does not occur. Remit's fold derives the facts and asks the table for the next
+state, and its evaluator of the stage guarantees runs the guards.
+
+Each fact is a `boolean` or an `integer`, of the `ActionPredicateScalarKindV1` vocabulary.
+The doc comment of `facts`, and so the JSON Schema description, gives the same meanings:
+
+| Fact | Scalar kind | Meaning |
 |---|---|---|
-| (none) | `approved` | `workflow.prepared` |
-| `approved`, `unresolved` | `settled` | `execution.settled` |
-| `approved`, `settled` | `unresolved` | `execution.settled` |
-| `approved`, `settled`, `unresolved` | `revised` | `workflow.prepared` |
-| `approved`, `settled`, `unresolved` | `superseded` | `workflow.prepared` |
+| `unit.pinned` | `boolean` | The prepared row is the first row that pins this unit. |
+| `unit.textChanged` | `boolean` | The prepared row pins a later design version of the same workflow with other text for this unit. |
+| `unit.namedInSupersedes` | `boolean` | A unit of the prepared row names this unit in `supersedes`. |
+| `batch.reachedTasks` | `integer` | The tasks of the unit that the batch accepts or leaves unresolved. |
+| `tasks.count` | `integer` | The tasks of the unit. |
+| `tasks.unresolved` | `integer` | The tasks of the unit that are unresolved after the row. |
+| `tasks.notSettled` | `integer` | The tasks of the unit that are not settled after the row. |
+
+The tasks of a task are the task itself. The tasks of a requirement are the tasks that
+implement it. The tasks of a decision are the tasks that it applies to, directly or
+through a requirement.
+
+| From | To | Trigger event type | Guard |
+|---|---|---|---|
+| (none) | `approved` | `workflow.prepared` | `unit.pinned` is true |
+| `approved`, `settled`, `unresolved` | `revised` | `workflow.prepared` | `unit.textChanged` is true and `unit.namedInSupersedes` is false |
+| `approved`, `settled`, `unresolved` | `superseded` | `workflow.prepared` | `unit.namedInSupersedes` is true |
+| `approved`, `unresolved` | `settled` | `execution.settled` | `batch.reachedTasks` is 1 or more, `tasks.count` is 1 or more, `tasks.notSettled` is 0 and `tasks.unresolved` is 0 |
+| `approved`, `settled` | `unresolved` | `execution.settled` | `batch.reachedTasks` is 1 or more and `tasks.unresolved` is 1 or more |
 
 `approved` is the initial state. `revised` and `superseded` are terminal. The row that
 sets `superseded` is in the stream of the later workflow. `design.revised`,
-`capsule.recompiled` and `deviation.decided` set no state.
+`capsule.recompiled` and `deviation.decided` set no state. When one prepared row changes
+the text of a unit and also names it in `supersedes`, the unit is `superseded`, because
+the author named it.
+
+A guard is an `ActionPredicateV1`, the predicate language that `StepDefinition.completion`
+carries, as the bare predicate with no `expression` text. It uses only `all` and
+`property-comparison`. Each comparison compares one fact with a boolean literal or an
+integer literal, and its `property` names the fact with its declared `scalarKind`,
+`isNullable` false and no `enumTypeName`. An integer literal is a canonical base-10
+string: "is 1 or more" is `greater-than-or-equal` with `"1"`, and "is 0" is `equal` with
+`"0"`. A guard with one comparison is that `property-comparison` itself, the form to
+which the runtime model normalizes a conjunction of one operand. A guard with more
+comparisons is one `all` of them, in the order of the design table. Each predicate and
+literal object has `kind` as its first member, because the C# records read the
+polymorphic unions only with the discriminator first.
 
 Where the design allows two readings, the table holds one, and the doc comment of
 `DesignUnitLifecycleV1` gives the design sentence for each:
@@ -243,11 +285,20 @@ The one source of the table is `Design/design-unit-lifecycle.json`. `emit-zod.mj
 emits it as the `DESIGN_UNIT_LIFECYCLE` constant, a frozen value with a read-only
 `DesignUnitLifecycleV1` type, and stops if the file does not satisfy the schema. The
 codegen guard keeps the constant equal to the file. The package build copies the file to
-`design-units/lifecycle.json`. `DesignUnitLifecycleTests` reads it with the C# record and
-checks the table: each state once, one initial state, no transition out of a terminal
-state, and each state example of the corpus allowed by some transition. It also requires
-the table and the initial and terminal states above to restate the source, and each
-event type that this section says sets no state to trigger no transition.
+`design-units/lifecycle.json`. The schema accepts any predicate as a guard and any scalar
+kind for a fact, so `scripts/design-unit-lifecycle.mjs` states the rules above, and
+`npm run check:design-units` applies them to the file and to the constant.
+
+`DesignUnitLifecycleTests` reads the table with the C# record and checks it: each state
+once, one initial state, no transition out of a terminal state, each state example of the
+corpus allowed by some transition, and the same values, guards included, on the C# and
+Zod arms. It also requires the fact table, the transition table and the initial and
+terminal states above to restate the source, each meaning to equal the doc of `facts`,
+and each event type that this section says sets no state to trigger no transition. `DesignUnitLifecycleGuardTests` checks the facts and the guards
+against the design, and evaluates the guards: at most one transition holds for each state
+before, each trigger and each combination of the facts (each boolean true and false, each
+integer 0, 1, 2 and each literal of a guard with its two neighbours, which covers every
+integer), and each transition holds for some combination.
 
 ```ts
 import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";

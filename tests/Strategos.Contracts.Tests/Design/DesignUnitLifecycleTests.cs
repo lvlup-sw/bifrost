@@ -189,11 +189,14 @@ public class DesignUnitLifecycleTests
     }
 
     /// <summary>
-    /// The README restates the table for the authors of a consumer: its
-    /// From / To / Trigger table, the initial and terminal states, and the event
-    /// types that set no state. Each restatement must equal the source, so a
-    /// change to <c>Design/design-unit-lifecycle.json</c> that leaves the README
-    /// as it was fails here.
+    /// The README restates the table for the authors of a consumer: its fact
+    /// table, its From / To / Trigger / Guard table, the initial and terminal
+    /// states, and the event types that set no state. Each restatement must
+    /// equal the source, and each meaning of a fact must equal the doc of
+    /// <c>facts</c> in the JSON Schema, so a change to
+    /// <c>Design/design-unit-lifecycle.json</c> that leaves the README as it was
+    /// fails here. The guard column uses the wording of the design table: "is
+    /// true", "is 0", "is 1 or more", joined by commas and a last "and".
     /// </summary>
     [Test]
     public async Task Readme_RestatesTheTable()
@@ -205,26 +208,50 @@ public class DesignUnitLifecycleTests
             .Select(transition => Transition(
                 transition!["from"]?.GetValue<string>(),
                 transition["to"]!.GetValue<string>(),
-                transition["trigger"]!["eventType"]!.GetValue<string>()))
+                transition["trigger"]!["eventType"]!.GetValue<string>(),
+                Guard(transition["guard"]!)))
             .Order(StringComparer.Ordinal)
             .ToArray();
 
         var lines = readme.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
-        var header = Array.FindIndex(lines, line => line.Trim() == "| From | To | Trigger event type |");
-        await Assert.That(header).IsGreaterThanOrEqualTo(0).Because("the README has no From / To / Trigger table");
+        var header = Array.FindIndex(lines, line => line.Trim() == "| From | To | Trigger event type | Guard |");
+        await Assert.That(header).IsGreaterThanOrEqualTo(0).Because("the README has no From / To / Trigger / Guard table");
         var restated = new List<string>();
         foreach (var row in lines.Skip(header + 2).TakeWhile(line => line.StartsWith('|')))
         {
-            var cells = row.Trim().Trim('|').Split('|').Select(cell => cell.Trim()).ToArray();
-            await Assert.That(cells.Length).IsEqualTo(3).Because(row);
+            var cells = Cells(row);
+            await Assert.That(cells.Length).IsEqualTo(4).Because(row);
             var froms = cells[0] == "(none)"
                 ? [null]
                 : cells[0].Split(',').Select(name => (string?)Unquote(name)).ToArray();
-            restated.AddRange(froms.Select(from => Transition(from, Unquote(cells[1]), Unquote(cells[2]))));
+            restated.AddRange(froms.Select(from => Transition(from, Unquote(cells[1]), Unquote(cells[2]), cells[3])));
         }
 
         await Assert.That(restated.Order(StringComparer.Ordinal).ToArray()).IsEquivalentTo(expected)
             .Because($"the README table must hold the transitions of the source: {string.Join("; ", expected)}");
+
+        // The fact table: each fact of the source, in its order, with its kind,
+        // and a meaning that the doc of `facts` gives in the same words.
+        var schemaPath = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema", "DesignUnitLifecycleV1.json");
+        var schema = JsonNode.Parse(await File.ReadAllTextAsync(schemaPath))!;
+        var factsDoc = schema["properties"]!["facts"]!["description"]!.GetValue<string>();
+        var factHeader = Array.FindIndex(lines, line => line.Trim() == "| Fact | Scalar kind | Meaning |");
+        await Assert.That(factHeader).IsGreaterThanOrEqualTo(0).Because("the README has no Fact / Scalar kind / Meaning table");
+        var restatedFacts = new List<string>();
+        foreach (var row in lines.Skip(factHeader + 2).TakeWhile(line => line.StartsWith('|')))
+        {
+            var cells = Cells(row);
+            await Assert.That(cells.Length).IsEqualTo(3).Because(row);
+            restatedFacts.Add($"{Unquote(cells[0])}: {Unquote(cells[1])}");
+            await Assert.That(factsDoc).Contains($"- {cells[0]}: {cells[2]}")
+                .Because($"the doc of `facts` must give the meaning of {cells[0]} that the README gives");
+        }
+
+        var expectedFacts = source["facts"]!.AsArray()
+            .Select(fact => $"{fact!["name"]!.GetValue<string>()}: {fact["scalarKind"]!.GetValue<string>()}")
+            .ToArray();
+        await Assert.That(restatedFacts).IsEquivalentTo(expectedFacts, TUnit.Assertions.Enums.CollectionOrdering.Matching)
+            .Because($"the README fact table must hold the facts of the source: {string.Join("; ", expectedFacts)}");
 
         var text = Regex.Replace(readme, @"\s+", " ");
         var states = source["states"]!.AsArray();
@@ -261,8 +288,47 @@ public class DesignUnitLifecycleTests
 
         static string Unquote(string name) => name.Trim().Trim('`');
 
-        static string Transition(string? from, string to, string eventType) =>
-            $"{from ?? "(none)"} -> {to} on {eventType}";
+        static string[] Cells(string row) => row.Trim().Trim('|').Split('|').Select(cell => cell.Trim()).ToArray();
+
+        static string Transition(string? from, string to, string eventType, string guard) =>
+            $"{from ?? "(none)"} -> {to} on {eventType} when {guard}";
+
+        // A guard in the wording of the design table. A kind or an operator
+        // without a wording here fails the test, so the README is extended with it.
+        static string Guard(JsonNode guard)
+        {
+            var comparisons = guard["kind"]!.GetValue<string>() switch
+            {
+                "property-comparison" => [guard],
+                "all" => guard["predicates"]!.AsArray().Select(operand => operand!).ToArray(),
+                var kind => throw new NotSupportedException($"the README has no wording for a `{kind}` guard"),
+            };
+            var phrases = comparisons.Select(comparison =>
+            {
+                var name = comparison["property"]!["name"]!.GetValue<string>();
+                var value = comparison["value"]!;
+                var literal = value["kind"]!.GetValue<string>() switch
+                {
+                    "boolean" => value["value"]!.GetValue<bool>() ? "true" : "false",
+                    "integer" => value["value"]!.GetValue<string>(),
+                    var kind => throw new NotSupportedException($"the README has no wording for a `{kind}` literal"),
+                };
+                var wording = comparison["operator"]!.GetValue<string>() switch
+                {
+                    "equal" => $"is {literal}",
+                    "not-equal" => $"is not {literal}",
+                    "greater-than-or-equal" => $"is {literal} or more",
+                    "less-than-or-equal" => $"is {literal} or less",
+                    "greater-than" => $"is more than {literal}",
+                    "less-than" => $"is less than {literal}",
+                    var op => throw new NotSupportedException($"the README has no wording for `{op}`"),
+                };
+                return $"`{name}` {wording}";
+            }).ToArray();
+            return phrases.Length == 1
+                ? phrases[0]
+                : $"{string.Join(", ", phrases[..^1])} and {phrases[^1]}";
+        }
     }
 
     private static async Task<DesignUnitLifecycleV1> ReadTableAsync() =>
