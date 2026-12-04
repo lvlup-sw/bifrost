@@ -98,10 +98,13 @@ public class DesignUnitCorpusTests
                     continue;
                 }
 
+                // A case that C# accepts and then partly drops states, in
+                // csharpDocument, the document that C# must write back.
                 await Assert.That(value).IsNotNull().Because(name);
+                var expected = test.GetProperty("csharpDocument").GetRawText();
                 var output = JsonSerializer.Serialize(value, type, ContractsJson.Options);
-                await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(json), JsonNode.Parse(output))).IsTrue()
-                    .Because($"{name}: the C# arm changed a value. Expected {json}; got {output}");
+                await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(expected), JsonNode.Parse(output))).IsTrue()
+                    .Because($"{name}: the C# arm changed a value. Expected {expected}; got {output}");
 
                 if (valid)
                 {

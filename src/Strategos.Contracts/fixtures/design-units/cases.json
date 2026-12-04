@@ -635,6 +635,15 @@
     "rule": "A verified check fails on the base commit, so it has no cannot-fail note."
   },
   {
+    "name": "check-null",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/check": null
+    },
+    "valid": false,
+    "rule": "An optional member is absent, never null. The C# structural converter rejects a null union value."
+  },
+  {
     "name": "reference-without-version",
     "base": "DesignUnitV1/task.json",
     "set": {
@@ -733,5 +742,54 @@
     "valid": false,
     "csharp": "accepts",
     "rule": "decision is a unit reference, so it resolves to one unit. A capsule id goes in delegatedDecision."
+  },
+  {
+    "name": "testgen-domain-array",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/domain": [
+        1,
+        2
+      ]
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A testgen domain is a JSON object. C# reads an open object member as any JSON value."
+  },
+  {
+    "name": "testgen-domain-string",
+    "base": "DesignUnitV1/decision-answered-testgen.json",
+    "set": {
+      "/check/domain": "integer"
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "A testgen domain is a JSON object. C# reads an open object member as any JSON value."
+  },
+  {
+    "name": "supersedes-null",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/supersedes": null
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "csharpDrops": [
+      "/supersedes"
+    ],
+    "rule": "An optional member is absent, never null. C# reads an explicit null as absent and does not write it."
+  },
+  {
+    "name": "failed-leaf-null",
+    "base": "DesignUnitResultV1/task.json",
+    "set": {
+      "/verification/0/failedLeaf": null
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "csharpDrops": [
+      "/verification/0/failedLeaf"
+    ],
+    "rule": "An optional member is absent, never null. C# reads an explicit null as absent and does not write it."
   }
 ]

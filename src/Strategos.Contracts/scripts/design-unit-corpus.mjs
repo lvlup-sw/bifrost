@@ -76,6 +76,7 @@ export async function loadCorpus() {
     valid: true,
     csharpValid: true,
     document,
+    csharpDocument: document,
   }));
 
   const variants = JSON.parse(await readFile(path.join(corpusRoot, "cases.json"), "utf8"));
@@ -86,15 +87,23 @@ export async function loadCorpus() {
     if (test.csharp !== undefined && (test.csharp !== "accepts" || test.valid)) {
       throw new Error(`${test.name}: csharp may only record that C# accepts a document the schema rejects`);
     }
+    if (test.csharpDrops !== undefined && (test.csharp !== "accepts" || !Array.isArray(test.csharpDrops))) {
+      throw new Error(`${test.name}: csharpDrops lists the members that C# accepts and then omits on write`);
+    }
     const base = examples.get(test.base);
     if (base === undefined) throw new Error(`${test.name}: unknown base ${test.base}`);
+    const document = applyCase(base, test);
     cases.push({
       name: test.name,
       model: test.base.split("/")[0],
       valid: test.valid,
       csharpValid: test.valid || test.csharp === "accepts",
       rule: test.rule,
-      document: applyCase(base, test),
+      document,
+      // What the C# arm writes back: the document without the members it drops.
+      csharpDocument: test.csharpDrops === undefined
+        ? document
+        : applyCase(document, { name: test.name, unset: test.csharpDrops }),
     });
   }
 
