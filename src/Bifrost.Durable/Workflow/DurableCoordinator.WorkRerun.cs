@@ -283,7 +283,7 @@ public sealed partial class DurableCoordinator
         var invocation = Guid.NewGuid();
         var target = forkRun ? original.Run with { Scope = $"{ChildScopePrefix}rerun:{invocation:N}", Generation = 1 } : original.Run;
         var replacement = original with { Run = target, InvocationId = invocation, CursorId = Guid.NewGuid(), OperationKey = invocation.ToString("N") };
-        var child = routes.CreateVisit(replacement);
+        var child = routes.CreateVisit(replacement, replay: parent);
         if (child.Route != parent.Route || child.FairnessKey != parent.FairnessKey)
         {
             return new(WorkflowWorkRerunStatus.Ineligible);

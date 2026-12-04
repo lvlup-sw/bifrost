@@ -53,6 +53,7 @@ public sealed class DurableDispatchRoutes
 {
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableJobRoute> routes;
     private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableFairnessBinding> fairness;
+    private readonly FrozenDictionary<(string Graph, VersionedKey Job), DurableExternalWorkBinding> externalWork;
 
     /// <summary>Registers routes that satisfy the compiled jobs in the active and retained graphs.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes)
@@ -63,11 +64,19 @@ public sealed class DurableDispatchRoutes
     // PostgreSQL stores intervals with microsecond precision.
     /// <summary>Registers routes and exact dispatcher-side projections for their declared fairness keys.</summary>
     public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
-        IEnumerable<DurableFairnessBinding> fairness)
+        IEnumerable<DurableFairnessBinding> fairness) : this(manifests, routes, fairness, [])
+    {
+    }
+
+    /// <summary>Registers trusted per-visit external work selectors alongside physical routes and fairness bindings.</summary>
+    public DurableDispatchRoutes(IEnumerable<DispatcherManifest> manifests, IEnumerable<DurableJobRoute> routes,
+        IEnumerable<DurableFairnessBinding> fairness, IEnumerable<DurableExternalWorkBinding> externalWork)
     {
         ArgumentNullException.ThrowIfNull(manifests);
         ArgumentNullException.ThrowIfNull(routes);
         ArgumentNullException.ThrowIfNull(fairness);
+        ArgumentNullException.ThrowIfNull(externalWork);
+        this.externalWork = externalWork.ToDictionary(binding => (binding.GraphDigest, binding.Job)).ToFrozenDictionary();
         var bindings = fairness.ToFrozenDictionary(binding => (binding.GraphDigest, binding.Pool));
         var resolved = new Dictionary<(string Graph, VersionedKey Job), DurableFairnessBinding>();
         var jobs = manifests.ToFrozenDictionary(manifest =>
@@ -80,7 +89,7 @@ public sealed class DurableDispatchRoutes
             }
 
             return digest;
-        }, manifest => (Jobs: manifest.Jobs.ToFrozenDictionary(job => job.Key),
+        }, manifest => (Service: manifest.Header.ServiceKey, Jobs: manifest.Jobs.ToFrozenDictionary(job => job.Key),
             Pools: manifest.Pools.ToFrozenDictionary(pool => pool.Key, StringComparer.Ordinal)), StringComparer.Ordinal);
 
         this.routes = routes.ToFrozenDictionary(route =>
@@ -195,6 +204,17 @@ public sealed class DurableDispatchRoutes
             throw new ArgumentException("A fairness projection names a pool with no matching keyed durable route.", nameof(fairness));
         }
 
+        foreach (var binding in this.externalWork.Values)
+        {
+            if (!this.routes.TryGetValue((binding.GraphDigest, binding.Job), out var route) ||
+                !jobs[binding.GraphDigest].Jobs.TryGetValue(binding.Job, out var job) ||
+                !binding.Matches(jobs[binding.GraphDigest].Service, job.InputSchema) ||
+                (route.Dependency is not null && route.DependencyQuota is null))
+            {
+                throw new ArgumentException("An external work selector must match a configured job and its schemas. A declared dependency requires its named quota.", nameof(externalWork));
+            }
+        }
+
         this.fairness = resolved.ToFrozenDictionary();
     }
 
@@ -221,7 +241,7 @@ public sealed class DurableDispatchRoutes
     internal string[] PoolsFor(IReadOnlySet<string> graphs) => this.routes.Values
         .Where(route => graphs.Contains(route.GraphDigest)).Select(route => route.Pool).Distinct(StringComparer.Ordinal).ToArray();
 
-    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null)
+    internal WorkflowVisitDocument CreateVisit(DispatchIntent intent, WorkflowForkArmAddress? arm = null, WorkflowVisitDocument? replay = null)
     {
         var route = this.Find(intent.Run.GraphDigest, intent.Job)
             ?? throw new InvalidOperationException("The activation has no registered route for the compiled job.");
@@ -231,9 +251,22 @@ public sealed class DurableDispatchRoutes
         }
 
         var key = this.ProjectFairnessKey(intent.Run.GraphDigest, intent.Job, intent.InputBytes.AsSpan());
+        var selector = this.externalWork.GetValueOrDefault((route.GraphDigest, route.Job));
+        if (selector is not null && selector.ResultSchema != intent.ResultSchema)
+        {
+            throw new InvalidOperationException("The trusted external selector references a different job result contract.");
+        }
+
+        var choice = replay is null ? selector?.Select(intent.InputBytes.AsSpan()) : replay.ExternalWork;
+        if (choice?.RetainDependencyPermit == true && route.DependencyQuota is null)
+        {
+            throw new InvalidOperationException("A retained external operation requires its named resource quota.");
+        }
+
         return new(intent.InvocationId, new DispatchVisit(intent, DispatchPhase.AwaitingAdmission), route, ForkArm: arm)
         {
             FairnessKey = key,
+            ExternalWork = choice,
         };
     }
 
