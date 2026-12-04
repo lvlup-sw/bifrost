@@ -128,6 +128,15 @@ SQL
     drop "$template_db"
 done
 
+# A database already owned by EF retains its populated queue, receipt and active lease across v15.
+create "$candidate_db"
+run_tool apply allocator 20261204000014_LeaseProvenance
+[[ $(sql "$candidate_db" -c 'SELECT count(*) FROM bifrost_allocator_history.history') == 13 ]]
+SCHEMA_TEST_EF14_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
+    dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Strategos.Durable.Tests.dll" --treenode-filter '/*/*/VirtualPrioritySchemaUpgradeTests/*'
+assert_current allocator
+[[ $(sql "$candidate_db" -c 'SELECT max(version) FROM strategos_allocation.migration') == 15 ]]
+drop "$candidate_db"
 create "$candidate_db"
 sql "$candidate_db" < "$fixtures/runner/20261204000001_InitialRunner.sql"
 target=$(target_for runner)
