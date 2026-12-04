@@ -25,7 +25,7 @@ public sealed partial class WorkflowCoordinatorTests
         var supervisor = fixture.Supervisor;
         runner.VerifyAuthority = supervisor.VerifyLaunchAuthorityAsync;
         var first = await StartSupervisedAsync(fixture);
-        await SendToReview(first);
+        var originalEffect = await SendToReview(first);
         var original = (await fixture.ReadVisitAsync(first.Address.InvocationId))!.Visit.Intent;
         var principal = new RemoteJobPrincipal(first.Address.Tenant, "operator");
         var action = new WorkflowWorkRerun(first.Address, first.WorkId, Guid.NewGuid(), 1, "Retry verified effect-free work.");
@@ -82,19 +82,20 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(original.Run)).IsEqualTo(2L);
 
         var second = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
-        await SendToReview(second);
+        await Assert.That(await SendToReview(second)).IsEqualTo(originalEffect);
         var repeated = new WorkflowWorkRerun(child.Child, child.Allocation.WorkId, Guid.NewGuid(), 1, "Retry second reviewed visit.");
         var grandchild = (await restarted.IssueAsync(principal, repeated, ct)).Receipt!;
         await Assert.That(grandchild.Lineage).IsEqualTo(new WorkflowWorkLineage(child.Allocation.WorkId, first.WorkId));
         await Assert.That((await fixture.ReadVisitAsync(grandchild.Child.InvocationId))!.RerunLineage).IsEqualTo(grandchild.Lineage);
         var third = (await supervisor.ClaimAsync(grandchild.Child, grandchild.Allocation.WorkId, ct))!;
         var launch = await supervisor.AdvanceAsync(third, ct);
-        runner.Succeed(launch.LaunchId!.Value, 27);
+        await Assert.That(runner.EffectIdFor(launch.LaunchId!.Value)).IsEqualTo(originalEffect);
+        runner.Succeed(launch.LaunchId.Value, 27);
         await Assert.That((await supervisor.AdvanceAsync(third, ct)).Disposition).IsEqualTo(SupervisorDisposition.Committed);
         await fixture.Coordinator.ResumeAsync(new(third.Address, third.WorkId, 1), cancellationToken: ct);
         await Assert.That((await fixture.ReadVisitAsync(third.Address.InvocationId))!.Visit.Phase).IsEqualTo(DispatchPhase.Completed);
 
-        async Task SendToReview(SupervisedClaim claim)
+        async Task<Guid> SendToReview(SupervisedClaim claim)
         {
             var launch = await supervisor.AdvanceAsync(claim, ct);
             runner.Succeed(launch.LaunchId!.Value, 13);
@@ -102,6 +103,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind)
                 .IsEqualTo(AllocationOutcomeKind.ReviewRequired);
             await fixture.Coordinator.ResumeAsync(new(claim.Address, claim.WorkId, 1), cancellationToken: ct);
+            return runner.EffectIdFor(launch.LaunchId.Value);
         }
     }
 

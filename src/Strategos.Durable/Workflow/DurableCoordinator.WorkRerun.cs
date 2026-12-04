@@ -173,7 +173,7 @@ public sealed partial class DurableCoordinator
             return new(WorkflowWorkRerunStatus.Ineligible);
         }
 
-        return await this.StageRerunAsync(context, principal, request, parent, run, ct).ConfigureAwait(false);
+        return await this.StageRerunAsync(context, principal, request, parent, run, latestLaunch.Request.EffectId, ct).ConfigureAwait(false);
     }
 
     private static bool MatchesRerunInput(DispatchIntent original, JsonElement input)
@@ -184,7 +184,7 @@ public sealed partial class DurableCoordinator
 
     private async Task<WorkflowWorkRerunResult> StageRerunAsync(
         WorkflowTransactionContext context, RemoteJobPrincipal principal, WorkflowWorkRerun request,
-        WorkflowVisitDocument parent, WorkflowRunDocument run, CancellationToken ct)
+        WorkflowVisitDocument parent, WorkflowRunDocument run, Guid effectId, CancellationToken ct)
     {
         var original = parent.Visit.Intent;
         var invocation = Guid.NewGuid();
@@ -238,6 +238,7 @@ public sealed partial class DurableCoordinator
         {
             Visit = child.Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
             RerunLineage = ancestry,
+            InheritedEffectId = effectId,
         });
         context.Documents.Store(run with { Revision = checked(run.Revision + 1), CurrentInvocation = invocation, CursorId = replacement.CursorId });
         await context.ObserveWriteAsync("workflow-rerun-issued", ct).ConfigureAwait(false);

@@ -67,6 +67,9 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The original parent and root work of this replacement.</summary>
     public WorkflowWorkLineage? RerunLineage { get; init; }
 
+    /// <summary>The worker effect identity inherited from the reviewed parent launch.</summary>
+    public Guid? InheritedEffectId { get; init; }
+
     /// <summary>The receipt issued when this original work was replaced.</summary>
     public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
 
