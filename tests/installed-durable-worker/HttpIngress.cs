@@ -91,6 +91,17 @@ internal static class HttpIngress
         using var http = Connect(app, new HttpClientHandler(), "fixture");
         var client = new JobClient(new BifrostClient(http), WorkerJson.Default.Options);
         var work = Guid.Parse(receipt.WorkId);
+        var inspection = new BifrostClient(http).Inspection;
+        var first = await inspection.FindWorkHistoryAsync(receipt.TenantId, job.Key, work, limit: 1, cancellationToken: ct);
+        Require(first is { RecordedFromAdmission: true, NextAfter: 1 } && first.Receipt == receipt &&
+            first.Entries.Single() is { Revision: 1, Kind: "admitted", Attempts: 0, FailureCount: 0 }, "work history admission after restart");
+        var rest = (await inspection.FindWorkHistoryAsync(receipt.TenantId, job.Key, work, after: 1, cancellationToken: ct))!;
+        Require(rest.Entries.Select(e => e.Revision).SequenceEqual(Enumerable.Range(2, rest.Entries.Length).Select(i => (long)i)) &&
+            rest.Entries.Any(e => e.Kind == "lease-granted" && e.Attempts > 0) &&
+            rest.Entries.Any(e => e.Kind == "running") && rest.Entries[^1].State == "succeeded", "single durable work revision");
+        using var other = Connect(app, new HttpClientHandler(), "other");
+        Require(await new BifrostClient(other).Inspection.FindWorkHistoryAsync("foreign", job.Key, work, cancellationToken: ct) is null,
+            "foreign work timeline");
         var history = await new BifrostClient(http).FindDependencyHistoryAsync(receipt.TenantId, job.Key, work, cancellationToken: ct);
         Require(history is { PermitHeld: false } && history.Receipt == receipt &&
             history.Entries.LastOrDefault()?.State == JobWorkerLaunchStateV1.Closed, "HTTP authenticated dependency history retained the producer receipt and closure");
@@ -108,6 +119,7 @@ internal static class HttpIngress
         builder.Services.AddSingleton(principal);
         builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, Authentication>("fixture", _ => { });
         builder.Services.AddSingleton(services.GetRequiredService<IRemoteJobDependencyHistory>());
+        builder.Services.AddSingleton(services.GetRequiredService<IRemoteJobWorkHistory>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobStore>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobResults>());
         builder.Services.AddSingleton(services.GetRequiredService<IStandaloneJobCapabilities>());

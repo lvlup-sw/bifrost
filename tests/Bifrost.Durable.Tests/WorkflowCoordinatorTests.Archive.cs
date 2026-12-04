@@ -85,6 +85,15 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(next.WorkRevision).IsEqualTo(2L);
             await Assert.That(entry.ActionId).IsEqualTo(actionId.ToString("D"));
             await Assert.That(entry.External?.Waits).IsEqualTo(portable ? 17L : (long?)null);
+            if (portable)
+            {
+                var transition = next!.Events.Single();
+                await Assert.That(transition.FailureCode).IsEqualTo("provider-timeout");
+                await Assert.That(transition.External).IsEqualTo(new ArchivedWorkWaitV1(3, 17, true, "provider-busy",
+                    new DateTimeOffset(2030, 3, 4, 1, 0, 0, TimeSpan.Zero), new DateTimeOffset(2030, 3, 4, 2, 0, 0, TimeSpan.Zero),
+                    "reviewer", "stop-proof"));
+            }
+
             await Assert.That((await client.ReadArchivedHistoryAsync("tenant-test", work, afterRevision: 2))!.Events).IsEmpty();
             await Assert.That(entry.External?.StopEvidence).IsEqualTo(portable ? "stop-proof" : null);
             var audit = await client.ReadArchivedActionAsync("tenant-test", work, actionId);
@@ -164,8 +173,9 @@ public sealed partial class WorkflowCoordinatorTests
         await audit.ExecuteNonQueryAsync();
         var events = portable
             ? $"""
-                INSERT INTO "{schema}".work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence)
-                VALUES ($1, 1, 1, now(), 0, 0, NULL, 0, NULL), ($1, 2, 20, now(), 1, 7, $2, 17, 'stop-proof')
+                INSERT INTO "{schema}".work_event (work_id, revision, kind, recorded_at, attempts, state, action_id, wait_count, external_stop_evidence, failure_count, wait_reason, next_eligible_at, external_deadline, dependency_permit_held, external_stop_actor, failure_code)
+                VALUES ($1, 1, 1, now(), 0, 0, NULL, 0, NULL, 0, NULL, NULL, NULL, false, NULL, NULL),
+                    ($1, 2, 20, now(), 1, 7, $2, 17, 'stop-proof', 3, 'provider-busy', '2030-03-04T01:00Z', '2030-03-04T02:00Z', true, 'reviewer', 'provider-timeout')
                 """
             : $"""UPDATE "{schema}".work SET state = 6, last_action_id = $2 WHERE work_id = $1""";
         await using var history = source.CreateCommand(events);

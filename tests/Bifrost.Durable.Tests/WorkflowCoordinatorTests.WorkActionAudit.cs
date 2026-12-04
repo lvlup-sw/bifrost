@@ -29,6 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
         var operatorAccess = new FixtureAuditAccess();
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled, remoteAccess: operatorAccess,
+            configureProducer: services => services.AddStrategosDurableWorkHistory(),
             allocationLimits: new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -37,6 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddAuthentication("producer-fixture")
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
         builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
+        builder.Services.AddSingleton(fixture.WorkHistory);
         builder.Services.AddSingleton<IRemoteWorkflowActionAuditAccess>(operatorAccess);
         builder.Services.AddStrategosDurableWorkActionAudit<FixtureAuditAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
@@ -68,12 +70,28 @@ public sealed partial class WorkflowCoordinatorTests
         fixture.Fault.Cut(ExecutionTransaction.Outcome, "outcome");
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Writer.DecideAsync(visit.Address, workId, decision, typed, ct));
         await RefusedAsync(authorized, request.Job, workId, decision.DecisionId);
+        var inspector = new BifrostClient(authorized).Inspection;
+        var retained = (await inspector.FindWorkHistoryAsync(run.Tenant, request.Job, workId, cancellationToken: ct))!;
+        await Assert.That(retained.RecordedFromAdmission).IsTrue();
+        await Assert.That(retained.Entries.Select(e => e.Kind)).IsEquivalentTo(["admitted", "lease-granted", "outcome"]);
+        await Assert.That(retained.Entries[^1].State).IsEqualTo("review-required");
         var applied = await fixture.Writer.DecideAsync(visit.Address, workId, decision, typed, ct);
         await Assert.That(applied.Status).IsEqualTo(OutcomeStatus.Applied);
         await Assert.That((await fixture.Writer.DecideAsync(visit.Address, workId, decision, typed, ct)).Status)
             .IsEqualTo(OutcomeStatus.Duplicate);
         await Assert.That((await fixture.Writer.DecideAsync(visit.Address, workId, decision with { Reason = "Changed" }, typed, ct)).Status)
             .IsEqualTo(OutcomeStatus.Conflict);
+
+        var committed = (await inspector.FindWorkHistoryAsync(run.Tenant, request.Job, workId, after: retained.Entries[^1].Revision,
+            cancellationToken: ct))!.Entries.Single();
+        await Assert.That(committed.State).IsEqualTo("succeeded");
+        await Assert.That(committed.Revision).IsEqualTo(retained.Entries[^1].Revision + 1);
+        await Assert.That(committed.DecisionId).IsEqualTo(decision.DecisionId.ToString("D"));
+        await Assert.That(committed.ReconciledBy).IsEqualTo(decision.Actor);
+        await Assert.That(committed.Evidence).IsEqualTo(decision.Reason);
+        var redacted = (await producer.Inspection.FindWorkHistoryAsync(run.Tenant, request.Job, workId,
+            after: retained.Entries[^1].Revision, cancellationToken: ct))!.Entries.Single();
+        await Assert.That(redacted).IsEqualTo(committed with { DecisionId = null, ReconciledBy = null, Evidence = null });
 
         var result = await authorizedClient.GetActionAuditAsync(request.Job, workId, decision.DecisionId, ct);
         await Assert.That(result).IsEqualTo(new JobActionAuditV1(1, receipt, decision.DecisionId.ToString("N"), decision.Actor,

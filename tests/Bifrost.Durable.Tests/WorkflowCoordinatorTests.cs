@@ -467,6 +467,8 @@ public sealed partial class WorkflowCoordinatorTests
 
         public AsyncServiceScope OpenEffectScope() => host.Services.CreateAsyncScope();
 
+        public IRemoteJobWorkHistory WorkHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobWorkHistory>();
+
         public IRemoteJobAdmission Remote => scope.ServiceProvider.GetRequiredService<IRemoteJobAdmission>();
 
         public IRemoteJobAdmission TypedAdmission(JobKeyV1 job) => scope.ServiceProvider.GetRequiredKeyedService<IRemoteJobAdmission>(job);
@@ -718,6 +720,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
 
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(remoteAccess ?? new RemoteVisitAccess());
+                if (remoteAccess is IRemoteWorkflowActionAuditAccess audit) options.Services.AddSingleton(audit);
                 options.Services.AddStrategosDurableRemoteJobAdmission();
                 if (searchAccess is not null)
                 {

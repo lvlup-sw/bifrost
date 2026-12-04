@@ -29,6 +29,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000014_LeaseProvenance", "d1e6ae763d1ec572eade775bd63c54959c99ff6967529df13d43315e2bf67c38"),
                 ("20261204000015_VirtualPriority", "28d018e2064eb47bcaf1cea929a7a76e56cb3941230e2cbdb3ca9aeb3df629b1"),
                 ("20261204000016_FirstGrantEligibility", "9252c4c0d0c807e8846aa0fb216570fab58676a52ba418ea80146c701bb45db6"),
+                ("20261204000017_WorkHistory", "74f6661be38ee2d1704829e95aa12db19d7002f944c51d699006c39d35665da7"),
             ]),
         "effects" => new("effects", "strategos_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()

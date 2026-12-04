@@ -44,7 +44,11 @@ public interface IBifrostInspection : IJobCapabilities
     /// <summary>Finds authorized retained work from one exact scope and generation.</summary>
     Task<JobScopeSearchPageV1?> SearchScopeAsync(JobScopeSearchV1 query, CancellationToken cancellationToken = default);
 
-    /// <summary>Reads external polling evidence from an exact retained work receipt.</summary>
+    /// <summary>Reads immutable work revisions across admission, execution and outcome.</summary>
+    Task<JobWorkHistoryV1?> FindWorkHistoryAsync(string tenant, JobKeyV1 job, Guid workId,
+        long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default);
+
+    /// <summary>Returns retained external waits for one authorized receipt.</summary>
     Task<JobExternalWaitHistoryV1?> FindExternalWaitHistoryAsync(string tenant, JobKeyV1 job, Guid workId,
         long after = 0, int limit = JobOutcomeHistoryPaging.DefaultLimit, CancellationToken cancellationToken = default);
 

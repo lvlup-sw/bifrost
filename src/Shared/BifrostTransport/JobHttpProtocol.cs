@@ -28,6 +28,7 @@ internal static class JobHttpProtocol
     internal const string WorkHistoryPattern = WorkPattern + "/history";
     internal const string AttemptHistoryPattern = WorkPattern + "/attempts";
     internal const string AttemptHistoryV2Pattern = WorkPattern + "/attempts/v2";
+    internal const string WorkTimelinePattern = WorkPattern + "/work-history";
     internal const string DependencyHistoryPattern = WorkPattern + "/dependency-history";
     internal const string ExternalWaitHistoryPattern = WorkPattern + "/external-waits";
     internal const string WorkerLaunchHistoryPattern = WorkPattern + "/launches";
@@ -133,6 +134,9 @@ internal static class JobHttpProtocol
     internal static string AttemptHistoryPath(JobKeyV1 job, Guid workId, long after, int limit, bool includeFinished = false) =>
         WorkPath(job, workId) + (includeFinished ? "/attempts/v2" : "/attempts") +
         string.Create(CultureInfo.InvariantCulture, $"?after={after}&limit={limit}");
+
+    internal static string WorkTimelinePath(JobKeyV1 job, Guid workId, long after, int limit) =>
+        WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/work-history?after={after}&limit={limit}");
 
     internal static string DependencyHistoryPath(JobKeyV1 job, Guid workId, long after, int limit) =>
         WorkPath(job, workId) + string.Create(CultureInfo.InvariantCulture, $"/dependency-history?after={after}&limit={limit}");
@@ -241,6 +245,20 @@ internal static class JobHttpProtocol
         }
 
         return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == previous);
+    }
+
+    internal static bool Matches(string tenant, JobKeyV1 job, Guid workId, long after, int limit, JobWorkHistoryV1 page)
+    {
+        if (page.SchemaVersion != 1 || !Matches(job, workId, page.Receipt) || page.Receipt.TenantId != tenant ||
+            page.Entries is null || page.Entries.Length > limit) return false;
+        foreach (var item in page.Entries)
+        {
+            if (item is null || item.Revision <= after || string.IsNullOrWhiteSpace(item.Kind) ||
+                item.Attempts < 0 || item.FailureCount < 0 || item.WaitCount < 0) return false;
+            after = item.Revision;
+        }
+
+        return page.NextAfter is null || (page.Entries.Length == limit && page.NextAfter == after);
     }
 
     internal static bool Matches(string tenant, JobKeyV1 job, Guid workId, long after, int limit, JobDependencyHistoryV1 page)

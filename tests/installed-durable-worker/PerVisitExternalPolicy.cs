@@ -87,6 +87,13 @@ internal static class PerVisitExternalPolicy
         await started(5002);
         release(5001);
         foreach (var work in new[] { retained, claimed, follower }) await Until(work, JobStateV1.Succeeded);
+        var timeline = actor.ServiceProvider.GetRequiredService<Strategos.Execution.IRemoteJobWorkHistory>();
+        var all = (await timeline.FindWorkHistoryAsync(principal, job.Key, retained, 0, 200, ct))!;
+        if (!all.RecordedFromAdmission || all.Entries[0].Kind != "admitted" ||
+            !all.Entries.Any(e => e is { Kind: "external-wait", WaitCount: > 0, DependencyPermitHeld: true, ExternalDeadline: not null }) ||
+            all.Entries[^1] is not { State: "succeeded", DependencyPermitHeld: false } ||
+            !all.Entries.Select(e => e.Revision).SequenceEqual(Enumerable.Range(1, all.Entries.Length).Select(i => (long)i)))
+            throw new InvalidOperationException("The durable work timeline lost a wait, an original permit, or a revision.");
         var firstPage = await Page(retained, 0, 1);
         var finalPage = await Page(retained, firstPage.NextAfter ?? throw new InvalidOperationException("Missing history cursor."));
         if (finalPage.PermitHeld || finalPage.Entries[^1] is not { State: JobWorkerLaunchStateV1.Closed, PermitHeld: false } ||
