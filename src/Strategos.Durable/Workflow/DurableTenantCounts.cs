@@ -44,7 +44,8 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(job);
         _ = new OperationKey(physicalPool);
-        if (job.Service != catalog.Current.Manifest.Service ||
+        var manifest = catalog.Current.Manifest;
+        if (job.Service != manifest.Service || !manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version) ||
             !await access.AllowsAsync(principal, job, physicalPool, cancellationToken).ConfigureAwait(false))
         {
             return null;

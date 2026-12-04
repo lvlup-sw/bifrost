@@ -73,6 +73,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await ReadAsync()).ReservedPending).IsEqualTo(1L);
         var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
         await fixture.Coordinator.StartAsync(fixture.NewRun("other-tenant"), Json(2), inputs);
+        var unknown = await fixture.TenantCounts!.ReadAsync(new(first.Run.Tenant, "producer"), job with { Version = job.Version + 1 }, pool);
+        await Assert.That(unknown).IsNull();
         var admitted = await ReadAsync();
         await Assert.That(admitted.ReservedPending).IsEqualTo(0L);
         await Assert.That(admitted.AdmittedPending).IsEqualTo(1L);
