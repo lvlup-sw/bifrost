@@ -11,8 +11,15 @@ import re
 import subprocess
 import sys
 
-from archive_wal import fsync_directory
 from writer_control import GateError, demand, identity, lsn_value, valid_system_id
+
+
+def fsync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def verify_base(base, tool="pg_verifybackup"):

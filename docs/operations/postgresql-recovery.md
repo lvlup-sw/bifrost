@@ -64,11 +64,13 @@ Use the independent acknowledgment record of the known protected commit horizon 
 
 ## Independent backup and restore
 
-Use a versioned, independently backed-up mount or provider adapter for each cluster's base and WAL archive. Protect archives from overwrite and deletion through the last usable recovery and rollback window, including standby timeline history files. On a POSIX mount that provides hard links and durable file and directory fsync, `archive_wal.py publish` stages writes and refuses an existing archive name with different bytes. Use a separately administered immutable store for candidate site loss. PostgreSQL should only mark an archive transfer successful after the mount or provider has met its independent durability contract. Ensure a writer cannot delete existing versions or their recovery keys. Set PostgreSQL `archive_mode=on` and an `archive_timeout` consistent with the approved point age. Pair that with independent catalog age monitoring, since a live archiver does not prove object/key completeness.
+Use a versioned, independently backed-up mount or provider adapter for each cluster's base and WAL archive. Protect archives from overwrite and deletion through the last usable recovery and rollback window, including standby timeline history files. On a POSIX mount that provides hard links and durable file and directory fsync, `bifrost-recovery publish` stages writes and refuses an existing archive name with different bytes. Use a separately administered immutable store for candidate site loss. PostgreSQL should only mark an archive transfer successful after the mount or provider has met its independent durability contract. Ensure a writer cannot delete existing versions or their recovery keys. Set PostgreSQL `archive_mode=on` and an `archive_timeout` consistent with the approved point age. Pair that with independent catalog age monitoring, since a live archiver does not prove object/key completeness.
+
+Install the version-matched operator archive into a directory readable and executable by the PostgreSQL service account, with the .NET 10 runtime available to that account. For example, use `dotnet tool install LevelUp.Bifrost.Recovery.Tool --version VERSION --source /certified/feed --tool-path /opt/bifrost`. Grant the service account read/write access to its WAL store.
 
 ```text
-archive_command = 'python3 /opt/strategos/recovery/archive_wal.py publish /archive/cluster-a "%f" "%p"'
-restore_command = 'python3 /opt/strategos/recovery/archive_wal.py restore /archive/cluster-a "%f" "%p"'
+archive_command = '/opt/bifrost/bifrost-recovery publish /archive/cluster-a "%f" "%p"'
+restore_command = '/opt/bifrost/bifrost-recovery restore /archive/cluster-a "%f" "%p"'
 ```
 
 Run the base backup using a dedicated replication service pointing to the same cluster. The backup command reserves a new ID directory, streams WAL for the base, verifies `pg_verifybackup`, checks the PostgreSQL system ID and records the manifest digest and WAL ranges. Copy its verification receipt to the independent catalog. Retain incomplete copies with no valid receipt only for incident diagnosis and remove them under the storage owner policy. Use a restore topology with all required tablespaces published in the same backup lineage if the candidate uses external tablespaces.
