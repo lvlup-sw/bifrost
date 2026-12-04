@@ -310,3 +310,7 @@ The queue invariant controls run on a temporary copy of the committed source. Th
 ```sh
 dotnet run -c Release --project eng/Bifrost.QueueMutationProof -- artifacts/invariants/mutations
 ```
+
+### Reproduce the October 2026 queue investigations
+
+The latency, profile, residual, targeted and unbuffered investigations tested specific historical queue source revisions and rejected implementation variants. Their data directories retain the raw measurements, source fingerprints, reconstruction instructions and scratch scripts together. To reproduce an October result, check out commit `cc49c8e57360d96a9371b426d17afd7077c0c426` from the original Bifrost repository (GitHub repository ID `1148478806`) and follow that investigation's README. The unified product does not install the one-off variant builders or screening scripts. [Historical benchmark data at the immutable revision](https://api.github.com/repositories/1148478806/contents/docs/benchmarks/data?ref=cc49c8e57360d96a9371b426d17afd7077c0c426)
