@@ -47,6 +47,9 @@ public sealed record TypedJob<TRequest, TResult>
 public sealed record JobAttemptContext(
     string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
 {
+    /// <summary>The previous completed launch for an explicitly authorized resume callback.</summary>
+    public Guid? PreviousYield { get; init; }
+
     /// <summary>The durable counters and original external horizon, when supplied by the issuing dispatcher.</summary>
     public DurableAttemptProgress? DurableProgress { get; init; }
 

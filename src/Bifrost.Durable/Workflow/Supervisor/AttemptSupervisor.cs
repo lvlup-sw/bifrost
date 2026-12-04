@@ -16,6 +16,7 @@ namespace Strategos.Durable.Workflow.Supervisor;
 public sealed class AttemptSupervisor
 {
     private readonly SupervisorStore store;
+    private readonly IWorkerHandlerReentryPlan? reentry;
     private readonly DurableOutcomeWriter outcomes;
     private readonly IIsolatedWorkerLauncher launcher;
     private readonly IWorkerArtifactVerifier artifacts;
@@ -62,7 +63,8 @@ public sealed class AttemptSupervisor
         this.activations = activations;
         this.inference = inference;
         this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
-        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch);
+        this.reentry = effectPlan as IWorkerHandlerReentryPlan;
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch, recoveryArtifacts);
         if (recovery is not null && !launcher.EnforcesRecoveryEpoch)
         {
             throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
@@ -299,6 +301,28 @@ public sealed class AttemptSupervisor
             {
                 verified = false;
                 reason = "Isolated worker result has no verified independent artifact registration.";
+            }
+        }
+
+        if (verified && request.HandlerReentryPolicy is not null)
+        {
+            if (this.reentry is null || !this.reentry.Supports(request))
+            {
+                verified = false;
+                reason = "The declared handler continuation policy is unavailable.";
+            }
+            else if (this.reentry.ReadYield(request, seen.Result) is { } yield)
+            {
+                if (yield.Reason is { Length: > 0 and <= 256 } && launch.Request.DurableProgress?.ExternalDeadline is not null &&
+                    await this.store.WaitAsync(claim, launch.Id, seen with { RecheckAt = yield.RecheckAt, WaitReason = yield.Reason },
+                        cancellationToken, new(spend, artifact!, registration)).ConfigureAwait(false))
+                {
+                    if (callback is not null) await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                    return new(SupervisorDisposition.ScheduledRecheck, launch.Id);
+                }
+
+                verified = false;
+                reason = "The completed handler could not commit its requested external recheck.";
             }
         }
 

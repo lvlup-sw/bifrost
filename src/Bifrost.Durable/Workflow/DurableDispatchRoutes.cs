@@ -32,6 +32,9 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     /// <summary>Optional independent quota for the dependency declared by the job.</summary>
     public DurableDependencyQuota? DependencyQuota { get; init; }
 
+    /// <summary>The deployment identity of an explicitly resumable isolated handler and its trusted yield policy.</summary>
+    public string? HandlerReentryPolicy { get; init; }
+
     /// <summary>Require the original work inbox resource lock rule when extending the supervisor lease for this visit.</summary>
     public bool SerializeRenewalWithDependency { get; init; }
 
@@ -143,6 +146,7 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentException("A named quota requires a declared dependency and the configured parking and renewal modes require its quota.", nameof(routes));
             }
 
+            if (route.HandlerReentryPolicy is { } policy) _ = new OperationKey(policy);
             route.DependencyQuota?.Validate();
             var rank = route.Limits.VirtualPriority;
             if ((rank?.PoolWide == true) != (pool.Ordering == PoolOrdering.PoolWidePriority) || (rank is not null && route.Priority != 0))
@@ -293,7 +297,8 @@ public sealed class DurableDispatchRoutes
         if (replay is not null)
         {
             route = route with { LogicalDependency = replay.Route.LogicalDependency, Dependency = replay.Route.Dependency,
-                DependencyQuota = replay.Route.DependencyQuota, SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
+                DependencyQuota = replay.Route.DependencyQuota, HandlerReentryPolicy = replay.Route.HandlerReentryPolicy,
+                SerializeRenewalWithDependency = replay.Route.SerializeRenewalWithDependency,
                 ReleaseDependencyWhileParked = replay.Route.ReleaseDependencyWhileParked };
         }
         else if (dependencies.TryGetValue((route.GraphDigest, route.Job), out var resource))
