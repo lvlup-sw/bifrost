@@ -7,8 +7,23 @@
 
 import type { DesignUnitLifecycleV1 } from "./DesignUnitLifecycleV1.js";
 
-/** The lifecycle of a design unit as a table: its states, and the event type of the ledger row that moves a unit from one state to the next. */
-export const DESIGN_UNIT_LIFECYCLE: DesignUnitLifecycleV1 = {
+/** A value of `T` that its readers cannot change: each object member and each array is read-only. */
+type ReadonlyData<T> = T extends readonly (infer E)[]
+  ? readonly ReadonlyData<E>[]
+  : T extends object ? { readonly [K in keyof T]: ReadonlyData<T[K]> } : T;
+
+/** Freezes `value` and each object and array in it, and returns it. */
+function freezeData<T>(value: T): ReadonlyData<T> {
+  if (typeof value === "object" && value !== null) {
+    for (const member of Object.values(value)) {
+      freezeData(member);
+    }
+    Object.freeze(value);
+  }
+  return value as ReadonlyData<T>;
+}
+
+const data: DesignUnitLifecycleV1 = {
   "states": [
     {
       "state": "approved",
@@ -115,3 +130,10 @@ export const DESIGN_UNIT_LIFECYCLE: DesignUnitLifecycleV1 = {
     }
   ]
 };
+
+/**
+ * The lifecycle of a design unit as a table: its states, and the event type of the ledger row that moves a unit from one state to the next.
+ * The value is frozen and its type is read-only, so no importer can change
+ * the data that the other importers read.
+ */
+export const DESIGN_UNIT_LIFECYCLE: ReadonlyData<DesignUnitLifecycleV1> = freezeData(data);

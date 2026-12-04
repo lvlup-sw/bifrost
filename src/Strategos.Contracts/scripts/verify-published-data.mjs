@@ -2,7 +2,8 @@
 // shipped JSON Schema and the built Zod modules (dist/). The schema of its root
 // model must accept the source file, Zod must keep each value, and the constant
 // that the package exports, from its own module and from the package root, must
-// hold the same data as the file.
+// hold the same data as the file. The constant must be frozen to its leaves, so
+// no importer can change what the other importers read.
 //
 // Usage:  node scripts/verify-published-data.mjs [--json-out <file>]
 //
@@ -25,6 +26,17 @@ for (const name of await readdir(schemaRoot)) {
   if (name.endsWith(".json")) ajv.addSchema(JSON.parse(await readFile(path.join(schemaRoot, name), "utf8")));
 }
 
+/** The path of the first object or array in `value` that is not frozen, or undefined. */
+function unfrozen(value, where) {
+  if (typeof value !== "object" || value === null) return undefined;
+  if (!Object.isFrozen(value)) return where;
+  for (const [key, member] of Object.entries(value)) {
+    const found = unfrozen(member, `${where}.${key}`);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
 const dist = file => import(pathToFileURL(path.join(projectRoot, "dist", file)).href);
 const root = await dist("index.js");
 const output = {};
@@ -44,10 +56,12 @@ for (const data of DATA_MODULES) {
   assert.deepEqual(constant, source, `${data.exportName} differs from ${data.source}; run scripts/contracts-codegen.sh`);
   assert.equal(root[data.exportName], constant, `the package root does not export ${data.exportName}`);
   assert.ok(schema.safeParse(constant).success, `${data.exportName} does not parse with ${data.model}Schema`);
+  const open = unfrozen(constant, data.exportName);
+  assert.equal(open, undefined, `${open} is not frozen; an importer can change it`);
 
   output[data.module] = parsed.data;
 }
 
 if (jsonOut !== undefined) await writeFile(jsonOut, JSON.stringify(output));
 console.log(
-  `published-data: ${DATA_MODULES.length} document(s); JSON Schema, emitted Zod and the exported constants agree`);
+  `published-data: ${DATA_MODULES.length} document(s); JSON Schema, emitted Zod and the exported constants agree; each constant is frozen`);

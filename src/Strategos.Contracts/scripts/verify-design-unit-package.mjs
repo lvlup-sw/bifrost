@@ -7,7 +7,7 @@
 // parses each example with the Zod schema that the index names, checks the
 // verdict of each case, requires each published document to equal its
 // repository source, and imports DESIGN_UNIT_LIFECYCLE from the package root
-// and from its own module.
+// and from its own module and requires that no importer can change it.
 import { spawnSync } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -92,6 +92,11 @@ try {
     assert.equal(contracts.DESIGN_UNIT_LIFECYCLE, DESIGN_UNIT_LIFECYCLE);
     assert.deepEqual(DesignUnitLifecycleV1Schema.parse(DESIGN_UNIT_LIFECYCLE), DESIGN_UNIT_LIFECYCLE);
     assert.deepEqual(await read(PACKAGE + "lifecycle.json"), DESIGN_UNIT_LIFECYCLE);
+    assert.throws(() => DESIGN_UNIT_LIFECYCLE.transitions.push({ to: "settled", trigger: { eventType: "x" } }),
+      TypeError, "an importer can add a transition to DESIGN_UNIT_LIFECYCLE");
+    assert.throws(() => { DESIGN_UNIT_LIFECYCLE.states[0].initial = false; },
+      TypeError, "an importer can change a state of DESIGN_UNIT_LIFECYCLE");
+    assert.equal(contracts.DESIGN_UNIT_LIFECYCLE.transitions.length, expected.lifecycle.transitions.length);
 
     console.log("design-unit-package: " + index.examples.length + " examples and " + index.cases.length +
       " cases read from the installed package; the lifecycle table matches");
