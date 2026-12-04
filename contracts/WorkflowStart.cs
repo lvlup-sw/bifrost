@@ -5,7 +5,11 @@ public sealed record WorkflowHandle<TState>(string Service, string Workflow, int
 
 /// <summary>The pinned workflow lineage returned even when no job has been issued yet.</summary>
 public sealed record WorkflowStartReceipt(string Tenant, string Scope, long Generation, string Service,
-    string Workflow, int Version, string GraphDigest, string ActivationId);
+    string Workflow, int Version, string GraphDigest, string ActivationId)
+{
+    /// <summary>The first issued invocation, when the workflow started by issuing a job.</summary>
+    public Guid? FirstInvocation { get; init; }
+}
 
 /// <summary>A workflow admission or a typed failure decision.</summary>
 public abstract record WorkflowStartResult
