@@ -111,6 +111,8 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
+      - name: Verify release profiles and reject archive substitution
+        run: dotnet run -c Release --project tests/Bifrost.Release.Verification
       - name: Rehearse physical restore using the installed WAL hook
         run: bash scripts/ci/recovery-hook.sh docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
       - name: Pack and verify installed consumers
