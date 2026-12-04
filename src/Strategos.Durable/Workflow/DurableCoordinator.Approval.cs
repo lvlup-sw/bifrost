@@ -75,6 +75,60 @@ public sealed partial class DurableCoordinator
             incoming, cancellationToken);
     }
 
+    /// <summary>Replaces one observed native timeout wake through its protected workflow scope.</summary>
+    /// <remarks>The trusted recovery caller supplies the current native wake token and exact run identity.
+    /// A legacy timeout body provides neither this token nor recovery authority.</remarks>
+    /// <returns>Whether the current wake was replaced in the same transaction as its new scheduled message.</returns>
+    public Task<bool> RecoverApprovalTimeoutAsync(WorkflowRunIdentity run, Guid cursorId, Guid expectedWakeToken,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        ArgumentOutOfRangeException.ThrowIfEqual(cursorId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfEqual(expectedWakeToken, Guid.Empty);
+        if (!transactions.RecoveryEnabled)
+        {
+            throw new RecoveryGateException("Approval timeout recovery requires an independent recovery session.");
+        }
+
+        return transactions.ExecuteScopedAsync(ExecutionTransaction.Resume, expectedWakeToken, null,
+            new RecoveryScope(run.Tenant, run.Scope), async (context, ct) =>
+        {
+            var active = await PostgresAllocator.LockGenerationAsync(context.Transaction, run.Tenant, run.Scope, ct).ConfigureAwait(false);
+            if (active != run.Generation)
+            {
+                return false;
+            }
+
+            var document = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(run), ct).ConfigureAwait(false);
+            var ticket = await context.Documents.LoadAsync<WorkflowApprovalDocument>(cursorId, ct).ConfigureAwait(false);
+            if (document is null || document.Run != run || document.CursorId != cursorId ||
+                ticket is not { Outcome: null, Deadline: { } due } || ticket.Id != cursorId || ticket.Run != document.Run || ticket.Node != document.NextNode ||
+                ticket.WakeToken != expectedWakeToken)
+            {
+                return false;
+            }
+
+            var now = await DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var execution = this.RestoreExecution(document, now);
+            if (!execution.Table.Nodes.TryGetValue(ticket.Node, out var node) || node is not { Kind: NodeKind.Approval, Timeout: not null })
+            {
+                return false;
+            }
+
+            await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct).ConfigureAwait(false);
+            return true;
+        }, cancellationToken);
+    }
+
+    private static async Task ScheduleReplacementApprovalWakeAsync(WorkflowTransactionContext context,
+        WorkflowApprovalDocument ticket, DateTimeOffset due, CancellationToken cancellationToken)
+    {
+        var replacement = Guid.NewGuid();
+        context.Documents.Store(ticket with { WakeToken = replacement });
+        await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(ticket.Run, ticket.Id, replacement), due).ConfigureAwait(false);
+        await context.ObserveWriteAsync("approval-retry", cancellationToken).ConfigureAwait(false);
+    }
+
     private static async Task StageApprovalAsync(
         WorkflowTransactionContext context, WorkflowRunIdentity run, Guid cursorId, NodeDefinition node, CancellationToken cancellationToken)
     {
@@ -169,10 +223,7 @@ public sealed partial class DurableCoordinator
 
                 if (now < due)
                 {
-                    var replacement = Guid.NewGuid();
-                    context.Documents.Store(ticket with { WakeToken = replacement });
-                    await context.Outbox.ScheduleAsync(new DurableApprovalTimeout(run, cursorId, replacement), due).ConfigureAwait(false);
-                    await context.ObserveWriteAsync("approval-retry", ct).ConfigureAwait(false);
+                    await ScheduleReplacementApprovalWakeAsync(context, ticket, due, ct).ConfigureAwait(false);
                     return new(null);
                 }
             }
