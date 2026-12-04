@@ -20,6 +20,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private long? lastTargetChange;
     private bool stopped;
 
+    internal bool HasHistory => this.history is not null;
+
     internal RelaxedDispatchTopology? Topology => topology;
 
     internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
@@ -43,7 +45,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 return new(LocalAdmissionOutcome.Cancelled);
             }
 
-            if (clock.GetUtcNow() >= request.Deadline)
+            var now = clock.GetUtcNow();
+            if (now >= request.Deadline)
             {
                 return new(LocalAdmissionOutcome.DeadlineElapsed);
             }
@@ -88,7 +91,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 });
             }
 
-            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, clock.GetUtcNow(), lineage);
+            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
             key.Pending.Add(attempt);
             ++tenant.Pending;
             ++this.pending;
@@ -170,7 +173,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 return null;
             }
 
-            journal.RecordReplacement(item, decision, child);
+            journal.RecordReplacement(item, decision, child, clock.GetUtcNow());
             return new(decision, child);
         }
     }
@@ -191,6 +194,23 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         lock (this.gate)
         {
             return this.RequireHistory().Search(tenant, query, limit, cursor);
+        }
+    }
+
+    internal LocalWorkCounts TenantCounts(string tenant)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Count(tenant);
+        }
+    }
+
+    internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
+        Guid? after, int limit, bool descending)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().SearchAdmissions(tenant, query, scope, generation, after, limit, descending);
         }
     }
 

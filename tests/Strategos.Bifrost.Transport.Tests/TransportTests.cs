@@ -22,7 +22,7 @@ using Microsoft.Extensions.Options;
 namespace Bifrost.Transport.Tests;
 
 /// <summary>Exercises the installed endpoints and typed client over the HTTP protocol.</summary>
-public sealed class TransportTests
+public sealed partial class TransportTests
 {
     private const string JobsPath = "bifrost/v1/jobs";
     private const string LookupPath = "bifrost/v1/receipts/lookup";

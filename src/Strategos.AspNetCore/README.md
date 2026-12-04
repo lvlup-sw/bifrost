@@ -44,3 +44,11 @@ and `/bifrost/v1/archive/{sourceSchema}/work/{workId}/actions/{actionId}?pool=..
 These read original journal entries and original action receipts. The source
 schema must match the host registration. The journal derives tenant scope from
 the authenticated principal and checks its history or action grant on each read.
+
+### Process-local operator APIs
+
+Set a positive `LocalPoolLimits.TerminalHistoryCapacity` on each pool to manage. Register `AddBifrostLocalWorkManagement<TAccess>()` together with the normal compiled local dispatcher and typed HTTP job declarations. The policy receives the authenticated actor, tenant, job, physical pool, operation and the retained work or requested scope. A count grant discloses all the tenant's retained state counts in that pool. Search rechecks read permission on every returned item.
+
+Use `MapBifrostJobHttp()` for status by work ID, attempt and outcome history, and tenant counts. Register `UseBifrostPoolWorkSearch()` and `UseBifrostScopedWorkSearch()` for paginated discovery. Map `MapBifrostWorkStop()`, `MapBifrostWorkActionAudit()`, `MapBifrostEffectFreeReruns()` and `MapBifrostWorkRerunLineage()` for their separately granted operations. Standalone work uses generation one. Set `Scope` and `Generation` on an originating workflow request to enable scope search.
+
+Local queue entries already have work IDs, so `ReservedPending` and `AdmittedPending` describe the same queued population. Each local handler start, completion and accepted queued stop is visible. A queued cancellation commits outcome revision one. A replacement of a retained, never-started command commits revision two on the cancelled parent, with its own decision ID, actor, reason, and child. Use `TryDispatchRetained` to capture immutable input for this operation. Terminal records, decisions and replay rights end at eviction or process exit. Use durable execution for work that must survive a host replacement.

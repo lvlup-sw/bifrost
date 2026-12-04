@@ -36,7 +36,11 @@ public sealed class LocalScheduleBinding
         {
             var invocation = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
             var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, invocation, new(occurrence.Id),
-                occurrence.AdmissionDeadline, project(occurrence.Projection));
+                occurrence.AdmissionDeadline, project(occurrence.Projection))
+            {
+                Scope = occurrence.Scope.Key,
+                Generation = occurrence.Generation,
+            };
             return () =>
             {
                 var admission = dispatcher.TryDispatch(job, request);

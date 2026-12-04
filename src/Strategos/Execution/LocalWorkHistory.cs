@@ -25,6 +25,9 @@ public sealed record LocalWorkEvent(long Revision, LocalWorkState State, DateTim
 public sealed record LocalWorkSnapshot(Guid WorkId, Guid EffectId, string Tenant, VersionedKey Job, PoolWorkClass Class,
     long AdmissionSequence, ImmutableArray<LocalWorkEvent> History)
 {
+    /// <summary>The retained admission metadata carried by this process-local receipt.</summary>
+    public LocalWorkOrigin? Origin { get; init; }
+
     /// <summary>The accepted operator cancellation decision, if one settled this item.</summary>
     public LocalWorkDecision? Decision { get; init; }
 
@@ -37,6 +40,12 @@ public sealed record LocalWorkSnapshot(Guid WorkId, Guid EffectId, string Tenant
     /// <summary>The latest transition for this work.</summary>
     public LocalWorkEvent Current => this.History[^1];
 }
+
+/// <summary>Identifies the original admitted invocation and exclusive deadline.</summary>
+public sealed record LocalWorkOrigin(Guid InvocationId, string Operation, DateTimeOffset Deadline, string? Scope, long Generation);
+
+/// <summary>Counts retained records in the native states for a single tenant.</summary>
+public sealed record LocalWorkCounts(long Pending, long Running, long Succeeded, long Failed, long Cancelled);
 
 /// <summary>The parent and original root work identities of a local rerun.</summary>
 public sealed record LocalWorkLineage(Guid Parent, Guid Root);
@@ -76,12 +85,20 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 
     internal Func<Func<LocalWorkLineage, Guid?>>? Command(Guid id) => this.commands.GetValueOrDefault(id);
 
-    internal void RecordReplacement(LocalWorkSnapshot original, LocalWorkDecision decision, Guid child) =>
-        this.items[original.WorkId] = original with { Replacement = new(decision, child) };
+    internal void RecordReplacement(LocalWorkSnapshot original, LocalWorkDecision decision, Guid child, DateTimeOffset now) =>
+        this.items[original.WorkId] = original with
+        {
+            Replacement = new(decision, child),
+            History = original.History.Add(new(original.Current.Revision + 1, original.Current.State, now)),
+        };
 
     internal void Admit<T>(Guid workId, VersionedKey job, LocalDispatchRequest<T> request, long sequence, DateTimeOffset now, LocalWorkLineage? lineage) =>
         this.items.Add(workId, new(workId, request.EffectId ?? request.InvocationId, request.Tenant, job, request.Class, sequence,
-            [new(1, LocalWorkState.Pending, now)]) { Lineage = lineage });
+            [new(1, LocalWorkState.Pending, now)])
+        {
+            Lineage = lineage,
+            Origin = new(request.InvocationId, request.Operation.Value, request.Deadline, request.Scope, request.Generation),
+        });
 
     internal void RecordDecision(Guid workId, LocalWorkDecision decision) =>
         this.items[workId] = this.items[workId] with { Decision = decision };
@@ -104,6 +121,40 @@ internal sealed class LocalWorkHistory(int terminalLimit)
 
     internal LocalWorkSnapshot? Find(string tenant, Guid workId) =>
         this.items.TryGetValue(workId, out var item) && item.Tenant == tenant ? item : null;
+
+    internal LocalWorkCounts Count(string tenant)
+    {
+        var counts = this.items.Values.Where(item => item.Tenant == tenant).CountBy(item => item.Current.State).ToDictionary();
+        return new(counts.GetValueOrDefault(LocalWorkState.Pending), counts.GetValueOrDefault(LocalWorkState.Running),
+            counts.GetValueOrDefault(LocalWorkState.Succeeded), counts.GetValueOrDefault(LocalWorkState.Failed), counts.GetValueOrDefault(LocalWorkState.Cancelled));
+    }
+
+    internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
+        Guid? after, int limit, bool descending)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 101);
+        var position = after is { } id ? this.Find(tenant, id) : null;
+        if (after is not null && (position is null || position.Job != query.Job ||
+            (scope is not null && (position.Origin?.Scope != scope || position.Origin.Generation != generation))))
+        {
+            return null;
+        }
+
+        var hits = this.items.Values.Where(item => item.Tenant == tenant && item.Job == query.Job &&
+            (scope is null || (item.Origin?.Scope == scope && item.Origin.Generation == generation)) &&
+            (query.Class is null || item.Class == query.Class) && (query.State is null || item.Current.State == query.State) &&
+            (query.From is null || item.History[0].At >= query.From) && (query.Before is null || item.History[0].At < query.Before));
+        if (position is not null)
+        {
+            var key = (position.History[0].At, position.WorkId);
+            hits = hits.Where(item => descending ? (item.History[0].At, item.WorkId).CompareTo(key) < 0 :
+                (item.History[0].At, item.WorkId).CompareTo(key) > 0);
+        }
+
+        return (descending ? hits.OrderByDescending(item => (item.History[0].At, item.WorkId)) :
+            hits.OrderBy(item => (item.History[0].At, item.WorkId))).Take(limit).ToArray();
+    }
 
     internal LocalWorkPage Search(string tenant, LocalWorkQuery query, int limit, LocalWorkCursor? cursor)
     {

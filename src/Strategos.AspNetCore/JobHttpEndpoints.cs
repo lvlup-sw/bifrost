@@ -24,10 +24,14 @@ public static partial class JobHttpEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
         var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
-        group.MapPost(JobHttpProtocol.Jobs, (HttpContext context) =>
-            HandleAsync(context, JobHttpOperation.Submit, maxBodyBytes));
-        group.MapPost(JobHttpProtocol.ReceiptLookup, (HttpContext context) =>
-            HandleAsync(context, JobHttpOperation.Lookup, maxBodyBytes));
+        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IJobAdmissionStore)) == true)
+        {
+            group.MapPost(JobHttpProtocol.Jobs, (HttpContext context) =>
+                HandleAsync(context, JobHttpOperation.Submit, maxBodyBytes));
+            group.MapPost(JobHttpProtocol.ReceiptLookup, (HttpContext context) =>
+                HandleAsync(context, JobHttpOperation.Lookup, maxBodyBytes));
+        }
+
         if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobStatus)) == true)
         {
             group.MapPost(JobHttpProtocol.StatusLookup, (HttpContext context) =>

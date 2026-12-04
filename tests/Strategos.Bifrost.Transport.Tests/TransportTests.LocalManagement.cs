@@ -1,0 +1,127 @@
+using System.Net;
+
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Bifrost.Transport.Tests;
+
+public sealed partial class TransportTests
+{
+    /// <summary>Uses the installed operator protocol against process-local dispatch and its bounded journal.</summary>
+    [Test]
+    public async Task LocalOperatorRoutesRetainIdentityAndApplyLiveGrantsToReadsAndActions()
+    {
+        var definition = Service.Create("local-proof");
+        var schema = new Schema<ExportInput>("local.export");
+        var job = definition.Job("export", 1, schema, schema).In(definition.Pool("shared")).Handler("local.copy");
+        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+        var typed = TypedJob<ExportInput, ExportInput>.From(job);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(typed, "local.copy", (_, value, _) => ValueTask.FromResult(value)).Build();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, FixtureAuthentication>("fixture", _ => { });
+        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        {
+            ["shared"] = new(20, 10, 1, TimeSpan.Zero) { TerminalHistoryCapacity = 8 },
+        });
+        var access = new LocalAccess();
+        builder.Services.AddSingleton<ILocalWorkManagementAccess>(access);
+        builder.Services.AddBifrostJobHttp().AddBifrostHttpJob(compiled.Dispatcher, job.Key, TransportTestJsonContext.Default.ExportInput, (_, _) => true)
+            .AddBifrostLocalWorkManagement<LocalAccess>().UseBifrostPoolWorkSearch().UseBifrostScopedWorkSearch();
+        await using var app = builder.Build();
+        app.MapBifrostJobHttp();
+        app.MapBifrostWorkStop();
+        app.MapBifrostWorkActionAudit();
+        app.MapBifrostEffectFreeReruns();
+        app.MapBifrostWorkRerunLineage();
+        await app.StartAsync();
+        var local = app.Services.GetRequiredService<LocalDispatcher>();
+        local.SetPoolConcurrencyTarget("shared", 0);
+        var start = DateTimeOffset.UtcNow.AddSeconds(-1);
+        var first = CreateWork("tenant-a", "first");
+        var last = CreateWork("tenant-a", "last");
+        var foreign = CreateWork("tenant-b", "foreign");
+        using var http = Http(app, "tenant-a");
+        using var viewer = Http(app, "lookup-only");
+        var jobKey = new JobKeyV1("local-proof", "export", 1);
+        var client = new BifrostClient(http);
+        var initial = (await client.FindStatusByWorkIdAsync(jobKey, first.WorkId))!;
+        await Assert.That(initial.Receipt.InvocationId).IsEqualTo(first.InvocationId.ToString("N"));
+        await Assert.That(initial.Receipt.Generation).IsEqualTo(3L);
+        await Assert.That(await client.FindStatusByWorkIdAsync(jobKey, foreign.WorkId)).IsNull();
+        var counts = await client.ReadTenantCountsAsync(jobKey, "tenant-a", "shared");
+        await Assert.That(counts!.ReservedPending).IsEqualTo(2L);
+        var query = new JobPoolSearchV1(1, jobKey, "tenant-a", "shared", start, start.AddMinutes(1), 1);
+        var page = (await client.SearchPoolAsync(query))!;
+        await Assert.That(page.Items.Single().Receipt.WorkId).IsEqualTo(last.WorkId.ToString("N"));
+        var next = (await client.SearchPoolAsync(query with { Cursor = page.Cursor }))!;
+        await Assert.That(next.Items.Single().Receipt.WorkId).IsEqualTo(first.WorkId.ToString("N"));
+        var scoped = await client.SearchScopeAsync(new(1, jobKey, "tenant-a", "original", 3, start, start.AddMinutes(1), 10));
+        await Assert.That(scoped!.Items.Length).IsEqualTo(2);
+        var decision = Guid.NewGuid();
+        var stop = new BifrostWorkStopClient(http);
+        var stopped = await stop.RequestStopAsync(jobKey, first.WorkId, decision, "queued cancellation");
+        await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
+        await Assert.That(await stop.RequestStopAsync(jobKey, first.WorkId, decision, "queued cancellation")).IsEqualTo(stopped);
+        await Assert.That((await stop.RequestStopAsync(jobKey, first.WorkId, decision, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
+        await Assert.That((await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(jobKey, first.WorkId, decision))!.Actor).IsEqualTo("producer");
+        await Assert.That(await new BifrostWorkActionAuditClient(viewer).GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
+        var history = await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId);
+        await Assert.That(history!.Entries.Single().Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
+        var issue = new BifrostEffectFreeRerunClient(http);
+        var action = Guid.NewGuid();
+        var reason = new JobEffectFreeRerunRequestV1(1, "never started");
+        var replacement = await issue.IssueAsync(jobKey, first.WorkId, action, reason);
+        await Assert.That((await issue.IssueAsync(jobKey, first.WorkId, action, reason)).Receipt).IsEqualTo(replacement.Receipt);
+        var childId = replacement.Receipt!.ChildWorkId;
+        await Assert.That(local.FindWork("shared", "tenant-a", childId)!.EffectId).IsEqualTo(first.InvocationId);
+        var lineage = (await new BifrostWorkRerunLineageClient(http).FindRerunLineageAsync(jobKey, childId))!;
+        await Assert.That(lineage.RootWorkId).IsEqualTo(first.WorkId);
+        var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(jobKey, first.WorkId, action))!;
+        await Assert.That(audit.DecisionReason).IsEqualTo("never started");
+        await Assert.That(audit.CommittedRevision).IsEqualTo(2L);
+        var firstPage = (await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId, 0, 1))!;
+        await Assert.That(firstPage.NextAfter).IsEqualTo(1L);
+        var finalPage = (await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId, firstPage.NextAfter!.Value, 1))!;
+        await Assert.That(finalPage.Entries.Single().Revision).IsEqualTo(2L);
+        access.Read = false;
+        await Assert.That(await client.FindStatusByWorkIdAsync(jobKey, childId)).IsNull();
+        await Assert.That((await client.SearchPoolAsync(query))!.Items.Length).IsEqualTo(0);
+        local.SetPoolConcurrencyTarget("shared", 1);
+
+        (Guid WorkId, Guid InvocationId) CreateWork(string tenant, string key)
+        {
+            var request = new LocalDispatchRequest<ExportInput>(tenant, Guid.NewGuid(), new(key), start.AddMinutes(5), new(key, 1))
+            {
+                Scope = "original",
+                Generation = 3,
+            };
+            var result = local.TryDispatchRetained(typed, request, TransportTestJsonContext.Default.ExportInput);
+            return (result.Ticket!.WorkId, request.InvocationId);
+        }
+    }
+
+    private sealed class LocalAccess : ILocalWorkManagementAccess
+    {
+        public bool Read { get; set; } = true;
+
+        public bool Allows(RemoteJobPrincipal principal, JobKeyV1 job, string pool, LocalManagementOperation operation, string? scope,
+            LocalWorkSnapshot? work) =>
+            principal.ActorId == "producer" && (operation != LocalManagementOperation.Read || this.Read);
+    }
+}

@@ -87,6 +87,12 @@ public sealed record LocalDispatchRequest<TRequest>(
     /// <summary>An optional cooperative limit that starts when the local handler begins.</summary>
     public TimeSpan? AttemptTimeout { get; init; }
 
+    /// <summary>The workflow scope and positive generation, if this caller originates workflow work.</summary>
+    public string? Scope { get; init; }
+
+    /// <summary>The originating generation. Standalone local work begins at generation one.</summary>
+    public long Generation { get; init; } = 1;
+
     /// <summary>The executable activation selected for this request.</summary>
     public string? ActivationId { get; init; }
 

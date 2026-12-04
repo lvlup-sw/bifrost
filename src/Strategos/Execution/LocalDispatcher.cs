@@ -147,7 +147,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Tenant);
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
-            request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive) ||
+            request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive) || request.Generation is < 1 or > 9007199254740991 ||
             request.Tenant.Contains('\0') || Encoding.UTF8.GetByteCount(request.Tenant) > 512)
         {
             throw new ArgumentException("Dispatch requires a valid tenant, invocation, effect identity and supported class.", nameof(request));
@@ -169,6 +169,19 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
     }
+
+    /// <summary>Finds the history-enabled compiled pool for the selected service and job.</summary>
+    public string? FindManagedPool(string service, VersionedKey job) =>
+        this.worker.Manifest.Header.ServiceKey == service && this.jobs.TryGetValue(job, out var declaration) && this.pools[declaration.Pool].HasHistory
+            ? declaration.Pool : null;
+
+    /// <summary>Reads retained state counts across jobs for an authorized tenant in this process.</summary>
+    public LocalWorkCounts ReadWorkCounts(string pool, string tenant) => this.RequirePool(pool).TenantCounts(tenant);
+
+    /// <summary>Returns retained work in admission-time and work-ID order, or null if the cursor was evicted.</summary>
+    public IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string pool, string tenant, LocalWorkQuery query,
+        string? scope, long generation, Guid? afterWorkId, int limit, bool newestFirst) =>
+        this.RequirePool(pool).SearchAdmissions(tenant, query, scope, generation, afterWorkId, limit, newestFirst);
 
     /// <summary>Gets the effective relaxed priority topology for a compiled pool, if enabled.</summary>
     public RelaxedDispatchTopology? GetRelaxedTopology(string pool) => this.RequirePool(pool).Topology;
