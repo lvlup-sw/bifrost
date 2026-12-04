@@ -898,6 +898,7 @@ public sealed partial class WorkflowCoordinatorTests
             binding.Id switch
             {
                 "durable.request" => args[0],
+                "durable.positive" => JsonSerializer.SerializeToElement(IsPositive(args[0].GetInt32())),
                 "durable.child.input" => Json(ChildInput(args[0].GetInt32())),
                 "durable.child.completion" => Json(ChildCompletion(args[0].GetInt32(), args[1].GetInt32())),
                 "durable.reduce" => args[1],

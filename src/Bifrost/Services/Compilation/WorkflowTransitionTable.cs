@@ -5,6 +5,7 @@
 // =============================================================================
 
 using System.Collections.Immutable;
+using System.Text.Json;
 #if STRATEGOS_ANALYZER
 using Strategos.Generators.ServiceModel;
 #else
@@ -39,6 +40,34 @@ public sealed class WorkflowTransitionTable
 
     /// <summary>All validated nodes, addressed by their stable key.</summary>
     public ImmutableDictionary<string, NodeDefinition> Nodes { get; }
+
+    internal bool Matches(WorkflowDefinition workflow)
+    {
+        if (workflow.Key != this.Key || workflow.StateSchema != this.StateSchema || workflow.Entry != this.Entry
+            || workflow.Nodes.Length != this.Nodes.Count)
+        {
+            return false;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var node in workflow.Nodes)
+        {
+            if (!seen.Add(node.Key) || !this.Nodes.TryGetValue(node.Key, out var compiled))
+            {
+                return false;
+            }
+
+            // Independently deserialized immutable arrays have different backing storage.
+            // The role artifact includes ordered edges, named bindings, and every node policy.
+            if (compiled != node && JsonSerializer.Serialize(compiled, CompilerJsonContext.Default.NodeDefinition)
+                != JsonSerializer.Serialize(node, CompilerJsonContext.Default.NodeDefinition))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     /// <summary>Selects the edge for a committed dispatch disposition or approval decision.</summary>
     public EdgeDefinition? FindEdge(string node, EdgeKind disposition) =>

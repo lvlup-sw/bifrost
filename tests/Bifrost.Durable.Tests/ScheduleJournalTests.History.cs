@@ -60,8 +60,12 @@ public sealed partial class ScheduleJournalTests
             await SettleAsync(ScheduleSettlement.Rejected, now);
             await SettleAsync(ScheduleSettlement.Rejected, now);
 
+            var inFlight = await journal.ClaimAsync(scope.Service, now.AddSeconds(1), Lease, ct);
+            await Assert.That(inFlight?.Occurrence.Scope).IsEqualTo(scope);
             var newer = original with { Definition = definition with { Generation = 2 } };
             await Assert.That(await operations.ReplaceAsync(new(1, 0), newer, ct)).IsEqualTo(ScheduleRegistrationOutcome.Registered);
+            await Assert.That(await journal.SettleAsync(inFlight!, ScheduleSettlement.Delivered, now.AddSeconds(1),
+                cancellationToken: ct)).IsFalse();
             await Assert.That((await operations.TriggerAsync(scope, new(2, 0), "review", now.AddSeconds(2), ct)).Outcome)
                 .IsEqualTo(ManualScheduleOutcome.Accepted);
             await SettleAsync(ScheduleSettlement.Reconcile, now.AddSeconds(2));

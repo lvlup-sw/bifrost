@@ -48,11 +48,7 @@ public sealed class ContinuationPlanner
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(bindings);
         if (manifest.Header.Role != ServiceRole.Coordinator
-            || !manifest.Workflows.Any(workflow => workflow.Key == transitions.Key
-                && workflow.StateSchema == transitions.StateSchema
-                && workflow.Entry == transitions.Entry
-                && workflow.Nodes.Length == transitions.Nodes.Count
-                && workflow.Nodes.All(node => transitions.Nodes.TryGetValue(node.Key, out var compiled) && compiled == node)))
+            || !manifest.Workflows.Any(transitions.Matches))
         {
             throw new ArgumentException("The transition table must come from this coordinator manifest.", nameof(transitions));
         }

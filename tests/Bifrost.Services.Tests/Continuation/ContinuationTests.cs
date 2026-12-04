@@ -338,7 +338,9 @@ public sealed class ContinuationTests
         var compilation = ServiceCompiler.Compile(service.Build());
         var compiled = compilation.Service ?? throw new InvalidOperationException(string.Join("; ", compilation.Diagnostics));
         var table = compiled.Transitions.Single();
-        return (table, new ContinuationPlanner(table, compiled.Coordinator, bindings),
+        var coordinator = RoleArtifacts.ReadCoordinator(RoleArtifacts.Write(compiled.Coordinator),
+            compiled.Coordinator.Header.RoleSchemaVersion, compiled.Digest);
+        return (table, new ContinuationPlanner(table, coordinator, bindings),
             new WorkflowRunIdentity("tenant-a", "partition-a", 1, table.Key, compiled.Digest));
     }
 

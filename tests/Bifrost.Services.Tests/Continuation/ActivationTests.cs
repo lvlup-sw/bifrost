@@ -64,6 +64,22 @@ public sealed class ActivationTests
         await Assert.That(loadedPortable.FindWorkflow(Workflow)!.SelectBranch("choose", _ => true).Target).IsEqualTo("second");
     }
 
+    /// <summary>Accepts independently compiled portable nodes and refuses a changed transition table.</summary>
+    [Test]
+    public async Task PlannerMatchesPortableBranchesAndRejectsChangedPriority()
+    {
+        var original = CompileBranch(reverse: false);
+        var imported = ServiceCompiler.CompileJson(original.PortableJson).Service!;
+        var changed = CompileBranch(reverse: true);
+        var bindings = new RuntimeBindings(original.Coordinator, Reduce);
+        var inputs = new WorkflowActivationInputs(CapturedAt, "{}");
+        var activated = new WorkflowActivation(Create(original, bindings, "{}"), original.Coordinator, bindings);
+        var functions = activated.Bind(inputs);
+        _ = new ContinuationPlanner(original.Transitions.Single(), imported.Coordinator, functions);
+        await Assert.That(() => new ContinuationPlanner(original.Transitions.Single(), changed.Coordinator, functions))
+            .Throws<ArgumentException>();
+    }
+
     /// <summary>Runs identical C# and portable JSON transition traces using recorded facts and distinct clocks.</summary>
     /// <returns>The asynchronous test.</returns>
     [Test]
