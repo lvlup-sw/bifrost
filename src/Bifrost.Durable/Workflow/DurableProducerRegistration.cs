@@ -18,7 +18,13 @@ public static class DurableProducerRegistration
     public static IServiceCollection AddDurableJobStarts(this IServiceCollection services, CompiledJobCatalog jobs, TimeSpan? admissionWindow = null)
     {
         ArgumentNullException.ThrowIfNull(jobs);
+        if (services.Any(entry => entry.ServiceType == typeof(DurableProducerCatalog)))
+        {
+            throw new InvalidOperationException("Register one active standalone producer catalog per host.");
+        }
+
         services.AddSingleton(new DurableProducerCatalog(jobs));
+        services.AddHostedService<DurableProducerPreflight>();
         var window = admissionWindow ?? TimeSpan.FromMinutes(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));
         services.TryAddScoped<DurableDispatcher>();
@@ -37,6 +43,8 @@ public static class DurableProducerRegistration
     public static IServiceCollection AddDurableWorkflowStarts(this IServiceCollection services, JsonSerializerOptions serializers)
     {
         ArgumentNullException.ThrowIfNull(serializers);
+        services.TryAddSingleton<DurableProducerPreflight.WorkflowIngress>();
+        services.AddHostedService<DurableProducerPreflight>();
         services.TryAddScoped<IWorkflowClient>(sp => new DurableWorkflowClient(sp.GetRequiredService<DurableCoordinator>(),
             sp.GetRequiredService<IDurableWorkflowStartPolicy>(), sp.GetRequiredService<RemoteJobPrincipal>(), serializers));
         return services;
