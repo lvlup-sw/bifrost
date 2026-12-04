@@ -562,6 +562,14 @@ public static class RecordEmitter
                 sb.AppendLine("    [JsonRequired]");
             }
 
+            // A required member whose schema is empty admits any JSON value,
+            // null included. It must be written even when null, or the
+            // null-omitting canonical options would drop a required key.
+            if (prop.Required && prop.IsAnyValue)
+            {
+                sb.AppendLine("    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]");
+            }
+
             sb.Append("    public ").Append(clrType).Append(' ').Append(propName)
               .Append(" { get; init; }");
 
@@ -653,6 +661,14 @@ public static class RecordEmitter
     {
         isEnum = false;
         string clr;
+
+        // The empty schema `{}` admits every JSON value, null included, so the
+        // member is a nullable payload whether or not the key is required.
+        if (prop.IsAnyValue)
+        {
+            isReference = false;
+            return "object?";
+        }
 
         if (prop.IsArray)
         {
@@ -838,6 +854,12 @@ public static class RecordEmitter
         public string? Pattern { get; init; }
 
         public int? MinLength { get; init; }
+
+        /// <summary>
+        /// True when the property schema is empty (<c>{}</c>, a TypeSpec <c>unknown</c>):
+        /// it admits any JSON value, including null.
+        /// </summary>
+        public bool IsAnyValue { get; init; }
     }
 
     /// <summary>A classified JSON Schema document.</summary>
@@ -1079,12 +1101,20 @@ public static class RecordEmitter
                 WireName = wireName,
                 Description = description,
                 Required = required,
+                IsAnyValue = IsEmptySchema(prop),
                 ScalarType = scalar,
                 ConstValue = constValue,
                 Pattern = ReadPattern(prop),
                 MinLength = prop.TryGetProperty("minLength", out var length) ? length.GetInt32() : null,
             };
         }
+
+        /// <summary>
+        /// True when a property schema carries no assertion keyword: only
+        /// annotations such as <c>description</c>, so any JSON value validates.
+        /// </summary>
+        private static bool IsEmptySchema(JsonElement schema) =>
+            !schema.EnumerateObject().Any(member => member.Name is not ("description" or "title" or "default" or "format"));
 
         private static string? ReadPattern(JsonElement schema) =>
             schema.TryGetProperty("pattern", out var pattern)
