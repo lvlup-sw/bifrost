@@ -49,6 +49,14 @@
       "kind": "symbols"
     },
     {
+      "id": "LevelUp.Bifrost.Recovery.Tool",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Recovery.Tool",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Schema",
       "kind": "nuget"
     },

@@ -5,6 +5,9 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/contracts/" />
+  <Folder Name="/operators/">
+    <Project Path="eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
+  </Folder>
   <Folder Name="/packages/">
     <Project Path="eng/packaging/Bifrost.Agents/Bifrost.Agents.csproj" />
     <Project Path="eng/packaging/Bifrost.Knowledge/Bifrost.Knowledge.csproj" />
