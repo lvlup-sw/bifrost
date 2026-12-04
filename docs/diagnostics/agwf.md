@@ -6,7 +6,7 @@
 # AGWF — Workflow generator diagnostics
 
 The `AGWF` codes are the workflow source-generator diagnostics. They are
-single-sourced from `src/Strategos.Contracts/Diagnostics/AgwfCatalog.tsp`
+single-sourced from `src/Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp`
 (#52). The Roslyn analyzer (`WorkflowDiagnostics`) sources its code identity
 from the generated `AgwfCode` enum; this table is generated from the same source.
 

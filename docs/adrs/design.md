@@ -1138,7 +1138,7 @@ This example demonstrates the key patterns: saga lifecycle management, command c
 The implementation spans three projects with 169 total types:
 
 ```
-src/Strategos/                     (73 files, 93 types)
+src/Bifrost/                     (73 files, 93 types)
 ├── Abstractions/                          20 interfaces
 │   ├── IWorkflowStep.cs                   Step contract
 │   ├── IBeliefStore.cs                    Thompson Sampling persistence
@@ -1164,14 +1164,14 @@ src/Strategos/                     (73 files, 93 types)
     ├── StepDefinition.cs                  Step metadata
     └── ...
 
-src/Strategos.Infrastructure/      (14 files, 16 types)
+src/Bifrost.Infrastructure/      (14 files, 16 types)
 └── Selection/                             5 implementations
     ├── InMemoryBeliefStore.cs             Testing/dev persistence
     ├── ContextualAgentSelector.cs         Thompson Sampling selector
     ├── KeywordTaskFeatureExtractor.cs     Category classification
     └── ...
 
-src/Strategos.Generators/          (66 files, 60 types)
+src/Bifrost.Generators/          (66 files, 60 types)
 ├── Emitters/                              27 implementations
 │   ├── PhaseEnumEmitter.cs                Phase enumeration
 │   ├── CommandsEmitter.cs                 Wolverine commands

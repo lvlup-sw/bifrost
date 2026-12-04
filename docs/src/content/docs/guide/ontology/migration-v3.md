@@ -61,7 +61,7 @@ needed, and none of the removed surfaces carries an obsolete shim.
 The cross-language contracts package is versioned independently and moves
 0.4.0 → 0.12.0 across the same window. While it is pre-1.0, a minor may narrow
 the schema in place; every narrowing is listed in
-`src/Strategos.Contracts/schemas/breaking-changes.allowlist.json` and in the
+`src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json` and in the
 package's own CHANGELOG. After 1.0 a breaking change will require a new
 schema root.
 

@@ -103,7 +103,7 @@ Palantir's Ontology **owns storage** (Object Storage V2 is a dedicated persisten
 ```text
 strategos/
 ├── src/
-│   ├── Strategos.Ontology/                    # Contracts, DSL, runtime graph, Object Set algebra
+│   ├── Bifrost.Ontology/                    # Contracts, DSL, runtime graph, Object Set algebra
 │   │   ├── DomainOntology.cs                # Base class for domain modules
 │   │   ├── OntologyGraph.cs                 # Runtime type registry (in-memory)
 │   │   ├── OntologyGraphBuilder.cs          # Internal builder that DomainOntology.Define() drives
@@ -144,7 +144,7 @@ strategos/
 │   │   └── Extensions/                      # Optional integration points
 │   │       └── WorkflowOntologyExtensions.cs # Consumes<T>/Produces<T>
 │   │
-│   ├── Strategos.Ontology.Generators/         # Roslyn analyzer — diagnostics only
+│   ├── Bifrost.Ontology.Generators/         # Roslyn analyzer — diagnostics only
 │   │   ├── OntologyDiagnosticAnalyzer.cs    # Entry point (DiagnosticAnalyzer)
 │   │   └── Analyzers/
 │   │       ├── DomainOntologyAnalyzer.cs    # Validates DomainOntology.Define() calls
@@ -152,7 +152,7 @@ strategos/
 │   │       ├── CrossDomainLinkAnalyzer.cs   # Validates external references
 │   │       └── EventAnalyzer.cs             # Validates event type declarations
 │   │
-│   └── Strategos.Ontology.MCP/               # MCP tool surface + progressive disclosure
+│   └── Bifrost.Ontology.MCP/               # MCP tool surface + progressive disclosure
 │       ├── OntologyMcpTools.cs              # ontology_query, ontology_action, ontology_explore
 │       ├── OntologyStubGenerator.cs         # Enhanced .pyi stub generation
 │       └── OntologyToolDiscovery.cs         # Semantic tool discovery

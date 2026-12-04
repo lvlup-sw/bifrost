@@ -22,7 +22,7 @@ This sentence governs every invariant below. When a candidate constraint doesn't
 
 - During design (`/exarchos:ideate`, RFC drafting), before committing.
 - During review (`/exarchos:review`), alongside `/axiom:audit`.
-- When reviewing a PR that touches the workflow DSL/builder surface (`src/Strategos/`), the Roslyn generators (`src/Strategos.Generators/`), the ontology descriptor model (`src/Strategos.Ontology/`), or the MCP protocol layer (`src/Strategos.Ontology.MCP/`).
+- When reviewing a PR that touches the workflow DSL/builder surface (`src/Bifrost/`), the Roslyn generators (`src/Bifrost.Generators/`), the ontology descriptor model (`src/Bifrost.Ontology/`), or the MCP protocol layer (`src/Bifrost.Ontology.MCP/`).
 
 ## When NOT to use
 

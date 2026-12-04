@@ -9,7 +9,7 @@
 Per project convention, TUnit runs via tree-node filter, **not** `--filter`:
 
 ```bash
-dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
+dotnet test src/Bifrost.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 ```
 
 ## Behaviors / scope
@@ -26,12 +26,12 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 ## Key files
 
 - Port: `src/Strategos.Agents.Abstractions/IToolSource.cs`
-- Seam (impl): `src/Strategos.Agents/Configuration/StrategosFunctionsChatClient.cs` → `ResolveToolsAsync`
-- Exception: `src/Strategos.Agents/Exceptions/AgentToolSourceException.cs` (AGAG007, reused)
-- #84 record: `src/Strategos.Agents/Configuration/AgentStepConfiguration.cs`; builder pass-site `src/Strategos.Agents/AgentStepBuilder.cs:196`
-- Redaction tests: `src/Strategos.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientToolSourceInjectionTests.cs`
-- New fixtures: `src/Strategos.Agents.Tests/Fixtures/` (sibling to `InProcessTestToolSource.cs`, `ThrowingStreamingChatClient.cs`)
-- Prose gate: `src/Strategos.Agents.Tests/Unit/DocumentationAndProseGateTests.cs` (scans `.cs`/`.md`/`.csproj` under Strategos.Agents + `src/Strategos.Agents/README.md` + `CHANGELOG.md`)
+- Seam (impl): `src/Bifrost.Agents/Configuration/StrategosFunctionsChatClient.cs` → `ResolveToolsAsync`
+- Exception: `src/Bifrost.Agents/Exceptions/AgentToolSourceException.cs` (AGAG007, reused)
+- #84 record: `src/Bifrost.Agents/Configuration/AgentStepConfiguration.cs`; builder pass-site `src/Bifrost.Agents/AgentStepBuilder.cs:196`
+- Redaction tests: `src/Bifrost.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientToolSourceInjectionTests.cs`
+- New fixtures: `src/Bifrost.Agents.Tests/Fixtures/` (sibling to `InProcessTestToolSource.cs`, `ThrowingStreamingChatClient.cs`)
+- Prose gate: `src/Bifrost.Agents.Tests/Unit/DocumentationAndProseGateTests.cs` (scans `.cs`/`.md`/`.csproj` under Strategos.Agents + `src/Bifrost.Agents/README.md` + `CHANGELOG.md`)
 
 ---
 
@@ -41,13 +41,13 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 **Phase:** RED → GREEN → REFACTOR
 
 1. [RED] Add fixture `ForeignThrowingToolSource` (a bare `IToolSource` whose `GetToolsAsync` throws a non-`AgentException` — e.g. `InvalidOperationException` — with a message containing `https://alice:s3cr3t@mcp.example/tools`).
-   - File: `src/Strategos.Agents.Tests/Fixtures/ForeignThrowingToolSource.cs`
+   - File: `src/Bifrost.Agents.Tests/Fixtures/ForeignThrowingToolSource.cs`
 2. [RED] Write test: `ResolveTools_ForeignSourceThrows_WrapsInAgentToolSourceExceptionWithRedactedMessage`
-   - File: `src/Strategos.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientToolSourceInjectionTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientToolSourceInjectionTests.cs`
    - Asserts: thrown type is `AgentToolSourceException`; `Diagnostic == AGAG007`; message contains `mcp.example` but **not** `s3cr3t` nor `alice:s3cr3t`; `InnerException` is the original `InvalidOperationException`.
    - Expected failure: today the seam propagates the raw `InvalidOperationException` unchanged.
 3. [GREEN] In `ResolveToolsAsync`, wrap the `source.GetToolsAsync` call: rethrow `OperationCanceledException` and `AgentException` unchanged; wrap any other exception in `AgentToolSourceException(RedactUserInfo(ex.Message), source.GetType().FullName, ex)`.
-   - File: `src/Strategos.Agents/Configuration/StrategosFunctionsChatClient.cs`
+   - File: `src/Bifrost.Agents/Configuration/StrategosFunctionsChatClient.cs`
 4. [REFACTOR] Extract `RedactUserInfo(string)` as an `internal static` helper (regex/Uri-span elision of `scheme://user:pass@` → `scheme://`). Keep it private/internal to `Strategos.Agents`.
 
 **Dependencies:** None
@@ -57,7 +57,7 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 **Phase:** RED → GREEN
 
 1. [RED] Add fixture `AgentExceptionThrowingToolSource` whose `GetToolsAsync` throws `AgentToolSourceException("boom", "Custom")` (already-redacted, conforming).
-   - File: `src/Strategos.Agents.Tests/Fixtures/AgentExceptionThrowingToolSource.cs`
+   - File: `src/Bifrost.Agents.Tests/Fixtures/AgentExceptionThrowingToolSource.cs`
 2. [RED] Write test: `ResolveTools_AgentExceptionSource_PropagatesUnchanged`
    - File: same injection test file as T1
    - Asserts: the exact thrown instance is rethrown (reference-equal / not re-wrapped, no nested `AgentToolSourceException` of an `AgentToolSourceException`).
@@ -75,7 +75,7 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
    - Asserts: a cancelled token surfacing `OperationCanceledException` from a source is **not** wrapped in `AgentToolSourceException`.
    - Expected failure: a naive `catch (Exception)` would swallow/wrap cancellation.
 2. [GREEN] Ensure `catch (OperationCanceledException) throw;` precedes the foreign-wrap arm.
-   - File: `src/Strategos.Agents/Configuration/StrategosFunctionsChatClient.cs`
+   - File: `src/Bifrost.Agents/Configuration/StrategosFunctionsChatClient.cs`
 
 **Dependencies:** T1
 **Parallelizable:** No
@@ -94,11 +94,11 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 **Phase:** RED → GREEN → REFACTOR
 
 1. [RED] In `AgentStepConfigurationTests`, delete the `config.ChatClientConfigurator` `IsNull` assertion and the `ChatClientConfigurator:` named arg from its construction sites. Suite no longer compiles → the failing state.
-   - File: `src/Strategos.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
 2. [GREEN] Remove the property (decl + ctor param + assignment) from the record; drop the `ChatClientConfigurator: _chatClientConfigurator` pass-site in the builder (the configurator stays applied at compose-time in `ComposeChatClient`; only the unread record field is removed).
-   - Files: `src/Strategos.Agents/Configuration/AgentStepConfiguration.cs`, `src/Strategos.Agents/AgentStepBuilder.cs`
+   - Files: `src/Bifrost.Agents/Configuration/AgentStepConfiguration.cs`, `src/Bifrost.Agents/AgentStepBuilder.cs`
 3. [REFACTOR] Remove the now-orphaned `ChatClientConfigurator: null,` named args from all remaining construction sites:
-   - `src/Strategos.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs` (5×), `AgentStepBaseStreamingTests.cs` (3×), `AgentStepBaseToolLoopTests.cs` (1×)
+   - `src/Bifrost.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs` (5×), `AgentStepBaseStreamingTests.cs` (3×), `AgentStepBaseToolLoopTests.cs` (1×)
    - Confirm `dotnet build` clean + full Agents.Tests suite green.
 
 **Dependencies:** None
@@ -108,7 +108,7 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 **Phase:** GREEN (docs) — prose-gated
 
 1. [GREEN] Keep payload as `IReadOnlyList<ChatMessage>` (no type change). Add XML-doc note mapping it to OTel gen-ai span events (`gen_ai.tool.name`, `gen_ai.tool.call.id`) and stating the structured `ToolCallTrace` record is deferred (no consumer).
-   - File: `src/Strategos.Agents/Exceptions/AgentToolLoopException.cs`
+   - File: `src/Bifrost.Agents/Exceptions/AgentToolLoopException.cs`
 2. Verify prose gate passes.
 
 **Dependencies:** None
@@ -119,9 +119,9 @@ dotnet test src/Strategos.Agents.Tests -- --treenode-filter "/*/*/*/<TestName>"
 
 1. [GREEN] #83 — update the DR-1/DR-2 diagram in `docs/designs/2026-05-17-strategos-agents-meai-10-5.md` to show `AgentStepBuilder.Build(IChatClient)` (matches shipped code).
 2. [GREEN] #86 — document the `AgentStepBuilder` tool-list bound expectation (XML doc on the relevant `WithTool`/`Build` member).
-   - File: `src/Strategos.Agents/AgentStepBuilder.cs`
+   - File: `src/Bifrost.Agents/AgentStepBuilder.cs`
 3. [GREEN] #87 — document direct `ChatClientBuilder` use in `AgentStepBuilder.ComposeChatClient`.
-   - File: `src/Strategos.Agents/AgentStepBuilder.cs`
+   - File: `src/Bifrost.Agents/AgentStepBuilder.cs`
 4. Verify prose gate passes.
 
 **Dependencies:** None

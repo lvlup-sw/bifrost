@@ -33,35 +33,35 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 ### Task 1: Scaffold `Strategos.Contracts` project
 **Phase:** RED → GREEN → REFACTOR
 1. [RED] Test: `Package_Identity_IsLevelUpStrategosContracts`
-   - File: `src/Strategos.Contracts.Tests/PackagingTests.cs`
+   - File: `src/Bifrost.Platform.Contracts.Tests/PackagingTests.cs`
    - Expected failure: project + csproj do not exist.
-2. [GREEN] Create `src/Strategos.Contracts/Strategos.Contracts.csproj` (PackageId `LevelUp.Strategos.Contracts`, net10.0), add to `strategos.sln`, add test project. CPM entries in `Directory.Packages.props`: `NJsonSchema`.
+2. [GREEN] Create `src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj` (PackageId `LevelUp.Strategos.Contracts`, net10.0), add to `strategos.sln`, add test project. CPM entries in `Directory.Packages.props`: `NJsonSchema`.
 3. [REFACTOR] Align csproj with house props (copyright header, stylecop).
 
 **Dependencies:** None · **Parallelizable:** No
 
 ### Task 2: TypeSpec toolchain + dual emitters
 1. [RED] Test: `TspCompile_TrivialModel_EmitsJsonSchemaWithStableId`
-   - File: `src/Strategos.Contracts.Tests/Pipeline/TspCompileTests.cs`
+   - File: `src/Bifrost.Platform.Contracts.Tests/Pipeline/TspCompileTests.cs`
    - Expected failure: no `tspconfig.yaml`/`package.json`; nothing emitted.
-2. [GREEN] Add `src/Strategos.Contracts/package.json` (`@typespec/compiler`, `@typespec/json-schema`, `@apidevtools/json-schema-ref-parser`), `tspconfig.yaml` with json-schema + C# emitters; MSBuild target runs `tsp compile` into `schemas/` + `Generated/`.
+2. [GREEN] Add `src/Bifrost.Platform.Contracts/package.json` (`@typespec/compiler`, `@typespec/json-schema`, `@apidevtools/json-schema-ref-parser`), `tspconfig.yaml` with json-schema + C# emitters; MSBuild target runs `tsp compile` into `schemas/` + `Generated/`.
 3. [REFACTOR] Cache `node_modules` restore; gate compile on `.tsp` change.
 
 **Dependencies:** T1 · **Parallelizable:** No
 
 ### Task 3: C# emitter decision gate — INV-6/INV-7 shape (SPIKE → test)
 1. [RED] Test: `GeneratedRecord_IsSealed_InitOnly_ReadOnlyCollections`
-   - File: `src/Strategos.Contracts.Tests/Pipeline/EmitterShapeTests.cs`
+   - File: `src/Bifrost.Platform.Contracts.Tests/Pipeline/EmitterShapeTests.cs`
    - Reflection asserts a generated record is `sealed`, all props `init`-only, collections `IReadOnlyList<T>`.
    - Expected failure: native emitter default shape is mutable `class`.
 2. [GREEN] Prefer TypeSpec native C# emitter; if it cannot hit the shape, switch to NJsonSchema template tuned to `sealed record` + `init` + `IReadOnlyList`. **Record the chosen path in the plan + design.**
-3. [REFACTOR] Single emitter-config source; document the decision in `src/Strategos.Contracts/README.md`.
+3. [REFACTOR] Single emitter-config source; document the decision in `src/Bifrost.Platform.Contracts/README.md`.
 
 **Dependencies:** T2 · **Parallelizable:** No · **Note:** gates INV-6/INV-7 for every downstream family.
 
 ### Task 4: JSON Schema embedded as NuGet content
 1. [RED] Test: `Nupkg_Contains_SchemasUnderContentFiles`
-   - File: `src/Strategos.Contracts.Tests/PackagingTests.cs`
+   - File: `src/Bifrost.Platform.Contracts.Tests/PackagingTests.cs`
    - Packs to a temp dir, unzips `.nupkg`, asserts `contentFiles/any/any/schemas/*.json` present.
    - Expected failure: no content-file wiring.
 2. [GREEN] csproj `<Content>` glob for `schemas/**` → `contentFiles/any/any/schemas/`.
@@ -71,7 +71,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 ### Task 5: CI codegen-guard
 1. [RED] Test/script: `Codegen_HandEdit_FailsGuard`
-   - File: `.github/workflows/contracts-codegen-guard.yml` + `src/Strategos.Contracts.Tests/Pipeline/CodegenGuardTests.cs`
+   - File: `.github/workflows/contracts-codegen-guard.yml` + `src/Bifrost.Platform.Contracts.Tests/Pipeline/CodegenGuardTests.cs`
    - Regenerates, asserts `git diff --exit-code` over `Generated/` + `schemas/`; test simulates a hand-edit and expects failure.
 2. [GREEN] Workflow step: `tsp compile` then `git diff --exit-code`.
 3. [REFACTOR] Reuse the restore cache from T2.
@@ -121,7 +121,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 **Dependencies:** T7–T9 · **Parallelizable:** Yes (P1)
 
 ### Task 12: Zod-consumability (no manual post-processing)
-1. [RED] `EmittedSchema_GeneratesZod_WithoutManualPostProcessing` → `src/Strategos.Contracts.Tests/Pipeline/ZodConsumabilityTests.cs`. Runs dereference + `json-schema-to-zod` over emitted event schemas; asserts success + barrel index.
+1. [RED] `EmittedSchema_GeneratesZod_WithoutManualPostProcessing` → `src/Bifrost.Platform.Contracts.Tests/Pipeline/ZodConsumabilityTests.cs`. Runs dereference + `json-schema-to-zod` over emitted event schemas; asserts success + barrel index.
 2. [GREEN] wire the dereference step (`@apidevtools/json-schema-ref-parser`) into a `generate:zod-smoke` script.
 
 **Dependencies:** T6–T9 · **Parallelizable:** Yes (P1)
@@ -161,8 +161,8 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 **Dependencies:** T14–T16 · **Parallelizable:** No (joins P2)
 
 ### Task 18: `ToContract()` projection — happy path
-1. [RED] `ToContract_SkillStepWorkflow_ProducesValidV1` → `src/Strategos.Tests/Contracts/ProjectionTests.cs`. Builds a simple `WorkflowDefinition<TState>` and asserts `.ToContract()` yields a populated `WorkflowDefinitionV1`.
-2. [GREEN] `src/Strategos/Contracts/WorkflowDefinitionProjection.cs` — `ToContract(this WorkflowDefinition<TState>)` extension. **Builder IR untouched.**
+1. [RED] `ToContract_SkillStepWorkflow_ProducesValidV1` → `src/Bifrost.Tests/Contracts/ProjectionTests.cs`. Builds a simple `WorkflowDefinition<TState>` and asserts `.ToContract()` yields a populated `WorkflowDefinitionV1`.
+2. [GREEN] `src/Bifrost/Contracts/WorkflowDefinitionProjection.cs` — `ToContract(this WorkflowDefinition<TState>)` extension. **Builder IR untouched.**
 3. [REFACTOR] map all structural collections.
 
 **Dependencies:** T17 · **Parallelizable:** No (joins P2)
@@ -183,12 +183,12 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 ### Task 21: LB-2 — export-only guard (no `FromContract` surface)
 1. [RED] `Projection_ExposesNoRehydrationApi_In_0_2_0` → `ProjectionTests.cs`. Reflection asserts no public `FromContract`/deserialize-to-`WorkflowDefinition<TState>` member exists (space reserved, not shipped).
 2. [GREEN] keep projection one-way; add XML-doc note pointing to deferred V-next.
-3. **Hygiene:** confirm `src/Strategos/Definitions/*.cs` retained (no deletion) — corrects #50.
+3. **Hygiene:** confirm `src/Bifrost/Definitions/*.cs` retained (no deletion) — corrects #50.
 
 **Dependencies:** T18 · **Parallelizable:** No
 
 ### Task 22: #53 fixture export — ≥100 cases via canonical serializer
-1. [RED] `FixtureExport_Produces100PlusFixtures_AcrossAll8CombinatorTags` → `src/Strategos.Tests/FixtureExport/FixtureExportTests.cs` (`Category=FixtureExport`). Runs the 16 `Builders/*` corpus through `ToContract()` + the **Contracts canonical serializer** (no parallel `JsonSerializer.Serialize`); writes `artifacts/builder-fixtures/<cat>/<name>.json` + `index.json`.
+1. [RED] `FixtureExport_Produces100PlusFixtures_AcrossAll8CombinatorTags` → `src/Bifrost.Tests/FixtureExport/FixtureExportTests.cs` (`Category=FixtureExport`). Runs the 16 `Builders/*` corpus through `ToContract()` + the **Contracts canonical serializer** (no parallel `JsonSerializer.Serialize`); writes `artifacts/builder-fixtures/<cat>/<name>.json` + `index.json`.
 2. [GREEN] exporter + manifest with combinator-coverage tags (`startWith`, `then`, `branch`, `repeatUntil`, `fork-join`, `awaitApproval`, `onFailure`, config variants).
 
 **Dependencies:** T18–T21 · **Parallelizable:** No

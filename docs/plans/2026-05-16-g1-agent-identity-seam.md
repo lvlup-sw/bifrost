@@ -5,7 +5,7 @@
 **Design:** [`docs/designs/2026-05-16-g1-agent-identity-seam.md`](../designs/2026-05-16-g1-agent-identity-seam.md)
 **Release target:** `LevelUp.Strategos.Identity.Abstractions 2.7.0-preview.1` + `LevelUp.Strategos.Generators 2.7.0-preview.1` + `LevelUp.Strategos 2.7.0-preview.1`
 **Test framework:** TUnit 1.2.11 + Verify.SourceGenerators 2.5.0 + NSubstitute 5.3.0
-**TUnit invocation:** `dotnet test src/Strategos.Identity.Abstractions.Tests/ -- --treenode-filter "/*/*/*/{TestName}"` (per [feedback_tunit_test_invocation](../../.claude/memory/feedback_tunit_test_invocation.md))
+**TUnit invocation:** `dotnet test src/Bifrost.Identity.Abstractions.Tests/ -- --treenode-filter "/*/*/*/{TestName}"` (per [feedback_tunit_test_invocation](../../.claude/memory/feedback_tunit_test_invocation.md))
 
 ## Iron Law
 
@@ -66,15 +66,15 @@
 **Estimated:** 5 min
 
 1. **[RED]** Write `tests/build/ProjectStructureTests.cs::Strategos_Identity_Abstractions_Csproj_Exists_AndTargetsNetStandard20`
-   - File: `src/Strategos.Identity.Abstractions.Tests/ProjectStructureTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/ProjectStructureTests.cs`
    - Asserts `Strategos.Identity.Abstractions.csproj` exists, `TargetFramework=netstandard2.0`, `ManagePackageVersionsCentrally=true`
    - **Expected failure:** csproj does not yet exist
 
 2. **[GREEN]** Create minimum skeleton
-   - File: `src/Strategos.Identity.Abstractions/Strategos.Identity.Abstractions.csproj` (netstandard2.0 + Lvlup.Build + MinVer + PackageId `LevelUp.Strategos.Identity.Abstractions`)
-   - File: `src/Strategos.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj` (net10.0 + TUnit + NSubstitute + Verify.SourceGenerators + ProjectReference to abstractions)
-   - File: `src/Strategos.Identity.Abstractions/PublicAPI.Shipped.txt` (empty — preview, no shipped surface yet)
-   - File: `src/Strategos.Identity.Abstractions/PublicAPI.Unshipped.txt` (empty; tasks T2..T7 will populate)
+   - File: `src/Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj` (netstandard2.0 + Lvlup.Build + MinVer + PackageId `LevelUp.Strategos.Identity.Abstractions`)
+   - File: `src/Bifrost.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj` (net10.0 + TUnit + NSubstitute + Verify.SourceGenerators + ProjectReference to abstractions)
+   - File: `src/Bifrost.Identity.Abstractions/PublicAPI.Shipped.txt` (empty — preview, no shipped surface yet)
+   - File: `src/Bifrost.Identity.Abstractions/PublicAPI.Unshipped.txt` (empty; tasks T2..T7 will populate)
    - Update `src/strategos.sln` — add both projects
    - Update `src/Directory.Packages.props` — no new PackageVersion entries required (uses existing TUnit/NSubstitute/Verify versions)
    - Update `src/stylecop.json` — inherit existing
@@ -83,7 +83,7 @@
 3. **[REFACTOR]** None — minimal skeleton
 
 **Dependencies:** None
-**Output artifact:** project skeleton committed; `dotnet build src/Strategos.Identity.Abstractions/` passes with no source
+**Output artifact:** project skeleton committed; `dotnet build src/Bifrost.Identity.Abstractions/` passes with no source
 
 ---
 
@@ -101,11 +101,11 @@
    - `WorkflowIdentity_WhitespaceValue_ThrowsArgumentException`
    - `WorkflowIdentity_NonAsciiValue_ThrowsArgumentException`
    - `WorkflowIdentity_IsSealedRecord_ViaReflection` (asserts `typeof(WorkflowIdentity).IsSealed`)
-   - File: `src/Strategos.Identity.Abstractions.Tests/WorkflowIdentityTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/WorkflowIdentityTests.cs`
    - **Expected failure:** `WorkflowIdentity` type does not exist
 
 2. **[GREEN]** Implement the record
-   - File: `src/Strategos.Identity.Abstractions/WorkflowIdentity.cs`
+   - File: `src/Bifrost.Identity.Abstractions/WorkflowIdentity.cs`
    - `public sealed record WorkflowIdentity` with positional `string Value` parameter
    - Constructor body validates: non-null, non-empty after trim, ASCII-safe (each char `<= 0x7E && >= 0x20`)
    - Update `PublicAPI.Unshipped.txt` with the new public surface
@@ -130,11 +130,11 @@
    - `AgentIdentity_EmptyValue_ThrowsArgumentException`
    - `AgentIdentity_NonAsciiValue_ThrowsArgumentException`
    - `AgentIdentity_IsSealedRecord_ViaReflection`
-   - File: `src/Strategos.Identity.Abstractions.Tests/AgentIdentityTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/AgentIdentityTests.cs`
    - **Expected failure:** `AgentIdentity` type does not exist
 
 2. **[GREEN]** Implement
-   - File: `src/Strategos.Identity.Abstractions/AgentIdentity.cs`
+   - File: `src/Bifrost.Identity.Abstractions/AgentIdentity.cs`
    - `public sealed record AgentIdentity(string Value)` with validation in constructor
    - Reuses `IdentityValueValidator` from T2's refactor
    - Update `PublicAPI.Unshipped.txt`
@@ -157,11 +157,11 @@
    - `StrategosHeaders_AgentIdentity_EqualsExpectedConstantValue` (`"x-strategos-agent-identity"`)
    - `StrategosHeaders_AllKeys_FollowXStrategosPrefix` (reflection over public consts)
    - `StrategosHeaders_AllKeys_AreAsciiLowerKebabCase`
-   - File: `src/Strategos.Identity.Abstractions.Tests/StrategosHeadersTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/StrategosHeadersTests.cs`
    - **Expected failure:** type does not exist
 
 2. **[GREEN]** Implement
-   - File: `src/Strategos.Identity.Abstractions/StrategosHeaders.cs`
+   - File: `src/Bifrost.Identity.Abstractions/StrategosHeaders.cs`
    - `public static class StrategosHeaders` with `public const string WorkflowIdentity` and `AgentIdentity`
    - Update `PublicAPI.Unshipped.txt`
 
@@ -180,11 +180,11 @@
    - `IPhaseAwareSaga_IsPublicInterface_ViaReflection`
    - `IPhaseAwareSaga_HasCurrentPhaseNameProperty_AsStringGetter`
    - `IPhaseAwareSaga_CurrentPhaseName_HasNoSetter`
-   - File: `src/Strategos.Identity.Abstractions.Tests/IPhaseAwareSagaTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/IPhaseAwareSagaTests.cs`
    - **Expected failure:** type does not exist
 
 2. **[GREEN]** Implement
-   - File: `src/Strategos.Identity.Abstractions/IPhaseAwareSaga.cs`
+   - File: `src/Bifrost.Identity.Abstractions/IPhaseAwareSaga.cs`
    - `public interface IPhaseAwareSaga { string CurrentPhaseName { get; } }`
    - Update `PublicAPI.Unshipped.txt`
 
@@ -206,14 +206,14 @@
    - `StubAgentIdentityProvider_DeriveStepIdentity_EmptyPhaseName_ThrowsArgumentException`
    - `StubAgentIdentityProvider_ParseWorkflowHeader_NullValue_ThrowsArgumentNullException`
    - `StubAgentIdentityProvider_ParseWorkflowHeader_ValidValue_RoundTrips`
-   - File: `src/Strategos.Identity.Abstractions.Tests/IAgentIdentityProviderContractTests.cs`
-   - File: `src/Strategos.Identity.Abstractions.Tests/Fakes/StubAgentIdentityProvider.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/IAgentIdentityProviderContractTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/Fakes/StubAgentIdentityProvider.cs`
    - **Expected failure:** `IAgentIdentityProvider` type does not exist
 
 2. **[GREEN]** Implement the port
-   - File: `src/Strategos.Identity.Abstractions/IAgentIdentityProvider.cs`
+   - File: `src/Bifrost.Identity.Abstractions/IAgentIdentityProvider.cs`
    - Two methods: `AgentIdentity DeriveStepIdentity(WorkflowIdentity, string)`, `WorkflowIdentity ParseWorkflowHeader(string)`
-   - File: `src/Strategos.Identity.Abstractions.Tests/Fakes/StubAgentIdentityProvider.cs` — minimal impl that concatenates inputs (e.g., `$"{workflow.Value}#{phaseName}"`)
+   - File: `src/Bifrost.Identity.Abstractions.Tests/Fakes/StubAgentIdentityProvider.cs` — minimal impl that concatenates inputs (e.g., `$"{workflow.Value}#{phaseName}"`)
    - Update `PublicAPI.Unshipped.txt`
 
 3. **[REFACTOR]** Stabilize XML docs; ensure both methods document their argument-validation contract
@@ -235,12 +235,12 @@
    - `FakeAgentIdentityAccessor_BothHeadersPresent_ReturnsParsedRecords`
    - `FakeAgentIdentityAccessor_OnlyWorkflowHeader_CurrentAgentReturnsNull`
    - `FakeAgentIdentityAccessor_HeaderValueInvalid_ReturnsNullNoThrow`
-   - File: `src/Strategos.Identity.Abstractions.Tests/IAgentIdentityAccessorContractTests.cs`
-   - File: `src/Strategos.Identity.Abstractions.Tests/Fakes/FakeAgentIdentityAccessor.cs` (in-memory dictionary-backed)
+   - File: `src/Bifrost.Identity.Abstractions.Tests/IAgentIdentityAccessorContractTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/Fakes/FakeAgentIdentityAccessor.cs` (in-memory dictionary-backed)
    - **Expected failure:** `IAgentIdentityAccessor` type does not exist
 
 2. **[GREEN]** Implement
-   - File: `src/Strategos.Identity.Abstractions/IAgentIdentityAccessor.cs`
+   - File: `src/Bifrost.Identity.Abstractions/IAgentIdentityAccessor.cs`
    - `public interface IAgentIdentityAccessor { WorkflowIdentity? CurrentWorkflow { get; } AgentIdentity? CurrentAgent { get; } }`
    - File: `Fakes/FakeAgentIdentityAccessor.cs` — constructed with `IDictionary<string,string>?` representing envelope headers; returns null when constructed with null
    - Update `PublicAPI.Unshipped.txt`
@@ -266,14 +266,14 @@
      - Asserts generated source contains `public string CurrentPhaseName => Phase.ToString();`
    - `SagaEmitter_GeneratesUsingForStrategosIdentityAbstractions`
      - Asserts usings list includes the abstractions namespace
-   - File: `src/Strategos.Generators.Tests/SagaIdentityEmitterTests.cs` (new)
+   - File: `src/Bifrost.Generators.Tests/SagaIdentityEmitterTests.cs` (new)
    - **Expected failure:** generated output does not contain the new lines
 
 2. **[GREEN]** Modify generator:
-   - File: `src/Strategos.Generators/Strategos.Generators.csproj` — add `<ProjectReference Include="..\Strategos.Identity.Abstractions\Strategos.Identity.Abstractions.csproj" PrivateAssets="all" />` AND add `<None Include="..\Strategos.Identity.Abstractions\bin\$(Configuration)\netstandard2.0\Strategos.Identity.Abstractions.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />` so the analyzer assembly is published alongside the generator
-   - File: `src/Strategos.Generators/Emitters/SagaEmitter.cs` lines 75-80 — add `"Strategos.Identity.Abstractions"` to the `usings` list
-   - File: `src/Strategos.Generators/Emitters/SagaEmitter.cs` line 156 — change `$"public partial class {sagaClassName} : Saga"` to `$"public partial class {sagaClassName} : Saga, IPhaseAwareSaga"`
-   - File: `src/Strategos.Generators/Emitters/Saga/SagaPropertiesEmitter.cs` — after the `Phase` property block (after line 65), append:
+   - File: `src/Bifrost.Generators/Strategos.Generators.csproj` — add `<ProjectReference Include="..\Bifrost.Identity.Abstractions\Strategos.Identity.Abstractions.csproj" PrivateAssets="all" />` AND add `<None Include="..\Bifrost.Identity.Abstractions\bin\$(Configuration)\netstandard2.0\Strategos.Identity.Abstractions.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />` so the analyzer assembly is published alongside the generator
+   - File: `src/Bifrost.Generators/Emitters/SagaEmitter.cs` lines 75-80 — add `"Strategos.Identity.Abstractions"` to the `usings` list
+   - File: `src/Bifrost.Generators/Emitters/SagaEmitter.cs` line 156 — change `$"public partial class {sagaClassName} : Saga"` to `$"public partial class {sagaClassName} : Saga, IPhaseAwareSaga"`
+   - File: `src/Bifrost.Generators/Emitters/Saga/SagaPropertiesEmitter.cs` — after the `Phase` property block (after line 65), append:
      ```csharp
      sb.AppendLine("    /// <summary>Gets the current saga phase as a stable string identifier (Phase.ToString()).</summary>");
      sb.AppendLine("    public string CurrentPhaseName => Phase.ToString();");
@@ -301,7 +301,7 @@
    - `SagaEmitter_DoesNotEmit_IdentityProviderField`
    - `SagaEmitter_DoesNotEmit_InternalsVisibleTo_Attribute`
    - Each test asserts the generated source string does NOT contain the named token
-   - File: `src/Strategos.Generators.Tests/SagaIdentityEmitterTests.cs` (append; or separate file `SagaIdentityNegationTests.cs`)
+   - File: `src/Bifrost.Generators.Tests/SagaIdentityEmitterTests.cs` (append; or separate file `SagaIdentityNegationTests.cs`)
    - **Expected outcome:** these tests pass on the first run (T8 didn't emit any of these) — this is the regression net for any future drift
 
 **Dependencies:** T8
@@ -316,7 +316,7 @@
 **Parallelizable:** Yes (with T9, T11; depends on T8)
 **Estimated:** 5 min
 
-1. **[RED]** Run `dotnet test src/Strategos.Generators.Tests/` — expect existing snapshot tests for Phronesis, review-loop, fork/join samples, and `samples/{AgenticCoder,ContentPipeline,MultiModelRouter}` to FAIL because their snapshots now contain the new `CurrentPhaseName` + `IPhaseAwareSaga` lines
+1. **[RED]** Run `dotnet test src/Bifrost.Generators.Tests/` — expect existing snapshot tests for Phronesis, review-loop, fork/join samples, and `samples/{AgenticCoder,ContentPipeline,MultiModelRouter}` to FAIL because their snapshots now contain the new `CurrentPhaseName` + `IPhaseAwareSaga` lines
 
 2. **[GREEN]** Run Verify auto-accept (e.g., `dotnet verify accept` or copy `.received.txt` to `.verified.txt`) and inspect each snapshot diff to confirm the ONLY changes are:
    - `: Saga` → `: Saga, IPhaseAwareSaga`
@@ -349,7 +349,7 @@
      - Constructs a `StubAgentIdentityProvider`
      - Simulates middleware: read `saga.CurrentPhaseName`, call `provider.DeriveStepIdentity(workflow, phase)`, stamp header, read via accessor
      - Asserts the derived `AgentIdentity` is read back correctly
-   - File: `src/Strategos.Generators.Tests/EndToEndStubIntegrationTests.cs`
+   - File: `src/Bifrost.Generators.Tests/EndToEndStubIntegrationTests.cs`
    - **Expected failure:** generator hasn't been updated yet (T8 dependency)
 
 2. **[GREEN]** Tests pass once T8 lands; no additional code beyond what T6/T8 produced
@@ -374,7 +374,7 @@
    - `DR8_ProviderReturnsNull_DocumentedAsBasileusContract_NotEnforcedHere` (covers DR-8 row 4; documentation test; the stub provider's contract is enforced in T6)
    - `DR8_HandlerEmitsMessage_HeadersRideOnEnvelope_NativeWolverineMechanism_DocumentedNotTested` (covers DR-8 row 5; documentation test; Wolverine-native, covered by Wolverine's own test suite)
    - `DR8_HeaderValueWithNonAsciiCharacter_RecordConstructorRejects` (covers DR-8 row 6; parametric over both identity records)
-   - File: `src/Strategos.Identity.Abstractions.Tests/DR8EdgeCasesIntegrationTests.cs`
+   - File: `src/Bifrost.Identity.Abstractions.Tests/DR8EdgeCasesIntegrationTests.cs`
    - **Expected failure:** at least one assertion path doesn't yet exist (likely the parametric coverage)
 
 2. **[GREEN]** Tests pass once T2, T3, T7 land; no additional production code needed — this is the DR-8 acceptance gate, not new behavior
@@ -444,7 +444,7 @@
      - `### Changed` — generator emits `CurrentPhaseName` computed property on every saga; saga base list adds `IPhaseAwareSaga` interface. Additive — no breaking changes.
      - `### Migration` — basileus consumers register `opts.Policies.PropagateIncomingHeaderToOutgoing(StrategosHeaders.WorkflowIdentity)` in their `UseWolverine` block
    - Bump `MinVer` minimum to `2.7.0-preview.1` (or pass via `dotnet pack /p:MinVerSkip=true /p:Version=2.7.0-preview.1` if MinVer is git-tag-driven)
-   - Pre-tag verification: `dotnet pack src/Strategos.Identity.Abstractions/` produces a valid nupkg
+   - Pre-tag verification: `dotnet pack src/Bifrost.Identity.Abstractions/` produces a valid nupkg
    - `README.md` (Strategos root) — add a new `### Identity Seam (v2.7.0-preview.1)` subsection documenting the abstractions package, `StrategosHeaders`, and the `PropagateIncomingHeaderToOutgoing` consumer-side registration
    - Leave `PublicAPI.Unshipped.txt` entries in place — moving them to `PublicAPI.Shipped.txt` is **deferred to 2.7.0 GA** per #51 protocol (preview API is not yet "shipped" in that sense). The preview surface is documented in the CHANGELOG instead.
 

@@ -2,21 +2,21 @@
 
 The public workflow DSL surface — `IWorkflowBuilder`, `Workflow<TState>`, step types, fluent extension methods — uses words that workflow *authors* think in: `StartWith`, `Then`, `Branch`, `Fork`, `Join`, `RepeatUntil`, `AwaitApproval`, `OnFailure`. It does **not** use graph-theory terms (`Node`, `Edge`, `Vertex`, `Graph`) on the public authoring surface.
 
-The ontology DSL is a *different* surface. `Object`, `Property`, `Link`, `HasOne`, `HasMany`, `Edge` there are Foundry-style domain modeling terms, not graph-theory leaks. The scope of this invariant is the workflow DSL only — `Strategos/Builders/`, `Strategos/Abstractions/`, `Strategos/Definitions/`.
+The ontology DSL is a *different* surface. `Object`, `Property`, `Link`, `HasOne`, `HasMany`, `Edge` there are Foundry-style domain modeling terms, not graph-theory leaks. The scope of this invariant is the workflow DSL only — `Bifrost/Builders/`, `Bifrost/Abstractions/`, `Bifrost/Definitions/`.
 
 ## Acceptance questions
 
-- Does the proposal introduce a public type, method, or member under `Strategos/Builders/`, `Strategos/Abstractions/`, or `Strategos/Definitions/` whose name contains `Node`, `Edge`, `Vertex`, or `Graph`?
+- Does the proposal introduce a public type, method, or member under `Bifrost/Builders/`, `Bifrost/Abstractions/`, or `Bifrost/Definitions/` whose name contains `Node`, `Edge`, `Vertex`, or `Graph`?
 - If the proposed name describes a structural concept (compiler-internal), is there a domain-aligned alternative — something a workflow author would naturally reach for?
 - Is the name borrowed from how the SG happens to model the workflow internally, rather than from what the author is doing?
 - Does a diagnostic, exception message, or trace name expose graph-theory terms to consumers?
 
 ## Repo-grounded checks
 
-- `src/Strategos/Abstractions/IWorkflowBuilder.cs:30-320` — full DSL surface (`StartWith`, `Then`, `Finally`, `Branch`, `Fork`, `Join`, `RepeatUntil`, `AwaitApproval`, `OnFailure`)
-- `src/Strategos/Builders/Workflow.cs:25-42` — static entry `Workflow<TState>.Create(name)`
-- `grep -rinE '\b(graph|node|edge|vertex)\b' src/Strategos/{Builders,Abstractions,Definitions}/ --include='*.cs' | grep -vE '^[^:]+:[0-9]+:\s*(//|\*)'` returns zero non-comment hits
-- `src/Strategos.Generators/Emitters/MermaidEmitter.cs` exists for internal diagram output — internal, not DSL
+- `src/Bifrost/Abstractions/IWorkflowBuilder.cs:30-320` — full DSL surface (`StartWith`, `Then`, `Finally`, `Branch`, `Fork`, `Join`, `RepeatUntil`, `AwaitApproval`, `OnFailure`)
+- `src/Bifrost/Builders/Workflow.cs:25-42` — static entry `Workflow<TState>.Create(name)`
+- `grep -rinE '\b(graph|node|edge|vertex)\b' src/Bifrost/{Builders,Abstractions,Definitions}/ --include='*.cs' | grep -vE '^[^:]+:[0-9]+:\s*(//|\*)'` returns zero non-comment hits
+- `src/Bifrost.Generators/Emitters/MermaidEmitter.cs` exists for internal diagram output — internal, not DSL
 
 ## Cross-cutting overlap
 

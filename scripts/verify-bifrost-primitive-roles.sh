@@ -22,9 +22,9 @@ cp "$root"/tests/bifrost-primitive-roles/{Consumer.csproj,NuGet.Config} "$probe/
 export BIFROST_PRIMITIVE_FEED="$archives"
 export BIFROST_PRIMITIVE_DEPENDENCIES="${BIFROST_NUGET_SOURCE:-https://api.nuget.org/v3/index.json}"
 cp "$root/Directory.Packages.props" "$probe/consumer/"
-cp "$root"/tests/Strategos.Services.Tests/{DispatchSelectionVectors,LocalExecutionTests*,LocalScheduleRestartTests,LocalScheduleRetentionTests,LocalSchedulerHarnessTests,ScheduleExecutionTests}.cs "$probe/consumer/"
-cp "$root"/tests/Strategos.Quartz.Tests/*.cs "$probe/consumer/"
-cp -r "$root/tests/Strategos.Quartz.Tests/Fixtures" "$probe/consumer/"
+cp "$root"/tests/Bifrost.Services.Tests/{DispatchSelectionVectors,LocalExecutionTests*,LocalScheduleRestartTests,LocalScheduleRetentionTests,LocalSchedulerHarnessTests,ScheduleExecutionTests}.cs "$probe/consumer/"
+cp "$root"/tests/Bifrost.Quartz.Tests/*.cs "$probe/consumer/"
+cp -r "$root/tests/Bifrost.Quartz.Tests/Fixtures" "$probe/consumer/"
 cd "$probe/consumer"
 dotnet restore --packages "$probe/packages" -p:PrimitiveVersion="$version" \
   --configfile NuGet.Config

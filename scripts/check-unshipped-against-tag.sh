@@ -2,9 +2,9 @@
 # -----------------------------------------------------------------------
 # check-unshipped-against-tag.sh
 #
-# PublicAPI baseline placement gate for src/Strategos (PR #206 follow-up).
+# PublicAPI baseline placement gate for src/Bifrost (PR #206 follow-up).
 #
-# Convention (documented in src/Strategos/.editorconfig and
+# Convention (documented in src/Bifrost/.editorconfig and
 # BuilderApiBaselineTests.cs): PublicAPI.Shipped.txt lists members that exist
 # in the last NuGet release (the newest v* tag); PublicAPI.Unshipped.txt lists
 # members added since. The PublicApiAnalyzers accept a member declared in
@@ -29,12 +29,12 @@
 # -----------------------------------------------------------------------
 set -uo pipefail
 
-UNSHIPPED='src/Strategos/PublicAPI/PublicAPI.Unshipped.txt'
-SHIPPED='src/Strategos/PublicAPI/PublicAPI.Shipped.txt'
+UNSHIPPED='src/Bifrost/PublicAPI/PublicAPI.Unshipped.txt'
+SHIPPED='src/Bifrost/PublicAPI/PublicAPI.Shipped.txt'
 SCOPED_SOURCES=(
-  'src/Strategos/Steps/StepContext.cs'
-  'src/Strategos/Definitions/CompensationConfiguration.cs'
-  'src/Strategos/Definitions/StepDefinition.cs'
+  'src/Bifrost/Steps/StepContext.cs'
+  'src/Bifrost/Definitions/CompensationConfiguration.cs'
+  'src/Bifrost/Definitions/StepDefinition.cs'
 )
 
 tag="${1:-$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)}"

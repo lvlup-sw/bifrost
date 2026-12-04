@@ -60,14 +60,14 @@ same-day `docs/specs/2026-08-22-correctness-core.md` cites). It decays; re-verif
 
 | Calculus element | In Strategos today | Where |
 |---|---|---|
-| `requires` | `ActionDescriptor.Preconditions` | `src/Strategos.Ontology/Descriptors/ActionDescriptor.cs` |
+| `requires` | `ActionDescriptor.Preconditions` | `src/Bifrost.Ontology/Descriptors/ActionDescriptor.cs` |
 | `ensures` | `ActionDescriptor.Postconditions` | same |
 | `⊓` (choice) | abstention contract, released v2.10.0 | #152 |
 | `⁻¹` (edge) | fork/compensation DSL edge, released v2.10.0; lowered in #135 | #151 |
 | the workflow join | `ActionBindingType.Workflow` + `BoundWorkflowName` | `Descriptors/ActionBindingType.cs` |
-| contract substrate | TypeSpec, emitting JSON Schema + C# records | `src/Strategos.Contracts/main.tsp`, `Strategos.Contracts.Codegen` |
+| contract substrate | TypeSpec, emitting JSON Schema + C# records | `src/Bifrost.Platform.Contracts/main.tsp`, `Strategos.Contracts.Codegen` |
 | retry safety, first cut | `ActionDescriptor.IsReadOnly` | `Descriptors/ActionDescriptor.cs` |
-| the MCP projection's slot | `ToolAnnotations.IdempotentHint` | `src/Strategos.Ontology.MCP/ToolAnnotations.cs` |
+| the MCP projection's slot | `ToolAnnotations.IdempotentHint` | `src/Bifrost.Ontology.MCP/ToolAnnotations.cs` |
 
 ### What is absent, and how absent
 
@@ -75,7 +75,7 @@ Four findings that change how the issues should be read.
 
 **1. `needs` does not exist, and the name is taken.**
 `ActionDescriptor` has no authority field. The only `Capability` type in the repository is
-`src/Strategos/Orchestration/Capability.cs` — a `[Flags]` enum of *executor skills* (`WebSearch`,
+`src/Bifrost/Orchestration/Capability.cs` — a `[Flags]` enum of *executor skills* (`WebSearch`,
 `CodeGeneration`, `DatabaseQuery`, …) matched against tasks via `required & executor != 0`. It is
 agent-to-task routing and has nothing to do with authority.
 

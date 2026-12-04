@@ -2,7 +2,7 @@ name: Public API drift (cross-repo notify)
 
 # #51 builder API-stability gate (PR-B), tasks T13/T14.
 #
-# On push to main, diff src/Strategos/PublicAPI/PublicAPI.Shipped.txt (the
+# On push to main, diff src/Bifrost/PublicAPI/PublicAPI.Shipped.txt (the
 # explicit cross-product API baseline) against the previous release tag. If the
 # guarded surface changed, file a tracking issue on lvlup-sw/exarchos so the
 # downstream strategos-api-mirror.test.ts mirror can re-baseline deliberately.
@@ -34,7 +34,7 @@ name: Public API drift (cross-repo notify)
 # represented by the historical entrypoints.
 #
 # Downstream mirror scope is the seven entrypoints; the local baseline is the
-# reviewed allowlist documented in src/Strategos/.editorconfig.
+# reviewed allowlist documented in src/Bifrost/.editorconfig.
 
 # The Buildkite PR check retains the pre-merge advisory diff.
 
@@ -42,9 +42,9 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/Strategos/PublicAPI/**'
-      - 'src/Strategos.Ontology/PublicAPI.Shipped.txt'
-      - 'src/Strategos.Ontology/PublicAPI.Unshipped.txt'
+      - 'src/Bifrost/PublicAPI/**'
+      - 'src/Bifrost.Ontology/PublicAPI.Shipped.txt'
+      - 'src/Bifrost.Ontology/PublicAPI.Unshipped.txt'
       - 'scripts/build-drift-issue.sh'
       - '.github/workflows/public-api-drift.yml'
 
@@ -68,7 +68,7 @@ jobs:
         id: diff
         run: |
           set -euo pipefail
-          baseline='src/Strategos/PublicAPI/PublicAPI.Shipped.txt src/Strategos.Ontology/PublicAPI.Shipped.txt'
+          baseline='src/Bifrost/PublicAPI/PublicAPI.Shipped.txt src/Bifrost.Ontology/PublicAPI.Shipped.txt'
           # Anyone with write access can push a v* tag with any name, so only a
           # strict version tag may become the baseline or reach the step outputs.
           core='(0|[1-9][0-9]*)'

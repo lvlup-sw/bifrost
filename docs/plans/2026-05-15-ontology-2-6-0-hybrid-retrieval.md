@@ -32,8 +32,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 - **Test framework:** TUnit (Strategos convention). Invocation:
   `dotnet test src/<TestProject>/<TestProject>.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
 - **TDD discipline:** Each task starts with a failing test ([RED]), then minimum implementation ([GREEN]), then optional [REFACTOR].
-- **File paths:** absolute from repo root (e.g., `src/Strategos.Ontology/Retrieval/...`).
-- **Project mapping:** New types live in `Strategos.Ontology` (project) under `Retrieval/` folder, namespace `Strategos.Ontology.Retrieval`. Tests in `Strategos.Ontology.Tests/Retrieval/`. Wiring tests in `Strategos.Ontology.MCP.Tests/`.
+- **File paths:** absolute from repo root (e.g., `src/Bifrost.Ontology/Retrieval/...`).
+- **Project mapping:** New types live in `Strategos.Ontology` (project) under `Retrieval/` folder, namespace `Strategos.Ontology.Retrieval`. Tests in `Bifrost.Ontology.Tests/Retrieval/`. Wiring tests in `Bifrost.Ontology.MCP.Tests/`.
 - **Public-API baseline:** Each public addition updates `PublicAPI.Unshipped.txt` if the file exists for the project; otherwise PR notes the addition.
 
 ---
@@ -45,9 +45,9 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_DefaultMetadataFilters_IsNull` to `src/Strategos.Ontology.Tests/Retrieval/KeywordSearchRequestTests.cs` asserting `new KeywordSearchRequest("q", "c", 5).MetadataFilters == null`. Expected failure: type does not exist.
+1. [RED] Add test `Ctor_DefaultMetadataFilters_IsNull` to `src/Bifrost.Ontology.Tests/Retrieval/KeywordSearchRequestTests.cs` asserting `new KeywordSearchRequest("q", "c", 5).MetadataFilters == null`. Expected failure: type does not exist.
 2. [RED] Add test `WithExpression_NewTopK_PreservesImmutability` asserting `with` semantics.
-3. [GREEN] Create `src/Strategos.Ontology/Retrieval/KeywordSearchRequest.cs`:
+3. [GREEN] Create `src/Bifrost.Ontology/Retrieval/KeywordSearchRequest.cs`:
    ```csharp
    namespace Strategos.Ontology.Retrieval;
 
@@ -67,8 +67,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_Constructs_AllFieldsRoundTrip` to `src/Strategos.Ontology.Tests/Retrieval/KeywordSearchResultTests.cs`. Expected failure: type does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/KeywordSearchResult.cs`:
+1. [RED] Add test `Ctor_Constructs_AllFieldsRoundTrip` to `src/Bifrost.Ontology.Tests/Retrieval/KeywordSearchResultTests.cs`. Expected failure: type does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/KeywordSearchResult.cs`:
    ```csharp
    public sealed record KeywordSearchResult(string DocumentId, double Score, int Rank);
    ```
@@ -82,8 +82,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_MessageAndInner_PreservesBothViaThrow` to `src/Strategos.Ontology.Tests/Retrieval/KeywordSearchExceptionTests.cs`. Expected failure: type does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/KeywordSearchException.cs`:
+1. [RED] Add test `Ctor_MessageAndInner_PreservesBothViaThrow` to `src/Bifrost.Ontology.Tests/Retrieval/KeywordSearchExceptionTests.cs`. Expected failure: type does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/KeywordSearchException.cs`:
    ```csharp
    public sealed class KeywordSearchException : Exception
    {
@@ -100,7 +100,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1
 **Phase:** GREEN (no test — interface; behavior tested via in-memory provider)
 
-1. [GREEN] Create `src/Strategos.Ontology/Retrieval/IKeywordSearchProvider.cs` with the interface and XML doc-comments stating: rank-1-indexed; non-negative unbounded provider-scale scores; AND-semantics filters; collection-not-found → `KeywordSearchException`; cancellation propagates; transport faults wrap to `KeywordSearchException`.
+1. [GREEN] Create `src/Bifrost.Ontology/Retrieval/IKeywordSearchProvider.cs` with the interface and XML doc-comments stating: rank-1-indexed; non-negative unbounded provider-scale scores; AND-semantics filters; collection-not-found → `KeywordSearchException`; cancellation propagates; transport faults wrap to `KeywordSearchException`.
 
 **Dependencies:** Tasks 1, 2, 3
 **Parallelizable:** No
@@ -111,7 +111,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1 (test infrastructure)
 **Phase:** GREEN (no test — test support code; behavior tested via Task 6)
 
-1. [GREEN] Create `src/Strategos.Ontology.Tests/Retrieval/InMemoryKeywordSearchProvider.cs` implementing `IKeywordSearchProvider`. Constructor takes `Dictionary<string, IReadOnlyList<(string DocId, double Score)>>` keyed by collection name. Implements: sort by Score desc, tie-break by DocumentId ordinal, 1-indexed Rank assignment, AND filter semantics (passes through to caller-supplied predicate dict, treated as exact-match on a synthetic metadata dict per doc supplied via secondary constructor parameter), throws `KeywordSearchException` for missing collection, honors `ct`.
+1. [GREEN] Create `src/Bifrost.Ontology.Tests/Retrieval/InMemoryKeywordSearchProvider.cs` implementing `IKeywordSearchProvider`. Constructor takes `Dictionary<string, IReadOnlyList<(string DocId, double Score)>>` keyed by collection name. Implements: sort by Score desc, tie-break by DocumentId ordinal, 1-indexed Rank assignment, AND filter semantics (passes through to caller-supplied predicate dict, treated as exact-match on a synthetic metadata dict per doc supplied via secondary constructor parameter), throws `KeywordSearchException` for missing collection, honors `ct`.
 
 **Dependencies:** Task 4
 **Parallelizable:** No
@@ -122,7 +122,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1 (provider contract conformance)
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Retrieval/KeywordSearchProviderContractTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Retrieval/KeywordSearchProviderContractTests.cs`:
    - `SearchAsync_TwoMatchingDocs_RankIs1Indexed_TopRankHighestScore`
    - `SearchAsync_EmptyMatchingDocs_ReturnsEmptyList_NeverNull`
    - `SearchAsync_TopKZero_ReturnsEmptyList_NoBackendInvoked` (assert via tracking flag on provider)
@@ -167,8 +167,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-1 (release plumbing)
 **Phase:** GREEN
 
-1. [GREEN] If `src/Strategos.Ontology/PublicAPI.Unshipped.txt` exists, add the new public types. Otherwise note the addition in PR description.
-2. [GREEN] Sanity-build: `dotnet build src/Strategos.Ontology/Strategos.Ontology.csproj` + `dotnet test src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/Retrieval*"`.
+1. [GREEN] If `src/Bifrost.Ontology/PublicAPI.Unshipped.txt` exists, add the new public types. Otherwise note the addition in PR description.
+2. [GREEN] Sanity-build: `dotnet build src/Bifrost.Ontology/Strategos.Ontology.csproj` + `dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/Retrieval*"`.
 
 **Dependencies:** Tasks 1–8
 **Parallelizable:** No
@@ -183,8 +183,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Strategos.Ontology.Tests/Retrieval/RankedCandidateTests.cs`. Expected failure: type does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/RankedCandidate.cs`:
+1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Bifrost.Ontology.Tests/Retrieval/RankedCandidateTests.cs`. Expected failure: type does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/RankedCandidate.cs`:
    ```csharp
    public sealed record RankedCandidate(string DocumentId, int Rank);
    ```
@@ -198,8 +198,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Strategos.Ontology.Tests/Retrieval/ScoredCandidateTests.cs`.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/ScoredCandidate.cs`:
+1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Bifrost.Ontology.Tests/Retrieval/ScoredCandidateTests.cs`.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/ScoredCandidate.cs`:
    ```csharp
    public sealed record ScoredCandidate(string DocumentId, double Score);
    ```
@@ -213,8 +213,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Strategos.Ontology.Tests/Retrieval/FusedResultTests.cs`.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/FusedResult.cs`:
+1. [RED] Add test `Ctor_Constructs_FieldsRoundTrip` to `src/Bifrost.Ontology.Tests/Retrieval/FusedResultTests.cs`.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/FusedResult.cs`:
    ```csharp
    public sealed record FusedResult(string DocumentId, double FusedScore, int Rank);
    ```
@@ -228,8 +228,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (canonical RRF correctness)
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Reciprocal_UnweightedAgainstCormack2009Reference_BitIdentical` to `src/Strategos.Ontology.Tests/Retrieval/RankFusionReciprocalTests.cs`. Build the Cormack 2009 §3.3 worked example (3 rankers × ~6 docs) as `IReadOnlyList<IReadOnlyList<RankedCandidate>>`. Assert the fused ordering and per-doc scores match the published table within `1e-12`. Expected failure: `RankFusion.Reciprocal` does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/RankFusion.cs` (`static partial class`) and `src/Strategos.Ontology/Retrieval/RankFusion.Reciprocal.cs` with the method.
+1. [RED] Add test `Reciprocal_UnweightedAgainstCormack2009Reference_BitIdentical` to `src/Bifrost.Ontology.Tests/Retrieval/RankFusionReciprocalTests.cs`. Build the Cormack 2009 §3.3 worked example (3 rankers × ~6 docs) as `IReadOnlyList<IReadOnlyList<RankedCandidate>>`. Assert the fused ordering and per-doc scores match the published table within `1e-12`. Expected failure: `RankFusion.Reciprocal` does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/RankFusion.cs` (`static partial class`) and `src/Bifrost.Ontology/Retrieval/RankFusion.Reciprocal.cs` with the method.
    - Signature: `IReadOnlyList<FusedResult> Reciprocal(IReadOnlyList<IReadOnlyList<RankedCandidate>>, IReadOnlyList<double>?, int k = 60, int topK = 10)`.
    - Implementation: for each candidate union, sum `weight_L / (k + rank)` over input lists; sort desc; tie-break by `DocumentId` ordinal; assign 1-indexed `Rank`; slice to `topK`.
 
@@ -281,7 +281,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (algebraic invariants)
 **Phase:** RED → GREEN
 
-1. [RED] Add tests in `src/Strategos.Ontology.Tests/Retrieval/RankFusionReciprocalPropertyTests.cs`:
+1. [RED] Add tests in `src/Bifrost.Ontology.Tests/Retrieval/RankFusionReciprocalPropertyTests.cs`:
    - `Reciprocal_OutputIsPermutationOfUnionInputs_CappedAtTopK` (hand-rolled cases over 20 randomized seeds).
    - `Reciprocal_PairwiseOrderingMatchesFusedScoreDescending`.
    - `Reciprocal_IncreasingKMonotonicallyFlattensCurve_ResultSetUnchanged` (set equality, allow rank perturbation under ties).
@@ -297,7 +297,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (parity gate infrastructure)
 **Phase:** GREEN
 
-1. [GREEN] Create `scripts/regenerate-dbsf-oracle.py`: Python script using `qdrant_client.hybrid.fusion.distribution_based_score_fusion` to compute fused outputs over a fixed set of 6 hand-authored test queries (mix of: 2-list balanced, single-element list, zero-variance list, outlier-heavy list, mixed positive/negative scores, large-skew list). Emit `Strategos.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json` with `{query_id, lists, expected_fused: [{document_id, fused_score, rank}]}`.
+1. [GREEN] Create `scripts/regenerate-dbsf-oracle.py`: Python script using `qdrant_client.hybrid.fusion.distribution_based_score_fusion` to compute fused outputs over a fixed set of 6 hand-authored test queries (mix of: 2-list balanced, single-element list, zero-variance list, outlier-heavy list, mixed positive/negative scores, large-skew list). Emit `Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json` with `{query_id, lists, expected_fused: [{document_id, fused_score, rank}]}`.
 2. [GREEN] Run the script once locally; commit the JSON oracle. Add README note that regenerator is manual.
 
 **Dependencies:** None
@@ -309,8 +309,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (DBSF correctness)
 **Phase:** RED → GREEN
 
-1. [RED] Add test `DistributionBased_AgainstQdrantOracle_AllQueriesMatch_Within1eMinus9` to `src/Strategos.Ontology.Tests/Retrieval/RankFusionDistributionBasedTests.cs`. Load `qdrant-dbsf-oracle.json`, iterate queries, call `RankFusion.DistributionBased`, assert per-doc score within `1e-9` and ordering identical. Expected failure: method does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/RankFusion.DistributionBased.cs` with the method. Implementation: per-list compute μ, σ; clamp to `[μ-3σ, μ+3σ]`; normalize to `[0,1]`; weighted sum; sort desc; tie-break by DocumentId; 1-indexed Rank; slice to topK.
+1. [RED] Add test `DistributionBased_AgainstQdrantOracle_AllQueriesMatch_Within1eMinus9` to `src/Bifrost.Ontology.Tests/Retrieval/RankFusionDistributionBasedTests.cs`. Load `qdrant-dbsf-oracle.json`, iterate queries, call `RankFusion.DistributionBased`, assert per-doc score within `1e-9` and ordering identical. Expected failure: method does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs` with the method. Implementation: per-list compute μ, σ; clamp to `[μ-3σ, μ+3σ]`; normalize to `[0,1]`; weighted sum; sort desc; tie-break by DocumentId; 1-indexed Rank; slice to topK.
 
 **Dependencies:** Tasks 11, 12, 17
 **Parallelizable:** No
@@ -341,7 +341,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add tests in `src/Strategos.Ontology.Tests/Retrieval/RankFusionDistributionBasedPropertyTests.cs`:
+1. [RED] Add tests in `src/Bifrost.Ontology.Tests/Retrieval/RankFusionDistributionBasedPropertyTests.cs`:
    - `DistributionBased_TranslationInvariance_AddingConstantOffsetPreservesOutput`.
    - `DistributionBased_ScaleInvariance_MultiplyingByPositiveConstantPreservesOutput`.
    - `DistributionBased_WeightMonotonicity_IncreasingWeightIncreasesContribution`.
@@ -356,8 +356,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (perf gate)
 **Phase:** GREEN
 
-1. [GREEN] Create `src/Strategos.Benchmarks/Subsystems/RankFusion/ReciprocalBenchmark.cs` and `DistributionBasedBenchmark.cs`. Configurations: 2 lists × 100 candidates with disjoint and overlapping inputs. Assert median < 1 ms via BenchmarkDotNet's stats.
-2. [GREEN] Add a corresponding TUnit test in `src/Strategos.Benchmarks.Tests/RankFusionBenchmarkTests.cs` that exercises a coarse perf budget (assert call completes within 50 ms wall under 10 invocations — defensive non-CI-flake gate; pristine perf measurement is left to BenchmarkDotNet runs).
+1. [GREEN] Create `src/Bifrost.Benchmarks/Subsystems/RankFusion/ReciprocalBenchmark.cs` and `DistributionBasedBenchmark.cs`. Configurations: 2 lists × 100 candidates with disjoint and overlapping inputs. Assert median < 1 ms via BenchmarkDotNet's stats.
+2. [GREEN] Add a corresponding TUnit test in `src/Bifrost.Benchmarks.Tests/RankFusionBenchmarkTests.cs` that exercises a coarse perf budget (assert call completes within 50 ms wall under 10 invocations — defensive non-CI-flake gate; pristine perf measurement is left to BenchmarkDotNet runs).
 
 **Dependencies:** Tasks 13–20
 **Parallelizable:** Yes (with Task 22)
@@ -368,7 +368,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-2 (release plumbing)
 **Phase:** GREEN
 
-1. [GREEN] If `Strategos.Ontology/PublicAPI.Unshipped.txt` exists, add `RankFusion`, all records, `FusionMethod` is **not** added here (PR-C). Otherwise note in PR description.
+1. [GREEN] If `Bifrost.Ontology/PublicAPI.Unshipped.txt` exists, add `RankFusion`, all records, `FusionMethod` is **not** added here (PR-C). Otherwise note in PR description.
 2. [GREEN] Sanity-build + run all `RankFusion*` tests + benchmark dry-run.
 
 **Dependencies:** Tasks 10–21
@@ -384,8 +384,8 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add test `FusionMethod_HasReciprocalAndDistributionBased_NumericValuesStable` to `src/Strategos.Ontology.Tests/Retrieval/FusionMethodTests.cs` asserting `(int)FusionMethod.Reciprocal == 0`, `(int)FusionMethod.DistributionBased == 1`. Expected failure: enum does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/FusionMethod.cs` with the enum and XML doc-comments per design §6.1.
+1. [RED] Add test `FusionMethod_HasReciprocalAndDistributionBased_NumericValuesStable` to `src/Bifrost.Ontology.Tests/Retrieval/FusionMethodTests.cs` asserting `(int)FusionMethod.Reciprocal == 0`, `(int)FusionMethod.DistributionBased == 1`. Expected failure: enum does not exist.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/FusionMethod.cs` with the enum and XML doc-comments per design §6.1.
 
 **Dependencies:** None
 **Parallelizable:** Yes
@@ -396,12 +396,12 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Retrieval/HybridQueryOptionsTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Retrieval/HybridQueryOptionsTests.cs`:
    - `Defaults_EnableKeywordTrue_FusionMethodReciprocal_K60_SparseAndDenseTopK50`.
    - `Defaults_SourceWeightsNull_BmSaturationThreshold18`.
    - `With_OverrideFusionMethod_PreservesOthers`.
    - Expected failure: type does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Retrieval/HybridQueryOptions.cs` per design §6.1. Sealed record with `init` properties.
+2. [GREEN] Create `src/Bifrost.Ontology/Retrieval/HybridQueryOptions.cs` per design §6.1. Sealed record with `init` properties.
 
 **Dependencies:** Task 23
 **Parallelizable:** Yes (with 25, 26)
@@ -431,12 +431,12 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.MCP.Tests/HybridMetaTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.MCP.Tests/HybridMetaTests.cs`:
    - `Defaults_HybridFalse_FusionMethodNull_AllOptionalsNull`.
    - `JsonShape_HealthyReciprocal_EmitsExpectedKeys` — serialize and assert keys: `hybrid`, `fusionMethod`, `denseTopScore`, `sparseTopScore`, `bmSaturationThreshold`.
    - `JsonShape_OmitsNullOptionals` — degraded shape: only `hybrid` and `degraded` keys when others null.
    - Expected failure: type does not exist.
-2. [GREEN] Create `src/Strategos.Ontology.MCP/HybridMeta.cs` per design §6.5. Sealed record with `init` properties and `JsonPropertyName` attributes. Configure JSON to ignore-null for optional fields (or `JsonIgnoreCondition.WhenWritingNull`).
+2. [GREEN] Create `src/Bifrost.Ontology.MCP/HybridMeta.cs` per design §6.5. Sealed record with `init` properties and `JsonPropertyName` attributes. Configure JSON to ignore-null for optional fields (or `JsonIgnoreCondition.WhenWritingNull`).
 
 **Dependencies:** None
 **Parallelizable:** Yes
@@ -447,13 +447,13 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.MCP.Tests/ResponseMetaHybridTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.MCP.Tests/ResponseMetaHybridTests.cs`:
    - `Default_HybridIsNull` — `ResponseMeta.ForGraph(graph).Hybrid == null`.
    - `JsonShape_HybridNull_KeyAbsent` — serialized JSON has no `"hybrid"` key when `Hybrid == null` (backward-compat with 2.5.0 snapshots).
    - `JsonShape_HybridSet_KeyPresent`.
    - `With_HybridSet_PreservesOntologyVersion`.
    - Expected failure: `Hybrid` property does not exist.
-2. [GREEN] Modify `src/Strategos.Ontology.MCP/ResponseMeta.cs` to add `HybridMeta? Hybrid { get; init; }` with `[JsonPropertyName("hybrid")]` and `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]`.
+2. [GREEN] Modify `src/Bifrost.Ontology.MCP/ResponseMeta.cs` to add `HybridMeta? Hybrid { get; init; }` with `[JsonPropertyName("hybrid")]` and `[JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]`.
 
 **Dependencies:** Task 26
 **Parallelizable:** No
@@ -464,7 +464,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Ctor_WithoutKeywordProvider_Constructs` and `Ctor_WithKeywordProvider_StoresField` to `src/Strategos.Ontology.MCP.Tests/OntologyQueryToolConstructorTests.cs`. Expected failure: ctor signature does not accept provider.
+1. [RED] Add test `Ctor_WithoutKeywordProvider_Constructs` and `Ctor_WithKeywordProvider_StoresField` to `src/Bifrost.Ontology.MCP.Tests/OntologyQueryToolConstructorTests.cs`. Expected failure: ctor signature does not accept provider.
 2. [GREEN] Modify `OntologyQueryTool` to accept `IKeywordSearchProvider? keywordProvider = null` as the last constructor parameter; store in field.
 
 **Dependencies:** Task 4 (interface exists — comes from PR-A merged)
@@ -476,7 +476,7 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3 (DIM-3 hard gate)
 **Phase:** RED → GREEN
 
-1. [RED] Add test `QueryAsync_HybridOptionsNull_StructuralBranch_ReturnsQueryResult_NoHybridMeta` and `QueryAsync_HybridOptionsNull_SemanticBranch_ReturnsSemanticQueryResult_NoHybridMeta` to `src/Strategos.Ontology.MCP.Tests/OntologyQueryToolHybridTests.cs`. Use existing 2.5.0 fixture; assert `_meta.Hybrid == null`. Expected failure: `hybridOptions` parameter does not exist.
+1. [RED] Add test `QueryAsync_HybridOptionsNull_StructuralBranch_ReturnsQueryResult_NoHybridMeta` and `QueryAsync_HybridOptionsNull_SemanticBranch_ReturnsSemanticQueryResult_NoHybridMeta` to `src/Bifrost.Ontology.MCP.Tests/OntologyQueryToolHybridTests.cs`. Use existing 2.5.0 fixture; assert `_meta.Hybrid == null`. Expected failure: `hybridOptions` parameter does not exist.
 2. [GREEN] Add `HybridQueryOptions? hybridOptions = null` to `QueryAsync` as the parameter immediately before `CancellationToken ct`. When `hybridOptions is null`, take the 2.5.0 path unchanged.
 
 **Dependencies:** Tasks 25, 27, 28
@@ -620,13 +620,13 @@ PR-A and PR-B touch disjoint files and may be developed and merged in any order.
 **Implements:** DR-3 (DIM-6 test surface coverage)
 **Phase:** RED → GREEN
 
-1. [RED] Add `src/Strategos.Ontology.MCP.Tests/OntologyQueryToolHybridMetaSnapshotTests.cs` with five snapshot tests for the JSON shape of `ResponseMeta` / `_meta`:
+1. [RED] Add `src/Bifrost.Ontology.MCP.Tests/OntologyQueryToolHybridMetaSnapshotTests.cs` with five snapshot tests for the JSON shape of `ResponseMeta` / `_meta`:
    - `Snapshot_HybridOptionsNull_NoHybridKey`.
    - `Snapshot_HybridHealthyReciprocal`.
    - `Snapshot_HybridHealthyDistributionBased`.
    - `Snapshot_HybridDegradedNoKeywordProvider`.
    - `Snapshot_HybridDegradedSparseFailed`.
-   - Capture committed snapshots under `src/Strategos.Ontology.MCP.Tests/__snapshots__/`.
+   - Capture committed snapshots under `src/Bifrost.Ontology.MCP.Tests/__snapshots__/`.
 2. [GREEN] No production change expected; snapshots verify wire shape per design §6.5.
 
 **Dependencies:** Tasks 31, 32, 33, 34, 37

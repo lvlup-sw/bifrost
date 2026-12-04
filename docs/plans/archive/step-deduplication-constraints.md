@@ -346,7 +346,7 @@ This generates:
 
 ### Test Coverage
 
-See `src/Strategos.Generators.Tests/`:
+See `src/Bifrost.Generators.Tests/`:
 - `DiagnosticTests.cs` - Four new duplicate detection tests
 - `Helpers/StepExtractorContextTests.cs` - Six context tracking tests
 
@@ -354,12 +354,12 @@ See `src/Strategos.Generators.Tests/`:
 
 ## References
 
-- `src/Strategos.Generators/Helpers/StepExtractor.cs` - StepContext enum, ExtractRawStepInfos()
-- `src/Strategos.Generators/Diagnostics/WorkflowDiagnostics.cs` - AGWF003 definition
-- `src/Strategos.Generators/WorkflowIncrementalGenerator.cs:283-315` - Context-aware duplicate detection
-- `src/Strategos.Generators/FluentDslParser.cs:89-99` - ExtractRawStepInfos() facade
-- `src/Strategos.Generators.Tests/DiagnosticTests.cs` - Duplicate detection tests
-- `src/Strategos.Generators.Tests/Helpers/StepExtractorContextTests.cs` - Context tracking tests
+- `src/Bifrost.Generators/Helpers/StepExtractor.cs` - StepContext enum, ExtractRawStepInfos()
+- `src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs` - AGWF003 definition
+- `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs:283-315` - Context-aware duplicate detection
+- `src/Bifrost.Generators/FluentDslParser.cs:89-99` - ExtractRawStepInfos() facade
+- `src/Bifrost.Generators.Tests/DiagnosticTests.cs` - Duplicate detection tests
+- `src/Bifrost.Generators.Tests/Helpers/StepExtractorContextTests.cs` - Context tracking tests
 
 ---
 

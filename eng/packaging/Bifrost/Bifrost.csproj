@@ -10,8 +10,8 @@
   </PropertyGroup>
   <ItemGroup>
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <ProjectReference Include="../../../src/Strategos/Strategos.csproj" PrivateAssets="none" />
-    <ProjectReference Include="../../../src/Strategos.Generators/Strategos.Generators.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost/Strategos.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost.Generators/Strategos.Generators.csproj" PrivateAssets="none" />
     <ProjectReference Include="../../../contracts/Bifrost.Contracts.csproj" PrivateAssets="none" />
   </ItemGroup>
 </Project>

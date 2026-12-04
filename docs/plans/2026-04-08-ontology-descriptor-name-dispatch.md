@@ -70,10 +70,10 @@ The design doc §7 lists four open questions. The plan resolves them as follows:
 All Track A tasks operate on these files. They are sequenced within the track (A1 blocks A2, A3).
 
 **Production files:**
-- `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`
+- `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`
 
 **Test files:**
-- `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
+- `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
 
 ---
 
@@ -82,12 +82,12 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `RootExpression_Constructor_RequiresObjectTypeName`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
    - Body: assert `new RootExpression(typeof(string), "trading_documents").ObjectTypeName == "trading_documents"` and `new RootExpression(typeof(string), null!)` throws `ArgumentNullException`
    - Expected failure: `RootExpression` only has a `(Type)` constructor; no `ObjectTypeName` property exists
 
 2. [GREEN] Update `RootExpression`
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`
    - Add required parameter to constructor: `public RootExpression(Type objectType, string objectTypeName)`
    - Add property: `public string ObjectTypeName { get; }`
    - Validate `ArgumentNullException.ThrowIfNull(objectTypeName)` in constructor
@@ -113,7 +113,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: `RootObjectTypeName` property does not exist on `ObjectSetExpression`
 
 2. [GREEN] Add walk-to-root property on the base class
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`
    - Add virtual property on `ObjectSetExpression`:
      ```csharp
      public virtual string RootObjectTypeName => WalkToRoot(this).ObjectTypeName;
@@ -141,13 +141,13 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `TraverseLinkExpression_RootObjectTypeName_ReturnsLinkedTypeName`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
    - Body: construct `new TraverseLinkExpression(new RootExpression(typeof(Position), "positions"), "Orders", typeof(TradeOrder))`, assert `.RootObjectTypeName == "TradeOrder"` (not `"positions"`)
    - Expected failure: default walk-to-root returns the source root's name, which is the wrong answer after traversal
    - Rationale: under Option X multi-registered types cannot be link targets (AONT041), so `typeof(TLinked).Name` is unambiguous
 
 2. [GREEN] Override `RootObjectTypeName` on `TraverseLinkExpression`
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`
    - Add to `TraverseLinkExpression`:
      ```csharp
      public override string RootObjectTypeName => ObjectType.Name;
@@ -162,13 +162,13 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 ## Track B — Builder Layer (3 tasks)
 
 **Production files:**
-- `src/Strategos.Ontology/Builder/IOntologyBuilder.cs`
-- `src/Strategos.Ontology/Builder/OntologyBuilder.cs`
-- `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs`
+- `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs`
+- `src/Bifrost.Ontology/Builder/OntologyBuilder.cs`
+- `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs`
 
 **Test files:**
-- `src/Strategos.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
-- `src/Strategos.Ontology.Tests/Builder/OntologyBuilderTests.cs`
+- `src/Bifrost.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
+- `src/Bifrost.Ontology.Tests/Builder/OntologyBuilderTests.cs`
 
 ---
 
@@ -177,16 +177,16 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `OntologyBuilder_ObjectWithExplicitName_RegistersDescriptorWithThatName`
-   - File: `src/Strategos.Ontology.Tests/Builder/OntologyBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/OntologyBuilderTests.cs`
    - Body: create `OntologyBuilder("trading")`, call `builder.Object<SemanticDocument>("trading_documents", obj => { })`, inspect `builder.ObjectTypes`, assert `ObjectTypes.Single().Name == "trading_documents"`
    - Expected failure: no `Object<T>(string?, Action<...>)` overload exists
 
 2. [GREEN] Add overload to interface and implementation
-   - File: `src/Strategos.Ontology/Builder/IOntologyBuilder.cs` — add:
+   - File: `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs` — add:
      ```csharp
      void Object<T>(string? name, Action<IObjectTypeBuilder<T>> configure) where T : class;
      ```
-   - File: `src/Strategos.Ontology/Builder/OntologyBuilder.cs` — add:
+   - File: `src/Bifrost.Ontology/Builder/OntologyBuilder.cs` — add:
      ```csharp
      public void Object<T>(string? name, Action<IObjectTypeBuilder<T>> configure) where T : class
      {
@@ -206,14 +206,14 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 
 **Phase:** RED → GREEN
 
-1. [RED] Write tests in `src/Strategos.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`:
+1. [RED] Write tests in `src/Bifrost.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`:
    - `ObjectTypeBuilder_WithExplicitName_UsesExplicitNameInDescriptor` — construct `new ObjectTypeBuilder<Foo>("mydomain", "custom_name")`, call `Build()`, assert `descriptor.Name == "custom_name"` (CLR type is still `typeof(Foo)`)
    - `ObjectTypeBuilder_WithNullExplicitName_FallsBackToTypeofTName` — regression guard: `new ObjectTypeBuilder<Foo>("mydomain", explicitName: null)` → `descriptor.Name == "Foo"`
    - `ObjectTypeBuilder_WithExplicitName_LifecycleProjectionAppliesToThatDescriptor` — locks in the §7 open question: declare a lifecycle + `.ValidFromState()` on an action under an explicit name; assert the projection landed correctly on the explicit-named descriptor
    - Expected failure: `ObjectTypeBuilder<T>` constructor has only one parameter (`domainName`)
 
 2. [GREEN] Update `ObjectTypeBuilder<T>`
-   - File: `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs`
    - Update primary constructor: `internal sealed class ObjectTypeBuilder<T>(string domainName, string? explicitName = null) : IObjectTypeBuilder<T>`
    - Update `Build()` at line 136: `var descriptorName = explicitName ?? typeof(T).Name;` → `return new(descriptorName, typeof(T), domainName) { ... };`
 
@@ -232,7 +232,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: constructor accepts any name without validation
 
 2. [GREEN] Add validation at construction time
-   - File: `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs`
    - At the top of the constructor body (or primary constructor init):
      ```csharp
      private static readonly System.Text.RegularExpressions.Regex _nameRegex =
@@ -256,12 +256,12 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 ## Track C — Graph Freeze Invariants (3 tasks)
 
 **Production files:**
-- `src/Strategos.Ontology/OntologyGraphBuilder.cs`
-- `src/Strategos.Ontology/OntologyGraph.cs`
-- `src/Strategos.Ontology/Diagnostics/OntologyDiagnostics.cs` (or wherever AONT codes are defined)
+- `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
+- `src/Bifrost.Ontology/OntologyGraph.cs`
+- `src/Bifrost.Ontology/Diagnostics/OntologyDiagnostics.cs` (or wherever AONT codes are defined)
 
 **Test files:**
-- `src/Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs`
+- `src/Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs`
 
 ---
 
@@ -277,7 +277,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: today this fails with a cryptic `ArgumentException` from `ToDictionary`
 
 2. [GREEN] Replace implicit failure with explicit diagnostic
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
    - Before line 60 (`g.ToDictionary(ot => ot.Name)`), add a duplicate-name check per domain:
      ```csharp
      foreach (var group in allObjectTypes.GroupBy(ot => ot.DomainName))
@@ -316,10 +316,10 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: property does not exist on `OntologyGraph`
 
 2. [GREEN] Add reverse index
-   - File: `src/Strategos.Ontology/OntologyGraph.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraph.cs`
    - Add property: `public IReadOnlyDictionary<Type, IReadOnlyList<string>> ObjectTypeNamesByType { get; }`
    - Accept in constructor as a new parameter
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
    - Build the index after the duplicate check:
      ```csharp
      var namesByType = allObjectTypes
@@ -349,7 +349,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: no AONT041 check exists
 
 2. [GREEN] Add the invariant check
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
    - After the reverse index is built (C2), add a new private method:
      ```csharp
      private static void ValidateMultiRegisteredTypesNotInLinks(
@@ -400,13 +400,13 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 ## Track D — Query Service + ObjectSet Wiring (3 tasks)
 
 **Production files:**
-- `src/Strategos.Ontology/ObjectSets/ObjectSet.cs`
-- `src/Strategos.Ontology/Query/OntologyQueryService.cs`
-- `src/Strategos.Ontology/Query/IOntologyQuery.cs`
+- `src/Bifrost.Ontology/ObjectSets/ObjectSet.cs`
+- `src/Bifrost.Ontology/Query/OntologyQueryService.cs`
+- `src/Bifrost.Ontology/Query/IOntologyQuery.cs`
 
 **Test files:**
-- `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
-- `src/Strategos.Ontology.Tests/Query/OntologyQueryServiceTests.cs`
+- `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
+- `src/Bifrost.Ontology.Tests/Query/OntologyQueryServiceTests.cs`
 
 ---
 
@@ -415,12 +415,12 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `ObjectSet_Constructor_ThreadsDescriptorNameIntoRootExpression`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
    - Body: construct `new ObjectSet<Foo>("trading_documents", mockProvider, mockDispatcher, mockEventStream)`, inspect `.Expression`, cast to `RootExpression`, assert `root.ObjectTypeName == "trading_documents"`
    - Expected failure: `ObjectSet<T>` has no ctor accepting a descriptor name
 
 2. [GREEN] Update `ObjectSet<T>` ctor
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSet.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSet.cs`
    - Replace the existing public ctor at line 22:
      ```csharp
      public ObjectSet(
@@ -445,7 +445,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `GetObjectSet_ThreadsDescriptorNameIntoRootExpression`
-   - File: `src/Strategos.Ontology.Tests/Query/OntologyQueryServiceTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Query/OntologyQueryServiceTests.cs`
    - Body: build an ontology with `Object<Foo>("custom_name", ...)`, construct `OntologyQueryService` with mock provider, call `query.GetObjectSet<Foo>("custom_name")`, inspect `objectSet.Expression`, cast to `RootExpression`, assert `root.ObjectTypeName == "custom_name"`
    - Follow-up test: `GetObjectSet_WithMultiRegistration_ReturnsDistinctRootExpressionsPerName`
      - Register `Object<Foo>("a", ...)` and `Object<Foo>("b", ...)`; call `GetObjectSet<Foo>("a")` and `GetObjectSet<Foo>("b")`; assert `root.ObjectTypeName` differs between the two
@@ -477,11 +477,11 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: method does not exist on `IOntologyQuery`
 
 2. [GREEN] Add method
-   - File: `src/Strategos.Ontology/Query/IOntologyQuery.cs` — add:
+   - File: `src/Bifrost.Ontology/Query/IOntologyQuery.cs` — add:
      ```csharp
      IReadOnlyList<string> GetObjectTypeNames<T>() where T : class;
      ```
-   - File: `src/Strategos.Ontology/Query/OntologyQueryService.cs` — add:
+   - File: `src/Bifrost.Ontology/Query/OntologyQueryService.cs` — add:
      ```csharp
      public IReadOnlyList<string> GetObjectTypeNames<T>() where T : class
      {
@@ -499,13 +499,13 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 ## Track E — Read-Path Provider Dispatch (5 tasks)
 
 **Production files:**
-- `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
-- `src/Strategos.Ontology.Npgsql/Internal/TypeMapper.cs`
-- `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+- `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
+- `src/Bifrost.Ontology.Npgsql/Internal/TypeMapper.cs`
+- `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
 
 **Test files:**
-- `src/Strategos.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs` (or wherever existing read tests live)
-- `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`
+- `src/Bifrost.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs` (or wherever existing read tests live)
+- `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`
 
 ---
 
@@ -514,7 +514,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `ExecuteSimilarityAsync_UsesDescriptorNameFromExpression_NotTypeofTName`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
    - Body: construct a `SimilarityExpression` whose source is `new RootExpression(typeof(SemanticDocument), "trading_documents")`; spy on the generated SQL via an injected `NpgsqlDataSource` mock or by calling `SqlGenerator.BuildSimilarityQuery` directly; assert the `FROM` clause references `trading_documents`, not `semantic_document`
    - Expected failure: `ExecuteSimilarityAsync` calls `TypeMapper.GetTableName<T>()` at line 60 which returns `semantic_document`
 
@@ -534,7 +534,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `ExecuteAsync_UsesDescriptorNameFromExpression_NotTypeofTName`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
    - Body: construct a non-similarity expression (a plain `RootExpression` or `FilterExpression`) with explicit descriptor name; assert the generated `FROM` clause uses the descriptor name
    - Expected failure: line 122 uses `TypeMapper.GetTableName<T>()`
 
@@ -566,14 +566,14 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 
 **Phase:** RED → GREEN → REFACTOR
 
-1. [RED] Write tests in `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`:
+1. [RED] Write tests in `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`:
    - `InMemoryProvider_PartitionsByDescriptorName_NotClrType`
      - Body: seed an item under name "trading_documents"; query via an `ObjectSet<T>` whose root has name "knowledge_documents"; assert result is empty (different partition)
    - `InMemoryProvider_DefaultSeed_UsesTypeofTName` — regression guard: `Seed<Foo>(item, "content")` (no name) → queries via `RootExpression(typeof(Foo), "Foo")` find it
    - Expected failure: provider partitions by `typeof(T)`, not by descriptor name
 
 2. [GREEN] Update `InMemoryObjectSetProvider`
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
    - Change field types from `ConcurrentDictionary<Type, List<object>>` to `ConcurrentDictionary<string, List<object>>` (all three fields: `_items`, `_searchableContent`, `_embeddings`)
    - Update `Seed<T>` signature: `public void Seed<T>(T item, string searchableContent, string? descriptorName = null) where T : class`
      - Key: `var key = descriptorName ?? typeof(T).Name;`
@@ -592,13 +592,13 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** REFACTOR
 
 1. [REFACTOR] Delete the method
-   - File: `src/Strategos.Ontology.Npgsql/Internal/TypeMapper.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/Internal/TypeMapper.cs`
    - Remove lines 50-53 (the `GetTableName<T>()` method)
    - `ToSnakeCase(string)` is retained (it's now called directly by the provider)
    - Verify the build succeeds — if any test or production code still references `GetTableName<T>`, fix that call site to use `ToSnakeCase(expression.RootObjectTypeName)` or (for write-path pre-F2/F3) a temporary `ToSnakeCase(typeof(T).Name)` that will be replaced in Track F
 
 2. [REFACTOR] Add compile-time guard test: `TypeMapper_GetTableName_Of_T_Is_Removed`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorObjectSetProviderTests.cs`
    - Body: `typeof(TypeMapper).GetMethods(BindingFlags.NonPublic | BindingFlags.Static).Any(m => m.Name == "GetTableName" && m.IsGenericMethod).Should().BeFalse()` (or TUnit equivalent)
    - This locks the footgun removal in place permanently
 
@@ -610,16 +610,16 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 ## Track F — Write-Path Provider Dispatch (6 tasks)
 
 **Production files:**
-- `src/Strategos.Ontology/ObjectSets/IObjectSetWriter.cs`
-- `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
-- `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
-- `src/Strategos.Ontology/Ingestion/IngestionPipeline.cs`
-- `src/Strategos.Ontology/Ingestion/IngestionPipelineBuilder.cs`
+- `src/Bifrost.Ontology/ObjectSets/IObjectSetWriter.cs`
+- `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+- `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
+- `src/Bifrost.Ontology/Ingestion/IngestionPipeline.cs`
+- `src/Bifrost.Ontology/Ingestion/IngestionPipelineBuilder.cs`
 
 **Test files:**
-- `src/Strategos.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new)
-- `src/Strategos.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
-- `src/Strategos.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`
+- `src/Bifrost.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new)
+- `src/Bifrost.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
+- `src/Bifrost.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`
 
 ---
 
@@ -628,12 +628,12 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `IObjectSetWriter_HasExplicitNameOverloads_ForStoreAsyncAndStoreBatchAsync`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new file)
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new file)
    - Body: reflection assertion that `IObjectSetWriter` exposes 4 methods — `StoreAsync<T>(T, CancellationToken)`, `StoreAsync<T>(string, T, CancellationToken)`, `StoreBatchAsync<T>(IReadOnlyList<T>, CancellationToken)`, `StoreBatchAsync<T>(string, IReadOnlyList<T>, CancellationToken)`
    - Expected failure: only the default overloads exist
 
 2. [GREEN] Add overloads to `IObjectSetWriter`
-   - File: `src/Strategos.Ontology/ObjectSets/IObjectSetWriter.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/IObjectSetWriter.cs`
    - Add two methods alongside the existing ones:
      ```csharp
      Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class;
@@ -660,7 +660,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: explicit-name overloads throw `NotImplementedException` from F1 stubs
 
 2. [GREEN] Implement overloads in `InMemoryObjectSetProvider`
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
    - `StoreAsync<T>(string descriptorName, T item, CancellationToken ct)`: validate name, write to `_items[descriptorName]` / `_searchableContent[descriptorName]` / `_embeddings[descriptorName]`
    - `StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct)`: iterate and call the explicit-name `StoreAsync` variant
    - Default overload (existing `StoreAsync<T>(T item, ct)`) delegates to the explicit overload with `descriptorName: typeof(T).Name`
@@ -675,7 +675,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 
 **Phase:** RED → GREEN
 
-1. [RED] Write tests in `src/Strategos.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`:
+1. [RED] Write tests in `src/Bifrost.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`:
    - `PgVectorProvider_StoreAsync_ExplicitName_WritesToNamedTable`
      - Body: invoke `StoreAsync<SemanticDocument>("trading_documents", item, ct)`; verify the generated `INSERT` SQL targets `trading_documents` (use SQL capture via command interception or assert via `SqlGenerator.BuildInsertSql` directly)
    - `PgVectorProvider_StoreBatchAsync_ExplicitName_UsesCopyToNamedTable`
@@ -683,7 +683,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: stubs throw `NotImplementedException` (from F1)
 
 2. [GREEN] Implement overloads
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
    - Extract the existing `StoreAsync<T>` body into a private helper `StoreAsyncCore<T>(string tableName, T item, CancellationToken ct)` that takes an already-resolved table name
    - Same for `StoreBatchAsync<T>` → `StoreBatchAsyncCore<T>(string tableName, ...)`
    - Public `StoreAsync<T>(string descriptorName, T item, CancellationToken ct)`: validate name, `var tableName = TypeMapper.ToSnakeCase(descriptorName);`, call `StoreAsyncCore`
@@ -709,7 +709,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: the default overload currently uses `typeof(T).Name` unconditionally (from F3 temporary behavior)
 
 2. [GREEN] Update provider to accept optional graph + implement resolution
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
    - Add optional constructor parameter: `OntologyGraph? graph = null` (keep the existing ctor shape; add the new one)
    - Store `_graph` as a private field
    - In default `StoreAsync<T>(T item, ...)`:
@@ -742,12 +742,12 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN
 
 1. [RED] Write test: `EnsureSchemaAsync_WithExplicitName_CreatesNamedTable`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
    - Body: call `provider.EnsureSchemaAsync<SemanticDocument>("trading_documents", ct)`; assert the generated DDL creates table `trading_documents`
    - Expected failure: `EnsureSchemaAsync<T>()` takes no name parameter and hardcodes `typeof(T).Name`
 
 2. [GREEN] Update signature and body
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs:248-259`
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs:248-259`
    - New signature: `public async Task EnsureSchemaAsync<T>(string? descriptorName = null, CancellationToken ct = default) where T : class`
    - Use the same graph-backed resolution pattern from F4 when `descriptorName is null`
    - Call `TypeMapper.ToSnakeCase(resolvedName)` to compute `tableName`
@@ -761,7 +761,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 
 **Phase:** RED → GREEN
 
-1. [RED] Write tests in `src/Strategos.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`:
+1. [RED] Write tests in `src/Bifrost.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`:
    - `IngestionPipeline_WriteToWithDescriptorName_CallsExplicitStoreBatchAsync`
      - Body: build a pipeline with `.WriteTo(writer, "trading_documents")`; execute over a single chunk; assert the mock writer's explicit-name `StoreBatchAsync<T>(string, IReadOnlyList<T>, CancellationToken)` was invoked with `"trading_documents"`
    - `IngestionPipeline_WriteToWithoutDescriptorName_CallsDefaultStoreBatchAsync` (regression)
@@ -769,11 +769,11 @@ All Track A tasks operate on these files. They are sequenced within the track (A
    - Expected failure: no `WriteTo(writer, string)` overload exists
 
 2. [GREEN] Update builder and pipeline
-   - File: `src/Strategos.Ontology/Ingestion/IngestionPipelineBuilder.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionPipelineBuilder.cs`
    - Add `public IngestionPipelineBuilder<T> WriteTo(IObjectSetWriter writer, string descriptorName)` alongside the existing `WriteTo(IObjectSetWriter writer)`
    - Store `_descriptorName: string?` on the builder
    - Pass `_descriptorName` into `IngestionPipeline<T>` via its internal constructor
-   - File: `src/Strategos.Ontology/Ingestion/IngestionPipeline.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionPipeline.cs`
    - Add `_descriptorName: string?` field
    - In `ExecuteCoreAsync` at line 120, branch:
      ```csharp
@@ -797,7 +797,7 @@ All Track A tasks operate on these files. They are sequenced within the track (A
 **Phase:** RED → GREEN (GREEN passes once all dependencies are met)
 
 1. [RED] Write test: `EndToEnd_MultiRegistration_FluentSimilarityChain_IsolatesByDescriptorName`
-   - File: `src/Strategos.Ontology.Tests/Query/OntologyQueryFluentSimilarityTests.cs` (extend the existing file)
+   - File: `src/Bifrost.Ontology.Tests/Query/OntologyQueryFluentSimilarityTests.cs` (extend the existing file)
    - Body:
      1. Build an ontology registering `SemanticDocument` twice under domain "basileus": `Object<SemanticDocument>("trading_documents", ...)` and `Object<SemanticDocument>("knowledge_documents", ...)`
      2. Configure `InMemoryObjectSetProvider` with a deterministic fake `IEmbeddingProvider`

@@ -13,8 +13,8 @@
 This repo uses TUnit on Microsoft Testing Platform — `dotnet test --filter` will fail. All test runs in this plan use:
 
 ```bash
-dotnet test --project src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj
-dotnet test --project src/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
 ```
 
 To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*"`.
@@ -27,7 +27,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Version_OnEmptyGraph_ReturnsLowercaseSha256Hex`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphVersionTests.cs` (new)
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphVersionTests.cs` (new)
    - Build a graph with `OntologyGraphBuilder().Build()` (no domains), assert `graph.Version` is non-null, length 64, matches `^[0-9a-f]{64}$`
    - Expected failure: `OntologyGraph` has no `Version` property
 
@@ -37,8 +37,8 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Expected failure: same — property doesn't exist
 
 3. **[GREEN]** Add `OntologyGraph.Version` backed by `OntologyGraphHasher.ComputeVersion(this)`
-   - File: `src/Strategos.Ontology/OntologyGraph.cs` — add `public string Version { get; }` initialized in the constructor
-   - File: `src/Strategos.Ontology/Internal/OntologyGraphHasher.cs` (new) — `internal static class OntologyGraphHasher` with `static string ComputeVersion(OntologyGraph graph)` that returns lowercase hex sha256 over a stable byte stream consisting only of `Domains.Select(d => d.DomainName)` (sorted) for now. Use `SHA256.HashData(...)` with `Convert.ToHexStringLower(bytes)`.
+   - File: `src/Bifrost.Ontology/OntologyGraph.cs` — add `public string Version { get; }` initialized in the constructor
+   - File: `src/Bifrost.Ontology/Internal/OntologyGraphHasher.cs` (new) — `internal static class OntologyGraphHasher` with `static string ComputeVersion(OntologyGraph graph)` that returns lowercase hex sha256 over a stable byte stream consisting only of `Domains.Select(d => d.DomainName)` (sorted) for now. Use `SHA256.HashData(...)` with `Convert.ToHexStringLower(bytes)`.
 
 4. **[REFACTOR]** Extract a `WriteStableHeader(BinaryWriter, OntologyGraph)` private helper to make subsequent task additions clean
 
@@ -51,7 +51,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Version_AddingObjectType_ChangesHash`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphVersionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphVersionTests.cs`
    - Build fixture A (one domain, no types) and fixture B (one domain + one type), assert `versionA != versionB`
 
 2. **[RED]** Write test: `Version_AddingProperty_ChangesHash` — same approach with two object-type fixtures differing only by an extra property
@@ -129,7 +129,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Version_ReferenceFixture_MatchesPinnedConstant`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphVersionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphVersionTests.cs`
    - Build a small two-domain fixture (helper method `BuildReferenceFixture()`) — one domain with one object type containing one property + one action + one link; one cross-domain link; one workflow chain
    - Assert `graph.Version == "<TBD-pinned-constant>"`
    - Expected failure: pinned constant is initially `"REPLACE_ME"` so test fails
@@ -150,7 +150,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `ToolAnnotations_Construction_StoresAllFourHints`
-   - File: `src/Strategos.Ontology.MCP.Tests/ToolAnnotationsTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/ToolAnnotationsTests.cs` (new)
    - Construct `new ToolAnnotations(true, false, true, false)`, assert each property reflects input
    - Expected failure: `ToolAnnotations` type does not exist
 
@@ -158,7 +158,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Two equal-input instances, assert `==` returns true (record value semantics)
 
 3. **[GREEN]** Add `ToolAnnotations` record
-   - File: `src/Strategos.Ontology.MCP/ToolAnnotations.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP/ToolAnnotations.cs` (new)
    - `public sealed record ToolAnnotations(bool ReadOnlyHint, bool DestructiveHint, bool IdempotentHint, bool OpenWorldHint);`
 
 4. **[REFACTOR]** None expected
@@ -172,7 +172,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `OntologyToolDescriptor_TwoArgConstructor_DefaultsAllNewFields`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs` (new)
    - `new OntologyToolDescriptor("name", "desc")` → `Title is null`, `OutputSchema is null`, `Annotations` is `new(false, false, false, false)`, `ConstraintSummaries.Count == 0`
    - Expected failure: properties don't exist
 
@@ -183,7 +183,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 4. **[RED]** Write test: `OntologyToolDescriptor_WithOutputSchema_StoresValue` — `desc with { OutputSchema = element }` round-trips, where `element` is `JsonSerializer.SerializeToElement(new { type = "object" })`
 
 5. **[GREEN]** Add init-only properties to `OntologyToolDescriptor`
-   - File: `src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs`
+   - File: `src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs`
    - `public string? Title { get; init; }`
    - `public JsonElement? OutputSchema { get; init; }`
    - `public ToolAnnotations Annotations { get; init; } = new(false, false, false, false);`
@@ -199,7 +199,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `JsonSchemaFor_PrimitiveType_ReturnsValidSchemaElement`
-   - File: `src/Strategos.Ontology.MCP.Tests/Internal/JsonSchemaHelperTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/Internal/JsonSchemaHelperTests.cs` (new)
    - `var schema = JsonSchemaHelper.JsonSchemaFor<string>(); var s = schema.GetRawText();`
    - Assert: `s` is non-empty and parseable as JSON containing `"type":"string"`
    - Expected failure: `JsonSchemaHelper` doesn't exist
@@ -209,7 +209,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Assert `schema.GetRawText()` parses to JSON containing `"type":"object"` and property names `"A"` / `"B"`
 
 3. **[GREEN]** Implement `JsonSchemaHelper`
-   - File: `src/Strategos.Ontology.MCP/Internal/JsonSchemaHelper.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP/Internal/JsonSchemaHelper.cs` (new)
    - `internal static class JsonSchemaHelper { public static JsonElement JsonSchemaFor<T>() { var node = JsonSchemaExporter.GetJsonSchemaAsNode(JsonSerializerOptions.Default, typeof(T)); return JsonSerializer.SerializeToElement(node); } }`
    - Add `using System.Text.Json.Schema;`
 
@@ -224,7 +224,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `ResponseMeta_Construction_StoresOntologyVersion`
-   - File: `src/Strategos.Ontology.MCP.Tests/ResponseMetaTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/ResponseMetaTests.cs` (new)
    - `new ResponseMeta("sha256:abc")` → `Meta.OntologyVersion == "sha256:abc"`
    - Expected failure: `ResponseMeta` type does not exist
 
@@ -232,7 +232,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Serialize a wrapping record `record Wrap(ResponseMeta Meta);` and assert the JSON contains property name `"OntologyVersion"` (we'll handle the wire-format `_meta` mapping at the result-record level in subsequent tasks)
 
 3. **[GREEN]** Add `ResponseMeta` record
-   - File: `src/Strategos.Ontology.MCP/ResponseMeta.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP/ResponseMeta.cs` (new)
    - `public sealed record ResponseMeta(string OntologyVersion);`
 
 4. **[REFACTOR]** None expected
@@ -246,7 +246,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Discover_OntologyExplore_HasReadOnlyAndIdempotentHints`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyToolDiscoveryAnnotationTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyToolDiscoveryAnnotationTests.cs` (new)
    - Build a minimal graph, run `new OntologyToolDiscovery(graph).Discover()`, find descriptor by `Name == "ontology_explore"`
    - Assert `Annotations.ReadOnlyHint == true && Annotations.IdempotentHint == true && Annotations.DestructiveHint == false && Annotations.OpenWorldHint == false`
 
@@ -262,7 +262,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Iterate, assert each `OutputSchema` is non-null and `OutputSchema.Value.GetRawText()` contains `"type"`
 
 6. **[GREEN]** Update `OntologyToolDiscovery.Discover()`
-   - File: `src/Strategos.Ontology.MCP/OntologyToolDiscovery.cs`
+   - File: `src/Bifrost.Ontology.MCP/OntologyToolDiscovery.cs`
    - For each of the three descriptors, populate `Title`, `OutputSchema = JsonSchemaHelper.JsonSchemaFor<TResult>()`, and `Annotations` per the matrix in design §5
      - `ontology_explore` → Title `"Explore Ontology Schema"`, OutputSchema for `ExploreResult`, Annotations `(true, false, true, false)`
      - `ontology_query` → Title `"Query Ontology Objects"`, OutputSchema for `QueryResult` (see open question §11.1 — for now, schema for the non-semantic shape; `oneOf` deferred to follow-up if it surfaces problems), Annotations `(true, false, true, false)`
@@ -279,7 +279,7 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Explore_ResultCarriesMetaWithGraphVersion`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyExploreToolMetaTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyExploreToolMetaTests.cs` (new)
    - Build a graph, instantiate `OntologyExploreTool(graph)`, call `Explore("domains")`, assert `result.Meta.OntologyVersion == graph.Version`
    - Expected failure: `ExploreResult` has no `Meta` property
 
@@ -287,8 +287,8 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
    - Loop through every scope branch (`"domains"`, `"objectTypes"`, `"actions"`, `"links"`, `"events"`, `"interfaces"`, `"workflowChains"`, `"vectorProperties"`, the unknown-scope fallback, and the traversal branch via `traverseFrom`), assert each result has `Meta.OntologyVersion == graph.Version`
 
 3. **[GREEN]**
-   - File: `src/Strategos.Ontology.MCP/ExploreResult.cs` — add `ResponseMeta Meta` to the positional record (`public sealed record ExploreResult(string Scope, IReadOnlyList<Dictionary<string, object?>> Items, ResponseMeta Meta);`). Add `[JsonPropertyName("_meta")]` attribute on the `Meta` property if/when needed for wire-format mapping (deferred to wire-test confirmation; design §11.3 open question)
-   - File: `src/Strategos.Ontology.MCP/OntologyExploreTool.cs` — add a private `ResponseMeta CurrentMeta() => new(_graph.Version);` helper, replace every `return new ExploreResult(scope, items)` and `return new ExploreResult(scope, [])` with the three-arg form including `CurrentMeta()`. Eight return sites to update (one per scope branch + traversal + unknown fallback)
+   - File: `src/Bifrost.Ontology.MCP/ExploreResult.cs` — add `ResponseMeta Meta` to the positional record (`public sealed record ExploreResult(string Scope, IReadOnlyList<Dictionary<string, object?>> Items, ResponseMeta Meta);`). Add `[JsonPropertyName("_meta")]` attribute on the `Meta` property if/when needed for wire-format mapping (deferred to wire-test confirmation; design §11.3 open question)
+   - File: `src/Bifrost.Ontology.MCP/OntologyExploreTool.cs` — add a private `ResponseMeta CurrentMeta() => new(_graph.Version);` helper, replace every `return new ExploreResult(scope, items)` and `return new ExploreResult(scope, [])` with the three-arg form including `CurrentMeta()`. Eight return sites to update (one per scope branch + traversal + unknown fallback)
 
 4. **[REFACTOR]** None expected (the helper is the cleanup)
 
@@ -301,16 +301,16 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Query_NonSemantic_ResultCarriesMetaWithGraphVersion`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyQueryToolMetaTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyQueryToolMetaTests.cs` (new)
    - Run a basic non-semantic query, assert `result.Meta.OntologyVersion == graph.Version`
 
 2. **[RED]** Write test: `Query_Semantic_ResultCarriesMetaWithGraphVersion`
    - Run a semantic-search query (using whatever in-test stub `IObjectSetProvider` shape `OntologyQueryTool` accepts), assert `Meta.OntologyVersion == graph.Version`
 
 3. **[GREEN]**
-   - File: `src/Strategos.Ontology.MCP/QueryResult.cs` — add `ResponseMeta Meta` to the record
-   - File: `src/Strategos.Ontology.MCP/SemanticQueryResult.cs` — same
-   - File: `src/Strategos.Ontology.MCP/OntologyQueryTool.cs` — wire `new ResponseMeta(_graph.Version)` into every result construction site
+   - File: `src/Bifrost.Ontology.MCP/QueryResult.cs` — add `ResponseMeta Meta` to the record
+   - File: `src/Bifrost.Ontology.MCP/SemanticQueryResult.cs` — same
+   - File: `src/Bifrost.Ontology.MCP/OntologyQueryTool.cs` — wire `new ResponseMeta(_graph.Version)` into every result construction site
 
 4. **[REFACTOR]** Extract a `CurrentMeta()` helper consistent with B6
 
@@ -323,12 +323,12 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Action_ResultCarriesMetaWithGraphVersion`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyActionToolMetaTests.cs` (new)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyActionToolMetaTests.cs` (new)
    - Dispatch a no-op action through `OntologyActionTool` (using the same in-test stub shape used elsewhere in the existing action-tool tests), assert `result.Meta.OntologyVersion == graph.Version`
 
 2. **[GREEN]**
-   - File: `src/Strategos.Ontology.MCP/ActionToolResult.cs` — add `ResponseMeta Meta` to the record
-   - File: `src/Strategos.Ontology.MCP/OntologyActionTool.cs` — wire `new ResponseMeta(_graph.Version)` at each result construction site
+   - File: `src/Bifrost.Ontology.MCP/ActionToolResult.cs` — add `ResponseMeta Meta` to the record
+   - File: `src/Bifrost.Ontology.MCP/OntologyActionTool.cs` — wire `new ResponseMeta(_graph.Version)` at each result construction site
 
 3. **[REFACTOR]** Same `CurrentMeta()` helper pattern
 
@@ -341,14 +341,14 @@ To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `GetServerCapabilities_ReturnsCurrentGraphVersion`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyServerCapabilitiesProviderTests.cs` (new — see review-fix note below)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyServerCapabilitiesProviderTests.cs` (new — see review-fix note below)
    - Build a graph, call `new OntologyServerCapabilitiesProvider(graph).GetServerCapabilities()`, assert `result.OntologyVersion == "sha256:" + graph.Version` (provider routes through `ResponseMeta.ForGraph(...)` which prepends the wire-format prefix)
    - Expected failure: `OntologyServerCapabilitiesProvider` type doesn't exist
 2. **[RED]** Write test: `OntologyServerCapabilitiesProvider_NullGraph_Throws`
    - Same file. `await Assert.That(() => new OntologyServerCapabilitiesProvider(null!)).Throws<ArgumentNullException>()`.
 3. **[GREEN]**
-   - File: `src/Strategos.Ontology.MCP/OntologyServerCapabilitiesProvider.cs` (new) — `public sealed class OntologyServerCapabilitiesProvider` with `ArgumentNullException.ThrowIfNull(graph)` constructor and `GetServerCapabilities() => new(ResponseMeta.ForGraph(_graph).OntologyVersion)`.
-   - File: `src/Strategos.Ontology.MCP/OntologyServerCapabilities.cs` (new) — `public sealed record OntologyServerCapabilities(string OntologyVersion);`
+   - File: `src/Bifrost.Ontology.MCP/OntologyServerCapabilitiesProvider.cs` (new) — `public sealed class OntologyServerCapabilitiesProvider` with `ArgumentNullException.ThrowIfNull(graph)` constructor and `GetServerCapabilities() => new(ResponseMeta.ForGraph(_graph).OntologyVersion)`.
+   - File: `src/Bifrost.Ontology.MCP/OntologyServerCapabilities.cs` (new) — `public sealed record OntologyServerCapabilities(string OntologyVersion);`
 
 4. **[REFACTOR]** None expected
 

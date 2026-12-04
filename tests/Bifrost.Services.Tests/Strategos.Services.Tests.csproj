@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../src/Bifrost/Strategos.csproj" />
+    <ProjectReference Include="../../src/Bifrost.Testing/Strategos.Testing.csproj" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+  </ItemGroup>
+</Project>

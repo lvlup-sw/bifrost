@@ -53,7 +53,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 
 **Files:**
 - `scripts/regenerate-dbsf-oracle.py` (rewrite)
-- `src/Strategos.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json` (regenerated)
+- `src/Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json` (regenerated)
 
 **Dependencies:** None.
 **Parallelizable:** No (unblocks all downstream).
@@ -63,10 +63,10 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 ### Task 2: Update `RankFusion.DistributionBased` to real-qdrant algorithm
 **Phase:** RED → GREEN → REFACTOR
 
-1. **[RED]** Run `dotnet test src/Strategos.Ontology.Tests -- --treenode-filter "/*/*/RankFusionDistributionBasedTests/DistributionBased_AgainstQdrantOracle_AllQueriesMatch_Within1eMinus9"`.
+1. **[RED]** Run `dotnet test src/Bifrost.Ontology.Tests -- --treenode-filter "/*/*/RankFusionDistributionBasedTests/DistributionBased_AgainstQdrantOracle_AllQueriesMatch_Within1eMinus9"`.
    **Expected failure:** ~4e-2 to 7e-2 divergence on the 4 non-degenerate queries (C# still uses `/N` + clamping; oracle now reflects qdrant's `/(N-1)` + no-clamp).
 
-2. **[GREEN]** In `src/Strategos.Ontology/Retrieval/RankFusion.DistributionBased.cs`:
+2. **[GREEN]** In `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs`:
    - Change `double sigma = Math.Sqrt(varSum / list.Count);` → `double sigma = Math.Sqrt(varSum / (list.Count - 1));` (Bessel correction; safe because `list.Count >= 2` at this point — the single-element branch returned earlier).
    - Remove the clamping: `double clamped = Math.Min(high, Math.Max(low, c.Score));` → `double normalized = (c.Score - low) / span;` (drop `clamped` local).
    - **Keep** single-element 0.5-convention (line 99-104) — documented Strategos robustness extension.
@@ -81,7 +81,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
    - `<remarks>` list-items: rewrite the σ definition bullet to cite Bessel; **drop** the "outlier handling" / clamping bullet; **add** an "Output range" bullet noting normalized scores are not bounded to [0,1] (no clamping); **mark** the single-element and zero-variance bullets as "Strategos robustness extensions — qdrant raises `ZeroDivisionError` here".
 
 **Files:**
-- `src/Strategos.Ontology/Retrieval/RankFusion.DistributionBased.cs` (behavior + XML docs)
+- `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs` (behavior + XML docs)
 
 **Dependencies:** Task 1.
 **Parallelizable:** No.
@@ -105,7 +105,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
    - Either way: any prose comment about "DBSF's stated advantage over min-max" / "DBSF clamps the outlier" must be removed (no longer true).
 
 **Files:**
-- `src/Strategos.Ontology.Tests/Retrieval/RankFusionDistributionBasedTests.cs`
+- `src/Bifrost.Ontology.Tests/Retrieval/RankFusionDistributionBasedTests.cs`
 
 **Dependencies:** Task 2.
 **Parallelizable:** No.
@@ -115,7 +115,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 ### Task 4: Verify property tests still hold
 **Phase:** RED (may pass without changes)
 
-1. **[RED]** Run `dotnet test src/Strategos.Ontology.Tests -- --treenode-filter "/*/*/RankFusionDistributionBasedPropertyTests/*"`.
+1. **[RED]** Run `dotnet test src/Bifrost.Ontology.Tests -- --treenode-filter "/*/*/RankFusionDistributionBasedPropertyTests/*"`.
    - **TranslationInvariance** — algebraically preserved (μ shifts by same constant; σ unchanged; normalized score identical). Expected pass.
    - **ScaleInvariance** — algebraically preserved (σ scales linearly with input; span = 6σ scales linearly; normalized identity holds). Expected pass.
    - **WeightMonotonicity** — preserved (weight is a post-normalization scalar). Expected pass.
@@ -125,7 +125,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
    - Adjust `RandomLists` seed range to exclude pathological pre-existing seeds (last resort; document why).
 
 **Files:**
-- `src/Strategos.Ontology.Tests/Retrieval/RankFusionDistributionBasedPropertyTests.cs` (only if a property test breaks)
+- `src/Bifrost.Ontology.Tests/Retrieval/RankFusionDistributionBasedPropertyTests.cs` (only if a property test breaks)
 
 **Dependencies:** Task 2.
 **Parallelizable:** Yes (with Task 3 — different test files, both read the new C# impl).
@@ -135,19 +135,19 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 ### Task 5: Refresh HybridMeta wire-shape snapshots
 **Phase:** RED → GREEN
 
-1. **[RED]** Run `dotnet test src/Strategos.Ontology.MCP.Tests -- --treenode-filter "/*/*/OntologyQueryToolHybridMetaSnapshotTests/*"`. DBSF score values appearing in `HybridMeta` wire output will differ from the verified snapshots. Tests expected to fail with Verify diffs.
+1. **[RED]** Run `dotnet test src/Bifrost.Ontology.MCP.Tests -- --treenode-filter "/*/*/OntologyQueryToolHybridMetaSnapshotTests/*"`. DBSF score values appearing in `HybridMeta` wire output will differ from the verified snapshots. Tests expected to fail with Verify diffs.
 
-2. **[GREEN]** Audit each `*.received.txt` produced under `src/Strategos.Ontology.MCP.Tests/snapshots/` (or equivalent path). For each:
+2. **[GREEN]** Audit each `*.received.txt` produced under `src/Bifrost.Ontology.MCP.Tests/snapshots/` (or equivalent path). For each:
    - Confirm the diff is **only** in DBSF-derived numeric fields (no shape change, no key reordering, no other behavior leakage).
    - Promote `*.received.txt` → `*.verified.txt`.
    - If any non-DBSF field changed unexpectedly, STOP and investigate (would indicate accidental contract break — violates C1).
 
    Re-run the MCP test suite → green.
 
-3. **[Negative check / C1 guard]** Run `dotnet test src/Strategos.Ontology.MCP.Tests --filter <2.5.0 OntologyQueryTool dense-only tests>` to confirm no diffs on the dense-only path. Per brief: zero diffs expected.
+3. **[Negative check / C1 guard]** Run `dotnet test src/Bifrost.Ontology.MCP.Tests --filter <2.5.0 OntologyQueryTool dense-only tests>` to confirm no diffs on the dense-only path. Per brief: zero diffs expected.
 
 **Files:**
-- `src/Strategos.Ontology.MCP.Tests/**/*.verified.txt` (snapshot refresh)
+- `src/Bifrost.Ontology.MCP.Tests/**/*.verified.txt` (snapshot refresh)
 - (no source changes expected)
 
 **Dependencies:** Task 2.
@@ -162,7 +162,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 
 2. **[GREEN]** Add to `.github/workflows/ci.yml` a new job `dbsf-parity-guard`:
    - Runs on `pull_request` + `push` to `main`.
-   - Triggered only when `scripts/regenerate-dbsf-oracle.py`, `scripts/requirements.txt`, `src/Strategos.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`, or `src/Strategos.Ontology/Retrieval/RankFusion.DistributionBased.cs` change (path filter — keeps unrelated PRs fast). If path filters aren't worth the complexity here, run unconditionally.
+   - Triggered only when `scripts/regenerate-dbsf-oracle.py`, `scripts/requirements.txt`, `src/Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`, or `src/Bifrost.Ontology/Retrieval/RankFusion.DistributionBased.cs` change (path filter — keeps unrelated PRs fast). If path filters aren't worth the complexity here, run unconditionally.
    - Steps: `actions/checkout@v4`; `actions/setup-python@v5` with Python 3.11; `python3 -m pip install -r scripts/requirements.txt`; `python3 scripts/regenerate-dbsf-oracle.py --check`.
    - Runner: same as `pack-verify` (`self-hosted`) OR `ubuntu-latest` if `self-hosted` doesn't have Python available — pick whichever already runs Python in this repo's CI. Default to `ubuntu-latest` unless self-hosted is required.
 
@@ -179,7 +179,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 ### Task 7: Reconcile design doc, CHANGELOG, fixtures README
 **Phase:** GREEN (pure docs; no test to fail first because there's no executable assertion — but the work is mechanically scope-gated by `grep`)
 
-1. **[GREEN]** Update `src/Strategos.Ontology.Tests/Retrieval/Fixtures/README.md`:
+1. **[GREEN]** Update `src/Bifrost.Ontology.Tests/Retrieval/Fixtures/README.md`:
    - Replace the "Manual run; not in CI" bullet with: "CI parity-guarded — see `.github/workflows/ci.yml#dbsf-parity-guard`. Regeneration is still manual (re-run after pin bump or fixture change); CI will reject any PR whose committed oracle diverges from `--check`."
    - Replace the "absorbs the minor float-ordering differences" sentence — the new oracle is qdrant's *literal output*; the 1e-9 tolerance now absorbs only C#↔Python floating-point reordering on identical algorithm.
 
@@ -193,7 +193,7 @@ PR #77 shipped `RankFusion.DistributionBased` with a stated "Qdrant DBSF parity 
 4. **[GREEN — verification]** Run `rg -i 'parity' src/ docs/ scripts/ CHANGELOG.md .github/` and inspect each hit. Every remaining mention must be either honest, qualified, or in a comment block that's clearly historical.
 
 **Files:**
-- `src/Strategos.Ontology.Tests/Retrieval/Fixtures/README.md`
+- `src/Bifrost.Ontology.Tests/Retrieval/Fixtures/README.md`
 - `docs/designs/2026-05-15-ontology-2-6-0-hybrid-retrieval.md`
 - `CHANGELOG.md`
 
@@ -226,8 +226,8 @@ Single branch, single PR. Tasks 3–7 can be done in any interleaved order after
 - **SC1** — Real-qdrant validator (or `--check` mode): all 6 queries pass after Task 1.
 - **SC2** — `rg "from qdrant_client.hybrid.fusion import distribution_based_score_fusion" scripts/regenerate-dbsf-oracle.py` returns 1 match after Task 1.
 - **SC3** — `.github/workflows/ci.yml` has a `dbsf-parity-guard` job; it's green on the PR after Task 6.
-- **SC4** — `dotnet test src/Strategos.Ontology.Tests` passes after Tasks 2–4.
-- **SC5** — `dotnet test src/Strategos.Ontology.MCP.Tests` passes after Task 5.
+- **SC4** — `dotnet test src/Bifrost.Ontology.Tests` passes after Tasks 2–4.
+- **SC5** — `dotnet test src/Bifrost.Ontology.MCP.Tests` passes after Task 5.
 - **SC6** — 2.5.0 OntologyQueryTool tests have zero diffs (no source touched in that path; verified during Task 5 negative-check).
 - **SC7** — `rg -i parity` returns only honest hits after Task 7.
 - **SC8** — Issue #79 closed on PR merge (synthesize phase).

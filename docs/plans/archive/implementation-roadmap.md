@@ -15,7 +15,7 @@ This document captures the complete implementation roadmap for the Strategos lib
 
 ```
 src/
-├── Strategos/                         # Runtime library
+├── Bifrost/                         # Runtime library
 │   ├── Strategos.csproj
 │   ├── GlobalUsings.cs
 │   ├── Abstractions/                         # Core contracts
@@ -61,7 +61,7 @@ src/
 │   └── Extensions/                           # DI extensions
 │       └── ServiceCollectionExtensions.cs    # DI registration
 │
-├── Strategos.Generators/              # Source generator (netstandard2.0)
+├── Bifrost.Generators/              # Source generator (netstandard2.0)
 │   ├── Strategos.Generators.csproj
 │   ├── WorkflowIncrementalGenerator.cs       # Main IIncrementalGenerator for [Workflow]
 │   ├── StateReducerIncrementalGenerator.cs   # IIncrementalGenerator for [WorkflowState] ✅
@@ -90,7 +90,7 @@ src/
 │   └── Polyfills/
 │       └── IsExternalInit.cs                 # netstandard2.0 polyfill
 │
-├── Strategos.Tests/                   # Unit tests (265 tests)
+├── Bifrost.Tests/                   # Unit tests (265 tests)
 │   ├── Strategos.Tests.csproj
 │   ├── GlobalUsings.cs
 │   ├── Abstractions/
@@ -116,7 +116,7 @@ src/
 │       ├── TestWorkflowState.cs
 │       └── TestSteps.cs
 │
-└── Strategos.Generators.Tests/        # Generator tests (377 tests)
+└── Bifrost.Generators.Tests/        # Generator tests (377 tests)
     ├── Strategos.Generators.Tests.csproj
     ├── GeneratorIntegrationTests.cs
     ├── FluentDslParserTests.cs                   # ✅ Extended for loop/branch extraction (8c)
@@ -769,7 +769,7 @@ src/
 #### Emitter Architecture
 
 ```
-src/Strategos.Generators/
+src/Bifrost.Generators/
 ├── Models/
 │   └── WorkflowModel.cs              # Shared IR for all emitters
 ├── Emitters/
@@ -997,9 +997,9 @@ A design critique identified several improvements for the source generator. This
 - Version 1 produces `{PascalName}Saga`; Version 2+ produces `{PascalName}SagaV{N}`
 
 **Files Modified:**
-- `src/Strategos/Attributes/WorkflowAttribute.cs`
-- `src/Strategos.Generators/Models/WorkflowModel.cs`
-- `src/Strategos.Generators/WorkflowIncrementalGenerator.cs`
+- `src/Bifrost/Attributes/WorkflowAttribute.cs`
+- `src/Bifrost.Generators/Models/WorkflowModel.cs`
+- `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs`
 
 **Tests Added:**
 - `WorkflowModelTests.cs` - Version defaults, SagaClassName for v1 and v2+
@@ -1029,10 +1029,10 @@ public static partial class ProcessOrderWorkflowV2 { }
 - Reducers: `public static partial class`
 
 **Files Modified:**
-- `src/Strategos.Generators/Emitters/CommandsEmitter.cs`
-- `src/Strategos.Generators/Emitters/EventsEmitter.cs`
-- `src/Strategos.Generators/Emitters/TransitionsEmitter.cs`
-- `src/Strategos.Generators/Emitters/StateReducerEmitter.cs`
+- `src/Bifrost.Generators/Emitters/CommandsEmitter.cs`
+- `src/Bifrost.Generators/Emitters/EventsEmitter.cs`
+- `src/Bifrost.Generators/Emitters/TransitionsEmitter.cs`
+- `src/Bifrost.Generators/Emitters/StateReducerEmitter.cs`
 
 **Tests Updated:**
 - All emitter unit tests updated to expect `partial` keyword
@@ -1091,7 +1091,7 @@ The following critique items were deferred to future milestones:
 - Generator now produces 5 artifacts per workflow
 
 **Files Modified:**
-- `src/Strategos.Generators/WorkflowIncrementalGenerator.cs`
+- `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs`
 
 **Generated Files:**
 | File | Content |
@@ -1352,32 +1352,32 @@ public sealed record WorkflowDefinition<TState> where TState : class, IWorkflowS
 
 | File | Pattern |
 |------|---------|
-| `src/Strategos/Primitives/Result.cs` | Immutable struct with factory methods |
-| `src/Strategos.Agents/Events/IProgressEvent.cs` | Event interface contract |
-| `src/Strategos.Agents/Orchestration/OrchestratorState.cs` | Enum with JsonConverter |
-| `src/Strategos.Agents/Sagas/Commands/WorkflowCommands.cs` | Command record patterns |
-| `src/Strategos.Agents/Sagas/WorkflowSaga.cs` | Wolverine saga structure |
-| `src/Strategos.Agents/Events/TaskPlanned.cs` | Event with [SagaIdentity] pattern |
-| `src/Strategos.Tests/Primitives/ResultTests.cs` | TUnit test patterns |
-| `src/Strategos.Generators/Models/WorkflowModel.cs` | Workflow generator IR (with Loops, Branches) |
-| `src/Strategos.Generators/Models/LoopModel.cs` | Loop construct model ✅ NEW |
-| `src/Strategos.Generators/Models/BranchModel.cs` | Branch construct model ✅ NEW |
-| `src/Strategos.Generators/Models/StateModel.cs` | State reducer generator IR ✅ |
-| `src/Strategos.Generators/Emitters/PhaseEnumEmitter.cs` | Emitter pattern reference |
-| `src/Strategos.Generators/Emitters/StateReducerEmitter.cs` | State reducer emitter ✅ |
-| `src/Strategos.Generators/Emitters/SagaEmitter.cs` | Wolverine saga emitter (Brain & Muscle) ✅ |
-| `src/Strategos.Generators/Emitters/WorkerHandlerEmitter.cs` | Worker handler generation ✅ NEW |
-| `src/Strategos.Generators/Emitters/ExtensionsEmitter.cs` | DI extensions generation ✅ NEW |
-| `src/Strategos.Generators/Models/StepModel.cs` | Step type info for DI ✅ NEW |
-| `src/Strategos.Generators/StateReducerIncrementalGenerator.cs` | ForAttributeWithMetadataName pattern ✅ |
-| `src/Strategos.Generators/Diagnostics/StateReducerDiagnostics.cs` | Diagnostic descriptor pattern ✅ |
-| `src/Strategos.Generators.Tests/Fixtures/GeneratorTestHelper.cs` | Generator test helper (generic) |
-| `src/Strategos.Generators.Tests/Fixtures/SourceTexts.cs` | Test source code constants |
-| `src/Strategos.Generators.Tests/Emitters/*UnitTests.cs` | Emitter unit test patterns |
-| `src/Strategos.Generators.Tests/StateReducerGeneratorIntegrationTests.cs` | Generator integration test pattern ✅ |
-| `src/Strategos.Generators.Tests/SagaEmitterIntegrationTests.cs` | Saga emitter integration tests ✅ |
-| `src/Strategos.Generators.Tests/WorkerHandlerIntegrationTests.cs` | Worker handler integration tests ✅ NEW |
-| `src/Strategos.Generators.Tests/ExtensionsIntegrationTests.cs` | Extensions integration tests ✅ NEW |
+| `src/Bifrost/Primitives/Result.cs` | Immutable struct with factory methods |
+| `src/Bifrost.Agents/Events/IProgressEvent.cs` | Event interface contract |
+| `src/Bifrost.Agents/Orchestration/OrchestratorState.cs` | Enum with JsonConverter |
+| `src/Bifrost.Agents/Sagas/Commands/WorkflowCommands.cs` | Command record patterns |
+| `src/Bifrost.Agents/Sagas/WorkflowSaga.cs` | Wolverine saga structure |
+| `src/Bifrost.Agents/Events/TaskPlanned.cs` | Event with [SagaIdentity] pattern |
+| `src/Bifrost.Tests/Primitives/ResultTests.cs` | TUnit test patterns |
+| `src/Bifrost.Generators/Models/WorkflowModel.cs` | Workflow generator IR (with Loops, Branches) |
+| `src/Bifrost.Generators/Models/LoopModel.cs` | Loop construct model ✅ NEW |
+| `src/Bifrost.Generators/Models/BranchModel.cs` | Branch construct model ✅ NEW |
+| `src/Bifrost.Generators/Models/StateModel.cs` | State reducer generator IR ✅ |
+| `src/Bifrost.Generators/Emitters/PhaseEnumEmitter.cs` | Emitter pattern reference |
+| `src/Bifrost.Generators/Emitters/StateReducerEmitter.cs` | State reducer emitter ✅ |
+| `src/Bifrost.Generators/Emitters/SagaEmitter.cs` | Wolverine saga emitter (Brain & Muscle) ✅ |
+| `src/Bifrost.Generators/Emitters/WorkerHandlerEmitter.cs` | Worker handler generation ✅ NEW |
+| `src/Bifrost.Generators/Emitters/ExtensionsEmitter.cs` | DI extensions generation ✅ NEW |
+| `src/Bifrost.Generators/Models/StepModel.cs` | Step type info for DI ✅ NEW |
+| `src/Bifrost.Generators/StateReducerIncrementalGenerator.cs` | ForAttributeWithMetadataName pattern ✅ |
+| `src/Bifrost.Generators/Diagnostics/StateReducerDiagnostics.cs` | Diagnostic descriptor pattern ✅ |
+| `src/Bifrost.Generators.Tests/Fixtures/GeneratorTestHelper.cs` | Generator test helper (generic) |
+| `src/Bifrost.Generators.Tests/Fixtures/SourceTexts.cs` | Test source code constants |
+| `src/Bifrost.Generators.Tests/Emitters/*UnitTests.cs` | Emitter unit test patterns |
+| `src/Bifrost.Generators.Tests/StateReducerGeneratorIntegrationTests.cs` | Generator integration test pattern ✅ |
+| `src/Bifrost.Generators.Tests/SagaEmitterIntegrationTests.cs` | Saga emitter integration tests ✅ |
+| `src/Bifrost.Generators.Tests/WorkerHandlerIntegrationTests.cs` | Worker handler integration tests ✅ NEW |
+| `src/Bifrost.Generators.Tests/ExtensionsIntegrationTests.cs` | Extensions integration tests ✅ NEW |
 | `docs/handlers.md` | Brain & Muscle pattern documentation |
 
 ---
@@ -2176,14 +2176,14 @@ WorkflowIncrementalGenerator
 
 | File | Change |
 |------|--------|
-| `src/Strategos/Abstractions/IStepConfiguration.cs` | Added `ValidateState` method signature |
-| `src/Strategos/Builders/StepConfigurationBuilder.cs` | Implemented `ValidateState` |
-| `src/Strategos.Generators/Models/StepModel.cs` | Added `ValidationPredicate`, `ValidationErrorMessage`, `HasValidation` |
-| `src/Strategos.Generators/Models/WorkflowModel.cs` | Added `HasAnyValidation` computed property |
-| `src/Strategos.Generators/FluentDslParser.cs` | Added `TryParseValidateState`, validation tracking |
-| `src/Strategos.Generators/Emitters/PhaseEnumEmitter.cs` | Conditional `ValidationFailed` phase |
-| `src/Strategos.Generators/Emitters/EventsEmitter.cs` | Conditional `{Name}ValidationFailed` event |
-| `src/Strategos.Generators/Emitters/SagaEmitter.cs` | Yield-based guard logic emission |
+| `src/Bifrost/Abstractions/IStepConfiguration.cs` | Added `ValidateState` method signature |
+| `src/Bifrost/Builders/StepConfigurationBuilder.cs` | Implemented `ValidateState` |
+| `src/Bifrost.Generators/Models/StepModel.cs` | Added `ValidationPredicate`, `ValidationErrorMessage`, `HasValidation` |
+| `src/Bifrost.Generators/Models/WorkflowModel.cs` | Added `HasAnyValidation` computed property |
+| `src/Bifrost.Generators/FluentDslParser.cs` | Added `TryParseValidateState`, validation tracking |
+| `src/Bifrost.Generators/Emitters/PhaseEnumEmitter.cs` | Conditional `ValidationFailed` phase |
+| `src/Bifrost.Generators/Emitters/EventsEmitter.cs` | Conditional `{Name}ValidationFailed` event |
+| `src/Bifrost.Generators/Emitters/SagaEmitter.cs` | Yield-based guard logic emission |
 
 #### Test Files Modified
 

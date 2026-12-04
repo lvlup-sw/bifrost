@@ -7,7 +7,7 @@ namespace Bifrost.DbsfOracle;
 
 internal static class Program
 {
-    private const string Fixture = "tests/Strategos.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json";
+    private const string Fixture = "tests/Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json";
 
     private static int Main(string[] args)
     {

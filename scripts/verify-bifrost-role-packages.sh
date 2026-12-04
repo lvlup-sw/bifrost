@@ -18,7 +18,7 @@ probe=$(mktemp -d)
 trap 'rm -rf -- "$probe"' EXIT
 
 if [[ -n $pilot_commit ]]; then
-  git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Strategos.PrAssurance | tar -x -C "$probe"
+  git -C "$repository" archive "$pilot_commit" samples/OrderExport samples/Bifrost.PrAssurance | tar -x -C "$probe"
 fi
 
 dotnet build "$repository/eng/Bifrost.PackageConsumers" -c Release
@@ -40,8 +40,10 @@ for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents; do
 done
 
 if [[ -n $pilot_commit ]]; then
-  for pilot in OrderExport Strategos.PrAssurance; do
-    project="$probe/samples/$pilot/$pilot.csproj"
+  for pilot in OrderExport Bifrost.PrAssurance; do
+    projects=("$probe/samples/$pilot/"*.csproj)
+    [[ ${#projects[@]} == 1 ]]
+    project=${projects[0]}
     dotnet restore "$project" --configfile "$probe/NuGet.Config" --packages "$probe/packages"
   done
 fi
@@ -52,5 +54,5 @@ if [[ -n $pilot_commit ]]; then
   STRATEGOS_SAMPLE_POSTGRES="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
     dotnet run --project "$probe/samples/OrderExport/OrderExport.csproj" -c Release --no-restore -- --verify
   STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_PR_ASSURANCE_CONN" \
-    dotnet run --project "$probe/samples/Strategos.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify
+    dotnet run --project "$probe/samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify
 fi

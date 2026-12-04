@@ -8,7 +8,7 @@ on:
 env:
   DOTNET_VERSION: '10.0.x'
   DOTNET_QUALITY: 'preview'
-  SOLUTION_PATH: 'strategos.slnx'
+  SOLUTION_PATH: 'bifrost.slnx'
 
 # Required for trusted publishing (OIDC)
 permissions:
@@ -97,7 +97,7 @@ jobs:
           probe="$(mktemp -d)"
           trap 'rm -rf "$probe"' EXIT
           cp ./product-archives/*.nupkg "$probe/"
-          dotnet pack src/Strategos.Contracts/Strategos.Contracts.csproj -c Release --no-build --output "$probe"
+          dotnet pack src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj -c Release --no-build --output "$probe"
           bash scripts/verify-generator-consumer-build.sh "$probe"
           bash scripts/verify-basileus-smoke.sh "$probe"
 

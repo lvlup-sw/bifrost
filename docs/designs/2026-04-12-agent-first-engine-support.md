@@ -692,20 +692,20 @@ var items = evaluator.Evaluate<WedgeFormation>(
 
 | File | Change |
 |---|---|
-| `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` | **NEW** — public evaluator class |
-| `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs` | Refactor — new constructors, delegate to evaluator |
-| `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs` | Add `Description` property |
-| `src/Strategos.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` | Add `Description` property |
-| `src/Strategos.Ontology/ResolvedCrossDomainLink.cs` | Add `Description` parameter |
-| `src/Strategos.Ontology/Builder/ILinkBuilder.cs` | Add `Description()` method |
-| `src/Strategos.Ontology/Builder/LinkBuilder.cs` | Implement `Description()` |
-| `src/Strategos.Ontology/Builder/ICrossDomainLinkBuilder.cs` | Add `Description()` method |
-| `src/Strategos.Ontology/Builder/CrossDomainLinkBuilder.cs` | Implement `Description()` |
-| `src/Strategos.Ontology/OntologyGraphBuilder.cs` | Thread description to `ResolvedCrossDomainLink` |
-| `src/Strategos.Ontology.MCP/OntologyExploreTool.cs` | Include descriptions in link/traversal output |
-| `tests/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` | **NEW** — evaluator test class |
-| `tests/Strategos.Ontology.Tests/Builder/*` | Extend link description tests |
-| `tests/Strategos.Ontology.MCP.Tests/*` | Extend explore tool tests |
+| `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` | **NEW** — public evaluator class |
+| `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs` | Refactor — new constructors, delegate to evaluator |
+| `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs` | Add `Description` property |
+| `src/Bifrost.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` | Add `Description` property |
+| `src/Bifrost.Ontology/ResolvedCrossDomainLink.cs` | Add `Description` parameter |
+| `src/Bifrost.Ontology/Builder/ILinkBuilder.cs` | Add `Description()` method |
+| `src/Bifrost.Ontology/Builder/LinkBuilder.cs` | Implement `Description()` |
+| `src/Bifrost.Ontology/Builder/ICrossDomainLinkBuilder.cs` | Add `Description()` method |
+| `src/Bifrost.Ontology/Builder/CrossDomainLinkBuilder.cs` | Implement `Description()` |
+| `src/Bifrost.Ontology/OntologyGraphBuilder.cs` | Thread description to `ResolvedCrossDomainLink` |
+| `src/Bifrost.Ontology.MCP/OntologyExploreTool.cs` | Include descriptions in link/traversal output |
+| `tests/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` | **NEW** — evaluator test class |
+| `tests/Bifrost.Ontology.Tests/Builder/*` | Extend link description tests |
+| `tests/Bifrost.Ontology.MCP.Tests/*` | Extend explore tool tests |
 
 ---
 

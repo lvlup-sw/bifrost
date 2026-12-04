@@ -25,7 +25,7 @@ The host derives the actor and tenant from its authenticated principal.
 | Find an original inbox or portable work ID | `SearchArchivedWorkAsync`, `ReadArchivedHistoryAsync` and `ReadArchivedActionAsync` |
 
 Continue an archive page with its original cursor. A replacement requires a native receipt and the original executable and effect evidence.
-The [HTTP host guide](src/Strategos.AspNetCore/README.md) lists the grants and registrations for each operation.
+The [HTTP host guide](src/Bifrost.AspNetCore/README.md) lists the grants and registrations for each operation.
 
 ### Security
 
@@ -413,7 +413,7 @@ and the import front-end read four closed enums as free strings.
 - `StepContext.IsCompensation` is now derived from `RollbackId` rather than an independent `init` property, so the pair can no longer disagree. Setting `IsCompensation` explicitly is a compile error; set `RollbackId` instead.
 - `CompensationConfiguration.WithTimeout` and the `Timeout` init accessor reject a deadline less than or equal to `TimeSpan.Zero` with `ArgumentOutOfRangeException`. `null` (use the generated default) is still allowed.
 - **Contracts 0.12.0 — compensation defaults and the typed-inverse rule are on the wire.** `CompensationConfiguration.requiredOnFailure` now carries `"default": true` in the emitted schema, and the rule that a typed `inverseAction` requires `requiredOnFailure = true` — previously enforced only by the `AGWF044` analyzer — is stated as a JSON Schema conditional (`if`/`then`) that any Draft 2020-12 validator enforces. `timeout` documents the 300-second inverse deadline the generated runtime applies when omitted.
-- **The Contracts schema-diff gate can fail again.** While the candidate `ContractsVersion` carried a pre-1.0 minor bump over the published baseline, every BREAKING change was reported as "allowed by the pre-1.0 minor version increment" and the gate exited 0 — the failing exit was unreachable for a product reason. Each BREAKING change must now also match an entry in `src/Strategos.Contracts/schemas/breaking-changes.allowlist.json` (exact file, path and message, with a version inside the compared window), and `contracts-schema-diff.yml` gained a second arm that diffs the pull request's merge base against head so a narrowing is compared against the versions the PR actually moves between.
+- **The Contracts schema-diff gate can fail again.** While the candidate `ContractsVersion` carried a pre-1.0 minor bump over the published baseline, every BREAKING change was reported as "allowed by the pre-1.0 minor version increment" and the gate exited 0 — the failing exit was unreachable for a product reason. Each BREAKING change must now also match an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json` (exact file, path and message, with a version inside the compared window), and `contracts-schema-diff.yml` gained a second arm that diffs the pull request's merge base against head so a narrowing is compared against the versions the PR actually moves between.
 - **`WorkflowDefinitionV1` v1 narrowing policy is stated on the contract.** `schemaVersion` is a pinned literal `1.0`; while the Contracts package is pre-1.0 a minor may narrow the document in place and every narrowing must be listed in the breaking-change allowlist; after 1.0 a breaking change requires a V2 root. The previous wording promised additive-only minors, which the pre-1.0 releases were not delivering.
 - **Contracts CHANGELOG correction.** The 0.12.0 compensation-identity bullet claimed the importer already rejected a blank `compensationStepType`. That was false for the empty string: `WireToModelBridge` guarded on `!string.IsNullOrEmpty` and silently dropped the entire compensation block, so a valid-looking document produced a saga with no compensation. It is now a build error.
 
@@ -748,7 +748,7 @@ the step that mints the push credential — (`vars.NUGET_USER`) instead of `secr
 **Supply-chain workflows (`ci/147-supply-chain-workflows`).** CodeQL, dependency-review, and
 TruffleHog land as new workflow files. Existing `ci.yml` org-reusable pins are untouched.
 
-**`sln` → `slnx` and pointer `CLAUDE.md` (`chore/147-slnx-claude-md`).** `src/strategos.slnx`
+**`sln` → `slnx` and pointer `CLAUDE.md` (`chore/147-slnx-claude-md`).** `src/bifrost.slnx`
 and `tests/basileus-smoke/Basileus.Smoke.slnx` replace the XML solutions; `SOLUTION_PATH` in
 publish and CI follows. `CLAUDE.md` defers to `AGENTS.md`.
 `LvlupTreatWarningsAsErrors` is not in this wave.
@@ -756,7 +756,7 @@ publish and CI follows. `CLAUDE.md` defers to `AGENTS.md`.
 **Merge note — `publish.yml`.** T4 (`ci/147-nuget-oidc-publish`) and T6
 (`chore/147-slnx-claude-md`) both edit `.github/workflows/publish.yml`. The weave must keep
 both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
-`SOLUTION_PATH: 'src/strategos.slnx'`.
+`SOLUTION_PATH: 'src/bifrost.slnx'`.
 
 ### Release engineering
 
@@ -943,7 +943,7 @@ surface, even when empty** — it forces deliberate author intent. The 7
 `IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`,
 `IStepConfiguration<TState>`) are a cross-product contract mirrored by
 exarchos's `strategos-api-mirror.test.ts`. They are baselined in
-`src/Strategos/PublicAPI/PublicAPI.Shipped.txt` and enforced by
+`src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
 `Microsoft.CodeAnalysis.PublicApiAnalyzers` (RS0016/RS0017). When a builder
 signature changes, the CI gate fails closed with the message:
 
@@ -985,7 +985,7 @@ object-with-two-endpoints that carries its own key and its own edge-attribute
 properties. A new analyzer diagnostic **`AONT209`** (error) fires on any residual
 edge-property authoring attempt and points to `Association<T>`.
 
-These types are not part of the `src/Strategos` builder PublicAPI baseline (which
+These types are not part of the `src/Bifrost` builder PublicAPI baseline (which
 is scoped to the 7 `Strategos.Builders` interfaces), so no `PublicAPI.*.txt`
 re-baseline is required. The ontology graph version hash changed: the `|EDGE|`
 framing was removed from `OntologyGraphHasher`, so cached graph versions will
@@ -1033,7 +1033,7 @@ remain registered but dormant (INV-5: ids are never reused).
   bulk edge ingestion (#115). The in-memory provider fulfils it with a per-request
   loop carrying the same eager-validation/self-loop/idempotency contract; the
   Npgsql provider throws `NotSupportedException` until #115 lands the batched DML.
-  These `Strategos.Ontology` types are not part of the `src/Strategos` builder
+  These `Strategos.Ontology` types are not part of the `src/Bifrost` builder
   PublicAPI baseline (scoped to the 7 `Strategos.Builders` interfaces), so no
   `PublicAPI.*.txt` re-baseline is required.
 - **R8 — pgvector iterative-scan knobs.** New `IterativeScanOptions` /
@@ -1130,7 +1130,7 @@ stream — no new mutation surface (INV-7).
     result carries `_meta` + `OutputSchema` (INV-3).
   - relate/unrelate stays gated through `OntologyActionTool` → `IActionDispatcher`; the
     read/traverse tools take no `IObjectSetWriter`. These ontology-MCP types are not part
-    of the `src/Strategos` builder PublicAPI baseline, so no `PublicAPI.*.txt` re-baseline
+    of the `src/Bifrost` builder PublicAPI baseline, so no `PublicAPI.*.txt` re-baseline
     is required.
 
 ### Changed
@@ -1144,7 +1144,7 @@ stream — no new mutation surface (INV-7).
   the configured provider and returns real rows. Every tool result still carries its
   `_meta` envelope and `OutputSchema` (INV-3). Hosts that called the tools previously
   saw only a stub echo; they must now register an `IObjectSetProvider` for the query
-  path. These hosting types are not part of the `src/Strategos` builder PublicAPI
+  path. These hosting types are not part of the `src/Bifrost` builder PublicAPI
   baseline, so no `PublicAPI.*.txt` re-baseline is required.
 
 ### Added — Fork-path step configuration (DR-17, #134)
@@ -1327,7 +1327,7 @@ var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
     .Build(chatClient);
 ```
 
-See `src/Strategos.Agents/README.md` for the canonical example and
+See `src/Bifrost.Agents/README.md` for the canonical example and
 `docs/designs/2026-05-17-strategos-agents-meai-10-5.md` for the
 design rationale.
 

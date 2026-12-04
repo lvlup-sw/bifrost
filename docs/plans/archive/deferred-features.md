@@ -49,7 +49,7 @@ This document catalogs all features from the Strategos design specification that
 > configuration member is **"done" only with a behavioral proof or a tracked deferral** —
 > a shape/golden test (one that asserts the *emitted source text*, not a *running saga*)
 > does **not** count as proof that a configuration lowers. Two mechanisms enforce this:
-> - **Parity guard** (`StepConfigParityTests`, `Strategos.Generators.Tests/Parity/`): reflects
+> - **Parity guard** (`StepConfigParityTests`, `Bifrost.Generators.Tests/Parity/`): reflects
 >   the full `IStepConfiguration<TState>` surface + the `StepConfigurationDefinition` IR
 >   fields and fails the build if any member is not classified as either **Lowered** (with a
 >   named behavioral compile-run-saga test that actually runs) or **Deferred**. Adding a

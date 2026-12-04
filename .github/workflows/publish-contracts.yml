@@ -140,7 +140,7 @@ jobs:
       - name: Publish the Zod/TypeScript package to npm
         # npm generates provenance automatically for a public package
         # published via OIDC from this public repository.
-        working-directory: src/Strategos.Contracts
+        working-directory: src/Bifrost.Platform.Contracts
         env:
           NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}
           NPM_INTEGRITY: ${{ steps.npm-package.outputs.integrity }}
@@ -167,7 +167,7 @@ jobs:
 
       - name: Publish the transition release to GitHub Packages
         if: github.ref_name == 'contracts-v0.17.0'
-        working-directory: src/Strategos.Contracts
+        working-directory: src/Bifrost.Platform.Contracts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}

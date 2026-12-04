@@ -13,7 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AgenticCoder\AgenticCoder.csproj" />
-    <ProjectReference Include="..\..\src\Strategos\Strategos.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost\Strategos.csproj" />
   </ItemGroup>
 
 </Project>

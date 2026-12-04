@@ -538,7 +538,7 @@ The engine is agent-first: not because it requires an agent, but because its abs
 
 - v1 MCP Agent Server design: `docs/designs/2026-04-11-mcp-agent-server.md`
 - v2 scope: [lvlup-sw/valkyrie#35](https://github.com/lvlup-sw/valkyrie/issues/35)
-- Strategos.Ontology: `../strategos/src/Strategos.Ontology/`
+- Strategos.Ontology: `../strategos/src/Bifrost.Ontology/`
 - Strategos ontology design: `../strategos/docs/designs/2026-02-24-ontology-layer.md`
 - ADR-001: Event Type Semantics: `docs/architecture/adr-001-event-type-semantics.md`
 - ADR-002: Command Type Semantics: `docs/architecture/adr-002-command-type-semantics.md`

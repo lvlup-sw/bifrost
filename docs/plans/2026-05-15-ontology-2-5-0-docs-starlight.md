@@ -215,7 +215,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 
 1. **RED:** Run build; assert `docs/dist/guide/ontology/index.html` does NOT exist.
 2. **GREEN:** Write the page using these sources:
-   - `src/Strategos.Ontology/README.md`
+   - `src/Bifrost.Ontology/README.md`
    - `docs/reference/platform-architecture.md` §4.14 (now at `docs/src/content/docs/reference/platform-architecture.md` after T06)
 
    Content: define an object type, register with `AddOntology<T>()`, query at runtime via `IOntologyQuery`. Code samples must compile against current Strategos.Ontology API.
@@ -231,7 +231,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Files:** `docs/src/content/docs/guide/ontology/similarity-search.md`
 
 1. **RED:** Build; `docs/dist/guide/ontology/similarity-search/index.html` does not exist.
-2. **GREEN:** Sources: `src/Strategos.Ontology.Npgsql/` source + `IObjectSetProvider.ExecuteSimilarityAsync` + `ISearchable`. Cover: defining `ISearchable` properties, `IEmbeddingProvider` registration, pgvector setup, distance metric selection.
+2. **GREEN:** Sources: `src/Bifrost.Ontology.Npgsql/` source + `IObjectSetProvider.ExecuteSimilarityAsync` + `ISearchable`. Cover: defining `ISearchable` properties, `IEmbeddingProvider` registration, pgvector setup, distance metric selection.
 3. **REFACTOR:** `PROSE_CLEAN`.
 
 **Verification gate:** `URL_RESOLVES guide/ontology/similarity-search/` AND `TERM_INDEXED "ExecuteSimilarityAsync"` AND `TERM_INDEXED "pgvector"` AND `PROSE_CLEAN`.
@@ -244,7 +244,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Files:** `docs/src/content/docs/guide/ontology/text-chunking.md`
 
 1. **RED:** Page absent from build output.
-2. **GREEN:** Sources: `src/Strategos.Ontology/Chunking/` + spec §4.14.8. Cover: `ITextChunker`, `SentenceBoundaryChunker`, `ChunkOptions` (`MaxTokens`, `OverlapTokens`).
+2. **GREEN:** Sources: `src/Bifrost.Ontology/Chunking/` + spec §4.14.8. Cover: `ITextChunker`, `SentenceBoundaryChunker`, `ChunkOptions` (`MaxTokens`, `OverlapTokens`).
 3. **REFACTOR:** `PROSE_CLEAN`.
 
 **Verification gate:** `URL_RESOLVES guide/ontology/text-chunking/` AND `TERM_INDEXED "SentenceBoundaryChunker"` AND `PROSE_CLEAN`.
@@ -272,7 +272,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Implements:** #37
 
 1. **RED:** Page absent.
-2. **GREEN:** Sources: `src/Strategos.Ontology/Sources/` + the design doc. Cover: `IOntologySource` extension contract, runtime `OntologyBuilder`, provenance metadata.
+2. **GREEN:** Sources: `src/Bifrost.Ontology/Sources/` + the design doc. Cover: `IOntologySource` extension contract, runtime `OntologyBuilder`, provenance metadata.
 3. **REFACTOR:** `PROSE_CLEAN`.
 
 **Verification gate:** `URL_RESOLVES guide/ontology/ontology-sources/` AND `TERM_INDEXED "IOntologySource"` AND `TERM_INDEXED "provenance"` AND `PROSE_CLEAN`.
@@ -300,7 +300,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Implements:** #38, #39
 
 1. **RED:** Page absent.
-2. **GREEN:** Sources: same design doc as T14, plus `src/Strategos.Ontology/` action dispatcher source. Cover: `DispatchReadOnlyAsync`, `.ReadOnly()` DSL, structured `ActionResult` constraint feedback, `IActionDispatchObserver`.
+2. **GREEN:** Sources: same design doc as T14, plus `src/Bifrost.Ontology/` action dispatcher source. Cover: `DispatchReadOnlyAsync`, `.ReadOnly()` DSL, structured `ActionResult` constraint feedback, `IActionDispatchObserver`.
 3. **REFACTOR:** `PROSE_CLEAN`.
 
 **Verification gate:** `URL_RESOLVES guide/ontology/read-only-dispatch/` AND `TERM_INDEXED "DispatchReadOnlyAsync"` AND `TERM_INDEXED "IActionDispatchObserver"` AND `PROSE_CLEAN`.
@@ -336,7 +336,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 1. **RED:** None of these three pages exist in build output.
 2. **GREEN:**
    - `index.md`: package map, links to guide.
-   - `ontology-query.md`: surface of `IOntologyQuery` sourced from XML doc comments on the interface in `src/Strategos.Ontology/IOntologyQuery.cs` (or wherever it lives). Include `GetObjectTypeNames<T>` and 2.5.0 additions.
+   - `ontology-query.md`: surface of `IOntologyQuery` sourced from XML doc comments on the interface in `src/Bifrost.Ontology/IOntologyQuery.cs` (or wherever it lives). Include `GetObjectTypeNames<T>` and 2.5.0 additions.
    - `object-set-provider.md`: `IObjectSetProvider`, `IObjectSetWriter`, `ObjectSetExpression`, `SimilarityExpression`, `FilterExpression`, `TraverseLinkExpression`.
 3. **REFACTOR:** `PROSE_CLEAN` on each.
 
@@ -386,7 +386,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Files:** `docs/src/content/docs/reference/ontology/npgsql.md`
 
 1. **RED:** Page absent.
-2. **GREEN:** Source: `src/Strategos.Ontology.Npgsql/README.md` + `PgVectorOptions.cs`. Cover: pgvector extension setup, `PgVectorOptions`, `EnsureSchemaAsync`, distance metrics, partitioning model.
+2. **GREEN:** Source: `src/Bifrost.Ontology.Npgsql/README.md` + `PgVectorOptions.cs`. Cover: pgvector extension setup, `PgVectorOptions`, `EnsureSchemaAsync`, distance metrics, partitioning model.
 3. **REFACTOR:** `PROSE_CLEAN`.
 
 **Verification gate:** `URL_RESOLVES reference/ontology/npgsql/` AND `TERM_INDEXED "PgVectorOptions"` AND `TERM_INDEXED "EnsureSchemaAsync"`.
@@ -408,9 +408,9 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 
 **Implements:** #43 (AONT200-series)
 
-1. **RED:** None of these URLs exist; running `grep -roh 'AONT[0-9]\{3\}' src/Strategos.Ontology* | sort -u` produces a code list with no docs counterpart.
+1. **RED:** None of these URLs exist; running `grep -roh 'AONT[0-9]\{3\}' src/Bifrost.Ontology* | sort -u` produces a code list with no docs counterpart.
 2. **GREEN:**
-   - **Code enumeration:** Run `grep -roh 'AONT[0-9]\{3\}' src/Strategos.Ontology src/Strategos.Ontology.Generators | sort -u`. For each code, locate its `DiagnosticDescriptor` to extract title, message format, severity, category.
+   - **Code enumeration:** Run `grep -roh 'AONT[0-9]\{3\}' src/Bifrost.Ontology src/Bifrost.Ontology.Generators | sort -u`. For each code, locate its `DiagnosticDescriptor` to extract title, message format, severity, category.
    - `index.md`: range overview (001-099 registration; 100-199 composition + links; 200-series drift). Pagefind tip for code lookup.
    - `aont-001-aont-099.md`: table — `Code | Severity | Description | Fix | Introduced In`. Currently: AONT001, 006, 017, 023, 035, 036, 037 + 002-005, 007-016, 018-022, 024-034 (all 001-037 from generators).
    - `aont-100-aont-199.md`: AONT040, 041, 042. Include note on `AONT041`: "May be relaxed once #32 ships a concrete consumer."
@@ -422,7 +422,7 @@ All tasks in Stream C are parallel-safe (distinct files) and depend on Stream B 
 **Verification gate:**
 - All four URLs resolve.
 - `TERM_INDEXED "AONT200"` AND `TERM_INDEXED "AONT041"` AND `TERM_INDEXED "AONT001"`.
-- Cross-check: `comm -23 <(grep -roh 'AONT[0-9]\{3\}' src/Strategos.Ontology* | sort -u) <(grep -roh 'AONT[0-9]\{3\}' docs/src/content/docs/reference/diagnostics/ | sort -u)` produces empty output (every source code is documented).
+- Cross-check: `comm -23 <(grep -roh 'AONT[0-9]\{3\}' src/Bifrost.Ontology* | sort -u) <(grep -roh 'AONT[0-9]\{3\}' docs/src/content/docs/reference/diagnostics/ | sort -u)` produces empty output (every source code is documented).
 - `PROSE_CLEAN`.
 **Dependencies:** T08
 **Parallelizable:** Yes (one task, but distinct from C/D files)

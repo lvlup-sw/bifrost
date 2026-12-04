@@ -223,9 +223,9 @@ New stable IDs on `AgentDiagnostics`: `AGAG007` (in-process tool-source resoluti
 
 ## Testing Strategy
 
-**Unit** (`Strategos.Agents.Tests/Unit/`): builder validation for `WithStreaming`/`WithToolSource` (DR-2, DR-9); `AgentToolSource` reflection over `[AgentTool]` (DR-8); diagnostic literals (DR-11); failure-path tests for `AGAG007`/`AGAG009` asserting `Diagnostic` and state reference-equality (DR-4, DR-8). `IChatClient` faked via in-test stub; internal collaborators real.
+**Unit** (`Bifrost.Agents.Tests/Unit/`): builder validation for `WithStreaming`/`WithToolSource` (DR-2, DR-9); `AgentToolSource` reflection over `[AgentTool]` (DR-8); diagnostic literals (DR-11); failure-path tests for `AGAG007`/`AGAG009` asserting `Diagnostic` and state reference-equality (DR-4, DR-8). `IChatClient` faked via in-test stub; internal collaborators real.
 
-**Integration** (`Strategos.Agents.Tests/Integration/`): the DR-12 real-chain gate — streaming + tool-source through the full pipeline, fake `IChatClient` at the bottom, no category filter.
+**Integration** (`Bifrost.Agents.Tests/Integration/`): the DR-12 real-chain gate — streaming + tool-source through the full pipeline, fake `IChatClient` at the bottom, no category filter.
 
 **Cross-product smoke** (`tests/basileus-smoke/`): the existing surface assertion plus the package-version bump; confirms the clean break compiles against the basileus-consumed surface.
 

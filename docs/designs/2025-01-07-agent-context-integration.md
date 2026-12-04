@@ -46,7 +46,7 @@ The generator validates context configuration at compile time and emits strongly
 Extend `StepModel` to carry context metadata:
 
 ```csharp
-// In Strategos.Generators/Models/StepModel.cs
+// In Bifrost.Generators/Models/StepModel.cs
 public record StepModel
 {
     // Existing properties...
@@ -136,7 +136,7 @@ internal sealed class AnalyzeDocumentContextAssembler
 #### IContextAssembler Interface
 
 ```csharp
-// In Strategos.Agents/Abstractions/IContextAssembler.cs
+// In Bifrost.Agents/Abstractions/IContextAssembler.cs
 namespace Strategos.Agents;
 
 public interface IContextAssembler<TState>
@@ -152,7 +152,7 @@ public interface IContextAssembler<TState>
 #### AssembledContext Model
 
 ```csharp
-// In Strategos.Agents/Models/AssembledContext.cs
+// In Bifrost.Agents/Models/AssembledContext.cs
 namespace Strategos.Agents;
 
 public sealed class AssembledContext
@@ -201,7 +201,7 @@ public record RetrievalResult(
 ### 4. AgentStepBase Implementation
 
 ```csharp
-// In Strategos.Agents/AgentStepBase.cs
+// In Bifrost.Agents/AgentStepBase.cs
 namespace Strategos.Agents;
 
 public abstract class AgentStepBase<TState> : IAgentStep<TState>
@@ -275,7 +275,7 @@ public abstract class AgentStepBase<TState> : IAgentStep<TState>
 ### 5. Typed Vector Search Adapter
 
 ```csharp
-// In Strategos.Rag/Abstractions/IVectorSearchAdapter.cs
+// In Bifrost.Rag/Abstractions/IVectorSearchAdapter.cs
 namespace Strategos.Rag;
 
 // Marker interface for collection registration

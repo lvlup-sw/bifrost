@@ -6,7 +6,7 @@ sidebar:
 
 Ontology graphs may be assembled from two contribution paths: hand-authored `DomainOntology.Define()` calls and external `IOntologySource` implementations that emit ontology events at startup. Both paths feed the same `OntologyGraphBuilder`, which composes their output, applies the DR-6 cross-provenance merge, and freezes a single `OntologyGraph`. The fluent DSL exposed during `Define()` is `IOntologyBuilder`.
 
-Namespace: `Strategos.Ontology.Builder` (DSL) and `Strategos.Ontology` (source/delta types). Source: `src/Strategos.Ontology/Builder/IOntologyBuilder.cs`, `src/Strategos.Ontology/Sources/`.
+Namespace: `Strategos.Ontology.Builder` (DSL) and `Strategos.Ontology` (source/delta types). Source: `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs`, `src/Bifrost.Ontology/Sources/`.
 
 ## IOntologySource
 

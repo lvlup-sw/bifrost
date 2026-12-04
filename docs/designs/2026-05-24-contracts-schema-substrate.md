@@ -32,9 +32,9 @@ Neither consumer depends on the other. The contract never depends on a consumer'
 
 ## The load-bearing finding: the workflow IR has two shapes, not one
 
-Issue #50 specifies "18 generated records 1:1 with `src/Strategos/Definitions/*.cs`, delete the hand-authored files." **This is not achievable as written**, and the design hinges on why. The hand-authored builder IR plays a role TypeSpec-generated POCOs structurally cannot:
+Issue #50 specifies "18 generated records 1:1 with `src/Bifrost/Definitions/*.cs`, delete the hand-authored files." **This is not achievable as written**, and the design hinges on why. The hand-authored builder IR plays a role TypeSpec-generated POCOs structurally cannot:
 
-| In `src/Strategos/Definitions/` today | Why it can't be a generated wire record |
+| In `src/Bifrost/Definitions/` today | Why it can't be a generated wire record |
 |---|---|
 | `WorkflowDefinition<TState> where TState : class, IWorkflowState` | TypeSpec emits **concrete** types. The generic root type cannot be generated at all. |
 | `StepDefinition.StepType : System.Type` | A live CLR handle the Roslyn SG reads to emit saga classes (**INV-1**). JSON carries a string moniker, not a `Type`. |
@@ -93,7 +93,7 @@ Scope confirmed: **core envelope + new ADR §4 families + in-repo consolidation.
 ## Build pipeline & C# emission (DIM-6, INV-6, INV-7)
 
 ```
-src/Strategos.Contracts/
+src/Bifrost.Platform.Contracts/
   Strategos.Contracts.csproj
   Events/     *.tsp        Workflow/   *.tsp        Diagnostics/  *.tsp   ← canonical
   tspconfig.yaml          (emitters: @typespec/json-schema + C#)
@@ -107,7 +107,7 @@ src/Strategos.Contracts/
 
 ## Hygiene & migration (DIM-5, the #50 swap correction)
 
-The workflow-IR leg does **not** delete `src/Strategos/Definitions/*.cs` — they are the builder, never a wire contract, and (per the finding) cannot be generated. Instead:
+The workflow-IR leg does **not** delete `src/Bifrost/Definitions/*.cs` — they are the builder, never a wire contract, and (per the finding) cannot be generated. Instead:
 
 - The generated `WorkflowDefinitionV1` and the projection are **net-new** alongside the untouched builder IR.
 - The single-source guarantee is **on the wire contract**: TypeSpec is the only authored source for `WorkflowDefinitionV1`; CI's codegen-guard fails if `Generated/*.cs` or `schemas/*.json` are hand-edited (DIM-6: generated output is emitter-owned).

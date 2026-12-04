@@ -6,7 +6,7 @@ sidebar:
 
 `LevelUp.Strategos.Ontology.Npgsql` is a PostgreSQL-backed implementation of `IObjectSetProvider` and `IObjectSetWriter`, using the [`pgvector`](https://github.com/pgvector/pgvector) extension for similarity search. Objects are stored as JSONB rows with an optional dense-vector column for similarity queries; reads route through the same `ObjectSetExpression` tree as every other backend.
 
-Namespace: `Strategos.Ontology.Npgsql`. Source: `src/Strategos.Ontology.Npgsql/`.
+Namespace: `Strategos.Ontology.Npgsql`. Source: `src/Bifrost.Ontology.Npgsql/`.
 
 ## Prerequisites
 

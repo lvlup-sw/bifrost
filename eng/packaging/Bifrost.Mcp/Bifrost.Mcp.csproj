@@ -10,7 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <ProjectReference Include="../../../src/Strategos.Ontology.MCP.Hosting/Strategos.Ontology.MCP.Hosting.csproj" PrivateAssets="none" />
-    <ProjectReference Include="../../../src/Strategos.Agents.Mcp/Strategos.Agents.Mcp.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost.Ontology.MCP.Hosting/Strategos.Ontology.MCP.Hosting.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj" PrivateAssets="none" />
   </ItemGroup>
 </Project>

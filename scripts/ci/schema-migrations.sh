@@ -8,7 +8,7 @@ set -euo pipefail
 engine=${SCHEMA_TEST_ENGINE:-docker}
 pg=("$engine" exec -i "$SCHEMA_TEST_CONTAINER")
 root=$(git rev-parse --show-toplevel)
-fixtures="$root/tests/Strategos.Durable.Tests/Fixtures/SchemaBeforeEf"
+fixtures="$root/tests/Bifrost.Durable.Tests/Fixtures/SchemaBeforeEf"
 suffix="${BASHPID}_$RANDOM"
 template_db="bifrost_schema_template_$suffix"
 candidate_db="bifrost_schema_candidate_$suffix"
@@ -165,4 +165,4 @@ sql "$candidate_db" -c "SET ROLE $test_role; INSERT INTO strategos_allocation.ge
 echo "Verified concurrent apply, drift, invalid histories, atomic retry and DML-only access."
 SCHEMA_TEST_OWNER_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
 SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" \
-    dotnet "$root/tests/Strategos.Durable.Tests/bin/Release/net10.0/Strategos.Durable.Tests.dll" --treenode-filter '/*/*/DmlOnlySchemaHostTests/*'
+    dotnet "$root/tests/Bifrost.Durable.Tests/bin/Release/net10.0/Strategos.Durable.Tests.dll" --treenode-filter '/*/*/DmlOnlySchemaHostTests/*'
