@@ -151,11 +151,22 @@ internal static class ExpressionTranslator
         return $"{lhs} {sqlOp} {paramName}";
     }
 
+    // The scoped MCP binder uses a direct string inequality call for null-safe
+    // caller predicates. Existing typed or policy binary expressions keep their SQL.
     // Only ordinal string.Contains(string) is a substring test. Collection
     // membership and comparison overloads cannot be translated with LIKE.
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static string TranslateMethodCall(MethodCallExpression methodCall, ParameterExpression param, List<SqlParameter> parameters)
     {
+        if (methodCall.Method is { DeclaringType: var type, Name: "op_Inequality", IsStatic: true, IsSpecialName: true }
+            && type == typeof(string) && methodCall.Arguments.Count == 2
+            && methodCall.Arguments[1] is ConstantExpression { Value: string } literal)
+        {
+            var equality = Expression.Equal(methodCall.Arguments[0], literal);
+            var comparison = TranslateBinary(equality, param, parameters);
+            return $"(({comparison}) IS NOT TRUE)";
+        }
+
         if (methodCall.Method.DeclaringType == typeof(string)
             && methodCall.Method.Name == nameof(string.Contains)
             && methodCall.Object is MemberExpression member

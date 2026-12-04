@@ -29,7 +29,7 @@ public sealed record TestOrder : Strategos.Ontology.ObjectSets.ISearchable
     public float[] Embedding { get; init; } = [0, 1, 0];
 }
 
-public sealed record PageDocument(string Id, string Tenant, string Owner, string Category);
+public sealed record PageDocument(string Id, string Tenant, string Owner, string? Category);
 
 public sealed record TestPositionOrder(string Id, string Tenant, string Owner, TestPosition Position, TestOrder Order, string Note);
 
@@ -124,7 +124,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
         builder.Object<PageDocument>(obj =>
         {
             obj.Key(row => row.Id);
-            obj.Property(row => row.Category);
+            obj.Property(row => row.Category!);
         });
 
         builder.Association<TestPositionOrder>("TestPositionOrder", association =>

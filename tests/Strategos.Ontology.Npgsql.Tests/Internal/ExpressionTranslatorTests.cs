@@ -58,6 +58,13 @@ public class ExpressionTranslatorTests
         var result = ExpressionTranslator.Translate(filter);
 
         await Assert.That(result.WhereClause).IsEqualTo("data->>'Name' != @p0");
+
+        var comparison = (BinaryExpression)predicate.Body;
+        var directCall = Expression.Call(comparison.Method!, comparison.Left, comparison.Right);
+        var callerPredicate = Expression.Lambda<Func<TestEntity, bool>>(directCall, predicate.Parameters);
+        var caller = ExpressionTranslator.Translate(new FilterExpression(root, callerPredicate));
+        await Assert.That(caller.WhereClause).IsEqualTo("((data->>'Name' = @p0) IS NOT TRUE)");
+        await Assert.That(caller.Parameters[0].Value).IsEqualTo("bar");
     }
 
     [Test]

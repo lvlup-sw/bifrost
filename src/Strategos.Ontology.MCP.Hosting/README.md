@@ -105,12 +105,14 @@ require a fresh first page. A provider without scoped association reads keeps
 the tool unavailable.
 
 An `ontology_query` filter compares declared, stored properties. Use
-single-quoted equality for strings, such as `Symbol == 'AAPL'`. For decimal
+single-quoted equality or inequality for strings, such as `Symbol == 'AAPL'`
+or `Symbol != 'AAPL'`. For decimal
 properties use `==`, `<`, `<=`, `>`, or `>=` with an unquoted fixed-point
 literal, such as `Amount > 0`. The literal must be exactly representable as a
 .NET decimal. Combine comparisons with `&&` and `||`. Conjunctions bind more
-tightly than disjunctions. Parentheses and negation are outside this grammar.
-An operator inside a quoted string is part of the string value.
+tightly than disjunctions unless parentheses group the comparisons explicitly.
+Groups can be nested up to 16 levels. A null string differs from a quoted value. An operator or parenthesis inside a quoted string is part of its
+value.
 
 Structural reads apply the filter to the root before traversing any link.
 Semantic reads apply it before either ranking leg. For a structural query

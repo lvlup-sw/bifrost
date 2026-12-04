@@ -96,8 +96,8 @@ public static class OntologyServerToolFactory
                 ? descriptor with
                 {
                     Description = "Query visible objects by type and domain. The optional filter compares declared stored properties. "
-                        + "Use string equality such as Symbol == 'AAPL' or a decimal comparison such as Amount > 0. "
-                        + "Join comparisons with && or ||. For a structural direct link, targetFilter filters the linked objects. "
+                        + "Use Symbol == 'AAPL' or Symbol != 'AAPL' for strings, or a decimal comparison such as Amount > 0. "
+                        + "Join comparisons with && or || and group with parentheses. For a structural direct link, targetFilter filters the linked objects. "
                         + "Use Properties for ordinary results. Use LinkedObjects with one "
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "

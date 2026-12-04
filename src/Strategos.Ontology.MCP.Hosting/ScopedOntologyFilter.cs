@@ -11,6 +11,8 @@ namespace Strategos.Ontology.MCP.Hosting;
 
 internal static class ScopedOntologyFilter
 {
+    private const int MaxGroupDepth = 16;
+
     [RequiresDynamicCode("Runtime descriptor types are required by the MCP host.")]
     [RequiresUnreferencedCode("The filter reads a declared property of a runtime ontology type.")]
     internal static LambdaExpression? Bind(ObjectTypeDescriptor descriptor, string? filter)
@@ -27,7 +29,14 @@ internal static class ScopedOntologyFilter
 
         RequireFilterText(filter);
         var row = Expression.Parameter(type, "row");
-        return Expression.Lambda(BindPredicate(descriptor, row, filter), row);
+        int position = 0;
+        var predicate = BindPredicate(descriptor, row, filter, ref position, depth: 0);
+        if (position != filter.Length)
+        {
+            throw Unsupported();
+        }
+
+        return Expression.Lambda(predicate, row);
     }
 
     internal static string RequireSourceId(ObjectTypeDescriptor descriptor, string? filter)
@@ -47,45 +56,86 @@ internal static class ScopedOntologyFilter
     }
 
     [RequiresUnreferencedCode("The filter reads a declared property of a runtime ontology type.")]
-    private static Expression BindPredicate(ObjectTypeDescriptor descriptor, ParameterExpression row, string filter)
+    private static Expression BindPredicate(
+        ObjectTypeDescriptor descriptor, ParameterExpression row, string filter, ref int position, int depth)
     {
         Expression? alternatives = null;
         Expression? conjunction = null;
-        bool quoted = false;
-        int start = 0;
-        for (int index = 0; index < filter.Length; index++)
+        while (true)
         {
-            char next = filter[index];
-            if (next == '\'')
+            var term = BindTerm(descriptor, row, filter, ref position, depth);
+            conjunction = Append(conjunction, term, ExpressionType.AndAlso);
+            if (position == filter.Length || filter[position] == ')')
             {
-                quoted = !quoted;
+                return Append(alternatives, conjunction, ExpressionType.OrElse);
             }
 
-            if (quoted || next is not ('&' or '|'))
-            {
-                continue;
-            }
-
-            if (index + 1 == filter.Length || filter[index + 1] != next)
+            char operation = filter[position];
+            if (operation is not ('&' or '|') || position + 1 == filter.Length || filter[position + 1] != operation)
             {
                 throw Unsupported();
             }
 
-            var comparison = BindComparison(descriptor, row, filter[start..index]);
-            conjunction = Append(conjunction, comparison, ExpressionType.AndAlso);
-            if (next == '|')
+            if (operation == '|')
             {
                 alternatives = Append(alternatives, conjunction, ExpressionType.OrElse);
                 conjunction = null;
             }
 
-            index++;
-            start = index + 1;
+            position += 2;
+        }
+    }
+
+    [RequiresUnreferencedCode("The filter reads a declared property of a runtime ontology type.")]
+    private static Expression BindTerm(
+        ObjectTypeDescriptor descriptor, ParameterExpression row, string filter, ref int position, int depth)
+    {
+        SkipWhitespace(filter, ref position);
+        if (position < filter.Length && filter[position] == '(')
+        {
+            if (depth == MaxGroupDepth)
+            {
+                throw Unsupported();
+            }
+
+            position++;
+            var group = BindPredicate(descriptor, row, filter, ref position, depth + 1);
+            if (position == filter.Length || filter[position] != ')')
+            {
+                throw Unsupported();
+            }
+
+            position++;
+            SkipWhitespace(filter, ref position);
+            return group;
         }
 
-        var last = BindComparison(descriptor, row, filter[start..]);
-        var finalClause = Append(conjunction, last, ExpressionType.AndAlso);
-        return Append(alternatives, finalClause, ExpressionType.OrElse);
+        int start = position;
+        bool quoted = false;
+        while (position < filter.Length)
+        {
+            char current = filter[position];
+            if (current == '\'')
+            {
+                quoted = !quoted;
+            }
+            else if (!quoted && current is '(' or ')' or '&' or '|')
+            {
+                break;
+            }
+
+            position++;
+        }
+
+        return BindComparison(descriptor, row, filter[start..position]);
+    }
+
+    private static void SkipWhitespace(string filter, ref int position)
+    {
+        while (position < filter.Length && char.IsWhiteSpace(filter[position]))
+        {
+            position++;
+        }
     }
 
     private static Expression Append(Expression? left, Expression right, ExpressionType operation) =>
@@ -106,11 +156,14 @@ internal static class ScopedOntologyFilter
 
         var value = propertyType switch
         {
-            _ when propertyType == typeof(string) && comparison == ExpressionType.Equal => Expression.Constant(ReadString(literal)),
-            _ when propertyType == typeof(decimal) => Expression.Constant(ReadDecimal(literal)),
+            _ when propertyType == typeof(string) && comparison is ExpressionType.Equal or ExpressionType.NotEqual => Expression.Constant(ReadString(literal)),
+            _ when propertyType == typeof(decimal) && comparison != ExpressionType.NotEqual => Expression.Constant(ReadDecimal(literal)),
             _ => throw Unsupported(),
         };
-        return Expression.MakeBinary(comparison, Expression.Property(row, property), value);
+        var bound = Expression.MakeBinary(comparison, Expression.Property(row, property), value);
+        return comparison == ExpressionType.NotEqual
+            ? Expression.Call(bound.Method ?? throw Unsupported(), bound.Left, bound.Right)
+            : bound;
     }
 
     private static void RequireFilterText(string filter)
@@ -123,7 +176,7 @@ internal static class ScopedOntologyFilter
 
     private static (string Name, ExpressionType Comparison, string Literal) ReadComparison(string filter)
     {
-        int separator = filter.AsSpan().IndexOfAny('=', '<', '>');
+        int separator = filter.AsSpan().IndexOfAny("=!<>");
         if (separator < 1 || separator == filter.Length - 1)
         {
             throw Unsupported();
@@ -133,6 +186,7 @@ internal static class ScopedOntologyFilter
         var comparison = (filter[separator], hasEquals) switch
         {
             ('=', true) => ExpressionType.Equal,
+            ('!', true) => ExpressionType.NotEqual,
             ('<', false) => ExpressionType.LessThan,
             ('<', true) => ExpressionType.LessThanOrEqual,
             ('>', false) => ExpressionType.GreaterThan,
@@ -182,5 +236,5 @@ internal static class ScopedOntologyFilter
     }
 
     private static McpProtocolException Unsupported() =>
-        new("A scoped filter requires declared stored property comparisons with string equality or decimal operators. Join comparisons with && or ||.", McpErrorCode.InvalidParams);
+        new("A scoped filter requires declared stored property comparisons with string equality or inequality, or decimal operators. Combine comparisons with &&, ||, and parentheses.", McpErrorCode.InvalidParams);
 }

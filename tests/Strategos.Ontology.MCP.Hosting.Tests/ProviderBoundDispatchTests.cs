@@ -509,7 +509,9 @@ public sealed partial class ProviderBoundDispatchTests
             .Select(index => new PageDocument($"page-{index:D3}", "north", "reviewer", "primary"))
             .Append(new PageDocument("page-!other-tenant", "south", "reviewer", "primary"))
             .Append(new PageDocument("page-!other-actor", "north", "second", "primary"))
-            .Append(new PageDocument("page-!other-filter", "north", "reviewer", "compound && literal || value"))
+            .Append(new PageDocument("page-!other-filter", "north", "reviewer", "(compound && literal) || value != x"))
+            .Append(new PageDocument("page-!null-label", "north", "reviewer", null))
+            .Append(new PageDocument("page-!other-tenant-null", "south", "reviewer", null))
             .ToArray();
         await rows.StoreBatchAsync("PageDocument", documents);
         foreach (var document in documents)
@@ -733,7 +735,7 @@ public sealed partial class ProviderBoundDispatchTests
     private static async Task<Dictionary<string, object?>> VerifyScopedContinuationAsync(McpClient client)
     {
         var query = new Dictionary<string, object?>
-            { ["objectType"] = "PageDocument", ["domain"] = "trading", ["filter"] = "Category == 'primary' || Category == 'unused'" };
+            { ["objectType"] = "PageDocument", ["domain"] = "trading", ["filter"] = "(Category == 'primary' || Category == 'unused') && Category != 'unused'" };
         var first = (await client.CallToolAsync("ontology_query", query)).StructuredContent!.Value;
         await Assert.That(first.GetProperty("truncated").GetBoolean()).IsTrue();
         await Assert.That(first.GetProperty("items").GetArrayLength()).IsEqualTo(100);
@@ -792,8 +794,12 @@ public sealed partial class ProviderBoundDispatchTests
         {
             ["filter"] = "Quantity > 10.25",
             ["traverseLink"] = "Documents",
-            ["targetFilter"] = "Category == 'primary' || Category == 'secondary' && Category == 'unused'",
+            ["targetFilter"] = "(Category == 'primary' || Category == 'secondary') && Category != 'secondary'",
         };
+        var otherCategories = await Query(new(page) { ["targetFilter"] = "Category != 'primary'" });
+        await Assert.That(otherCategories.GetProperty("items").EnumerateArray().Select(item => item.GetProperty("id").GetString()!))
+            .IsEquivalentTo(new[] { "page-!other-filter", "page-!null-label" });
+
         var first = await Query(page);
         await Assert.That(first.GetProperty("items").GetArrayLength()).IsEqualTo(100);
         var continuation = new Dictionary<string, object?>(page) { ["cursor"] = first.GetProperty("nextCursor").GetString() };
@@ -994,7 +1000,7 @@ public sealed partial class ProviderBoundDispatchTests
             await Assert.That(semantic.GetProperty("scores").GetArrayLength()).IsEqualTo(0);
         }
 
-        foreach (string invalid in new[] { "Symbol != 'NORTH-REVIEWER'", "Quantity == '0'", "Owner == 'reviewer'", "Symbol == NORTH" })
+        foreach (string invalid in new[] { "Symbol ! 'NORTH-REVIEWER'", "Quantity == '0'", "Owner == 'reviewer'", "Symbol == NORTH" })
         {
             await Assert.ThrowsAsync<McpProtocolException>(() =>
                 client.CallToolAsync("ontology_query", new Dictionary<string, object?>(options) { ["filter"] = invalid }).AsTask());
@@ -1084,21 +1090,45 @@ public sealed partial class ProviderBoundDispatchTests
         await Assert.That(ranked.GetArrayLength()).IsEqualTo(1);
         await Assert.That(ranked[0].GetProperty("symbol").GetString()).IsEqualTo("NORTH-BLOCKED-MUTATION");
 
+        var grouped = new Dictionary<string, object?>(query)
+        {
+            ["filter"] = "((Symbol == 'NORTH-REVIEWER' || Quantity >= 100) && Quantity > 11) || Symbol != 'NORTH-REVIEWER' && Quantity < 13",
+        };
+        var compound = await Query(grouped);
+        await Assert.That(compound.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(compound[0].GetProperty("symbol").GetString()).IsEqualTo("NORTH-BLOCKED-MUTATION");
+        var focused = await Query(new(grouped) { ["semanticQuery"] = "NORTH", ["topK"] = 1 });
+        await Assert.That(focused.GetArrayLength()).IsEqualTo(1);
+        await Assert.That(focused[0].GetProperty("symbol").GetString()).IsEqualTo("NORTH-BLOCKED-MUTATION");
+
         var quoted = await Query(new(query)
         {
             ["objectType"] = "PageDocument",
-            ["filter"] = "Category == 'compound && literal || value' || Category == 'unused'",
+            ["filter"] = "Category == '(compound && literal) || value != x' || Category == 'unused'",
         });
         await Assert.That(quoted.GetArrayLength()).IsEqualTo(1);
         await Assert.That(quoted[0].GetProperty("id").GetString()).IsEqualTo("page-!other-filter");
 
+        var optional = await Query(new(query) { ["objectType"] = "PageDocument", ["filter"] = "Category != 'primary'" });
+        await Assert.That(optional.EnumerateArray().Select(item => item.GetProperty("id").GetString()!))
+            .IsEquivalentTo(new[] { "page-!other-filter", "page-!null-label" });
+
+        string deepest = new string('(', 16) + "Quantity >= 10.25" + new string(')', 16);
+        await Assert.That((await Query(new(query) { ["filter"] = deepest })).GetArrayLength()).IsEqualTo(2);
+
         string[] invalidFilters =
         [
+            "(" + deepest + ")",
+            "()",
+            "!(Quantity < 100)",
             "Quantity > 10.25 & Quantity < 100",
             "Quantity > 10.25 &&& Quantity < 100",
             "Quantity > 10.25 ||",
-            "Quantity > 10.25 || (Quantity < 100)",
-            "Quantity > 10.25 || Owner == 'reviewer'",
+            "Quantity > 10.25 || (Quantity < 100",
+            "(Quantity < 100))",
+            "(Quantity < 100)(Quantity > 0)",
+            "Quantity != 10.25",
+            "Quantity > 10.25 || (Owner == 'reviewer')",
         ];
         foreach (var filter in invalidFilters)
         {
