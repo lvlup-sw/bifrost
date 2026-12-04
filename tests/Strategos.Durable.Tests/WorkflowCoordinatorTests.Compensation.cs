@@ -79,6 +79,32 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     [Test]
+    public async Task CompensationRequiresAPendingVisitMatchingThePinnedJobContract()
+    {
+        await using var fixture = await Fixture.StartAsync();
+        var run = fixture.NewRun();
+        var intent = (await fixture.Coordinator.StartAsync(run, Json(0), Inputs(DateTimeOffset.UtcNow.AddMinutes(5))))!;
+        var work = (await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Receipt!;
+        var lease = (await fixture.ClaimAsync(run.Tenant, work.WorkId))!;
+        var outcome = await fixture.Writer.CompleteAsync(intent.Address, work.WorkId, lease.LeaseId,
+            new(AllocationOutcomeKind.Succeeded), new(Schema, Json(9)));
+        var proof = new OutcomeNotification(intent.Address, work.WorkId, outcome.Receipt!.Revision);
+        fixture.ProveEffect(proof);
+
+        var original = (await fixture.ReadVisitAsync(intent.InvocationId))!;
+        using (var change = fixture.Documents.LightweightSession())
+        {
+            change.Store(original with { Visit = original.Visit with { Intent = intent with { InputSchema = "different.input" } } });
+            await change.SaveChangesAsync();
+        }
+
+        var denied = await fixture.Coordinator.CancelAndCompensateAsync(intent.Run, CompensationRequest(proof));
+        await Assert.That(denied.Receipt).IsNull();
+        await Assert.That((await fixture.ReadRunAsync(run))!.CurrentInvocation).IsEqualTo(intent.InvocationId);
+        await Assert.That((await fixture.ReadVisitAsync(intent.InvocationId))!.Visit.CancellationRequested).IsFalse();
+    }
+
+    [Test]
     public async Task NewerGenerationFencesTheFirstCompensationOfItsPriorVisit()
     {
         await using var fixture = await Fixture.StartAsync();

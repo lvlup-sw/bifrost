@@ -120,9 +120,16 @@ public sealed partial class DurableCoordinator
             }
 
             JsonElement state = document.State;
-            if (awaiting && execution.Table.FindEdge(visit.Visit.Intent.Node, EdgeKind.Success)?.Function is { } reducer)
+            if (awaiting)
             {
-                state = execution.Bindings.Invoke(reducer, [state, original.Result]);
+                var selected = execution.Planner.Plan(notice,
+                    new ContinuationObservation(document.Revision, observed.ActiveGeneration, visit.Visit, state, receipt.Revision, original));
+                if (selected is not { Disposition: ContinuationDisposition.Selected, Mutation: { } mutation })
+                {
+                    return new(false, Reason: "The committed success does not match the pinned workflow transition.");
+                }
+
+                state = mutation.State;
             }
 
             var input = JsonSerializer.SerializeToElement(
