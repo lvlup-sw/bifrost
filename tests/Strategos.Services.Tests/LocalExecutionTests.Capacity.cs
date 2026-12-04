@@ -79,10 +79,64 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
+    public async Task FifoReleasesExactlyOneWaitingProducerForEachFreedPendingSlot()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var fixture = Compile(PoolOrdering.FirstInFirstOut);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var nextEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseNext = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var executed = new ConcurrentQueue<string>();
+        var worker = Bind(fixture, async (_, input, ct) =>
+        {
+            executed.Enqueue(input);
+            if (input == "running")
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(Timeout, ct);
+            }
+            else if (input == "queued1")
+            {
+                nextEntered.TrySetResult();
+                await releaseNext.Task.WaitAsync(Timeout, ct);
+            }
+
+            return input;
+        });
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest,
+            Limits(2, 2, 1), clock);
+        try
+        {
+            var running = local.TryDispatch(fixture.First, Request("t", "running", clock));
+            await entered.Task.WaitAsync(Timeout);
+            var first = local.TryDispatch(fixture.First, Request("t", "queued1", clock));
+            var second = local.TryDispatch(fixture.First, Request("t", "queued2", clock));
+            var writers = new[] { "w1", "w2" }.Select(input =>
+                local.DispatchAsync(fixture.First, Request("t", input, clock)).AsTask()).ToArray();
+            await Assert.That(writers.Any(task => task.IsCompleted)).IsFalse();
+            release.SetResult();
+            await nextEntered.Task.WaitAsync(Timeout);
+            var admitted = await Task.WhenAny(writers).WaitAsync(Timeout);
+            await Assert.That((await admitted).Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            await Assert.That(writers.Count(task => task.IsCompleted)).IsEqualTo(1);
+            releaseNext.SetResult();
+            await Task.WhenAll((await Task.WhenAll(writers).WaitAsync(Timeout)).Append(first).Append(second).Append(running).Select(Completion));
+            await Assert.That(executed.Count).IsEqualTo(5);
+            await Assert.That(executed.Distinct().Count()).IsEqualTo(5);
+        }
+        finally
+        {
+            release.TrySetResult();
+            releaseNext.TrySetResult();
+        }
+    }
+
+    [Test]
     public async Task BoundedAdmissionWaitsForCapacityAndResolvesCancellationDeadlineAndDrain()
     {
         var clock = new FakeTimeProvider(Start);
-        var fixture = Compile();
+        var fixture = Compile(PoolOrdering.FirstInFirstOut);
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest,
             Limits(2, 1, 1), clock);
         local.SetPoolConcurrencyTarget("shared", 0);
