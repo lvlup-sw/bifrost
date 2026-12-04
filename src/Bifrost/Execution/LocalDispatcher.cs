@@ -136,14 +136,14 @@ public sealed class LocalDispatcher : IAsyncDisposable
             throw new ArgumentException("A retained local command must fit within one MiB.", nameof(request));
         }
 
-        var original = request with { Input = default! };
+        var original = request with { Input = default!, ResultSnapshot = null };
         var effect = request.EffectId ?? request.InvocationId;
         LocalDispatchRequest<TRequest> Restore() => original with
         {
             InvocationId = Guid.NewGuid(), EffectId = effect, Input = JsonSerializer.Deserialize(bytes, metadata)!,
         };
 
-        return this.Dispatch(job, original with { Input = JsonSerializer.Deserialize(bytes, metadata)! }, Restore, cancellationToken);
+        return this.Dispatch(job, request with { Input = JsonSerializer.Deserialize(bytes, metadata)! }, Restore, cancellationToken);
     }
 
     private LocalAdmission<TResult> Dispatch<TRequest, TResult>(TypedJob<TRequest, TResult> job, LocalDispatchRequest<TRequest> request,

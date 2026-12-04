@@ -90,6 +90,8 @@ public sealed record LocalDispatchRequest<TRequest>(
     string Tenant, Guid InvocationId, OperationKey Operation, DateTimeOffset Deadline,
     TRequest Input, PoolWorkClass Class = PoolWorkClass.Batch, Guid? EffectId = null)
 {
+    internal LocalResultSnapshot? ResultSnapshot { get; init; }
+
     internal LocalHandlerRetry? HandlerRetry { get; init; }
 
     /// <summary>An optional cooperative limit that starts when the local handler begins.</summary>

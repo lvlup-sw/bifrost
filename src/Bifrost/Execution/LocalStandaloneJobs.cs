@@ -11,7 +11,7 @@ internal abstract class LocalStartBinding(string pool, string schema)
 
     internal string Schema { get; } = schema;
 
-    internal abstract ValueTask<JobResultV1?> ResultAsync(ReceiptV1 receipt, Task completion);
+    internal abstract JobResultV1? Result(ReceiptV1 receipt, Task completion, LocalResultSnapshot snapshot);
 
     internal abstract void Bind(WorkerBindings worker, IServiceScopeFactory scopes);
 
@@ -19,15 +19,21 @@ internal abstract class LocalStartBinding(string pool, string schema)
         string operation, DateTimeOffset deadline);
 }
 
-internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid WorkId, Task? Completion);
+internal sealed class LocalResultSnapshot
+{
+    // Published by the worker before its completion task releases readers.
+    internal JsonElement Value { get; set; }
+}
+
+internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid WorkId, Task? Completion, LocalResultSnapshot? Snapshot = null);
 
 internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TResult> job, string pool, string handlerId,
     JsonTypeInfo<TRequest> metadata, JsonTypeInfo<TResult> resultMetadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
     Func<TRequest, bool>? validate, LocalHandlerRetry? retry) : LocalStartBinding(pool, job.Input.Id)
 {
-    internal override async ValueTask<JobResultV1?> ResultAsync(ReceiptV1 receipt, Task completion)
+    internal override JobResultV1? Result(ReceiptV1 receipt, Task completion, LocalResultSnapshot snapshot)
     {
-        var task = (Task<TResult>)completion;
+        var task = completion;
         if (!task.IsCompleted)
         {
             return null;
@@ -36,14 +42,20 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
         var outcome = task.IsCompletedSuccessfully ? OutcomeKindV1.Succeeded : task.IsCanceled ? OutcomeKindV1.Cancelled : OutcomeKindV1.Failed;
         return new(1, receipt.Job, receipt.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation, 1, outcome,
             task.IsCompletedSuccessfully ? job.Result.Id : null,
-            task.IsCompletedSuccessfully ? JsonSerializer.SerializeToElement(await task.ConfigureAwait(false), resultMetadata) : default);
+            task.IsCompletedSuccessfully ? snapshot.Value : default);
     }
 
     internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
         worker.BindLocal(job, handlerId, async (context, request, token) =>
         {
             await using var scope = scopes.CreateAsyncScope();
-            return await handler(scope.ServiceProvider, request, context, token).ConfigureAwait(false);
+            var result = await handler(scope.ServiceProvider, request, context, token).ConfigureAwait(false);
+            if (context.ResultSnapshot is { } snapshot)
+            {
+                snapshot.Value = JsonSerializer.SerializeToElement(result, resultMetadata);
+            }
+
+            return result;
         }, retry);
 
     internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
@@ -64,8 +76,10 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
             return new(null, default, null);
         }
 
-        var admitted = dispatcher.TryDispatchRetained(job, new(tenant, invocation, new(operation), deadline, value!), metadata);
-        return new(admitted.Outcome, admitted.Ticket?.WorkId ?? default, admitted.Ticket?.Completion);
+        var snapshot = new LocalResultSnapshot();
+        var request = new LocalDispatchRequest<TRequest>(tenant, invocation, new(operation), deadline, value!) { ResultSnapshot = snapshot };
+        var admitted = dispatcher.TryDispatchRetained(job, request, metadata);
+        return new(admitted.Outcome, admitted.Ticket?.WorkId ?? default, admitted.Ticket?.Completion, snapshot);
     }
 }
 
@@ -158,7 +172,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
             var receipt = new ReceiptV1(1, start.Job, caller.TenantId, invocation.ToString("N"), start.DeliveryKey, ticket.WorkId.ToString("N"),
                 1, now, deadline);
-            var entry = new Entry(receipt, start.InputSchema, input, binding.Pool, ticket.Completion!);
+            var entry = new Entry(receipt, start.InputSchema, input, binding.Pool, ticket.Completion!, ticket.Snapshot!);
             lock (this.gate)
             {
                 this.entries.Add(key, entry);
@@ -204,7 +218,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
             }
         }
 
-        return bindings[job].ResultAsync(entry.Receipt, entry.Completion);
+        return ValueTask.FromResult(bindings[job].Result(entry.Receipt, entry.Completion, entry.Snapshot));
     }
 
     internal JobStatusV1? Status(string tenant, JobKeyV1 job, Guid workId)
@@ -245,7 +259,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
     private static JobStartResult.Rejected Reject(JobStartFailure reason) => new(reason);
 
-    private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion);
+    private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion, LocalResultSnapshot Snapshot);
 }
 
 internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy, IServiceProviderIsService services) : IStandaloneJobStore, IStandaloneJobResults
