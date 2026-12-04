@@ -1,4 +1,5 @@
 using System.Data;
+using Bifrost.Durable;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -44,7 +45,7 @@ internal sealed partial class SupervisorPollingService(
     TimeProvider clock, ILogger<SupervisorPollingService> logger) : BackgroundService
 {
     private readonly HostActivationCheck[] roles = registrations.Where(role => role.Role == ServiceRole.Dispatcher).ToArray();
-    private readonly Dictionary<Guid, SupervisedClaim> claims = [];
+    private readonly Dictionary<Guid, (SupervisedClaim Lease, string Pool)> claims = [];
     private Guid after;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -76,7 +77,7 @@ internal sealed partial class SupervisorPollingService(
         var provider = scope.ServiceProvider;
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
         await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken).ConfigureAwait(false);
-        foreach (var claim in this.claims.Values.ToArray())
+        foreach (var (claim, _) in this.claims.Values.ToArray())
         {
             try
             {
@@ -105,7 +106,23 @@ internal sealed partial class SupervisorPollingService(
             return;
         }
 
-        var candidates = await this.ReadAsync(provider, pools, cancellationToken).ConfigureAwait(false);
+        var remaining = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var pool in pools)
+        {
+            if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
+            {
+                var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
+            }
+        }
+
+        var available = pools.Where(pool => remaining.GetValueOrDefault(pool, 1) > 0).ToArray();
+        if (available.Length == 0)
+        {
+            return;
+        }
+
+        var candidates = await this.ReadAsync(provider, available, cancellationToken).ConfigureAwait(false);
         if (candidates.Count == 0)
         {
             this.after = Guid.Empty;
@@ -116,12 +133,22 @@ internal sealed partial class SupervisorPollingService(
             this.after = candidate.WorkId;
             try
             {
+                if (remaining.GetValueOrDefault(candidate.Pool, 1) == 0)
+                {
+                    continue;
+                }
+
                 if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken).ConfigureAwait(false) is not { } claim)
                 {
                     continue;
                 }
 
-                this.claims[claim.WorkId] = claim;
+                this.claims[claim.WorkId] = (claim, candidate.Pool);
+                if (remaining.TryGetValue(candidate.Pool, out var slots))
+                {
+                    remaining[candidate.Pool] = slots - 1;
+                }
+
                 if (this.claims.Count == policy.MaxOwned)
                 {
                     break;

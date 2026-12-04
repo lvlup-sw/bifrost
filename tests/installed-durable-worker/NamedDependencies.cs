@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Bifrost.Contracts;
+using Bifrost.Durable;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -75,12 +76,13 @@ internal static class NamedDependencies
             ReleaseDependencyWhileParked = job.Dependency == "lookup",
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
-        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null)
+        var tenant = new AsyncLocal<string?>();
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
                 options.UseStrategosDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
-                options.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "producer"));
+                options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
@@ -92,7 +94,13 @@ internal static class NamedDependencies
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
-                options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
+                if (scalingPoller.HasValue)
+                {
+                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingOptions(0, 8, 4, 8,
+                        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                }
+                if (scalingPoller == false) options.UseStrategosWorkflowSupervisor();
+                else options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
             }).Build();
             provider.Verify = async (claim, launch, token) =>
             {
@@ -257,8 +265,51 @@ internal static class NamedDependencies
             throw new InvalidOperationException("Dependency debit and launch reservation used different database timestamps.");
         }
         await replacement.StopAsync(ct);
-        await worker.StopAsync(ct);
         Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
+
+        partition = "s" + Guid.NewGuid().ToString("N");
+        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = new(2, 2, 16) }).ToArray();
+        using (var seed = Dispatcher(scalingRoutes, database, scalingPoller: false))
+        {
+            await seed.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await seed.StartAsync(ct);
+            int index = 100;
+            async Task SubmitForTenantAsync(string who, JobHandle<int, int> job)
+            {
+                tenant.Value = who;
+                await using var scope = seed.Services.CreateAsyncScope();
+                await SubmitAsync(scope.ServiceProvider.GetRequiredService<IJobClient>(), job, ++index);
+            }
+
+            var demand = seed.Services.GetRequiredService<IWorkerDemandSource>();
+            foreach (var who in new[] { "alice", "bob", "cara", "dave" }) await SubmitForTenantAsync(who, retained);
+            await SubmitForTenantAsync("alice", claimOnly);
+            await SubmitForTenantAsync("alice", claimOnly);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 3, 3))
+            {
+                throw new InvalidOperationException("Overlapping tenant and resource capacities double-counted a permit.");
+            }
+            await SubmitForTenantAsync("bob", claimOnly);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 4, 3) ||
+                await seed.Services.GetRequiredKeyedService<IWorkerTarget>(partition).GetTargetAsync(partition, ct) != 4)
+            {
+                throw new InvalidOperationException("Maximum-flow demand failed to assign the flexible tenant to a second resource.");
+            }
+            await seed.StopAsync(ct);
+        }
+
+        using (var scaled = Dispatcher(scalingRoutes, database, scalingPoller: true))
+        {
+            await scaled.StartAsync(ct);
+            for (int input = 101; input <= 107; input++) await StartedAsync(input);
+            var demand = scaled.Services.GetRequiredService<IWorkerDemandSource>();
+            while (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 0, 0)) await Task.Delay(40, ct);
+            if (await scaled.Services.GetRequiredKeyedService<IWorkerTarget>(partition).GetTargetAsync(partition, ct) != 0)
+                throw new InvalidOperationException("The drained pool failed to scale to zero.");
+            await scaled.StopAsync(ct);
+        }
+        await worker.StopAsync(ct);
+        Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, capped target, supervised pool drain and scale to zero.");
     }
 
     private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,

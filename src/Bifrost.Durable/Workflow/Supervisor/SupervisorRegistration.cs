@@ -1,3 +1,4 @@
+using Bifrost.Durable;
 using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -49,6 +50,24 @@ public static class SupervisorRegistration
         options.Services.AddSingleton(polling);
         options.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, SupervisorPollingService>());
         return options;
+    }
+
+    /// <summary>Scales the number of supervised claims for a physical pool from its durable runnable demand.</summary>
+    public static IServiceCollection AddDurableWorkerScaling(this IServiceCollection services, string pool,
+        int tenantConcurrency, WorkerScalingOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
+        ArgumentNullException.ThrowIfNull(options);
+        if (services.Any(registration => registration.ServiceType == typeof(IWorkerTarget) && Equals(registration.ServiceKey, pool)))
+        {
+            throw new InvalidOperationException("Register one scaling controller per physical pool.");
+        }
+
+        services.AddKeyedSingleton<IWorkerTarget>(pool, (provider, _) => new DurableWorkerScaling(pool,
+            provider.GetRequiredService<IWorkerDemandSource>(), tenantConcurrency, options, provider.GetRequiredService<TimeProvider>()));
+        return services;
     }
 
     private sealed class SupervisorStartup(IServiceScopeFactory scopes) : IHostedLifecycleService
