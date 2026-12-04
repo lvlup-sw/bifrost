@@ -51,10 +51,8 @@ public static partial class JobHttpEndpoints
         }
 
         var services = context.RequestServices;
-        var job = services.GetRequiredService<JobHttpCatalog>().Find(search.Job);
-        if (principal.TenantId != search.TenantId || job is null || !job.Authorize(principal, JobHttpOperation.Status))
+        if (!CanReadRegisteredJob(context, principal, principal.TenantId == search.TenantId ? search.Job : null))
         {
-            response.StatusCode = StatusCodes.Status404NotFound;
             return;
         }
 

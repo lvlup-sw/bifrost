@@ -12,6 +12,7 @@ public static partial class JobHttpEndpoints
 {
     private static async Task ReadTenantCountsAsync(HttpContext context, JobKeyV1 job, string physicalPool)
     {
+        context.Response.Headers.CacheControl = "no-store";
         var services = context.RequestServices;
         var principal = ResolvePrincipal(context);
         if (principal is null || services.GetRequiredService<JobHttpCatalog>().Find(job) is not { } declaration ||

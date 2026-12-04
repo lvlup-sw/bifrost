@@ -352,14 +352,20 @@ public static partial class JobHttpEndpoints
             return null;
         }
 
-        var declaration = context.RequestServices.GetRequiredService<JobHttpCatalog>().Find(job);
-        if (workId == Guid.Empty || declaration is null || !declaration.Authorize(principal, JobHttpOperation.Status))
+        return CanReadRegisteredJob(context, principal, workId == Guid.Empty ? null : job) ? principal : null;
+    }
+
+    private static bool CanReadRegisteredJob(HttpContext context, JobHttpPrincipal principal, JobKeyV1? job)
+    {
+        var declaration = job is null ? null : context.RequestServices.GetRequiredService<JobHttpCatalog>().Find(job);
+        if (declaration?.Authorize(principal, JobHttpOperation.Status) == true)
         {
-            response.StatusCode = StatusCodes.Status404NotFound;
-            return null;
+            return true;
         }
 
-        return principal;
+        context.Response.StatusCode = declaration?.Authorize(principal, JobHttpOperation.Submit) == true
+            ? StatusCodes.Status403Forbidden : StatusCodes.Status404NotFound;
+        return false;
     }
 
     private static async Task RespondAsync(

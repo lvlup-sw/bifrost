@@ -82,10 +82,8 @@ public static partial class JobHttpEndpoints
         var services = context.RequestServices;
         var resolver = services.GetRequiredService<ILegacyWorkStatusAliasResolver>();
         var target = await resolver.ResolveAsync(principal, pool, context.RequestAborted).ConfigureAwait(false);
-        if (target is null || services.GetRequiredService<JobHttpCatalog>().Find(target.Job) is not { } declaration ||
-            !declaration.Authorize(principal, JobHttpOperation.Status))
+        if (!CanReadRegisteredJob(context, principal, target?.Job) || target is null)
         {
-            context.Response.StatusCode = StatusCodes.Status404NotFound;
             return null;
         }
 

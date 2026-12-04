@@ -50,6 +50,10 @@ public sealed partial class WorkflowCoordinatorTests
         using var producer = Authenticated(address, "producer-fixture");
         using var anotherActor = Authenticated(address, "other-actor-fixture");
         using var foreign = Authenticated(address, "other-tenant-fixture");
+        using var submitOnly = Authenticated(address, "submit-only-fixture");
+        await RefusedAsync(submitOnly, poolPath, query, HttpStatusCode.Forbidden);
+        using var historyDenied = await submitOnly.GetAsync($"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{recentReceipt.WorkId:N}/history");
+        await Assert.That(historyDenied.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
         var client = new BifrostClient(producer);
         var firstPage = (await client.SearchPoolAsync(query))!;
         await Assert.That(firstPage.PhysicalPool).IsEqualTo(query.PhysicalPool);

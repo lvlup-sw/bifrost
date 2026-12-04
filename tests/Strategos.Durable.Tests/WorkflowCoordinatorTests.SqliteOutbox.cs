@@ -138,7 +138,7 @@ public sealed partial class WorkflowCoordinatorTests
         if (registeredInput is null)
         {
             builder.Services.AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
-                FixtureFairnessJson.Default.Int32, (_, _) => true);
+                FixtureFairnessJson.Default.Int32, (principal, operation) => principal.ActorId != "submit-only" || operation == JobHttpOperation.Submit);
         }
         else
         {
@@ -253,6 +253,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 "Bearer producer-fixture" or "Bearer other-tenant-fixture" => "producer",
                 "Bearer other-actor-fixture" => "different-actor",
+                "Bearer submit-only-fixture" => "submit-only",
                 _ => null,
             };
             if (actor is null)

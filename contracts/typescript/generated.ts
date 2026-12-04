@@ -73,6 +73,7 @@ export interface ArchivedWorkSummaryV1 {
   readonly revision: SequenceNumber;
   readonly jobType?: string;
 }
+
 export interface ArchivedWorkWaitV1 {
   readonly failures: NonnegativeInteger;
   readonly waits: NonnegativeInteger;
