@@ -22,6 +22,22 @@ public static class Program
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
     public static async Task Main(string[] args)
     {
+        if (args is ["--summarize-native-queue", var profileDirectory, .. var profiles])
+        {
+            try
+            {
+                NativeQueueProfile.Write(profileDirectory, profiles, Console.Out);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                or System.Text.Json.JsonException or FormatException or KeyNotFoundException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+            }
+
+            return;
+        }
+
         if (args is ["--run-queue-campaign", var campaign, var root, .. var modes])
         {
             try
