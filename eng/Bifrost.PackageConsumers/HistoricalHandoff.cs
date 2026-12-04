@@ -48,7 +48,7 @@ internal static class HistoricalHandoff
         return File.ReadAllBytes(path);
     }
 
-    private static JsonNode Parse(byte[] data)
+    internal static JsonNode Parse(byte[] data)
     {
         using var doc = JsonDocument.Parse(data, new JsonDocumentOptions { AllowDuplicateProperties = false });
         return JsonNode.Parse(doc.RootElement.GetRawText()) ?? throw new InvalidDataException("Empty document.");
@@ -121,6 +121,42 @@ internal static class HistoricalHandoff
         Check(item.Kind == "snupkg" ? types.SetEquals(["SymbolsPackage"]) : !types.Contains("SymbolsPackage"), "Wrong package type.");
     }
 
+    internal static void InstallVerified(string source, string destination)
+    {
+        string target = Path.GetFullPath(destination);
+        if (new DirectoryInfo(target).LinkTarget != null) throw new InvalidDataException("Verified directory must not be a link.");
+        var parent = Directory.CreateDirectory(Path.GetDirectoryName(target) ?? throw new InvalidDataException("Output must name a subdirectory."));
+        string staged = Directory.CreateDirectory(Path.Combine(parent.FullName, ".bifrost-handoff-" + Guid.NewGuid().ToString("N"))).FullName;
+        try
+        {
+            foreach (var file in Directory.EnumerateFiles(source)) File.Copy(file, Path.Combine(staged, Path.GetFileName(file)));
+            if (Directory.Exists(target)) Directory.Delete(target, recursive: false);
+            Directory.Move(staged, target);
+        }
+        finally
+        {
+            if (Directory.Exists(staged)) Directory.Delete(staged, recursive: true);
+        }
+    }
+
+    internal static Dictionary<string, (string Id, string Version)> PackageNames(string version, string? contracts) =>
+        Roster(version, contracts).Where(p => p.Value.Kind == "nupkg").ToDictionary(p => p.Key, p => (p.Value.Id, p.Value.Version), StringComparer.Ordinal);
+
+    internal static void Nuget(byte[] bytes, string id, string version, string commit) => Inspect(bytes, new Archive(id, version, "nupkg"), commit);
+
+    internal static string Summary(JsonNode dispatch, string directory, string version, string? contracts)
+    {
+        var lines = new List<string>
+        {
+            $"### Verified Buildkite release {Text(dispatch, "tag")}", "",
+            $"- Commit `{Text(dispatch, "commit")}` ({Text(dispatch, "release_class")})",
+            $"- Buildkite `{Text(dispatch, "organization")}/{Text(dispatch, "pipeline")}` build {dispatch["build_number"]} (`{Text(dispatch, "build_id")}`)",
+            $"- Manifest SHA-256 `{Text(dispatch, "manifest_sha256")}`", "", "| Package | SHA-256 |", "| --- | --- |"
+        };
+        foreach (var name in Roster(version, contracts).Keys.Order(StringComparer.Ordinal)) lines.Add($"| `{name}` | `{Hash(Read(Path.Combine(directory, name), PackageLimit))}` |");
+        return string.Join('\n', lines) + "\n";
+    }
+
     private static bool ValidTag(string value)
     {
         if (value.Length > 128 || !Regex.IsMatch(value, @"\Av(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?\z")) return false;
@@ -142,6 +178,7 @@ internal static class HistoricalHandoff
             new[] { "organization", "pipeline" }.All(f => Regex.IsMatch(Text(dispatch, f), @"\A[a-z0-9][a-z0-9-]{0,99}\z")) &&
             Id(Text(dispatch, "pipeline_id")) && Id(Text(dispatch, "build_id")) && (long?)dispatch["build_number"] is > 0 and <= 9999999999,
             "Malformed immutable dispatch identity.");
+        if (action == "dispatch") return;
         var roster = Roster(version, contracts);
         if (action == "confirm-replay")
         {
@@ -165,12 +202,7 @@ internal static class HistoricalHandoff
         if (action == "summary")
         {
             Run("roster", capture, directory);
-            Console.WriteLine($"### Verified Buildkite release {tag}\n");
-            Console.WriteLine($"- Commit `{commit}` ({Text(dispatch, "release_class")})");
-            Console.WriteLine($"- Buildkite `{Text(dispatch, "organization")}/{Text(dispatch, "pipeline")}` build {dispatch["build_number"]} (`{Text(dispatch, "build_id")}`)");
-            Console.WriteLine($"- Manifest SHA-256 `{Text(dispatch, "manifest_sha256")}`\n");
-            Console.WriteLine("| Package | SHA-256 |\n| --- | --- |");
-            foreach (var name in roster.Keys.Order(StringComparer.Ordinal)) Console.WriteLine($"| `{name}` | `{Hash(Read(Path.Combine(directory, name), PackageLimit))}` |");
+            Console.Write(Summary(dispatch, directory, version, contracts));
             return;
         }
 
@@ -228,7 +260,7 @@ internal static class HistoricalHandoff
             return;
         }
 
-        Check(action == "verify", "Expected verify, roster, summary, nuget-replay, confirm-replay or npm-replay.");
+        Check(action is "verify" or "build", "Expected verify, roster, summary, nuget-replay, confirm-replay or npm-replay.");
         string releaseClass = version.Contains('-') ? "prerelease" : "stable";
         Check(Text(dispatch, "release_class") == releaseClass, "Unexpected release class.");
         var required = new HashSet<string>(StringComparer.Ordinal) { "dotnet-coverage" };
@@ -250,6 +282,7 @@ internal static class HistoricalHandoff
         }
 
         Check(jobs.Keys.ToHashSet().SetEquals(required.Concat(["release-admission", Pack, Handoff])), "Unexpected final job roster.");
+        if (action == "build") return;
         var responses = Parse(Read(Path.Combine(capture, "artifacts.json"), 8 * ManifestLimit));
         Dictionary<string, JsonNode> Members(string key)
         {
@@ -316,8 +349,7 @@ internal static class HistoricalHandoff
             }
 
             if (v2) File.WriteAllText(Path.Combine(temp, "candidate.json"), Canonical(new JsonObject { ["artifacts"] = hashesOut, ["commit"] = commit, ["runtimeVersion"] = version, ["contractsVersion"] = contracts }) + "\n");
-            Directory.CreateDirectory(directory);
-            foreach (string f in Directory.EnumerateFiles(temp)) File.Copy(f, Path.Combine(directory, Path.GetFileName(f)));
+            InstallVerified(temp, directory);
         }
         finally
         {

@@ -14,8 +14,20 @@ internal static class Program
     private const string Revision = "cccccccccccccccccccccccccccccccccccccccc";
     private const string Repository = "https://github.com/lvlup-sw/strategos";
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args is ["historical-command", var schema, var source, var action, var requests, var env, .. var switches])
+        {
+            HistoricalTransportChecks.Command(schema, source, action, requests, env, switches);
+            return;
+        }
+
+        if (args is ["historical-transport", var trace, var capture, var output])
+        {
+            HistoricalTransportChecks.Run(trace, capture, output);
+            return;
+        }
+
         RestoredArchiveChecks.Run();
         var index = Path.GetTempFileName();
         try
