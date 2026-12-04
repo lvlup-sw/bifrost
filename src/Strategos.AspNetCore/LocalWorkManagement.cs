@@ -79,7 +79,7 @@ internal sealed partial class LocalWorkManagement(LocalDispatcher dispatcher, IL
 
         var counts = dispatcher.ReadWorkCounts(physicalPool, principal.TenantId);
         return ValueTask.FromResult<JobTenantCountsV1?>(new(1, job, principal.TenantId, physicalPool, counts.Pending, counts.Pending,
-            counts.Running, 0, counts.Succeeded, counts.Failed, counts.Cancelled, 0));
+            counts.Running, 0, counts.Succeeded, counts.Failed, counts.Cancelled, 0, Waiting: 0, RetryScheduled: 0, RetryDue: 0, Unclassified: 0));
     }
 
     public ValueTask<JobOutcomeHistoryV1?> FindOutcomeHistoryAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId,
