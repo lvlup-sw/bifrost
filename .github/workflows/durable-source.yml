@@ -77,6 +77,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
+          dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$RUNNER_TEMP/queue-mutation-results"
           dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
           dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
           dotnet samples/Bifrost.AgentFramework/bin/Release/net10.0/Strategos.AgentFramework.dll

@@ -4,9 +4,9 @@ using Bifrost.Schema;
 
 using Npgsql;
 
-if (args is not (["status" or "plan", _] or ["apply", _, _]))
+if (args is not (["status" or "plan", _] or ["apply", _, _] or ["verify-approval-drain", _, _, _, _]))
 {
-    Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION");
+    Console.Error.WriteLine("Usage: bifrost-schema status|plan STORE or bifrost-schema apply STORE MIGRATION or bifrost-schema verify-approval-drain DOCUMENT_SCHEMA RUN_ID APPROVAL_ID GRAPH_DIGEST");
     return 64;
 }
 
@@ -27,6 +27,18 @@ try
     };
     await using var connection = new NpgsqlConnection(connectionString);
     await connection.OpenAsync(cancel.Token).ConfigureAwait(false);
+    if (args[0] == "verify-approval-drain")
+    {
+        if (!Guid.TryParseExact(args[2], "D", out var run) || !Guid.TryParseExact(args[3], "D", out var cursor))
+        {
+            throw new ArgumentException("Use canonical UUIDs for the original run and approval cursor.");
+        }
+
+        var receipt = await LegacyApprovalDrain.VerifyAsync(connection, args[1], run, cursor, args[4], cancel.Token);
+        Console.WriteLine(JsonSerializer.Serialize(receipt));
+        return 0;
+    }
+
     var workloadSystem = Environment.GetEnvironmentVariable("BIFROST_SCHEMA_WORKLOAD_SYSTEM");
     if (args[1] is "control" or "catalog" || (args[1] == "runner" && workloadSystem is not null))
     {

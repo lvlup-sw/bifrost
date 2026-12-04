@@ -1,0 +1,167 @@
+{
+  "approvals": [
+    {
+      "Deadline": null,
+      "DecidedAt": "2026-12-04T10:28:21.676731+00:00",
+      "Id": "4b291fa2-21ac-463b-a4cf-50eb1e800645",
+      "Node": "gate",
+      "OpenedAt": "2026-12-04T10:28:21.676731+00:00",
+      "Outcome": 2,
+      "Run": {
+        "ActivationId": null,
+        "Generation": 1,
+        "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+        "Scope": "approval-race",
+        "Tenant": "team-a",
+        "Workflow": {
+          "Name": "approval-flow",
+          "Version": 1
+        }
+      }
+    }
+  ],
+  "generation": [
+    {
+      "active_generation": 1,
+      "generation_scope": "approval-race",
+      "tenant": "team-a"
+    }
+  ],
+  "intents": [
+    {
+      "allocation_attempt_ceiling": null,
+      "allocation_closed_at": null,
+      "allocation_generation": null,
+      "allocation_namespace": null,
+      "attempt_retry_delay_ticks": null,
+      "execution_timeout_ticks": null,
+      "fingerprint": "\\xef2235eaf6cab03ac4a6c041cb285b26d30ef6443fdabeb11a7469d419ff33eb",
+      "generation": 1,
+      "generation_scope": "approval-race",
+      "invocation_id": "a9c29256-a994-427f-967e-229b7b3537e3",
+      "minimum_replay_until": null,
+      "operation_key": "a9c29256a994427f967e229b7b3537e3",
+      "pool": "workflow-0874dfe7dadff9d9f49e184afc2a96e20dd7f421c81f4a01dade29693cb453d8",
+      "tenant": "team-a",
+      "work_id": "e1c4ab0d-97b3-4d6f-9760-9e52d2ea1394"
+    }
+  ],
+  "outcomes": [
+    {
+      "action_id": null,
+      "failure_code": null,
+      "notice_staged_at": "2026-12-04T10:28:27.361755+00:00",
+      "recorded_at": "2026-12-04T10:28:27.3534+00:00",
+      "result_reference": "original-result",
+      "revision": 3,
+      "state": 3,
+      "tenant": "team-a",
+      "work_id": "e1c4ab0d-97b3-4d6f-9760-9e52d2ea1394"
+    }
+  ],
+  "runs": [
+    {
+      "Activation": null,
+      "AdmissionOverloadId": null,
+      "AdmissionOverloadPool": null,
+      "CursorId": null,
+      "FirstInvocation": "a9c29256-a994-427f-967e-229b7b3537e3",
+      "Id": "c625e9fd-f879-f1aa-9db5-a8bf972694ba",
+      "InitialState": {
+        "Advances": 0,
+        "Deadline": "2026-12-04T10:33:20.9164794+00:00",
+        "Operation": "report",
+        "Proof": null
+      },
+      "LastTerminalInvocation": "a9c29256-a994-427f-967e-229b7b3537e3",
+      "LoopIterations": {},
+      "NextNode": null,
+      "ParentCallId": null,
+      "Revision": 3,
+      "Run": {
+        "ActivationId": null,
+        "Generation": 1,
+        "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+        "Scope": "approval-race",
+        "Tenant": "team-a",
+        "Workflow": {
+          "Name": "approval-flow",
+          "Version": 1
+        }
+      },
+      "State": {
+        "Advances": 1,
+        "Deadline": "2026-12-04T10:33:20.9164794+00:00",
+        "Operation": "report",
+        "Proof": "original-completion"
+      },
+      "TerminalOutcome": 0
+    }
+  ],
+  "visits": [
+    {
+      "Admission": {
+        "AttemptRetryDelay": null,
+        "Class": 0,
+        "DependencyKey": null,
+        "MaxAttempts": 2,
+        "Pool": "workflow-0874dfe7dadff9d9f49e184afc2a96e20dd7f421c81f4a01dade29693cb453d8",
+        "ReplayExpiredAttempts": false
+      },
+      "HasPendingAdmission": false,
+      "Id": "a9c29256-a994-427f-967e-229b7b3537e3",
+      "OperationConflict": null,
+      "Reconciliation": null,
+      "Visit": {
+        "CancellationRequested": false,
+        "Intent": {
+          "Address": {
+            "Generation": 1,
+            "InvocationId": "a9c29256-a994-427f-967e-229b7b3537e3",
+            "Scope": "approval-race",
+            "Tenant": "team-a"
+          },
+          "AdmissionDeadline": "2026-12-04T10:33:20.9164794+00:00",
+          "AuthoredRetry": null,
+          "CursorId": "e2921413-dd73-4ca1-b6fd-234aea62f29d",
+          "Executable": null,
+          "ExecutionTimeout": null,
+          "ForkArm": null,
+          "InputBytes": [
+            34,
+            114,
+            101,
+            112,
+            111,
+            114,
+            116,
+            34
+          ],
+          "InputSchema": "fixture.input.v1",
+          "InvocationId": "a9c29256-a994-427f-967e-229b7b3537e3",
+          "Job": {
+            "Name": "read",
+            "Version": 1
+          },
+          "Node": "rejected",
+          "OperationKey": "a9c29256a994427f967e229b7b3537e3",
+          "ResultSchema": "fixture.output.v1",
+          "Run": {
+            "ActivationId": null,
+            "Generation": 1,
+            "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+            "Scope": "approval-race",
+            "Tenant": "team-a",
+            "Workflow": {
+              "Name": "approval-flow",
+              "Version": 1
+            }
+          }
+        },
+        "LastOutcomeRevision": 3,
+        "Phase": 3,
+        "WorkId": "e1c4ab0d-97b3-4d6f-9760-9e52d2ea1394"
+      }
+    }
+  ]
+}
