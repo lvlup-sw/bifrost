@@ -499,6 +499,26 @@ public sealed partial class ScheduleJournalTests
         var invocation = new Guid(Convert.FromHexString(id.AsSpan(0, 32)));
         var barrier = harness.StopAt(new(ExecutionTransaction.Admit, TransactionMoment.AfterWrite, invocation.ToString("N"), "scheduled-settlement"));
         var interrupted = replacement.AdmitAsync(retry, route, payload, now + Lease, Lease);
+        // Pause after the allocation and occurrence have both been written, before either can commit.
+        // A separate retention connection cannot prune work out of their atomic handoff.
+        try
+        {
+            await barrier.Reached.WaitAsync(Timeout);
+            await using var sweep = await owner.BeginTransactionAsync();
+            var eligible = await allocator.PreviewReceiptPruningAsync(sweep, spec.Scope.Tenant, route.Pool, 100);
+            foreach (var candidate in eligible)
+                await allocator.PruneReceiptAsync(sweep, spec.Scope.Tenant, candidate);
+            await sweep.CommitAsync();
+            await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_allocation.intent WHERE invocation_id = $1", invocation)).IsNull();
+            var retained = await journal.ReadOccurrenceAsync(spec.Scope, id);
+            await Assert.That(retained!.Status).IsEqualTo(WorkflowOccurrenceStatus.Pending);
+            await Assert.That(retained.WorkId).IsNull();
+        }
+        finally
+        {
+            barrier.Interrupt();
+        }
+
         await InterruptAsync(barrier, interrupted);
         await Assert.That(await ReadScalarAsync(source, "SELECT work_id FROM strategos_allocation.intent WHERE invocation_id = $1", invocation))
             .IsNull();
