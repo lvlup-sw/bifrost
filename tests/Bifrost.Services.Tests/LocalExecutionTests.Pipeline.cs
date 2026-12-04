@@ -8,13 +8,73 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 using Strategos.Builders;
 using Strategos.Execution;
+using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
 
 namespace Strategos.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
+    [Test]
+    public async Task StandaloneAndCalendarBindingsApplyTheTrustedClassBeforeAdmissionAndRanking()
+    {
+        var declaration = Service.Create("source-classes");
+        var pool = declaration.Pool("shared");
+        declaration.Job("batch", 1, ValueSchema, ValueSchema).In(pool).Handler("batch");
+        var normal = declaration.Job("normal", 1, ValueSchema, ValueSchema).In(pool).Handler("normal");
+        declaration.Job("high", 1, ValueSchema, ValueSchema).In(pool).Handler("high");
+        var later = Start.AddDays(1);
+        declaration.Schedule("calendar", 1, normal, CadenceDefinition.Once(later)).Input("calendar.input", ProjectClass);
+        var graph = ServiceCompiler.Compile(declaration.Build()).Service!;
+        var catalog = graph.JobsFor(ServiceRole.Worker);
+        var batchId = catalog.ResolveJob(new("batch", 1), ValueSchema, ValueSchema);
+        var normalId = catalog.ResolveJob(new("normal", 1), ValueSchema, ValueSchema);
+        var highId = catalog.ResolveJob(new("high", 1), ValueSchema, ValueSchema);
+        var schedules = new LocalScheduleBindings(graph.Dispatcher, [LocalScheduleBinding.Create(
+            "calendar", "calendar.input", TypedJob<string, string>.From(normal), PoolWorkClass.Default, ProjectClass)]);
+        var limits = Limits(8, 8, 1, TimeSpan.FromSeconds(3));
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, BatchPenalty = TimeSpan.FromSeconds(3), BatchPendingPerTenant = 1 };
+        var app = Host.CreateApplicationBuilder();
+        app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Start));
+        app.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        app.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        var order = new ConcurrentQueue<string>();
+        var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits, schedules: schedules);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(bindings.Bind(highId, (PoolWorkClass)99, Run)));
+        bindings.Bind(batchId, Run).Bind(normalId, PoolWorkClass.Default, Run)
+            .BindPipeline(highId, PoolWorkClass.Interactive, Run, []);
+        using var host = app.Build();
+        await host.StartAsync();
+        var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        dispatcher.SetPoolConcurrencyTarget("shared", 0);
+        await using var scope = host.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
+        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult.Accepted>();
+        var ops = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
+        var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
+        var owner = new ScheduleScope("source-classes", "tenant", "calendar");
+        await journal.RegisterAsync(new(owner, graph.Dispatcher.Schedules.Single(), graph.Digest, Start, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+        var manual = await ops.TriggerAsync(owner, new(1, 0), "manual", Start);
+        await host.Services.GetRequiredService<LocalScheduleDelivery>().RunDueAsync(8);
+        await Assert.That((await ops.ReadOccurrenceAsync(owner, manual.OccurrenceId!))!.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+        dispatcher.SetPoolConcurrencyTarget("shared", 1);
+        await host.StopAsync();
+        await Assert.That(order.SequenceEqual(["interactive", "normal", "calendar", "batch"])).IsTrue();
+
+        ValueTask<string> Run(IServiceProvider services, string input, JobAttemptContext context, CancellationToken token)
+        {
+            order.Enqueue(input);
+            return ValueTask.FromResult(input);
+        }
+    }
+
+    private static string ProjectClass(ScheduleOccurrence occurrence) => occurrence.Schedule;
+
     [Test]
     public async Task ProducerReadsTheFrozenResultAfterTheHandlerScopeIsDisposed()
     {

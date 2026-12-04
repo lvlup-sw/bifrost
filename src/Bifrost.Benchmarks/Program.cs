@@ -22,6 +22,37 @@ public static class Program
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
     public static async Task Main(string[] args)
     {
+        if (args is [("--run-queue-stripe" or "--summarize-queue-stripe") and var stripe, var measurements])
+        {
+            try
+            {
+                await QueueStripeDiagnostic.RunAsync(measurements, stripe == "--run-queue-stripe", Console.Out).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or FormatException or System.ComponentModel.Win32Exception)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+            }
+
+            return;
+        }
+
+        if (args is ["--summarize-native-queue", var profileDirectory, .. var profiles])
+        {
+            try
+            {
+                NativeQueueProfile.Write(profileDirectory, profiles, Console.Out);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException
+                or System.Text.Json.JsonException or FormatException or KeyNotFoundException)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+            }
+
+            return;
+        }
+
         if (args is ["--run-queue-campaign", var campaign, var root, .. var modes])
         {
             try

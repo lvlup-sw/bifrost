@@ -1,0 +1,88 @@
+using Npgsql;
+using Strategos.Durable.Workflow.Supervisor;
+
+namespace Bifrost.Durable;
+
+internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string documentSchema, SupervisorLimits limits) : IWorkerDemandSource
+{
+    // The host registration validates the schema identifier. PostgreSQL groups due rows before returning
+    // them so demand includes the entire pool without fetching submitted payloads or using poller prefetch.
+    public async Task<WorkerDemand> GetDemandAsync(string pool, int tenantConcurrency, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(tenantConcurrency);
+        await using var command = source.CreateCommand($"""
+            WITH launched AS MATERIALIZED (
+                SELECT (data->>'WorkId')::uuid AS work_id, data->>'Budget' AS budget,
+                    data->>'DependencyKey' AS key, coalesce((data->>'DependencyHeld')::boolean, false) AS held,
+                    (data->>'DependencyWakeUntil')::timestamptz AS wake_until
+                FROM "{documentSchema}".mt_doc_workflowsupervisorlaunch WHERE (data->>'Phase')::int <> 2
+            ), eligible AS MATERIALIZED (
+                SELECT i.tenant, coalesce(i.lease_expires_at > statement_timestamp(), false) AS active,
+                    CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
+                        (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
+                        ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
+                FROM strategos_allocation.intent i JOIN strategos_allocation.generation g USING (tenant, scope, generation)
+                JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
+                LEFT JOIN launched l ON l.work_id=i.work_id
+                WHERE i.pool=$1 AND i.outcome_kind IS NULL
+                    AND (i.work_id IS NOT NULL OR (i.deadline > statement_timestamp() AND EXISTS (
+                        SELECT 1 FROM strategos_allocation.workflow_pending p WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id)))
+                    AND (i.lease_expires_at > statement_timestamp() OR (
+                        (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp()) AND
+                        (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())))
+            ), tenants AS (
+                SELECT tenant, greatest(0, $2 - count(*) FILTER (WHERE active)) AS free,
+                    count(*) FILTER (WHERE NOT active AND key IS NULL) AS unkeyed
+                FROM eligible GROUP BY tenant
+            ), waiting AS (
+                SELECT tenant, key, count(*) AS due FROM eligible WHERE NOT active AND key IS NOT NULL GROUP BY tenant, key
+            ), configured AS (
+                SELECT DISTINCT ON (e.key) e.key,
+                    coalesce(b.data->'Quota', nullif(e.declared, 'null'::jsonb)) AS quota,
+                    (b.data->>'Tokens')::numeric AS tokens, (b.data->>'RefilledAt')::timestamptz AS refilled
+                FROM eligible e LEFT JOIN "{documentSchema}".mt_doc_workflowdependencybucket b ON b.id=e.key
+                WHERE NOT e.active AND e.key IS NOT NULL
+            ), resources AS (
+                SELECT c.key, least(
+                    coalesce(floor(least((quota->>'Burst')::numeric,
+                        coalesce(tokens, (quota->>'Burst')::numeric) + (quota->>'StartsPerSecond')::numeric *
+                            greatest(0, extract(epoch from statement_timestamp()-refilled))))::bigint, $3),
+                    greatest(0, coalesce((quota->>'MaximumConcurrent')::bigint, $3) - (
+                        SELECT count(*) FROM launched l WHERE (l.key=c.key AND l.held AND
+                            (l.wake_until IS NULL OR l.wake_until > statement_timestamp())) OR (l.key IS NULL AND l.budget=c.key)
+                    ))) AS slots
+                FROM configured c
+            )
+            SELECT NULL::text, NULL::text, count(*) FILTER (WHERE active), count(*) FILTER (WHERE NOT active),
+                (SELECT coalesce(sum(least(free, unkeyed)),0)::bigint FROM tenants)
+            FROM eligible
+            UNION ALL
+            SELECT w.tenant, w.key, t.free-t.unkeyed, r.slots, w.due
+            FROM waiting w JOIN tenants t USING (tenant) JOIN resources r USING (key)
+            WHERE t.free > t.unkeyed AND r.slots > 0
+            """);
+        command.Parameters.AddWithValue(pool);
+        command.Parameters.AddWithValue(tenantConcurrency);
+        command.Parameters.AddWithValue((long)limits.ProviderPermits);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var allocation = new DependencyDemand();
+        long active = 0, due = 0, unkeyed = 0;
+        while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            if (await rows.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false))
+            {
+                active = rows.GetInt64(2);
+                due = rows.GetInt64(3);
+                unkeyed = rows.GetInt64(4);
+            }
+            else
+            {
+                allocation.Add(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), rows.GetInt64(3), rows.GetInt64(4));
+            }
+        }
+
+        var runnable = unkeyed + allocation.MaximumStarts(cancellationToken);
+        return new WorkerDemand(active, runnable, due - runnable);
+    }
+}

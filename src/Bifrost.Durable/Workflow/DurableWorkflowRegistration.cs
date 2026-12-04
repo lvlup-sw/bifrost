@@ -22,6 +22,8 @@ using Strategos.Execution;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
+using Bifrost.Durable;
+using Strategos.Durable.Workflow.Supervisor;
 using Wolverine;
 using Wolverine.Postgresql;
 using Wolverine.Postgresql.Transport;
@@ -140,6 +142,8 @@ public static class DurableWorkflowRegistration
             return store;
         });
         options.Services.TryAddSingleton(TimeProvider.System);
+        options.Services.TryAddSingleton<IWorkerDemandSource>(services => new PostgresWorkerDemandSource(
+            DataSource(services), documentSchema, services.GetRequiredService<SupervisorLimits>()));
         options.Services.TryAddScoped(services => new PostgresAllocator(services.GetService<ITransactionObserver>()));
         options.Services.TryAddScoped(services => new WorkflowTransactions(
             DataSource(services),

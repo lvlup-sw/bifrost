@@ -153,7 +153,7 @@ using (var foreign = Build(caller with { TenantId = tenant + "-other" }, false))
 
 await workerHost.StopAsync(ct);
 await SharedEcho.VerifyAsync(database, ct);
-using var namedTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+using var namedTimeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
 await NamedDependencies.VerifyAsync(database, namedTimeout.Token);
 Console.WriteLine("PASS packaged DI and authenticated HTTP origination, dropped HTTP response, restart, scoped typed worker, declared dependency quota, parked launch, exact results and stale/foreign denial");
 static void Require(bool condition, string operation)

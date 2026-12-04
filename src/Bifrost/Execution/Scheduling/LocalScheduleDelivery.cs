@@ -27,7 +27,17 @@ public sealed class LocalScheduleBinding
     /// <summary>Creates a binding for the exact compiled schedule key, job and named projection.</summary>
     public static LocalScheduleBinding Create<TRequest, TResult>(
         string schedule, string projection, TypedJob<TRequest, TResult> job, Func<ScheduleOccurrence, TRequest> project)
+        => Create(schedule, projection, job, PoolWorkClass.Batch, project);
+
+    /// <summary>Creates a local calendar delivery with a host-selected class for admission and ranking.</summary>
+    public static LocalScheduleBinding Create<TRequest, TResult>(
+        string schedule, string projection, TypedJob<TRequest, TResult> job, PoolWorkClass workClass, Func<ScheduleOccurrence, TRequest> project)
     {
+        if (!Enum.IsDefined(workClass))
+        {
+            throw new ArgumentOutOfRangeException(nameof(workClass));
+        }
+
         _ = new OperationKey(schedule);
         _ = new OperationKey(projection);
         ArgumentNullException.ThrowIfNull(job);
@@ -36,7 +46,7 @@ public sealed class LocalScheduleBinding
         {
             var invocation = new Guid(Convert.FromHexString(occurrence.Id.AsSpan(0, 32)));
             var request = new LocalDispatchRequest<TRequest>(occurrence.Scope.Tenant, invocation, new(occurrence.Id),
-                occurrence.AdmissionDeadline, project(occurrence.Projection))
+                occurrence.AdmissionDeadline, project(occurrence.Projection), workClass)
             {
                 Scope = occurrence.Scope.Key,
                 Generation = occurrence.Generation,

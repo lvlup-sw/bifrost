@@ -9,6 +9,16 @@ Strategos compiles and runs durable agentic workflows on .NET. Its shared
 workflow and ontology contracts let TypeScript tools validate the same
 documents that .NET applications consume.
 
+
+## Run a Bifrost job
+
+Use `LevelUp.Bifrost` to declare a versioned service, bind a scoped handler and submit typed jobs locally. A caller can recover the original receipt with its delivery key. For PostgreSQL execution, add `LevelUp.Bifrost.Durable`. An HTTP-only producer installs `LevelUp.Bifrost.Client`.
+
+The [one-job application](tests/bifrost-one-job-smoke/Program.cs) starts from an empty tenant. Its [durable counterpart](tests/installed-durable-worker/SharedEcho.cs) runs the same declaration and handler. The [client guide](src/Bifrost.Client/README.md) covers authenticated job submission, inspection and operator decisions.
+
+
+## Strategos workflows
+
 - **Define workflows in C#.** Declare typed steps, branches, parallel lanes,
   approval gates, and compensation. The Roslyn generator checks the workflow
   and emits saga handlers, commands, events, and state reducers.

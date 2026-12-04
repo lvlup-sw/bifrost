@@ -106,10 +106,21 @@ public sealed class BifrostServiceBuilder
     /// <summary>Resolves dependencies in a fresh scope for each handler invocation.</summary>
     public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
-        => this.BindCore(job, handler, validate, null);
+        => this.Bind(job, PoolWorkClass.Batch, handler, validate);
+
+    /// <summary>Binds a standalone producer job to the work class selected by its trusted host.</summary>
+    public BifrostServiceBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> job, PoolWorkClass workClass,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, Func<TRequest, bool>? validate = null)
+        => this.BindCore(job, handler, validate, null, workClass);
 
     /// <summary>Wraps a typed handler in application decorators, with an optional single retry budget.</summary>
     public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job,
+        LocalJobHandler<TRequest, TResult> handler, IReadOnlyList<LocalJobDecorator<TRequest, TResult>> decorators,
+        LocalHandlerRetry? retry = null, Func<TRequest, bool>? validate = null)
+        => this.BindPipeline(job, PoolWorkClass.Batch, handler, decorators, retry, validate);
+
+    /// <summary>Binds a decorated standalone producer job with the work class selected by its trusted host.</summary>
+    public BifrostServiceBuilder BindPipeline<TRequest, TResult>(JobHandle<TRequest, TResult> job, PoolWorkClass workClass,
         LocalJobHandler<TRequest, TResult> handler, IReadOnlyList<LocalJobDecorator<TRequest, TResult>> decorators,
         LocalHandlerRetry? retry = null, Func<TRequest, bool>? validate = null)
     {
@@ -122,15 +133,20 @@ public sealed class BifrostServiceBuilder
             handler = decorators[index](handler) ?? throw new ArgumentException("A decorator returned no handler.", nameof(decorators));
         }
 
-        return this.BindCore(job, handler.Invoke, validate, retry);
+        return this.BindCore(job, handler.Invoke, validate, retry, workClass);
     }
 
     private BifrostServiceBuilder BindCore<TRequest, TResult>(JobHandle<TRequest, TResult> job,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
-        Func<TRequest, bool>? validate, LocalHandlerRetry? retry)
+        Func<TRequest, bool>? validate, LocalHandlerRetry? retry, PoolWorkClass workClass)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
+        if (!Enum.IsDefined(workClass))
+        {
+            throw new ArgumentOutOfRangeException(nameof(workClass));
+        }
+
         var declaration = this.Service.Worker.Jobs.SingleOrDefault(item => item.Key.Name == job.Key.Job && item.Key.Version == job.Key.Version);
         if (job.Key.Service != this.Service.Graph.ServiceKey || declaration?.InputSchema != job.InputSchema || declaration.ResultSchema != job.ResultSchema)
         {
@@ -145,7 +161,7 @@ public sealed class BifrostServiceBuilder
 
         var binding = new LocalStartBinding<TRequest, TResult>(new(declaration.Key, new(job.InputSchema), new(job.ResultSchema)),
             route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.Serializers.GetTypeInfo(typeof(TRequest)),
-            (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry);
+            (JsonTypeInfo<TResult>)this.Serializers.GetTypeInfo(typeof(TResult)), handler, validate, retry, workClass);
         lock (this.gate)
         {
             if (this.frozen is not null || !this.bindings.TryAdd(job.Key, binding))

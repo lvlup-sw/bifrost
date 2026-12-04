@@ -339,3 +339,14 @@ campaign defaults to throughput and batch. Pass trailing mode names to select ot
 ```sh
 dotnet run -c Release --project src/Bifrost.Benchmarks -- --run-queue-campaign residual /tmp/queue-residual batch-sparse buffered-single
 ```
+
+For recorded macOS `sample` call graphs and matching .NET address maps, run
+`--summarize-native-queue DIRECTORY [PROFILE ...]` with the same benchmark project. The
+command attributes samples to managed methods inside the queue batch or throughput
+target and writes `native-summary.json`. Omitting profile names processes every address map.
+
+For the independent stripe diagnostic, build the historical stripe harness into
+`stripe-current/` and `stripe-final/` beneath a fresh benchmark directory, then run
+`--run-queue-stripe DIRECTORY`. It compares value and reference payloads in alternating
+processes with tiering disabled. Use `--summarize-queue-stripe DIRECTORY` to regenerate
+the report from previously captured `stripe-diagnostic/*.txt` files.

@@ -29,7 +29,7 @@ internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid Wor
 
 internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TResult> job, string pool, string handlerId,
     JsonTypeInfo<TRequest> metadata, JsonTypeInfo<TResult> resultMetadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
-    Func<TRequest, bool>? validate, LocalHandlerRetry? retry) : LocalStartBinding(pool, job.Input.Id)
+    Func<TRequest, bool>? validate, LocalHandlerRetry? retry, PoolWorkClass workClass) : LocalStartBinding(pool, job.Input.Id)
 {
     internal override JobResultV1? Result(ReceiptV1 receipt, Task completion, LocalResultSnapshot snapshot)
     {
@@ -77,7 +77,7 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
         }
 
         var snapshot = new LocalResultSnapshot();
-        var request = new LocalDispatchRequest<TRequest>(tenant, invocation, new(operation), deadline, value!) { ResultSnapshot = snapshot };
+        var request = new LocalDispatchRequest<TRequest>(tenant, invocation, new(operation), deadline, value!, workClass) { ResultSnapshot = snapshot };
         var admitted = dispatcher.TryDispatchRetained(job, request, metadata);
         return new(admitted.Outcome, admitted.Ticket?.WorkId ?? default, admitted.Ticket?.Completion, snapshot);
     }
