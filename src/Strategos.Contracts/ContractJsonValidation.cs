@@ -86,4 +86,54 @@ internal static class ContractJsonValidation
             }
         }
     }
+
+    /// <summary>
+    /// Each item of a string list must contain a non-whitespace character, as the
+    /// <c>\S</c> pattern of its item schema requires. An absent optional list passes.
+    /// </summary>
+    internal static void RequireNonWhitespaceElements(
+        IReadOnlyList<string>? values,
+        string propertyName)
+    {
+        if (values is null)
+        {
+            return;
+        }
+
+        for (var index = 0; index < values.Count; index++)
+        {
+            RequireNonWhitespace(values[index], $"{propertyName}[{index}]", required: true);
+        }
+    }
+
+    /// <summary>
+    /// Each item of a string list must be present and at least
+    /// <paramref name="minLength"/> characters long, as the <c>minLength</c> of
+    /// its item schema requires. An absent optional list passes.
+    /// </summary>
+    internal static void RequireElementMinLength(
+        IReadOnlyList<string>? values,
+        int minLength,
+        string propertyName)
+    {
+        if (values is null)
+        {
+            return;
+        }
+
+        for (var index = 0; index < values.Count; index++)
+        {
+            if (values[index] is null)
+            {
+                throw new JsonException(
+                    $"Contract property '{propertyName}' cannot contain null at index {index}.");
+            }
+
+            if (values[index].Length < minLength)
+            {
+                throw new JsonException(
+                    $"Contract property '{propertyName}[{index}]' violates its declared constraint.");
+            }
+        }
+    }
 }

@@ -433,6 +433,42 @@
     "rule": "verified means the check passed on the final tree."
   },
   {
+    "name": "touches-empty-path",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/touches/0": ""
+    },
+    "valid": false,
+    "rule": "A touched path is not blank."
+  },
+  {
+    "name": "touches-blank-path",
+    "base": "DesignUnitV1/task.json",
+    "set": {
+      "/touches/0": "  "
+    },
+    "valid": false,
+    "rule": "A touched path is not blank."
+  },
+  {
+    "name": "applies-to-empty-reference",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/appliesTo/0": ""
+    },
+    "valid": false,
+    "rule": "appliesTo holds unit references, which are not empty."
+  },
+  {
+    "name": "supersedes-null-reference",
+    "base": "DesignUnitV1/decision-delegated-test.json",
+    "set": {
+      "/supersedes/0": null
+    },
+    "valid": false,
+    "rule": "supersedes holds unit references, never null."
+  },
+  {
     "name": "reference-without-version",
     "base": "DesignUnitV1/task.json",
     "set": {
@@ -511,5 +547,15 @@
     "valid": false,
     "csharp": "accepts",
     "rule": "A ledger sequence is not negative."
+  },
+  {
+    "name": "applies-to-blank-reference",
+    "base": "DesignUnitV1/decision-approved.json",
+    "set": {
+      "/appliesTo/0": "  "
+    },
+    "valid": false,
+    "csharp": "accepts",
+    "rule": "appliesTo holds unit references. C# checks only that an item is not empty."
   }
 ]

@@ -38,5 +38,6 @@ public sealed record ActionRelationHoldsPredicateV1 : ActionPredicateV1, IJsonOn
         {
             throw new global::System.Text.Json.JsonException("ActionRelationHoldsPredicateV1.relationName violates its declared constraint.");
         }
+        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(LinkPath, "ActionRelationHoldsPredicateV1.linkPath");
     }
 }

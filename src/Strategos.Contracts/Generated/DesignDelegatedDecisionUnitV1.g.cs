@@ -169,5 +169,7 @@ public sealed record DesignDelegatedDecisionUnitV1 : DesignUnitV1, IJsonOnDeseri
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Title, "DesignDelegatedDecisionUnitV1.title", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Question, "DesignDelegatedDecisionUnitV1.question", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Default, "DesignDelegatedDecisionUnitV1.default", required: true);
+        global::Strategos.Contracts.ContractJsonValidation.RequireElementMinLength(AppliesTo, 1, "DesignDelegatedDecisionUnitV1.appliesTo");
+        global::Strategos.Contracts.ContractJsonValidation.RequireElementMinLength(Supersedes, 1, "DesignDelegatedDecisionUnitV1.supersedes");
     }
 }

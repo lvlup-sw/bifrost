@@ -101,6 +101,27 @@ public sealed class ActionPredicateContractTests
         await Assert.That(clrProperty!.PropertyType).IsEqualTo(typeof(IReadOnlyList<string>));
     }
 
+    /// <summary>
+    /// The generated record rejects an empty or blank relation-path element, as the
+    /// <c>\S</c> pattern of <c>ActionLinkPathSegmentV1</c> does in JSON Schema and Zod.
+    /// </summary>
+    [Test]
+    [Arguments("[\"\"]")]
+    [Arguments("[\"  \"]")]
+    [Arguments("[\"owner\", \"\\t\"]")]
+    public async Task GeneratedRelationPath_RejectsBlankSegments(string linkPath)
+    {
+        var json = $$"""{ "kind": "relation-holds", "relationName": "owner", "linkPath": {{linkPath}} }""";
+        var act = () => JsonSerializer.Deserialize<ActionPredicateV1>(json, ContractsJson.Options);
+
+        await Assert.That(act).Throws<JsonException>();
+
+        var accepted = JsonSerializer.Deserialize<ActionPredicateV1>(
+            """{ "kind": "relation-holds", "relationName": "owner", "linkPath": ["owner", "team"] }""",
+            ContractsJson.Options);
+        await Assert.That(((ActionRelationHoldsPredicateV1)accepted!).LinkPath).IsEquivalentTo(new[] { "owner", "team" });
+    }
+
     /// <summary>Nested predicates and typed literals round-trip through the generated base types.</summary>
     [Test]
     public async Task GeneratedPredicate_RoundTripsWithStableDiscriminators()

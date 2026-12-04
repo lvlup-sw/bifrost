@@ -118,5 +118,6 @@ public sealed record DesignTaskUnitV1 : DesignUnitV1, IJsonOnDeserialized, IJson
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Feature, "DesignTaskUnitV1.feature", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Id, "DesignTaskUnitV1.id", required: true);
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(Title, "DesignTaskUnitV1.title", required: true);
+        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(Touches, "DesignTaskUnitV1.touches");
     }
 }
