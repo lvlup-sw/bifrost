@@ -4,7 +4,7 @@ using Strategos.Services.Scheduling;
 namespace Strategos.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
-public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory, IWorkflowScheduleArchive
+public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
@@ -63,8 +63,20 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         return this.RegisterCoreAsync(replacement, expected, cancellationToken);
     }
 
+    /// <inheritdoc />
+    public ValueTask<ScheduleRegistrationOutcome> CreateAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>
+        this.RegisterCoreAsync(schedule, null, cancellationToken, createOnly: true);
+
+    /// <inheritdoc />
+    public ValueTask<ScheduleChangePage> ReadChangesAsync(ScheduleScope scope, long after, int limit, Guid? historyId = null, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return ValueTask.FromResult((this.events ?? throw new InvalidOperationException("Enable local schedule history before constructing the journal."))
+            .ReadChanges(scope, after, limit, historyId));
+    }
+
     private ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, bool createOnly = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var proposed = this.cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
@@ -72,6 +84,13 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         lock (this.gate)
         {
             var exists = this.schedules.TryGetValue(schedule.Scope, out var current);
+            if (createOnly && exists && (current.State.Lifecycle == ScheduleLifecycle.Removed
+                ? current.State.Schedule.Definition.Generation >= schedule.Definition.Generation
+                : current.State.Schedule.Definition.Generation != schedule.Definition.Generation))
+            {
+                return ValueTask.FromResult(ScheduleRegistrationOutcome.Conflict);
+            }
+
             if (expected is { } version)
             {
                 if (ScheduleOccurrenceCalculator.CheckReplacement(exists ? current.State : null, version) is { } rejection)

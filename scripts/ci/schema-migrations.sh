@@ -141,7 +141,9 @@ INSERT INTO strategos_schedule.occurrence(id,service,tenant,schedule_key,generat
 VALUES ('old-rejection','svc','tenant','scheduled',1,now(),now()+interval '1 hour',now(),'{}',4);
 SQL
 run_tool apply scheduler 20261204000010_OccurrenceReason
+run_tool apply scheduler 20261204000011_ScheduleChangeHistory
 assert_current scheduler
+[[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_schedule.calendar_change") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT reason IS NULL AND disposition=4 FROM strategos_schedule.occurrence WHERE id='old-rejection'") == t ]]
 echo "Retained the prior rejection and its unknown cause across scheduler EF9 to EF10"
 drop "$candidate_db"

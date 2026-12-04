@@ -672,6 +672,88 @@ public sealed record RoleBindingV1(
     string OutputSchema,
     JobKeyV1? Job = null);
 
+/// <summary>A committed schedule change in the exact calendar's revision sequence.</summary>
+public sealed record ScheduleChangeV1(
+    long Sequence,
+    string Kind,
+    DateTimeOffset RecordedAt,
+    long Generation,
+    long Revision,
+    string? OccurrenceId = null,
+    string? WorkId = null,
+    string? Disposition = null,
+    long? MissedCount = null,
+    string? MissedPolicy = null);
+
+/// <summary>A schedule operation scoped to the service, authenticated tenant and calendar.</summary>
+/// <summary>Allowed ScheduleOperatorActionV1 wire values.</summary>
+public enum ScheduleOperatorActionV1
+{
+    /// <summary>Wire value register.</summary>
+    [JsonStringEnumMemberName("register")]
+    Register,
+    /// <summary>Wire value replace.</summary>
+    [JsonStringEnumMemberName("replace")]
+    Replace,
+    /// <summary>Wire value pause.</summary>
+    [JsonStringEnumMemberName("pause")]
+    Pause,
+    /// <summary>Wire value resume.</summary>
+    [JsonStringEnumMemberName("resume")]
+    Resume,
+    /// <summary>Wire value remove.</summary>
+    [JsonStringEnumMemberName("remove")]
+    Remove,
+    /// <summary>Wire value trigger.</summary>
+    [JsonStringEnumMemberName("trigger")]
+    Trigger,
+    /// <summary>Wire value state.</summary>
+    [JsonStringEnumMemberName("state")]
+    State,
+    /// <summary>Wire value occurrence.</summary>
+    [JsonStringEnumMemberName("occurrence")]
+    Occurrence,
+    /// <summary>Wire value history.</summary>
+    [JsonStringEnumMemberName("history")]
+    History,
+}
+
+/// <summary>A tenant-bound schedule result with the version observed by that operation.</summary>
+public sealed record ScheduleOperatorReceiptV1(
+    long SchemaVersion,
+    string Service,
+    string Tenant,
+    string Schedule,
+    ScheduleOperatorActionV1 Action,
+    string Outcome,
+    long? Generation = null,
+    long? Revision = null,
+    string? Lifecycle = null,
+    DateTimeOffset? NextAt = null,
+    string? OccurrenceId = null,
+    string? WorkId = null,
+    string? Disposition = null,
+    long? Through = null,
+    string? HistoryId = null,
+    bool? PartialHistory = null,
+    ScheduleChangeV1[]? Changes = null);
+
+/// <summary>A schedule mutation or read. Target generations refer only to host-installed definitions.</summary>
+public sealed record ScheduleOperatorRequestV1(
+    long SchemaVersion,
+    string Service,
+    string Tenant,
+    string Schedule,
+    ScheduleOperatorActionV1 Action,
+    long? TargetGeneration = null,
+    long? ExpectedGeneration = null,
+    long? ExpectedRevision = null,
+    string? RequestId = null,
+    string? OccurrenceId = null,
+    long? After = null,
+    long? Limit = null,
+    string? HistoryId = null);
+
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -740,4 +822,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]
+[JsonSerializable(typeof(ScheduleChangeV1))]
+[JsonSerializable(typeof(ScheduleOperatorActionV1))]
+[JsonSerializable(typeof(ScheduleOperatorReceiptV1))]
+[JsonSerializable(typeof(ScheduleOperatorRequestV1))]
 internal sealed partial class WireJsonContext : JsonSerializerContext;

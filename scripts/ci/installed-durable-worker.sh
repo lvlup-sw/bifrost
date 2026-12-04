@@ -27,3 +27,9 @@ cat >"$scratch/NuGet.Config" <<'XML'
 XML
 dotnet restore "$scratch/app/Consumer.csproj" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
 dotnet run --project "$scratch/app/Consumer.csproj" -c Release --no-restore -p:CandidateVersion="$version"
+
+mkdir "$scratch/calendar"
+cp "$root/tests/installed-durable-worker/CalendarOperator.csproj.in" "$scratch/calendar/CalendarOperator.csproj"
+cp "$root"/tests/Bifrost.Durable.Tests/WorkflowCoordinatorTests.{ArchiveSupport,ScheduleOperator}.cs "$scratch/calendar/"
+dotnet restore "$scratch/calendar/CalendarOperator.csproj" --configfile "$scratch/NuGet.Config" --packages "$scratch/packages" -p:CandidateVersion="$version"
+dotnet run --project "$scratch/calendar/CalendarOperator.csproj" -c Release --no-restore -p:CandidateVersion="$version"

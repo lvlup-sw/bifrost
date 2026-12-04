@@ -29,6 +29,27 @@ internal partial class SchedulerContext : DbContext
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<CalendarChange>(entity =>
+        {
+            entity.ToTable("calendar_change", "strategos_schedule", table =>
+                table.HasCheckConstraint("calendar_change_sequence_check", "(sequence > 0)"));
+            entity.HasKey(e => new { e.Service, e.Tenant, e.ScheduleKey, e.Sequence }).HasName("calendar_change_pkey");
+            entity.Property(e => e.Service).HasColumnName("service").UseCollation("C");
+            entity.Property(e => e.Tenant).HasColumnName("tenant").UseCollation("C");
+            entity.Property(e => e.ScheduleKey).HasColumnName("schedule_key").UseCollation("C");
+            entity.Property(e => e.Sequence).HasColumnName("sequence");
+            entity.Property(e => e.Kind).HasColumnName("kind");
+            entity.Property(e => e.RecordedAt).HasColumnName("recorded_at");
+            entity.Property(e => e.Generation).HasColumnName("generation");
+            entity.Property(e => e.Revision).HasColumnName("revision");
+            entity.Property(e => e.OccurrenceId).HasColumnName("occurrence_id");
+            entity.Property(e => e.WorkId).HasColumnName("work_id");
+            entity.Property(e => e.Disposition).HasColumnName("disposition");
+            entity.Property(e => e.MissedCount).HasColumnName("missed_count");
+            entity.Property(e => e.MissedPolicy).HasColumnName("missed_policy");
+            entity.Property(e => e.HistoryId).HasColumnName("history_id");
+        });
+
         modelBuilder.Entity<ArchivedOccurrence>(entity =>
         {
             entity.HasKey(e => e.Id).HasName("archived_occurrence_pkey");

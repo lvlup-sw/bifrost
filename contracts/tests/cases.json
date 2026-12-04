@@ -880,5 +880,47 @@
     "contract": "JobWorkHistoryEntryV1",
     "valid": false,
     "json": "{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"attempts\":-1}"
+  },
+  {
+    "name": "guarded calendar trigger",
+    "contract": "ScheduleOperatorRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"trigger\",\"expectedGeneration\":1,\"expectedRevision\":0,\"requestId\":\"click\"}"
+  },
+  {
+    "name": "schedule actor cannot be injected in wire command",
+    "contract": "ScheduleOperatorRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"trigger\",\"expectedGeneration\":1,\"expectedRevision\":0,\"requestId\":\"click\",\"actor\":\"admin\"}"
+  },
+  {
+    "name": "committed schedule change",
+    "contract": "ScheduleChangeV1",
+    "valid": true,
+    "json": "{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":0,\"occurrenceId\":\"original\"}"
+  },
+  {
+    "name": "invalid schedule change revision",
+    "contract": "ScheduleChangeV1",
+    "valid": false,
+    "json": "{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":-1,\"occurrenceId\":\"original\"}"
+  },
+  {
+    "name": "scoped calendar change page",
+    "contract": "ScheduleOperatorReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"history\",\"outcome\":\"Found\",\"through\":1,\"changes\":[{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":0,\"occurrenceId\":\"original\"}]}"
+  },
+  {
+    "name": "invalid scheduled action",
+    "contract": "ScheduleOperatorActionV1",
+    "valid": false,
+    "json": "\"enableEverything\""
+  },
+  {
+    "name": "supported calendar action",
+    "contract": "ScheduleOperatorActionV1",
+    "valid": true,
+    "json": "\"replace\""
   }
 ]

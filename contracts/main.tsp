@@ -696,3 +696,58 @@ model JobWorkHistoryV1 {
   @maxItems(200) entries: JobWorkHistoryEntryV1[];
   nextAfter?: SequenceNumber;
 }
+
+@doc("A schedule operation scoped to the service, authenticated tenant and calendar.")
+enum ScheduleOperatorActionV1 { register, replace, pause, resume, remove, trigger, state, occurrence, history }
+
+@doc("A schedule mutation or read. Target generations refer only to host-installed definitions.")
+model ScheduleOperatorRequestV1 {
+  schemaVersion: 1;
+  service: string;
+  tenant: string;
+  schedule: string;
+  action: ScheduleOperatorActionV1;
+  targetGeneration?: SequenceNumber;
+  expectedGeneration?: SequenceNumber;
+  expectedRevision?: NonnegativeInteger;
+  requestId?: string;
+  occurrenceId?: string;
+  after?: NonnegativeInteger;
+  limit?: SequenceNumber;
+  historyId?: DashedUuid;
+}
+
+@doc("A committed schedule change in the exact calendar's revision sequence.")
+model ScheduleChangeV1 {
+  sequence: SequenceNumber;
+  kind: string;
+  recordedAt: UtcInstant;
+  generation: SequenceNumber;
+  revision: NonnegativeInteger;
+  occurrenceId?: string;
+  workId?: DashedUuid;
+  disposition?: string;
+  missedCount?: NonnegativeInteger;
+  missedPolicy?: string;
+}
+
+@doc("A tenant-bound schedule result with the version observed by that operation.")
+model ScheduleOperatorReceiptV1 {
+  schemaVersion: 1;
+  service: string;
+  tenant: string;
+  schedule: string;
+  action: ScheduleOperatorActionV1;
+  outcome: string;
+  generation?: SequenceNumber;
+  revision?: NonnegativeInteger;
+  lifecycle?: string;
+  nextAt?: UtcInstant;
+  occurrenceId?: string;
+  workId?: DashedUuid;
+  disposition?: string;
+  through?: NonnegativeInteger;
+  historyId?: DashedUuid;
+  partialHistory?: boolean;
+  @maxItems(100) changes?: ScheduleChangeV1[];
+}

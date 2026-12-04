@@ -51,6 +51,7 @@ public sealed class LocalScheduleEventLog : IDisposable
     private readonly Lock gate = new();
     private readonly Queue<LocalScheduleNotice> entries = new();
     private readonly int capacity;
+    private readonly Dictionary<ScheduleScope, (long Last, Guid Id)> scopeSequences = [];
     private long sequence;
     private TaskCompletionSource? changed;
     private bool stopped;
@@ -111,10 +112,35 @@ public sealed class LocalScheduleEventLog : IDisposable
                 this.entries.Dequeue();
             }
 
+            if (notice.Scope is { } scope)
+            {
+                this.scopeSequences[scope] = this.scopeSequences.TryGetValue(scope, out var current)
+                    ? (checked(current.Last + 1), current.Id) : (1, Guid.NewGuid());
+            }
+
             this.entries.Enqueue(notice);
             ++this.sequence;
             this.changed?.TrySetResult();
             this.changed = null;
+        }
+    }
+
+    internal ScheduleChangePage ReadChanges(ScheduleScope scope, long after, int limit, Guid? historyId)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(after);
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 100);
+        lock (this.gate)
+        {
+            var (end, id) = this.scopeSequences.GetValueOrDefault(scope);
+            var retained = this.entries.Where(e => e.Scope == scope).ToArray();
+            var first = end - retained.Length;
+            bool partial = (historyId.HasValue && historyId != id) || after < first || after > end;
+            long from = partial ? first : after;
+            var changes = retained.Skip(checked((int)(from - first))).Take(limit).Select((e, i) =>
+                new global::Bifrost.Contracts.ScheduleChangeV1(from + i + 1, e.Change.ToString(), e.At, e.Generation, e.Revision,
+                    e.OccurrenceId, e.WorkId?.ToString("D"), e.Status?.ToString(), e.MissedCount > 0 ? e.MissedCount : null, e.MissedPolicy?.ToString())).ToArray();
+            return new(changes.Length == 0 ? from : changes[^1].Sequence, partial, changes, id == Guid.Empty ? null : id);
         }
     }
 

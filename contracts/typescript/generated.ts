@@ -523,6 +523,57 @@ export interface RoleBindingV1 {
   readonly outputSchema: Identifier;
 }
 
+export interface ScheduleChangeV1 {
+  readonly sequence: SequenceNumber;
+  readonly kind: string;
+  readonly recordedAt: UtcInstant;
+  readonly generation: SequenceNumber;
+  readonly revision: NonnegativeInteger;
+  readonly occurrenceId?: string;
+  readonly workId?: DashedUuid;
+  readonly disposition?: string;
+  readonly missedCount?: NonnegativeInteger;
+  readonly missedPolicy?: string;
+}
+
+export type ScheduleOperatorActionV1 = "register" | "replace" | "pause" | "resume" | "remove" | "trigger" | "state" | "occurrence" | "history";
+
+export interface ScheduleOperatorReceiptV1 {
+  readonly schemaVersion: 1;
+  readonly service: string;
+  readonly tenant: string;
+  readonly schedule: string;
+  readonly action: ScheduleOperatorActionV1;
+  readonly outcome: string;
+  readonly generation?: SequenceNumber;
+  readonly revision?: NonnegativeInteger;
+  readonly lifecycle?: string;
+  readonly nextAt?: UtcInstant;
+  readonly occurrenceId?: string;
+  readonly workId?: DashedUuid;
+  readonly disposition?: string;
+  readonly through?: NonnegativeInteger;
+  readonly historyId?: DashedUuid;
+  readonly partialHistory?: boolean;
+  readonly changes?: ReadonlyArray<ScheduleChangeV1>;
+}
+
+export interface ScheduleOperatorRequestV1 {
+  readonly schemaVersion: 1;
+  readonly service: string;
+  readonly tenant: string;
+  readonly schedule: string;
+  readonly action: ScheduleOperatorActionV1;
+  readonly targetGeneration?: SequenceNumber;
+  readonly expectedGeneration?: SequenceNumber;
+  readonly expectedRevision?: NonnegativeInteger;
+  readonly requestId?: string;
+  readonly occurrenceId?: string;
+  readonly after?: NonnegativeInteger;
+  readonly limit?: SequenceNumber;
+  readonly historyId?: DashedUuid;
+}
+
 export type SequenceNumber = number;
 
 export type Sha256 = string;
@@ -595,6 +646,10 @@ export interface WireTypes {
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
+  readonly ScheduleChangeV1: ScheduleChangeV1;
+  readonly ScheduleOperatorActionV1: ScheduleOperatorActionV1;
+  readonly ScheduleOperatorReceiptV1: ScheduleOperatorReceiptV1;
+  readonly ScheduleOperatorRequestV1: ScheduleOperatorRequestV1;
 }
 
 export const schemaIds = {
@@ -661,6 +716,10 @@ export const schemaIds = {
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
+  ScheduleChangeV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json",
+  ScheduleOperatorActionV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
+  ScheduleOperatorReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorReceiptV1.json",
+  ScheduleOperatorRequestV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorRequestV1.json",
 } as const;
 
 export const schemaDocuments = {
@@ -2784,6 +2843,198 @@ export const schemaDocuments = {
       "outputSchema"
     ],
     "description": "Portable named binding. The selected role receives only bindings it needs.",
+    "additionalProperties": false
+  },
+  "ScheduleChangeV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json",
+    "type": "object",
+    "properties": {
+      "sequence": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "kind": {
+        "type": "string"
+      },
+      "recordedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "occurrenceId": {
+        "type": "string"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "disposition": {
+        "type": "string"
+      },
+      "missedCount": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "missedPolicy": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "sequence",
+      "kind",
+      "recordedAt",
+      "generation",
+      "revision"
+    ],
+    "description": "A committed schedule change in the exact calendar's revision sequence.",
+    "additionalProperties": false
+  },
+  "ScheduleOperatorActionV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
+    "type": "string",
+    "enum": [
+      "register",
+      "replace",
+      "pause",
+      "resume",
+      "remove",
+      "trigger",
+      "state",
+      "occurrence",
+      "history"
+    ],
+    "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
+  },
+  "ScheduleOperatorReceiptV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorReceiptV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "service": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "schedule": {
+        "type": "string"
+      },
+      "action": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json"
+      },
+      "outcome": {
+        "type": "string"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "lifecycle": {
+        "type": "string"
+      },
+      "nextAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "occurrenceId": {
+        "type": "string"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "disposition": {
+        "type": "string"
+      },
+      "through": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "historyId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "partialHistory": {
+        "type": "boolean"
+      },
+      "changes": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json"
+        },
+        "maxItems": 100
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "service",
+      "tenant",
+      "schedule",
+      "action",
+      "outcome"
+    ],
+    "description": "A tenant-bound schedule result with the version observed by that operation.",
+    "additionalProperties": false
+  },
+  "ScheduleOperatorRequestV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorRequestV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "service": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "schedule": {
+        "type": "string"
+      },
+      "action": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json"
+      },
+      "targetGeneration": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "expectedGeneration": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "expectedRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "requestId": {
+        "type": "string"
+      },
+      "occurrenceId": {
+        "type": "string"
+      },
+      "after": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "limit": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "historyId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "service",
+      "tenant",
+      "schedule",
+      "action"
+    ],
+    "description": "A schedule mutation or read. Target generations refer only to host-installed definitions.",
     "additionalProperties": false
   },
   "SequenceNumber": {

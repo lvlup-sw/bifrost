@@ -54,6 +54,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000008_RetainTransferredSchedule", "005a3bb290c17cdc112d0d7626d79a8e233a065b4b350177503dc582e37cf208"),
                 ("20261204000009_CleanupFence", "5517169fab0de0c012d48320344996af926a6c497888a82822652a9495fc9621"),
                 ("20261204000010_OccurrenceReason", "dafe1ca9493f50a2980c0e7e1fa0b37fc6a12fb1beec693e472a194c2f318355"),
+                ("20261204000011_ScheduleChangeHistory", "ca5e963da288823ce7514f56acf62d0841c0d1ce6236a6ee3473195787f4e0be"),
             ]),
         "control" => new("control", "strategos_recovery_control", "hashtextextended('strategos_recovery_control.schema', 0)", false,
             connection => new Control.ControlContext(new DbContextOptionsBuilder<Control.ControlContext>()

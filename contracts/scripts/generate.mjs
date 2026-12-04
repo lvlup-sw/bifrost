@@ -31,7 +31,7 @@ const declaredSchemaNames = [
   'JobStatusV1', 'JobTenantCountsV1', 'JobWorkHistoryEntryV1', 'JobWorkHistoryV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'LegacyWorkRerunAction',
   'LegacyWorkRerunAudit', 'LegacyWorkRerunReceipt', 'LegacyWorkState', 'LegacyWorkStatusV2', 'LegacyWorkStopAction',
   'LegacyWorkStopAudit', 'LegacyWorkStopReceipt', 'LegacyWorkStopState', 'MediaType', 'NonnegativeInteger',
-  'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',
+  'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'ScheduleChangeV1', 'ScheduleOperatorActionV1', 'ScheduleOperatorReceiptV1', 'ScheduleOperatorRequestV1', 'SequenceNumber', 'Sha256',
   'UtcInstant', 'WorkSearchCursor',
 ];
 

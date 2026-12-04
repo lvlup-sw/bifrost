@@ -24,6 +24,41 @@ namespace Bifrost.Schema.Scheduler.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("Bifrost.Schema.Scheduler.CalendarChange", b =>
+                {
+                    b.Property<string>("Service").IsRequired()
+                        .HasColumnType("text").HasColumnName("service").UseCollation("C");
+                    b.Property<string>("Tenant").IsRequired()
+                        .HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<string>("ScheduleKey").IsRequired()
+                        .HasColumnType("text").HasColumnName("schedule_key").UseCollation("C");
+                    b.Property<long>("Sequence")
+                        .HasColumnType("bigint").HasColumnName("sequence");
+                    b.Property<string>("Kind").IsRequired()
+                        .HasColumnType("text").HasColumnName("kind");
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone").HasColumnName("recorded_at");
+                    b.Property<long>("Generation")
+                        .HasColumnType("bigint").HasColumnName("generation");
+                    b.Property<long>("Revision")
+                        .HasColumnType("bigint").HasColumnName("revision");
+                    b.Property<string>("OccurrenceId")
+                        .HasColumnType("text").HasColumnName("occurrence_id");
+                    b.Property<Guid?>("WorkId")
+                        .HasColumnType("uuid").HasColumnName("work_id");
+                    b.Property<short?>("Disposition")
+                        .HasColumnType("smallint").HasColumnName("disposition");
+                    b.Property<long?>("MissedCount")
+                        .HasColumnType("bigint").HasColumnName("missed_count");
+                    b.Property<string>("MissedPolicy")
+                        .HasColumnType("text").HasColumnName("missed_policy");
+                    b.Property<Guid>("HistoryId")
+                        .HasColumnType("uuid").HasColumnName("history_id");
+                    b.HasKey("Service", "Tenant", "ScheduleKey", "Sequence").HasName("calendar_change_pkey");
+                    b.ToTable("calendar_change", "strategos_schedule", t =>
+                        t.HasCheckConstraint("calendar_change_sequence_check", "(sequence > 0)"));
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Scheduler.ArchivedOccurrence", b =>
                 {
                     b.Property<string>("Id")

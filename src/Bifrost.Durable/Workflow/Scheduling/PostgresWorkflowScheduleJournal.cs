@@ -25,7 +25,7 @@ namespace Strategos.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal(
     NpgsqlDataSource dataSource, PostgresAllocator? allocator, ITransactionObserver? observer,
     RecoveryRuntimeSession? recovery, WorkflowScheduleLimits limits, WorkflowScheduleCadences? cadences)
-    : IBatchedWorkflowScheduleJournal, IWorkflowScheduleOperations, IWorkflowScheduleHistory, IWorkflowScheduleArchive
+    : IBatchedWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
     private readonly WorkflowScheduleLimits limits = ValidateLimits(limits);
     private readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
@@ -86,8 +86,12 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken ct) =>
         this.RegisterCoreAsync(schedule, null, ct, import);
 
+    /// <inheritdoc />
+    public ValueTask<ScheduleRegistrationOutcome> CreateAsync(WorkflowSchedule schedule, CancellationToken cancellationToken = default) =>
+        this.RegisterCoreAsync(schedule, null, cancellationToken, createOnly: true);
+
     private async ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
-        CancellationToken cancellationToken, ScheduleImport? import = null)
+        CancellationToken cancellationToken, ScheduleImport? import = null, bool createOnly = false)
     {
         var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
         var scope = proposed.Schedule.Scope;
@@ -100,6 +104,13 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        if (createOnly && current is not null && (current.Lifecycle == ScheduleLifecycle.Removed
+            ? current.Schedule.Definition.Generation >= generation : current.Schedule.Definition.Generation != generation))
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return ScheduleRegistrationOutcome.Conflict;
+        }
+
         if (import is not null)
         {
             await using var reserve = new NpgsqlCommand("""
@@ -304,6 +315,19 @@ public sealed partial class PostgresWorkflowScheduleJournal(
             await this.ObserveAsync(ExecutionTransaction.Request,
                 id, "schedule-occurrences",
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        if (plan.NewlyMissed > 0)
+        {
+            await using var missed = new NpgsqlCommand("""
+                SELECT strategos_schedule.record_change($1,$2,$3,'Missed',$4,$5,missed => $6,policy => $7)
+                """, connection, transaction);
+            BindScope(missed, wake.Scope);
+            missed.Parameters.AddWithValue(wake.Generation);
+            missed.Parameters.AddWithValue(wake.Revision);
+            missed.Parameters.AddWithValue(plan.NewlyMissed);
+            missed.Parameters.AddWithValue(state.Schedule.Definition.Missed.ToString());
+            await missed.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
         await UpdateScheduleStateAsync(connection, transaction, plan.State, cancellationToken).ConfigureAwait(false);
