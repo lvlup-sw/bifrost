@@ -42,6 +42,7 @@ public static class DurableProducerRegistration
         }
 
         services.AddSingleton(new DurableProducerCatalog(jobs));
+        services.TryAddSingleton<Scheduling.ScheduledVisitIssuer>();
         services.AddHostedService<DurableProducerPreflight>();
         var window = admissionWindow ?? TimeSpan.FromMinutes(5);
         ArgumentOutOfRangeException.ThrowIfLessThan(window, TimeSpan.FromMicroseconds(1));

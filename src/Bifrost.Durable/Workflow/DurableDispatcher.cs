@@ -57,6 +57,12 @@ public sealed class DurableDispatcher(
             return new(AdmissionStatus.UnknownInvocation);
         }
 
+        if (document.Origin?.Schedule is not null && document.Visit.WorkId is null)
+        {
+            // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
+            return new(AdmissionStatus.UnknownInvocation);
+        }
+
         if (document.PendingOverloaded)
         {
             return new(AdmissionStatus.PendingOverloaded);

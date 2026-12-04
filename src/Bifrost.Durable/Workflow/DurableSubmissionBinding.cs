@@ -48,4 +48,10 @@ public sealed class DurableSubmissionBinding
 
 /// <summary>Trusted standalone admission cutoff, first grant instant, work class and optional authored failure ceiling.</summary>
 public sealed record StandaloneSubmissionPolicy(DateTimeOffset? Deadline, DateTimeOffset? NotBefore,
-    WorkflowWorkClass WorkClass, int? MaximumFailures = null, bool ReplayExpiredClaims = false);
+    WorkflowWorkClass WorkClass, int? MaximumFailures = null, bool ReplayExpiredClaims = false)
+{
+    internal bool IsValid(RetryPolicy? retry) =>
+        Enum.IsDefined(WorkClass) && !(NotBefore?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9) &&
+        !(Deadline?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9) &&
+        (MaximumFailures is not { } maximum || (maximum >= 1 && maximum <= (retry?.MaxAttempts ?? 1)));
+}

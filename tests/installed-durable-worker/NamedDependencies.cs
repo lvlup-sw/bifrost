@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using Npgsql;
 using Strategos.Durable.Workflow;
 using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Durable.Workflow.Scheduling;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Strategos.Services;
@@ -18,13 +19,18 @@ using Wolverine;
 [Service("dependency-proof")]
 public static partial class DependencyJobs
 {
+    public static int ScheduledInput(ScheduleOccurrence occurrence) => occurrence.Schedule == "scheduled-retry" ? 9100 : 9101;
+
     public static void Define(ServiceBuilder service)
     {
         var pool = service.Pool("work");
         var number = new Schema<int>("number");
         service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
         service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
-        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
+        var plain = service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
+        service.Schedule("scheduled-retry", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-old", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-reject", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
         service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
         service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
     }
@@ -100,7 +106,7 @@ internal static class NamedDependencies
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
         var tenant = new AsyncLocal<string?>();
-        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null)
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null, ScheduledVisitProof.HostOptions? schedule = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
@@ -111,10 +117,18 @@ internal static class NamedDependencies
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
                         new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource], submission is null ? [] : [submission]))
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
+                if (schedule is not null)
+                {
+                    options.Services.AddSingleton<ITransactionObserver>(schedule.Fault);
+                    options.Services.AddStrategosPostgresSchedules();
+                    options.Services.AddStrategosPostgresScheduleDelivery(new(compiled.Dispatcher.Header.ServiceKey)
+                        { PollInterval = schedule.Deliver ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromHours(1), RetryDelay = TimeSpan.FromMilliseconds(80) },
+                        [schedule.Bindings]);
+                }
                 if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
-                    TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
+                    TimeSpan.FromSeconds(schedule is not null ? 5 : scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
@@ -387,6 +401,11 @@ internal static class NamedDependencies
         await SubmissionPolicyProof.VerifyAsync(database, partition, compiled.Digest, plain,
             binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
             handlerEnvelopes, seen.ContainsKey, ct);
+        partition = "z" + Guid.NewGuid().ToString("N");
+        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new(1, 1) }).ToArray();
+        await ScheduledVisitProof.VerifyAsync(database, partition, compiled, plain, scheduledRoutes,
+            options => Dispatcher(scheduledRoutes, database, options.Deliver ? null : false, schedule: options),
+            handlerEnvelopes, ct);
         partition = "k" + Guid.NewGuid().ToString("N");
         var dynamicRoutes = visits.Select(route => route with { Pool = partition,
             DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();

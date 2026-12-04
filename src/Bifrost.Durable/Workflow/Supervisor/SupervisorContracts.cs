@@ -86,6 +86,7 @@ public sealed record IsolatedWorkerRequest(
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
     /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DurableSubmittedWork? SubmittedWork { get; init; }
 
     /// <summary>The trusted deployment policy for a handler allowed to yield a verified result and resume on another claim.</summary>

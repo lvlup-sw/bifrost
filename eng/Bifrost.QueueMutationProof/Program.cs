@@ -27,6 +27,11 @@ internal static class Program
 
     private static async Task<int> Main(string[] args)
     {
+        if (args is ["historical", var action, var originalTree, var output, .. var options])
+        {
+            return await HistoricalControls.ExecuteAsync(action, originalTree, output, options);
+        }
+
         if (args.Length > 1)
         {
             await Console.Error.WriteLineAsync("Usage: Bifrost.QueueMutationProof [RESULTS_DIRECTORY]");
@@ -100,7 +105,7 @@ internal static class Program
         }
     }
 
-    private static async Task<(int Code, string Text)> CommandAsync(string directory, string executable, string[] arguments, bool check = true)
+    internal static async Task<(int Code, string Text)> CommandAsync(string directory, string executable, string[] arguments, bool check = true, int timeoutSeconds = 120)
     {
         var start = new ProcessStartInfo(executable) { WorkingDirectory = directory, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (var arg in arguments)
@@ -111,7 +116,7 @@ internal static class Program
         using var process = Process.Start(start) ?? throw new IOException("Failed to start " + executable);
         var output = process.StandardOutput.ReadToEndAsync();
         var error = process.StandardError.ReadToEndAsync();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         try
         {
             await process.WaitForExitAsync(timeout.Token);

@@ -6,6 +6,11 @@ Strategos is a .NET library for building durable agentic workflows. It provides 
 
 The library bridges agent frameworks and workflow engines by treating each agent decision as an immutable event, allowing time-travel debugging and full auditability.
 
+
+## Pull requests
+
+When creating or updating a pull request, follow [the repository PR writing instructions](.agents/skills/write-pr/SKILL.md). Use the five headings in [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md) and keep the body short and in Simple English.
+
 ## Tech Stack
 
 - **Language**: C# (.NET 10)

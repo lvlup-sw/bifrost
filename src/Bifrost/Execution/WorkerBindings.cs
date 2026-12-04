@@ -71,7 +71,14 @@ public sealed record JobAttemptContext(
 /// <summary>The original immediate delivery envelope supplied to an authorized isolated job handler.</summary>
 public sealed record DurableSubmittedWork(string Tenant, string? Subkey, string DeliveryKey, string HandlerId, int HandlerVersion,
     PoolWorkClass WorkClass, DateTimeOffset? AdmissionDeadline, DateTimeOffset? NotBefore, string? Dependency,
-    int MaximumFailures, bool ReplayExpiredClaims, TimeSpan? ExternalLifetime, bool RetainDependencyPermit);
+    int MaximumFailures, bool ReplayExpiredClaims, TimeSpan? ExternalLifetime, bool RetainDependencyPermit)
+{
+    /// <summary>The trusted schedule key, or null for an immediate submission.</summary>
+    public string? ScheduleKey { get; init; }
+
+    /// <summary>Whether the original recorded schedule finalizes capacity rejection.</summary>
+    public bool FinalizeOnFull { get; init; }
+}
 
 /// <summary>The dispatcher-recorded counters at issuance of an isolated handler invocation.</summary>
 public sealed record DurableAttemptProgress(long Attempt, int FailureCount, long WaitCount, DateTimeOffset? ExternalDeadline);

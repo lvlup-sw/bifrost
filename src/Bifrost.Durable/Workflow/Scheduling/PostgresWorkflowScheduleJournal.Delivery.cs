@@ -127,6 +127,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         return true;
     }
 
+    internal ScheduledVisitIssuer? VisitIssuer { get; init; }
+
     /// <summary>Stages scheduled allocation and delivery settlement in one PostgreSQL transaction.</summary>
     /// <param name="claim">The current delivery lease.</param>
     /// <param name="route">The trusted deployment route for the occurrence's graph and job.</param>
@@ -140,7 +142,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
         this.AdmitBoundAsync(claim, route, payload, fairnessKey: null, now, retryDelay, cancellationToken);
 
     internal async Task<AdmissionResult?> AdmitBoundAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
-        string? fairnessKey, DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken)
+        string? fairnessKey, DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken,
+        PostgresScheduleBindings.Binding? binding = null)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(route);
@@ -151,7 +154,14 @@ public sealed partial class PostgresWorkflowScheduleJournal
             throw new ArgumentException("The allocation route does not match the pinned schedule and job.", nameof(route));
         }
 
-        if ((route.Limits.FairnessKey is null) != (fairnessKey is null))
+        if (VisitIssuer is not null && binding is null)
+        {
+            binding = VisitIssuer.Find(occurrence);
+            if (binding is null || binding.Route.Pool != route.Pool || binding.Route.Limits != route.Limits)
+                return new(AdmissionStatus.InvalidPolicy);
+        }
+
+        if (binding is null && (route.Limits.FairnessKey is null) != (fairnessKey is null))
         {
             throw new ArgumentException("A keyed schedule requires its registered fairness projection.", nameof(route));
         }
@@ -159,8 +169,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
         now = ScheduleOccurrenceCalculator.CanonicalUtc(now);
         var id = OperationId(occurrence.Id);
         var scope = GetRecoveryScope(occurrence.Scope);
-        var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, id,
-            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline) { FairnessKey = fairnessKey, WorkClass = route.AllocationClass };
 
         await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -171,7 +179,44 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        var admission = await this.AdmitOccurrenceAsync(transaction, request, route, cancellationToken).ConfigureAwait(false);
+        await using var session = binding is not null ? VisitIssuer!.Open(transaction) : null;
+        WorkflowVisitDocument? visit = null;
+        AdmissionResult admission;
+        if (session is not null)
+        {
+            // A typed execution entitlement is issued only under the database's current schedule lease.
+            if (!VisitIssuer!.Recognizes(occurrence, binding!) ||
+                !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false))
+            {
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return null;
+            }
+
+            visit = await VisitIssuer!.PrepareAsync(session, transaction, occurrence, binding!, id, cancellationToken).ConfigureAwait(false);
+            if (visit is not null && payload.ValueKind != JsonValueKind.Undefined &&
+                !JsonElement.DeepEquals(payload, JsonSerializer.Deserialize<JsonElement>(visit.Visit.Intent.InputBytes.AsSpan())))
+            {
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return new(AdmissionStatus.Conflict);
+            }
+
+            admission = visit is null ? new(AdmissionStatus.InvalidPolicy) :
+                await this.AdmitOccurrenceAsync(transaction, DurableDispatchRoutes.Request(visit), visit.Route, cancellationToken).ConfigureAwait(false);
+            if (visit is not null && admission.Status is AdmissionStatus.Full or AdmissionStatus.Accepted or AdmissionStatus.Duplicate)
+            {
+                var issued = admission.Receipt is { } linked ? visit.LinkReceipt(linked) : visit;
+                session.Store(issued);
+                await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-visit", cancellationToken).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, id, route.Pool,
+                occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline) { FairnessKey = fairnessKey, WorkClass = route.AllocationClass };
+            admission = await this.AdmitOccurrenceAsync(transaction, request, route, cancellationToken).ConfigureAwait(false);
+        }
+
         if (admission.Receipt is not null)
         {
             await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-receipt", cancellationToken).ConfigureAwait(false);
@@ -190,6 +235,13 @@ public sealed partial class PostgresWorkflowScheduleJournal
         {
             await CloseScheduledPendingAsync(transaction, occurrence.Scope, occurrence.Generation, occurrence.Id, cancellationToken)
                 .ConfigureAwait(false);
+        }
+
+        if (session is not null && !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false))
+        {
+            await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return null;
         }
 
         var status = await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
@@ -230,8 +282,15 @@ public sealed partial class PostgresWorkflowScheduleJournal
         };
     }
 
+    private static async Task<bool> IsLeaseLiveAsync(NpgsqlTransaction transaction, ScheduleDeliveryClaim claim, CancellationToken ct)
+    {
+        await using var command = new NpgsqlCommand("SELECT clock_timestamp() < $1", transaction.Connection, transaction);
+        command.Parameters.AddWithValue(claim.ExpiresAt.ToUniversalTime());
+        return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
     private static bool UsesSharedPending(AllocationLimits limits) =>
-        limits.FairnessKey is not null || limits.RelaxedPriority is not null;
+        limits.FairnessKey is not null || limits.RelaxedPriority is not null || limits.FirstInFirstOut || limits.VirtualPriority is not null;
 
     private static Task CloseScheduledPendingAsync(NpgsqlTransaction transaction,
         ScheduleScope schedule, long generation, string id, CancellationToken cancellationToken) =>

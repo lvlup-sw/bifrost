@@ -20,6 +20,21 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["historical-handoff", var mode, var capture, var directory])
+        {
+            try
+            {
+                HistoricalHandoff.Run(mode, capture, directory);
+                return 0;
+            }
+            catch (Exception e) when (e is IOException or InvalidDataException or UnauthorizedAccessException or JsonException
+                or InvalidOperationException or ArgumentException or KeyNotFoundException or System.Xml.XmlException or FormatException)
+            {
+                Console.Error.WriteLine(e.Message);
+                return 1;
+            }
+        }
+
         if (args is ["historical-aot", var stableOriginal, var stableDirectory, var stableVersion, var runtimeId, var stableDependencies])
         {
             try

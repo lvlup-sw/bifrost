@@ -10,6 +10,7 @@ using Microsoft.Extensions.Logging;
 
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
 using Strategos.Execution.Scheduling;
 using Strategos.Services;
 using Strategos.Services.Compilation;
@@ -107,6 +108,8 @@ public sealed class PostgresScheduleBindings
             return null;
         }
 
+        if (journal.VisitIssuer is not null)
+            return await journal.AdmitBoundAsync(claim, binding.Route, default, null, now, retryDelay, cancellationToken, binding).ConfigureAwait(false);
         var input = binding.Projection.Project(occurrence.Projection);
         var key = binding.Route.Limits.FairnessKey is null ? null :
             this.routes.ProjectFairnessKey(occurrence.GraphDigest, occurrence.Job, Encoding.UTF8.GetBytes(input.GetRawText()));
@@ -157,9 +160,10 @@ public static partial class PostgresScheduleRegistration
         DurableSchemaPreflight.Register(services, "scheduler");
         services.TryAddSingleton<WorkflowScheduleCadences>();
         services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(
-            DurableWorkflowRegistration.DataSource(provider), allocator: null, observer: null,
+            DurableWorkflowRegistration.DataSource(provider), allocator: null, observer: provider.GetService<ITransactionObserver>(),
             recovery: provider.GetService<RecoveryRuntimeSession>(), limits: provider.GetService<WorkflowScheduleLimits>() ?? new(),
-            cadences: provider.GetService<WorkflowScheduleCadences>()));
+            cadences: provider.GetService<WorkflowScheduleCadences>())
+            { VisitIssuer = provider.GetService<ScheduledVisitIssuer>() });
         services.AddSingleton<IWorkflowScheduleJournal>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleOperations>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
         services.AddSingleton<IWorkflowScheduleHistory>(provider => provider.GetRequiredService<PostgresWorkflowScheduleJournal>());
