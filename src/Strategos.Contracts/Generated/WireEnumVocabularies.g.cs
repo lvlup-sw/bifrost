@@ -75,6 +75,33 @@ namespace Strategos.Contracts.Generated
             "auto",
         };
 
+        /// <summary>The 4 wire values of the closed <c>DesignTaskClaimStatusV1</c> enum.</summary>
+        public static readonly string[] DesignTaskClaimStatusV1 = new[]
+        {
+            "completed",
+            "failed",
+            "blocked",
+            "skipped",
+        };
+
+        /// <summary>The 5 wire values of the closed <c>DesignUnitLifecycleStateV1</c> enum.</summary>
+        public static readonly string[] DesignUnitLifecycleStateV1 = new[]
+        {
+            "approved",
+            "settled",
+            "unresolved",
+            "revised",
+            "superseded",
+        };
+
+        /// <summary>The 3 wire values of the closed <c>DesignVerificationOutcomeV1</c> enum.</summary>
+        public static readonly string[] DesignVerificationOutcomeV1 = new[]
+        {
+            "verified",
+            "already-complete",
+            "failed",
+        };
+
         /// <summary>The 8 wire values of the closed <c>DiffClassification</c> enum.</summary>
         public static readonly string[] DiffClassification = new[]
         {

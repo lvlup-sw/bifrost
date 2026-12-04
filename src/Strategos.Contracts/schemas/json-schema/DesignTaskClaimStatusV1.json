@@ -1,0 +1,12 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTaskClaimStatusV1.json",
+    "type": "string",
+    "enum": [
+        "completed",
+        "failed",
+        "blocked",
+        "skipped"
+    ],
+    "description": "The status of the claim of a task, as settle receives it."
+}

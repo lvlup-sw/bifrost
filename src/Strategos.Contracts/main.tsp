@@ -27,6 +27,10 @@ import "./Ontology/Actions.tsp";
 import "./Ontology/Authority.tsp";
 import "./Ontology/ActionContract.tsp";
 import "./Ontology/decorators.tsp";
+import "./Design/DesignUnit.tsp";
+import "./Design/DesignUnitLink.tsp";
+import "./Design/DesignUnitState.tsp";
+import "./Design/DesignUnitResult.tsp";
 
 using JsonSchema;
 

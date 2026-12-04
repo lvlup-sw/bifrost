@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleStateV1.json",
+    "type": "string",
+    "enum": [
+        "approved",
+        "settled",
+        "unresolved",
+        "revised",
+        "superseded"
+    ],
+    "description": "The lifecycle states of a design unit. A live unit is `approved`, `settled`\nor `unresolved`."
+}

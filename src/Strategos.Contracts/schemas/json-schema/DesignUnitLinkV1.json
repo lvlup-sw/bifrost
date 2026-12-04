@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLinkV1.json",
+    "oneOf": [
+        {
+            "$ref": "DesignImplementsLinkV1.json"
+        },
+        {
+            "$ref": "DesignAppliesToLinkV1.json"
+        },
+        {
+            "$ref": "DesignSupersedesLinkV1.json"
+        },
+        {
+            "$ref": "DesignTouchesLinkV1.json"
+        }
+    ],
+    "description": "One link between design units (DR-3), the relation of the design. Its `kind`\nis the name of the link, as in an ontology link descriptor.\n\n`to` is a unit reference for `implements`, `appliesTo` and `supersedes`, and\na repository path for `touches`. Each kind is a closed arm, so the reference\ngrammar binds `to` only on the three unit-to-unit kinds."
+}

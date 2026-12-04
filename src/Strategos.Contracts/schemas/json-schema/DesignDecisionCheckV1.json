@@ -1,0 +1,13 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignDecisionCheckV1.json",
+    "oneOf": [
+        {
+            "$ref": "DesignTestgenCheckV1.json"
+        },
+        {
+            "$ref": "DesignTestCheckV1.json"
+        }
+    ],
+    "description": "The check of a decision (DR-10): a `testgen` table or a `test` file."
+}

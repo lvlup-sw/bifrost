@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitTriggerV1.json",
+    "type": "object",
+    "properties": {
+        "eventType": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The event type of the row, for example `workflow.prepared`,\n`design.revised` or `execution.settled`. An open string: the ledger owns\nits event vocabulary."
+        },
+        "sequence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "The position of the row in the ledger stream of the feature (int32, not int64)."
+        }
+    },
+    "required": [
+        "eventType",
+        "sequence"
+    ],
+    "description": "The ledger row that triggered a lifecycle transition, as in the trigger\nevent of an ontology lifecycle transition.",
+    "additionalProperties": false
+}

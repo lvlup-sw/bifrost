@@ -1,0 +1,46 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignRequirementResultV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "requirement",
+            "description": "The result is of a requirement."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the settle batch that produced the result."
+        },
+        "evidence": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignEvidenceV1.json"
+            },
+            "description": "The evidence of the tasks of the requirement."
+        },
+        "integrationTip": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
+            "description": "The integration tip that the settlement observed."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "batchId",
+        "evidence",
+        "integrationTip"
+    ],
+    "description": "The result of a requirement: the fold of the results of its tasks. It holds\nthe evidence and the integration tip of the batch.",
+    "additionalProperties": false
+}

@@ -1,0 +1,24 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTestCheckV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "test",
+            "description": "The check is a test file."
+        },
+        "path": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The repository path of the test file, relative to the repository root."
+        }
+    },
+    "required": [
+        "kind",
+        "path"
+    ],
+    "description": "A check that is a test file of the repository.",
+    "additionalProperties": false
+}

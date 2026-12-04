@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignChoiceV1.json",
+    "type": "object",
+    "properties": {
+        "decision": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The decision that the choice is under: the reference of a decision unit,\nor the id of a delegated decision of the capsule."
+        },
+        "statement": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "What the agent chose, in its words."
+        }
+    },
+    "required": [
+        "decision",
+        "statement"
+    ],
+    "description": "One choice that the agent stated in a `rationale` entry of a claim.",
+    "additionalProperties": false
+}
