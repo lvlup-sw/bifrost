@@ -78,17 +78,10 @@ public sealed partial class TransportTests
         await BifrostOperatorParity.CheckAsync(http, viewer, jobKey, "tenant-a", "shared", start, first.WorkId, last.WorkId, decision, 2);
         await Assert.That(await new BifrostWorkActionAuditClient(viewer).GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
         var issue = new BifrostEffectFreeRerunClient(http);
-        var action = Guid.NewGuid();
-        var reason = new JobEffectFreeRerunRequestV1(1, "never started");
-        var replacement = await issue.IssueAsync(jobKey, first.WorkId, action, reason);
-        await Assert.That((await issue.IssueAsync(jobKey, first.WorkId, action, reason)).Receipt).IsEqualTo(replacement.Receipt);
-        var childId = replacement.Receipt!.ChildWorkId;
+        var childId = await BifrostOperatorParity.ReplaceUnstartedAsync(http, jobKey, first.WorkId);
         await Assert.That(local.FindWork("shared", "tenant-a", childId)!.EffectId).IsEqualTo(first.InvocationId);
         var lineage = (await new BifrostWorkRerunLineageClient(http).FindRerunLineageAsync(jobKey, childId))!;
         await Assert.That(lineage.RootWorkId).IsEqualTo(first.WorkId);
-        var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(jobKey, first.WorkId, action))!;
-        await Assert.That(audit.DecisionReason).IsEqualTo("never started");
-        await Assert.That(audit.CommittedRevision).IsEqualTo(2L);
         var firstPage = (await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId, 0, 1))!;
         await Assert.That(firstPage.NextAfter).IsEqualTo(1L);
         var finalPage = (await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId, firstPage.NextAfter!.Value, 1))!;

@@ -368,7 +368,7 @@ public sealed partial class WorkflowCoordinatorTests
     private static JsonElement Json(int input) => JsonSerializer.SerializeToElement(input);
 
     private static CompiledService Compile(bool fork = false, TimeSpan? approvalTimeout = null, bool supervisedRetry = false,
-        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null)
+        bool terminalFirst = false, bool keyed = false, bool relaxed = false, bool approvalFirst = false, string jobName = "execute", TimeSpan? retryDelay = null, bool cancellationSuccessor = false)
     {
         var definition = Service.Create("durable-proof");
         var number = new Schema<int>(Schema);
@@ -407,8 +407,15 @@ public sealed partial class WorkflowCoordinatorTests
         }
         else
         {
-            flow.Dispatch("first", job, dispatch => dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                    .OnSuccess("durable.reduce", Reduce, terminalFirst ? null : "second"),
+            flow.Dispatch("first", job, dispatch =>
+                {
+                    dispatch.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
+                        .OnSuccess("durable.reduce", Reduce, terminalFirst ? null : "second");
+                    if (cancellationSuccessor)
+                    {
+                        dispatch.OnCancelled("durable.cancel", Cancel, "second");
+                    }
+                },
                     policy =>
                     {
                         policy.Compensate("reverse-write", "durable.compensate", Compensate);
@@ -437,6 +444,8 @@ public sealed partial class WorkflowCoordinatorTests
     private static int Reduce(int _, int result) => result;
 
     private static int Fail(int _, DispatchFailure unused) => -2;
+
+    private static int Cancel(int _, DispatchCancellation unused) => -3;
 
     private static int Compensate(int state, CompensationContext _) => -state;
 
@@ -472,6 +481,8 @@ public sealed partial class WorkflowCoordinatorTests
         public IRemoteJobAttemptHistory RemoteAttemptHistory => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistory>();
 
         public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
+
+        public IRemoteJobEffectFreeRerun? EffectFreeReruns => scope.ServiceProvider.GetService<IRemoteJobEffectFreeRerun>();
 
         public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();
 
@@ -705,6 +716,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (operatorParity)
                 {
+                    options.Services.AddStrategosDurableRemoteEffectFreeReruns<ParityAuthority>();
                     options.Services.AddStrategosDurableWorkStop<ParityAuthority>();
                     options.Services.AddStrategosDurableWorkActionAudit<ParityAuthority>();
                 }
@@ -873,6 +885,7 @@ public sealed partial class WorkflowCoordinatorTests
                 "durable.child.completion" => Json(ChildCompletion(args[0].GetInt32(), args[1].GetInt32())),
                 "durable.reduce" => args[1],
                 "durable.failure" => Json(-2),
+                "durable.cancel" => Json(-3),
                 "durable.compensate" => Json(-args[0].GetInt32()),
                 "durable.fork.z" => Json(ForkZ(args[0].GetInt32())),
                 "durable.fork.a" => Json(ForkA(args[0].GetInt32())),

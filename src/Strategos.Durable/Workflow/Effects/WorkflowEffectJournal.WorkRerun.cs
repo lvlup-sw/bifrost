@@ -42,9 +42,18 @@ public sealed partial class WorkflowEffectJournal
         WorkflowTransactionContext context, WorkflowEffectClaim claim, CancellationToken ct) =>
         (await context.Documents.LoadAsync<WorkflowVisitDocument>(claim.Address.InvocationId, ct).ConfigureAwait(false))?.EffectTransfer;
 
-    internal async Task<bool> HasVisitEffectCasesAsync(
-        WorkflowTransactionContext context, DispatchAddress address, CancellationToken ct)
+    internal static async Task<bool> HasVisitEffectCasesAsync(
+        WorkflowTransactionContext context, DispatchAddress address, CancellationToken ct, bool unclaimed = false)
     {
+        if (unclaimed)
+        {
+            await using var installed = Command(context.Transaction, "SELECT to_regclass('strategos_effects.review_case') IS NOT NULL");
+            if (await installed.ExecuteScalarAsync(ct).ConfigureAwait(false) is false)
+            {
+                return false;
+            }
+        }
+
         await using var command = Command(context.Transaction, """
             SELECT EXISTS (SELECT 1 FROM strategos_effects.review_case
                 WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6, $7))

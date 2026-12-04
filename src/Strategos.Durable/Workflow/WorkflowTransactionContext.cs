@@ -67,13 +67,26 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         }
     }
 
-    internal async ValueTask EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken)
+    internal async ValueTask<IRecoveryMutationPermit?> EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken)
     {
         if (this.recovery is not null)
         {
             var permit = await this.recovery.EnterWorkloadAsync(scope, RecoveryMutation.WorkflowWrite, callId, cancellationToken)
                 .ConfigureAwait(false);
             this.childScopes.Add(permit);
+            return permit;
+        }
+
+        return null;
+    }
+
+    internal async ValueTask ReleaseRolledBackChildScopeAsync(IRecoveryMutationPermit? permit)
+    {
+        if (permit is not null)
+        {
+            await permit.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+            this.childScopes.Remove(permit);
+            await permit.DisposeAsync().ConfigureAwait(false);
         }
     }
 

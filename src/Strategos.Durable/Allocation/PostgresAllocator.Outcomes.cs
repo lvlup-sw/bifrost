@@ -237,9 +237,13 @@ public sealed partial class PostgresAllocator
             await reader.IsDBNullAsync(8, cancellationToken).ConfigureAwait(false) ? null : reader.GetBoolean(8));
     }
 
+    internal Task<OutcomeResult> RecordUnstartedReplacementAsync(NpgsqlTransaction transaction, string tenant, Guid workId,
+        AllocationDecision decision, CancellationToken ct) =>
+        this.WriteOutcomeAsync(transaction, tenant, workId, Guid.Empty, decision.Outcome, decision, ct, replaceUnstarted: true);
+
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
-        AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false)
+        AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false, bool replaceUnstarted = false)
     {
         var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
         if (scope is null)
@@ -280,10 +284,12 @@ public sealed partial class PostgresAllocator
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
                         AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
-                        AND (($12 AND i.outcome_kind IS NULL
-                                AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL)
-                                    OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL))))
-                            OR (NOT $12 AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
+                        AND (($13 AND $3 = 3 AND i.outcome_kind = 3 AND i.ever_leased IS FALSE
+                                AND NOT EXISTS (SELECT 1 FROM strategos_allocation.attempt_event a WHERE a.tenant = i.tenant AND a.work_id = i.work_id))
+                            OR ($12 AND i.outcome_kind IS NULL
+                                AND (($3 = 3 AND i.lease_id IS NULL AND i.external_recheck_at IS NULL AND i.ever_leased IS FALSE)
+                                    OR ($3 = 4 AND (i.lease_id IS NOT NULL OR i.external_recheck_at IS NOT NULL OR i.ever_leased IS DISTINCT FROM false))))
+                            OR (NOT $12 AND NOT $13 AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
                 RETURNING i.tenant, i.work_id, i.revision, timing.now
             ), written AS (
@@ -308,7 +314,7 @@ public sealed partial class PostgresAllocator
             """,
             tenant, workId, (short)outcome.Kind, outcome.ResultReference ?? string.Empty, outcome.Reason ?? string.Empty,
             leaseId, decisionId, decision?.ExpectedRevision ?? -1, decision?.Actor ?? string.Empty,
-            decision?.Reason ?? string.Empty, scope.Generation, stop);
+            decision?.Reason ?? string.Empty, scope.Generation, stop, replaceUnstarted);
         AllocationOutcomeReceipt receipt;
         await using (var reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {

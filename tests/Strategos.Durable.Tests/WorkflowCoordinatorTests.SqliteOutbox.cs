@@ -164,6 +164,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             builder.Services.AddSingleton(stop);
             builder.Services.AddSingleton(audit);
+            builder.Services.AddSingleton(fixture.EffectFreeReruns!);
         }
 
         var scopeSearch = fixture.RemoteWorkSearch;
@@ -207,6 +208,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
+        app.MapBifrostEffectFreeReruns();
         app.MapBifrostWorkStop();
         app.MapBifrostWorkActionAudit();
         if (fixture.RemoteEffectReview is not null)

@@ -37,7 +37,7 @@ public static partial class DurableRemoteJobRegistration
 
 internal sealed class DurableRemoteEffectFreeReruns(
     DurableRemoteJobAdmission admissions, DurableCoordinator coordinator, IWorkflowWorkRerunAccess access,
-    IWorkerEffectPlan effects, WorkflowEffectJournal journal) : IRemoteJobEffectFreeRerun
+    IWorkerEffectPlan? effects = null, WorkflowEffectJournal? journal = null) : IRemoteJobEffectFreeRerun
 {
     public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
         Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
@@ -57,7 +57,7 @@ internal sealed class DurableRemoteExternalReruns(DurableRemoteJobAdmission admi
 internal sealed partial class DurableRemoteJobAdmission
 {
     internal async ValueTask<RemoteJobEffectFreeRerun> IssueReviewedRerunAsync(
-        DurableCoordinator coordinator, IWorkflowWorkRerunAccess access, IWorkerEffectPlan effects, WorkflowEffectJournal journal,
+        DurableCoordinator coordinator, IWorkflowWorkRerunAccess access, IWorkerEffectPlan? effects, WorkflowEffectJournal? journal,
         RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId, Guid decisionId, JobEffectFreeRerunRequestV1 request,
         ReviewedExternalEffect? reviewed, CancellationToken ct)
     {

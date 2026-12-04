@@ -14,7 +14,7 @@ public sealed partial class PostgresAllocator
         }
 
         await using var query = Command(transaction, """
-            SELECT lease_id IS NOT NULL OR external_recheck_at IS NOT NULL FROM strategos_allocation.intent
+            SELECT ever_leased IS DISTINCT FROM false OR lease_id IS NOT NULL OR external_recheck_at IS NOT NULL FROM strategos_allocation.intent
             WHERE tenant = $1 AND work_id = $2 AND generation = $3 AND outcome_kind IS NULL
             """, tenant, workId, scope.Generation);
         if (await query.ExecuteScalarAsync(ct).ConfigureAwait(false) is not bool hasLease)

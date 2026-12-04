@@ -117,7 +117,17 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobWorkStopStatus.Conflict);
         }
 
-        context.Documents.Store(visit with { StopDecisionId = decisionId, Visit = visit.Visit with { CancellationRequested = true } });
+        WorkflowStoppedCursor? cursor = null;
+        if (stopReceipt.Outcome.Kind == AllocationOutcomeKind.Cancelled && visit.ForkArm is null)
+        {
+            var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(intent.Run), ct).ConfigureAwait(false);
+            if (run?.Run == intent.Run && run.CurrentInvocation == intent.InvocationId && run.NextNode == intent.Node && run.CursorId == intent.CursorId)
+            {
+                cursor = new(run.State.Clone(), run.LoopIterations);
+            }
+        }
+
+        context.Documents.Store(visit with { StopDecisionId = decisionId, StoppedCursor = cursor, Visit = visit.Visit with { CancellationRequested = true } });
         await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, stopReceipt.Revision))).ConfigureAwait(false);
         await context.ObserveWriteAsync("work-stop", ct).ConfigureAwait(false);
         return new(RemoteJobWorkStopStatus.Recorded, new(1, Receipt(job, intent, receipt), decisionId.ToString("N"),

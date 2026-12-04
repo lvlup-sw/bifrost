@@ -46,4 +46,21 @@ internal static class BifrostOperatorParity
         var cancelled = (await client.SearchPoolAsync(scope with { State = JobStateV1.Cancelled }))!;
         await Assert.That(cancelled.Items.Single().Receipt).IsEqualTo(status.Receipt);
     }
+
+    internal static async Task<Guid> ReplaceUnstartedAsync(HttpClient http, JobKeyV1 job, Guid workId)
+    {
+        var issuer = new BifrostEffectFreeRerunClient(http);
+        var action = Guid.NewGuid();
+        var request = new JobEffectFreeRerunRequestV1(1, "never started");
+        var result = await issuer.IssueAsync(job, workId, action, request);
+        await Assert.That(result.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
+        await Assert.That(await issuer.IssueAsync(job, workId, action, request)).IsEqualTo(result);
+        await Assert.That((await issuer.IssueAsync(job, workId, Guid.NewGuid(), request)).Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
+        var audit = (await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(job, workId, action))!;
+        await Assert.That(audit.DecisionReason).IsEqualTo(request.Reason);
+        await Assert.That(audit.CommittedRevision).IsEqualTo(2L);
+        var child = result.Receipt!.ChildWorkId;
+        await Assert.That(child).IsNotEqualTo(workId);
+        return child;
+    }
 }

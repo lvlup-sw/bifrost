@@ -76,9 +76,15 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The receipt issued when this original work was replaced.</summary>
     public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
 
+    /// <summary>The exact cursor state captured before an operator cancelled unclaimed work.</summary>
+    public WorkflowStoppedCursor? StoppedCursor { get; init; }
+
     /// <summary>The operator decision that stopped this exact work item.</summary>
     public Guid? StopDecisionId { get; init; }
 }
+
+/// <summary>Immutable workflow state and loop positions at the cancelled dispatch.</summary>
+public sealed record WorkflowStoppedCursor(JsonElement State, ImmutableDictionary<string, int> LoopIterations);
 
 /// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
 public sealed record WorkflowResultDocument(
