@@ -245,6 +245,17 @@ internal static class NamedDependencies
                 throw new InvalidOperationException("A named dependency job lost its result.");
             }
         }
+        await using var debit = new NpgsqlCommand($"""
+            SELECT (b.data->>'RefilledAt')::timestamptz = (l.data->>'ReservedAt')::timestamptz
+            FROM {partition}doc.mt_doc_workflowdependencybucket AS b
+            JOIN {partition}doc.mt_doc_workflowsupervisorlaunch AS l ON (l.data->>'WorkId')::uuid = $1
+            WHERE b.id = 'renderer'
+            """, inspection);
+        debit.Parameters.AddWithValue(submitted.Single(row => row.Input == 8).Work);
+        if (await debit.ExecuteScalarAsync(ct) is not true)
+        {
+            throw new InvalidOperationException("Dependency debit and launch reservation used different database timestamps.");
+        }
         await replacement.StopAsync(ct);
         await worker.StopAsync(ct);
         Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");

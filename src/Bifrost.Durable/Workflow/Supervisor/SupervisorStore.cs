@@ -115,7 +115,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                         now < last.ExternalDeadline && now < last.Request.ExecutionDeadline && last.Request.RecoveryEpoch == recoveryEpoch)
                     {
                         if ((!last.DependencyHeld || last.DependencyWakeLease != claim.LeaseId) &&
-                            !await ReserveDependencyAsync(context, visit.Route, ct, last.Id).ConfigureAwait(false))
+                            !await ReserveDependencyAsync(context, visit.Route, now!.Value, ct, last.Id).ConfigureAwait(false))
                         {
                             return (SupervisorDisposition.Throttled, last);
                         }
@@ -146,7 +146,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                     }
                 }
 
-                if (visit.Route.DependencyQuota is not null && !await ReserveDependencyAsync(context, visit.Route, ct).ConfigureAwait(false))
+                if (visit.Route.DependencyQuota is not null && !await ReserveDependencyAsync(context, visit.Route, now!.Value, ct).ConfigureAwait(false))
                 {
                     return (SupervisorDisposition.Throttled, last);
                 }
@@ -492,7 +492,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         });
     }
 
-    private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, CancellationToken ct, Guid? existingLaunch = null)
+    private static async Task<bool> ReserveDependencyAsync(WorkflowTransactionContext context, DurableJobRoute route, DateTimeOffset now, CancellationToken ct, Guid? existingLaunch = null)
     {
         var key = route.Dependency!;
         var declared = route.DependencyQuota!;
@@ -501,7 +501,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
             return false;
         }
 
-        var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
         var bucket = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
             ?? new(key, declared, declared.Burst, now);
         if (!bucket.OperatorAdjusted)
