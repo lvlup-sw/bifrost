@@ -70,14 +70,14 @@ public class PackagingTests
     }
 
     /// <summary>
-    /// Verifies that the 0.18.0 package includes the contracts assembly,
+    /// Verifies that the 0.19.0 package includes the contracts assembly,
     /// schemas, and fixtures used by downstream consumers.
     /// </summary>
     [Test]
     [Property("Category", "Pack")]
-    public async Task Package_Version_Is_0_18_0_WithKernelSlotsAndExistingContent()
+    public async Task Package_Version_Is_0_19_0_WithKernelSlotsAndExistingContent()
     {
-        const string expectedVersion = "0.18.0";
+        const string expectedVersion = "0.19.0";
 
         // The fixtures are content (T32): ensure they exist on disk first — the
         // #53 export writes them under artifacts/builder-fixtures/.
@@ -188,6 +188,13 @@ public class PackagingTests
                 e.StartsWith(schemaPath, StringComparison.Ordinal)
                 && e.EndsWith("/ProofCatalogV1.json", StringComparison.Ordinal))
                 .Because("the #204 portable proof manifest root must be embedded.");
+
+            // 0.19.0 — the four design unit roots (DR-3) ship with the other schemas.
+            foreach (var root in new[] { "DesignUnitV1", "DesignUnitLinkV1", "DesignUnitStateV1", "DesignUnitResultV1" })
+            {
+                await Assert.That(entries).Contains(schemaPath + "json-schema/" + root + ".json")
+                    .Because($"the design unit root {root} must be embedded.");
+            }
 
             // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
             var fixtureEntries = entries

@@ -15,6 +15,43 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.19.0]
+
+### Added
+
+- **Design units (DR-3 of "Design units in Remit"):** four versioned roots that Remit
+  writes at prepare and settle, with field names from the ontology descriptors (kind,
+  property, link, lifecycle state and trigger event).
+  - `DesignUnitV1`: a requirement, task, section or decision, with its reference
+    (`<feature>#<id>@<design version>`), title, text and digest. A task lists the paths
+    it `touches`. A decision has `question`, `default`, `status` (`approved`, `answered`,
+    `delegated`), `answer` for `answered`, `appliesTo`, `round`, optional `supersedes`
+    and an optional `check`: `DesignDecisionCheckV1`, a `testgen` table with an open
+    `domain`, or a `test` path.
+  - `DesignUnitLinkV1`: `implements`, `appliesTo`, `supersedes` and `touches` links. The
+    target of a `touches` link is a repository path. Other targets are unit references.
+  - `DesignUnitStateV1`: the lifecycle state (`approved`, `settled`, `unresolved`,
+    `revised`, `superseded`), the ledger row that set it, and its time.
+  - `DesignUnitResultV1`: a task result (claim status, evidence, verification, integration
+    tip, choices), a requirement result, and a decision result at the `chosen`,
+    `settled-under` or `verified` level. A `verified` result has both commits and both
+    outcomes.
+- Each unit kind, decision status, link kind and decision level is a closed arm of one
+  `oneOf`. JSON Schema, the C# structural converters and the emitted Zod reject a field
+  on a kind that does not own it. The reference grammar, the commit and digest patterns
+  and the numeric bounds bind in JSON Schema and Zod only. The C# emitter does not lower
+  them.
+- The C# emitter maps a required member with an empty schema (TypeSpec `unknown`) to a
+  nullable `object` that is always written. A `null` testgen value now reads and writes
+  the same on every arm.
+- `fixtures/design-units/` holds one example per arm and the derived cases that
+  `DesignUnitCorpusTests` and `npm run check:design-units` read. The corpus does not ship
+  in either package.
+
+The open fields of the process layer of `OntologicalRecordData` can take these models
+later. They are unchanged in this release. All additions are new documents, so no 0.18.0
+document changes and no allowlist entry is needed.
+
 ## [0.18.0]
 
 ### Changed

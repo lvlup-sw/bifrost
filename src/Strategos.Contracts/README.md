@@ -164,6 +164,33 @@ separate from the workflow builder fixtures. Source revisions and the three-key 
 migration are recorded in `fixtures/invariants/manifest.json`. Remit implementation
 is tracked in consumer issue #1902.
 
+## Design units (0.19.0)
+
+Remit writes these four roots at prepare and settle (DR-3 of "Design units in Remit"). The
+field names follow the ontology descriptors: a unit has a `kind`, its references to other
+units are links, and its state is a lifecycle state set by a trigger event.
+
+| Root | Arms |
+|---|---|
+| `DesignUnitV1` | requirement, task, section, and a decision that is `approved`, `answered` or `delegated` |
+| `DesignUnitLinkV1` | `implements`, `appliesTo`, `supersedes`, `touches` |
+| `DesignUnitStateV1` | one record: reference, lifecycle state, trigger row, timestamp |
+| `DesignUnitResultV1` | task, requirement, and a decision at the `chosen`, `settled-under` or `verified` level |
+
+Each arm is closed, and the arms are disjoint on their `kind`, `status` and `level`
+constants. So only a task has `touches`, only an `answered` decision has an `answer` and
+must have one, and a `verified` result must hold both commits and both outcomes. JSON
+Schema, the C# structural converters and the Zod unions all enforce this. The reference
+grammar (`<feature>#<id>@<design version>`), the commit and digest patterns and the
+numeric bounds (`designVersion`, `round`, `sequence`) bind in JSON Schema and Zod only.
+The C# emitter lowers no pattern except the non-blank one, and no numeric bound.
+
+`fixtures/design-units/` holds one example per arm and `cases.json`, which derives
+accepted and rejected variants from them. `npm run check:design-units` and
+`DesignUnitCorpusTests` read the same normalized corpus. The test requires the C#
+re-serialization of each accepted case to equal the Zod output. The corpus does not ship
+in the NuGet or the npm package.
+
 ## Cross-product round-trip (T31, remit#1247)
 
 `scripts/cross-product-roundtrip.mjs` is the offline equivalence harness
