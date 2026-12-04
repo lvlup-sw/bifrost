@@ -217,7 +217,6 @@ public sealed partial class DurableCoordinator
 
             bool terminal = run is { TerminalOutcome: EdgeKind.Cancelled, CurrentInvocation: null, NextNode: null, ParentCallId: null } &&
                 run.LastTerminalInvocation == original.InvocationId && parent.Visit.Phase == DispatchPhase.Completed;
-            // A cancellation with an authored successor owns that transition even before its notice is delivered.
             var execution = this.RestoreExecution(run, observed.CurrentOutcome.RecordedAt);
             if (execution.Table.FindEdge(original.Node, EdgeKind.Cancelled)?.Target is not null ||
                 (!(current && parent.Visit.Phase == DispatchPhase.AwaitingOutcome) && !terminal))
