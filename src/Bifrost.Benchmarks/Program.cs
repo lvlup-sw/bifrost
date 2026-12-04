@@ -26,6 +26,9 @@ public static class Program
         {
             switch (args)
             {
+                case ["--analyze-queue-xeon", var campaign, var destination]:
+                    new OctoberCampaign(campaign, destination).Write(Console.Out);
+                    return;
                 case ["--render-queue-xeon", var directory]:
                     new XeonCharts(directory).Write(Console.Out);
                     return;

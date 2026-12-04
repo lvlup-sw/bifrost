@@ -115,7 +115,7 @@ internal static class QueueCampaignSummary
     private static string Signed(double value) => (double.IsNegative(value) ? "" : "+") + value.ToString("F2", CultureInfo.InvariantCulture);
 
     // Python statistics.mean sums exact binary fractions before rounding the quotient once.
-    private static double Mean(List<double> values)
+    internal static double Mean(List<double> values)
     {
         BigInteger total = 0;
         foreach (var value in values)

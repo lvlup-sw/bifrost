@@ -33,6 +33,8 @@ The verifier isolates NuGet and npm installations, checks their bytes, and runs 
 sample definitions. Add `--sample-runtime` with `BIFROST_TEST_POSTGRES` set to a disposable
 PostgreSQL fixture to exercise PR Assurance and Order Export. The optional `--aot-rid`
 must match the current machine to execute the resulting scheduling binary.
+
+To verify a historical NativeAOT release locally, run `dotnet run --project eng/Bifrost.PackageConsumers -c Release -- historical-aot RESTORED_SOURCE LOCAL_ARCHIVES VERSION HOST_RID DEPENDENCY_SOURCE`. The stable train requires its fourteen versioned NuGet archives. The revision-two train uses its candidate manifest and project-owner catalog. Both run the original three sample binaries after restoring the candidate packages into an empty cache.
 ## Migrating a portable calendar
 
 The legacy portable definition coalesces missed occurrences by default. Set

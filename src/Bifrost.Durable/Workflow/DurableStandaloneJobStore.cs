@@ -91,15 +91,39 @@ public sealed class DurableStandaloneJobStore(
                         throw new AdmissionRejected(JobStartFailure.InvalidRequest);
                     }
 
+                    var inputBytes = JsonSerializer.SerializeToUtf8Bytes(start.Input);
+                    var selected = routes.SelectSubmission(activation.Manifest.GraphDigest, compiled.Key, compiled.ResultSchema, inputBytes);
+                    var retry = routes.Find(activation.Manifest.GraphDigest, compiled.Key)?.StandaloneRetry;
+                    if (selected is not null)
+                    {
+                        if (!Enum.IsDefined(selected.WorkClass) || selected.NotBefore?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9 ||
+                            selected.Deadline?.UtcTicks > DateTimeOffset.MaxValue.Ticks - 9 ||
+                            selected.MaximumFailures is { } maximum && (maximum < 1 || maximum > (retry?.MaxAttempts ?? 1)))
+                            throw new AdmissionRejected(JobStartFailure.InvalidRequest);
+                        // A bound immediate submission may have no cutoff. The allocator uses the last finite
+                        // PostgreSQL microsecond representable by the .NET carrier for that open interval.
+                        deadline = DateTimeOffset.MaxValue.AddTicks(-9);
+                        if (selected.Deadline is { } cutoff)
+                        {
+                            if (cutoff <= now) throw new AdmissionRejected(JobStartFailure.Expired);
+                            deadline = DurableDispatchRoutes.CeilingMicrosecond(cutoff);
+                        }
+
+                        if (selected.MaximumFailures is { } failures)
+                            retry = new(failures, retry?.Delay ?? TimeSpan.Zero);
+                    }
+
                     var run = new WorkflowRunIdentity(principal.TenantId, scope, 1, new VersionedKey("standalone", 1),
                         activation.Manifest.GraphDigest) { ActivationId = activation.Manifest.Identity };
                     var intent = new DispatchIntent(run, "standalone", id, id, compiled.Key, compiled.InputSchema, compiled.ResultSchema,
-                        scope, deadline, [.. JsonSerializer.SerializeToUtf8Bytes(start.Input)])
+                        scope, deadline, [.. inputBytes])
                     {
                         Executable = activation.Manifest.GetExecutable(compiled.Key),
-                        AuthoredRetry = routes.Find(run.GraphDigest, compiled.Key)?.StandaloneRetry,
+                        AuthoredRetry = retry,
                     };
                     var visit = routes.CreateVisit(intent) with { Origin = new(key, principal.ActorId, activation.Manifest.CanonicalJson) };
+                    if (selected is not null)
+                        visit = visit with { Submission = selected, Route = visit.Route with { WorkClass = selected.WorkClass } };
                     var allocation = DurableDispatchRoutes.Request(visit);
                     var recorded = await allocator.RecordWorkflowIntentAsync(context.Transaction, allocation, visit.Route.Pending,
                         visit.Route.Priority, visit.Route.Limits, ct).ConfigureAwait(false);

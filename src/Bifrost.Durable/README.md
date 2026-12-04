@@ -109,3 +109,7 @@ A job can declare a standalone retry limit with `RetryDurableStandaloneAttempts(
 
 
 Set `DurableJobRoute.SerializeRenewalWithDependency` on a named quota route to use the original work inbox lease-renewal rule. A live keyed supervisor lease waits for the selected physical resource before extending its expiration. Other work can renew while that resource is busy. If the lease expires first, the old owner loses authority. Admission pins this choice to the visit, including its later retries. Routes use independent lease renewal by default.
+
+For a handler that explicitly yields, pin a deployment policy identity in `DurableJobRoute.HandlerReentryPolicy`, bind separate first and resume callbacks with `BindResumable`, and register an `IWorkerHandlerReentryPlan` as the trusted effect plan. The policy interprets a verified, successfully completed typed output as either the final result or a recheck. An in-flight provider observation continues to poll the existing launch. A recheck requires the admitted external horizon.
+
+Before issuing each new isolated launch, the dispatcher checks the original effect identity, current claim and deployment policy. A protected host also revalidates the independent artifact registration. Implement `CanResumeAsync` as a read of authoritative effect evidence. Reject ambiguous or revoked authority. Bind the resume callback to observing the existing external operation. A declaration of a wait does not grant permission to send the first effect again.

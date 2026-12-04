@@ -20,7 +20,7 @@ public sealed class VirtualPrioritySchemaUpgradeTests
         var work = Guid.NewGuid();
         var invocation = Guid.NewGuid();
         AllocationReceipt before;
-        AllocationLease lease;
+        var leaseId = Guid.NewGuid();
         await using (var old = await connection.BeginTransactionAsync(ct))
         {
             await using var seed = new NpgsqlCommand("""
@@ -48,7 +48,17 @@ public sealed class VirtualPrioritySchemaUpgradeTests
             admitted.Parameters.AddWithValue(work);
             await admitted.ExecuteNonQueryAsync(ct);
             before = (await allocator.FindReceiptAsync(old, "old-tenant", "handover", "old-pool", "accepted", ct))!;
-            lease = (await allocator.ClaimAsync(old, "old-tenant", work, TimeSpan.FromMinutes(5), ct))!;
+            // Seed the historical grant and journal in the EF14 schema before the current allocator opens it.
+            await using var grant = new NpgsqlCommand("""
+                WITH tick AS (SELECT clock_timestamp() AS at), claimed AS (
+                    UPDATE strategos_allocation.intent SET lease_id=$2, lease_expires_at=tick.at+interval '5 minutes' FROM tick
+                    WHERE tenant='old-tenant' AND work_id=$1 RETURNING tick.at)
+                INSERT INTO strategos_allocation.attempt_event(tenant,work_id,sequence,attempt,kind,recorded_at,lease_fingerprint)
+                SELECT 'old-tenant',$1,1,1,1,at,sha256(uuid_send($2)) FROM claimed
+                """, connection, old);
+            grant.Parameters.AddWithValue(work);
+            grant.Parameters.AddWithValue(leaseId);
+            await Assert.That(await grant.ExecuteNonQueryAsync(ct)).IsEqualTo(1);
             await old.CommitAsync(ct);
         }
 
@@ -75,7 +85,7 @@ public sealed class VirtualPrioritySchemaUpgradeTests
         await Assert.That(await allocator.FindReceiptAsync(current, "old-tenant", "handover", "old-pool", "accepted", ct)).IsEqualTo(before);
         var stale = await allocator.CompleteAsync(current, "old-tenant", work, Guid.NewGuid(), new(AllocationOutcomeKind.Succeeded, ResultReference: "retained-result"), ct);
         await Assert.That(stale.Status == OutcomeStatus.Applied).IsFalse();
-        var complete = await allocator.CompleteAsync(current, "old-tenant", work, lease.LeaseId, new(AllocationOutcomeKind.Succeeded, ResultReference: "retained-result"), ct);
+        var complete = await allocator.CompleteAsync(current, "old-tenant", work, leaseId, new(AllocationOutcomeKind.Succeeded, ResultReference: "retained-result"), ct);
         await Assert.That(complete.Status).IsEqualTo(OutcomeStatus.Applied);
         await current.CommitAsync(ct);
     }

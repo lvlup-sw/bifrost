@@ -62,6 +62,23 @@ public sealed class DurableWorkerHandlerBuilder
     public DurableWorkerHandlerBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> handle,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler)
     {
+        return BindCore(handle, handler, null, null);
+    }
+
+    /// <summary>Binds separate first-call and resume callbacks to the exact deployment policy pinned in the request.</summary>
+    public DurableWorkerHandlerBuilder BindResumable<TRequest, TResult>(JobHandle<TRequest, TResult> handle, string policy,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> first,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> resume)
+    {
+        _ = new OperationKey(policy);
+        ArgumentNullException.ThrowIfNull(resume);
+        return BindCore(handle, first, policy, resume);
+    }
+
+    private DurableWorkerHandlerBuilder BindCore<TRequest, TResult>(JobHandle<TRequest, TResult> handle,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler, string? policy,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>>? resume)
+    {
         ArgumentNullException.ThrowIfNull(handle);
         ArgumentNullException.ThrowIfNull(handler);
         var contract = this.role.Jobs.SingleOrDefault(job => job.Key.Name == handle.Key.Job && job.Key.Version == handle.Key.Version);
@@ -74,7 +91,7 @@ public sealed class DurableWorkerHandlerBuilder
         var executable = this.activation.GetExecutable(contract.Key);
         var input = (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest));
         var output = (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult));
-        this.registrations.Add(contract.Key, new HandlerBinding<TRequest, TResult>(typed, contract, executable, input, output, handler));
+        this.registrations.Add(contract.Key, new HandlerBinding<TRequest, TResult>(typed, contract, executable, input, output, handler, policy, resume));
         return this;
     }
 
@@ -99,21 +116,23 @@ public sealed class DurableWorkerHandlerBuilder
 
     private sealed record HandlerBinding<TRequest, TResult>(TypedJob<TRequest, TResult> Job, WorkerJobContract Contract,
         ActivatedJobExecutable Executable, JsonTypeInfo<TRequest> Input, JsonTypeInfo<TResult> Output,
-        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> Handler) : IHandlerBinding
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> Handler, string? Policy,
+        Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>>? Resume) : IHandlerBinding
     {
         public void Register(WorkerBindings worker, IServiceScopeFactory scopes) =>
             worker.Bind(this.Job, this.Contract.Handler.Id, async (context, request, ct) =>
             {
                 await using var scope = scopes.CreateAsyncScope();
-                return await this.Handler(scope.ServiceProvider, request, context, ct).ConfigureAwait(false);
+                var execute = context.PreviousYield is null ? Handler : Resume ?? throw new InvalidOperationException("No resume binding.");
+                return await execute(scope.ServiceProvider, request, context, ct).ConfigureAwait(false);
             });
 
-        public DurableJobInvoker CreateInvoker(BoundWorker worker) => new(this.Contract,
+        public DurableJobInvoker CreateInvoker(BoundWorker worker) => new(this.Contract, Policy,
             worker.CreateJsonInvoker(this.Job, this.Input, this.Output, this.Executable.InputReaderDigest, this.Executable.ResultReaderDigest));
     }
 }
 
-internal sealed record DurableJobInvoker(WorkerJobContract Job, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);
+internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);
 
 /// <summary>Runs a scoped typed handler on an isolated worker after the provider accepts its fenced launch.</summary>
 public sealed class DurableWorkerHandlers
@@ -134,6 +153,7 @@ public sealed class DurableWorkerHandlers
         if (request.WorkId == Guid.Empty || request.Address.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.LaunchId == Guid.Empty || request.OperationKey is null || request.ActivationId != this.activation ||
             !this.jobs.TryGetValue(request.Executable.Job, out var handler) ||
+            request.HandlerReentryPolicy != handler.Policy || (request.PreviousYield.HasValue && handler.Policy is null) ||
             request.InputSchema != handler.Job.InputSchema || request.ResultSchema != handler.Job.ResultSchema)
         {
             throw new InvalidOperationException("The launch does not match an issued job in this worker activation.");
@@ -142,7 +162,8 @@ public sealed class DurableWorkerHandlers
         var context = new JobAttemptContext(request.Address.Tenant, request.Address.InvocationId, request.LaunchId,
             request.EffectId, new(request.OperationKey))
         {
-            WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable, DurableProgress = request.DurableProgress,
+            SubmittedWork = request.SubmittedWork,
+            WorkId = request.WorkId, ActivationId = request.ActivationId, Executable = request.Executable, DurableProgress = request.DurableProgress, PreviousYield = request.PreviousYield,
         };
         return handler.Invoke(context, request.Input, cancellationToken);
     }

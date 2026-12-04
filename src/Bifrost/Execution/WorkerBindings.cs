@@ -47,6 +47,12 @@ public sealed record TypedJob<TRequest, TResult>
 public sealed record JobAttemptContext(
     string Tenant, Guid InvocationId, Guid AttemptId, Guid EffectId, OperationKey Operation)
 {
+    /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
+    public DurableSubmittedWork? SubmittedWork { get; init; }
+
+    /// <summary>The previous completed launch for an explicitly authorized resume callback.</summary>
+    public Guid? PreviousYield { get; init; }
+
     /// <summary>The durable counters and original external horizon, when supplied by the issuing dispatcher.</summary>
     public DurableAttemptProgress? DurableProgress { get; init; }
 
@@ -61,6 +67,11 @@ public sealed record JobAttemptContext(
     /// <summary>The immutable worker implementation and reader digests expected by the admitted visit.</summary>
     public ActivatedJobExecutable? Executable { get; init; }
 }
+
+/// <summary>The original immediate delivery envelope supplied to an authorized isolated job handler.</summary>
+public sealed record DurableSubmittedWork(string Tenant, string? Subkey, string DeliveryKey, string HandlerId, int HandlerVersion,
+    PoolWorkClass WorkClass, DateTimeOffset? AdmissionDeadline, DateTimeOffset? NotBefore, string? Dependency,
+    int MaximumFailures, bool ReplayExpiredClaims, TimeSpan? ExternalLifetime, bool RetainDependencyPermit);
 
 /// <summary>The dispatcher-recorded counters at issuance of an isolated handler invocation.</summary>
 public sealed record DurableAttemptProgress(long Attempt, int FailureCount, long WaitCount, DateTimeOffset? ExternalDeadline);

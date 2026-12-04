@@ -20,6 +20,21 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (args is ["historical-aot", var stableOriginal, var stableDirectory, var stableVersion, var runtimeId, var stableDependencies])
+        {
+            try
+            {
+                HistoricalAot.Verify(stableOriginal, stableDirectory, stableVersion, runtimeId, stableDependencies);
+                return 0;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException
+                or KeyNotFoundException or InvalidOperationException or System.Xml.XmlException or System.Text.Json.JsonException)
+            {
+                Console.Error.WriteLine(error.Message);
+                return 1;
+            }
+        }
+
         if (args is ["revision2-verify", var sourceTree, var archivesDirectory, var probeDirectory, var dependenciesDirectory, .. var options])
         {
             try

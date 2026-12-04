@@ -236,6 +236,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnName("scope")
                         .UseCollation("C");
 
+                    b.Property<DateTime?>("FirstGrantAfter")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("first_grant_after");
+
                     b.Property<DateTime?>("SupervisorRetryAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("supervisor_retry_at");

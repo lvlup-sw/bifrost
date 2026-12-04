@@ -16,7 +16,8 @@ public sealed partial class PostgresAllocator
             FROM strategos_allocation.intent AS i
             JOIN strategos_allocation.generation AS g USING (tenant, scope, generation)
             WHERE i.pool = ANY($1) AND i.work_id > $2 AND i.outcome_kind IS NULL
-                AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
+                AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
+                    AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
                 AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= clock_timestamp())
             ORDER BY i.work_id
             LIMIT $3

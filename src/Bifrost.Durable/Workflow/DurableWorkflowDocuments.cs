@@ -68,6 +68,9 @@ public sealed record WorkflowVisitDocument(
     /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
     public string? FairnessKey { get; init; }
 
+    /// <summary>The immutable standalone admission policy supplied by the issuing dispatcher.</summary>
+    public StandaloneSubmissionPolicy? Submission { get; init; }
+
     /// <summary>The trusted external policy selected for this visit's original input.</summary>
     public Bifrost.Core.DispatchExternalWorkOptions? ExternalWork { get; init; }
 

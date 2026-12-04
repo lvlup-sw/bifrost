@@ -24,7 +24,7 @@ public static partial class DependencyJobs
         var number = new Schema<int>("number");
         service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
         service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
-        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute");
+        service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
         service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
         service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
     }
@@ -46,6 +46,7 @@ internal static class NamedDependencies
         var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
             [], [], executables, JsonSerializer.SerializeToElement(new { }));
         var seen = new ConcurrentDictionary<int, long>();
+        var handlerEnvelopes = new ConcurrentDictionary<int, DurableSubmittedWork>();
         var heldByInput = new Dictionary<int, TaskCompletionSource>
         {
             [7000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -59,6 +60,7 @@ internal static class NamedDependencies
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async ValueTask<int> Execute(IServiceProvider services, int input, JobAttemptContext attempt, CancellationToken token)
         {
+            if (attempt.SubmittedWork is { } original) handlerEnvelopes[input] = original;
             if (!seen.TryAdd(input, Stopwatch.GetTimestamp()) || attempt.WorkId == Guid.Empty)
             {
                 throw new InvalidOperationException("The worker started a duplicate or unidentified job.");
@@ -98,7 +100,7 @@ internal static class NamedDependencies
         }).ToArray();
         var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
         var tenant = new AsyncLocal<string?>();
-        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null)
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null)
         {
             var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
             {
@@ -107,8 +109,9 @@ internal static class NamedDependencies
                 options.Services.AddSingleton<IJobStartPolicy, Grant>();
                 options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
                     .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
-                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource]))
+                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource], submission is null ? [] : [submission]))
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
+                if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
                     TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
@@ -126,6 +129,7 @@ internal static class NamedDependencies
             provider.Verify = async (claim, launch, token) =>
             {
                 await using var scope = host.Services.CreateAsyncScope();
+                if (effects is HandlerReentry plan) await plan.RevokeAtAcceptanceAsync(claim, launch, token);
                 return await scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().VerifyLaunchAuthorityAsync(claim, launch, token);
             };
             return host;
@@ -379,6 +383,10 @@ internal static class NamedDependencies
         await PerVisitExternalPolicy.VerifyAsync(database, partition, compiled.Digest, retained,
             (selector, run) => Dispatcher(visits, database, run ? null : false, selector), StartedAsync,
             seen.ContainsKey, value => heldByInput[value].TrySetResult(), ct);
+        partition = "s" + Guid.NewGuid().ToString("N");
+        await SubmissionPolicyProof.VerifyAsync(database, partition, compiled.Digest, plain,
+            binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
+            handlerEnvelopes, seen.ContainsKey, ct);
         partition = "k" + Guid.NewGuid().ToString("N");
         var dynamicRoutes = visits.Select(route => route with { Pool = partition,
             DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();
@@ -391,6 +399,23 @@ internal static class NamedDependencies
             enabled => Dispatcher(routes.Select(route => route with { Pool = partition,
                 SerializeRenewalWithDependency = enabled && route.Job.Name == "retained" }).ToArray(), database, scalingPoller: false),
             StartedAsync, input => heldByInput[input].TrySetResult(), ct);
+        partition = "y" + Guid.NewGuid().ToString("N");
+        var reentries = routes.Select(route => route with { Pool = partition,
+            DependencyQuota = route.Job.Name is "retained" or "shared" ? new(3, 32, 32) : route.DependencyQuota,
+            HandlerReentryPolicy = route.Job.Name == "retained" ? HandlerReentry.Policy : null }).ToArray();
+        var horizon = DurableExternalWorkBinding.Create(compiled.Digest, retained, WorkerJson.Default.Int32,
+            _ => new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromMinutes(2), true));
+        await HandlerReentry.VerifyAsync(database, retained, activation.Identity, (plan, first, resumeHandler) =>
+        {
+            var isolatedHost = Host.CreateApplicationBuilder();
+            isolatedHost.Logging.ClearProviders();
+            isolatedHost.Services.AddBifrostDurableWorker(compiled.Worker, activation, executables, WorkerJson.Default.Options)
+                .BindResumable(retained, HandlerReentry.Policy, first, resumeHandler)
+                .Bind(claimOnly, Execute).Bind(burst, Execute).Bind(plain, Execute).Bind(shared, Execute);
+            var workerHost = isolatedHost.Build();
+            provider = new TestProvider(workerHost.Services.GetRequiredService<DurableWorkerHandlers>());
+            return (workerHost, Dispatcher(reentries, database, false, horizon, effects: plan));
+        }, ct);
         await worker.StopAsync(ct);
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }

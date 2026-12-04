@@ -26,6 +26,8 @@
     <ProjectReference Include="..\Bifrost\Strategos.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Fixtures/OctoberChartTitles.json" LogicalName="OctoberChartTitles.json" />
+    <EmbeddedResource Include="Fixtures/OctoberCampaign.md" LogicalName="OctoberCampaign.md" />
     <EmbeddedResource Include="Fixtures/XeonCharts/*.svg" LogicalName="XeonCharts.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

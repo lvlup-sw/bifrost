@@ -85,6 +85,15 @@ public sealed record IsolatedWorkerRequest(
     ActivatedJobExecutable Executable, string InputSchema, string ResultSchema, JsonElement Input,
     DateTimeOffset ExecutionDeadline, long SpendLimit)
 {
+    /// <summary>Original submission metadata for a standalone invocation with a dispatcher-bound submission policy.</summary>
+    public DurableSubmittedWork? SubmittedWork { get; init; }
+
+    /// <summary>The trusted deployment policy for a handler allowed to yield a verified result and resume on another claim.</summary>
+    public string? HandlerReentryPolicy { get; init; }
+
+    /// <summary>The exact completed handler launch whose verified yield authorizes this resume callback.</summary>
+    public Guid? PreviousYield { get; init; }
+
     /// <summary>The counters and external horizon pinned when the supervisor issued this handler invocation.</summary>
     public DurableAttemptProgress? DurableProgress { get; init; }
 
