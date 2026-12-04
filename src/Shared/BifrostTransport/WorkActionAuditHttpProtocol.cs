@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 
 using Bifrost.Contracts;
 
@@ -8,6 +9,7 @@ internal static class WorkActionAuditHttpProtocol
 {
     private const string WorkResource = "/jobs/by-work";
     internal const string Route = WorkResource + "/{service}/{job}/{version:long:min(1)}/{workId:guid}/actions/{decisionId:guid}";
+    internal const string StopRoute = Route + "/stop";
 
     internal static string Path(JobKeyV1 job, Guid workId, Guid decisionId) => string.Create(CultureInfo.InvariantCulture,
         $"{WorkResource}/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{workId:N}/actions/{decisionId:N}");
@@ -16,5 +18,8 @@ internal static class WorkActionAuditHttpProtocol
         audit.Receipt is { } receipt && receipt.Job == job && receipt.WorkId == workId.ToString("N") &&
         receipt.AcceptedAt < receipt.AdmissionDeadline && audit.DecisionId == decisionId.ToString("N") &&
         audit.CommittedRevision > audit.ExpectedRevision && audit.CommittedRevision - 1 == audit.ExpectedRevision &&
-        audit.Outcome is OutcomeKindV1.Succeeded or OutcomeKindV1.Failed or OutcomeKindV1.Cancelled;
+        audit.Outcome is OutcomeKindV1.Succeeded or OutcomeKindV1.Failed or OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired;
+
+    internal static bool IsValidStopReason(string? reason) =>
+        !string.IsNullOrWhiteSpace(reason) && !reason.Contains('\0') && Encoding.UTF8.GetByteCount(reason) <= 1024;
 }

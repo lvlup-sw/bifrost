@@ -69,6 +69,9 @@ public sealed record WorkflowVisitDocument(
 
     /// <summary>The receipt issued when this original work was replaced.</summary>
     public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
+
+    /// <summary>The operator decision that stopped this exact work item.</summary>
+    public Guid? StopDecisionId { get; init; }
 }
 
 /// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>

@@ -233,7 +233,7 @@ public sealed partial class PostgresAllocator
 
     private async Task<OutcomeResult> WriteOutcomeAsync(
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, AllocationOutcome outcome,
-        AllocationDecision? decision, CancellationToken cancellationToken)
+        AllocationDecision? decision, CancellationToken cancellationToken, bool stop = false)
     {
         var scope = await LockWorkScopeAsync(transaction, tenant, workId, cancellationToken).ConfigureAwait(false);
         if (scope is null)
@@ -274,7 +274,9 @@ public sealed partial class PostgresAllocator
                     ($7 = '00000000-0000-0000-0000-000000000000'::uuid AND i.outcome_kind IS NULL
                         AND i.lease_id = $6 AND i.lease_expires_at > timing.now)
                     OR ($7 <> '00000000-0000-0000-0000-000000000000'::uuid AND i.revision = $8
-                        AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))
+                        AND (($12 AND i.outcome_kind IS NULL
+                                AND (($3 = 3 AND i.lease_id IS NULL) OR ($3 = 4 AND i.lease_id IS NOT NULL)))
+                            OR (NOT $12 AND (i.outcome_kind = 4 OR ($3 = 3 AND i.outcome_kind IS NULL)))))
                 )
                 RETURNING i.tenant, i.work_id, i.revision, timing.now
             ), written AS (
@@ -299,7 +301,7 @@ public sealed partial class PostgresAllocator
             """,
             tenant, workId, (short)outcome.Kind, outcome.ResultReference ?? string.Empty, outcome.Reason ?? string.Empty,
             leaseId, decisionId, decision?.ExpectedRevision ?? -1, decision?.Actor ?? string.Empty,
-            decision?.Reason ?? string.Empty, scope.Generation);
+            decision?.Reason ?? string.Empty, scope.Generation, stop);
         AllocationOutcomeReceipt receipt;
         await using (var reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
         {
