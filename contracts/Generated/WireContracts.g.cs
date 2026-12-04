@@ -188,6 +188,16 @@ public enum HostRoleV1
     Worker,
 }
 
+/// <summary>A native stop audit bound to the approved original work identity and its exact transfer revision.</summary>
+public sealed record ImportedWorkStopReceiptV1(
+    long SchemaVersion,
+    string SourceSchema,
+    string Tenant,
+    string Pool,
+    string WorkId,
+    long SourceRevision,
+    JobActionAuditV1 Audit);
+
 /// <summary>One committed operator decision for an authorized retained job admission.</summary>
 public sealed record JobActionAuditV1(
     long SchemaVersion,
@@ -776,6 +786,7 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(EffectReviewReceiptV1))]
 [JsonSerializable(typeof(EffectReviewResolutionV1))]
 [JsonSerializable(typeof(HostRoleV1))]
+[JsonSerializable(typeof(ImportedWorkStopReceiptV1))]
 [JsonSerializable(typeof(JobActionAuditV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV1))]
 [JsonSerializable(typeof(JobAttemptEventKindV2))]

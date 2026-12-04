@@ -541,6 +541,17 @@ model ArchivedWorkActionV1 {
   childWorkId?: DashedUuid;
 }
 
+@doc("A native stop audit bound to the approved original work identity and its exact transfer revision.")
+model ImportedWorkStopReceiptV1 {
+  schemaVersion: 1;
+  sourceSchema: string;
+  tenant: string;
+  pool: string;
+  workId: DashedUuid;
+  sourceRevision: SequenceNumber;
+  audit: JobActionAuditV1;
+}
+
 @doc("A bounded query over one authorized original Bifrost work ledger.")
 model ArchivedWorkSearchV1 {
   schemaVersion: 1;

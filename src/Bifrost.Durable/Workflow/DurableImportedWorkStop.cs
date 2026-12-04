@@ -28,7 +28,7 @@ public interface IImportedWorkStopAccess
 }
 
 /// <summary>Stops only a native receipt explicitly recorded at an approved historical handoff.</summary>
-public sealed class DurableImportedWorkStop
+public sealed class DurableImportedWorkStop : IImportedWorkStop
 {
     private readonly IReadOnlyDictionary<(string Tenant, RetainedBifrostWork Work), ImportedWorkHandoff> bindings;
     private readonly RetainedBifrostJournal archive;
@@ -84,6 +84,7 @@ public static class DurableImportedWorkStopRegistration
             provider.GetRequiredService<RetainedBifrostJournal>(), provider.GetRequiredService<IImportedWorkStopAccess>(),
             provider.GetRequiredService<DurableRemoteJobAdmission>(), provider.GetRequiredService<WorkflowTransactions>(),
             provider.GetRequiredService<IRemoteWorkflowWorkStopAccess>()));
+        services.AddScoped<IImportedWorkStop>(provider => provider.GetRequiredService<DurableImportedWorkStop>());
         return services;
     }
 

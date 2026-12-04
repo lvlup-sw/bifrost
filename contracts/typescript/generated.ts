@@ -157,6 +157,16 @@ export type HostRoleV1 = "coordinator" | "dispatcher" | "worker";
 
 export type Identifier = string;
 
+export interface ImportedWorkStopReceiptV1 {
+  readonly schemaVersion: 1;
+  readonly sourceSchema: string;
+  readonly tenant: string;
+  readonly pool: string;
+  readonly workId: DashedUuid;
+  readonly sourceRevision: SequenceNumber;
+  readonly audit: JobActionAuditV1;
+}
+
 export interface JobActionAuditV1 {
   readonly schemaVersion: 1;
   readonly receipt: ReceiptV1;
@@ -600,6 +610,7 @@ export interface WireTypes {
   readonly EffectReviewReceiptV1: EffectReviewReceiptV1;
   readonly EffectReviewResolutionV1: EffectReviewResolutionV1;
   readonly HostRoleV1: HostRoleV1;
+  readonly ImportedWorkStopReceiptV1: ImportedWorkStopReceiptV1;
   readonly JobActionAuditV1: JobActionAuditV1;
   readonly JobAttemptEventKindV1: JobAttemptEventKindV1;
   readonly JobAttemptEventKindV2: JobAttemptEventKindV2;
@@ -670,6 +681,7 @@ export const schemaIds = {
   EffectReviewReceiptV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewReceiptV1.json",
   EffectReviewResolutionV1: "https://schemas.lvlup.software/bifrost/v1/EffectReviewResolutionV1.json",
   HostRoleV1: "https://schemas.lvlup.software/bifrost/v1/HostRoleV1.json",
+  ImportedWorkStopReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ImportedWorkStopReceiptV1.json",
   JobActionAuditV1: "https://schemas.lvlup.software/bifrost/v1/JobActionAuditV1.json",
   JobAttemptEventKindV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV1.json",
   JobAttemptEventKindV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventKindV2.json",
@@ -1340,6 +1352,46 @@ export const schemaDocuments = {
     "type": "string",
     "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
     "description": "Logical identifier. Opaque and case-sensitive."
+  },
+  "ImportedWorkStopReceiptV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ImportedWorkStopReceiptV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "sourceSchema": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "pool": {
+        "type": "string"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "sourceRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "audit": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobActionAuditV1.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "sourceSchema",
+      "tenant",
+      "pool",
+      "workId",
+      "sourceRevision",
+      "audit"
+    ],
+    "description": "A native stop audit bound to the approved original work identity and its exact transfer revision.",
+    "additionalProperties": false
   },
   "JobActionAuditV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",

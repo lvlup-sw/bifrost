@@ -46,35 +46,14 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        if (!context.Request.HasJsonContentType())
-        {
-            context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
-            return;
-        }
-
-        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
-        if (bytes is null)
-        {
-            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
-            return;
-        }
-
-        string? reason;
-        try
-        {
-            using var document = JsonDocument.Parse(bytes);
-            reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
-        }
-        catch (Exception error) when (error is JsonException or InvalidOperationException)
-        {
-            reason = null;
-        }
-
-        if (decisionId == Guid.Empty || expectedRevision is < 0 or >= 9_007_199_254_740_991 || !WorkActionAuditHttpProtocol.IsValidStopReason(reason))
+        if (decisionId == Guid.Empty || expectedRevision is < 0 or >= 9_007_199_254_740_991)
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
+
+        var reason = await ReadStopReasonAsync(context).ConfigureAwait(false);
+        if (reason is null) return;
 
         var stop = context.RequestServices.GetRequiredService<IRemoteJobWorkStop>();
         if (expectedRevision.HasValue && stop is not IRemoteRevisionCheckedJobWorkStop)
@@ -104,5 +83,40 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(audit), context.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> ReadStopReasonAsync(HttpContext context)
+    {
+        if (!context.Request.HasJsonContentType())
+        {
+            context.Response.StatusCode = StatusCodes.Status415UnsupportedMediaType;
+            return null;
+        }
+
+        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
+        if (bytes is null)
+        {
+            context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+            return null;
+        }
+
+        string? reason;
+        try
+        {
+            using var document = JsonDocument.Parse(bytes);
+            reason = document.RootElement.ValueKind == JsonValueKind.String ? document.RootElement.GetString() : null;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException)
+        {
+            reason = null;
+        }
+
+        if (!WorkActionAuditHttpProtocol.IsValidStopReason(reason))
+        {
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+            return null;
+        }
+
+        return reason;
     }
 }

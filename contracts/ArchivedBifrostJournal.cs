@@ -56,3 +56,11 @@ public static class ArchivedWorkDiscovery
         query.State is not (< 0 or > 7) && query.WorkClass is not (< 0 or > 2) &&
         (query.JobType is null || !string.IsNullOrWhiteSpace(query.JobType));
 }
+
+/// <summary>Requests a revision-checked native stop through an explicitly approved historical handoff.</summary>
+public interface IImportedWorkStop
+{
+    /// <summary>Checks both the source and native operator authorities at the recorded revisions.</summary>
+    ValueTask<RemoteJobWorkStop> RequestStopAsync(RemoteJobPrincipal principal, RetainedBifrostWork original,
+        long sourceRevision, long nativeRevision, Guid decision, string reason, CancellationToken cancellationToken = default);
+}

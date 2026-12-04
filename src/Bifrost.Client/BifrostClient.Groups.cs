@@ -85,6 +85,10 @@ public interface IBifrostOperations
     /// <summary>Stops one retained work item at its expected revision.</summary>
     BifrostWorkStopClient Stops { get; }
 
+    /// <summary>Stops an approved historical transfer using the original work and both observed revisions.</summary>
+    Task<RemoteJobWorkStop> StopImportedWorkAsync(string tenant, RetainedBifrostWork work, long sourceRevision,
+        long nativeRevision, Guid decision, string reason, CancellationToken cancellationToken = default);
+
     /// <summary>Issues or recovers a replacement for eligible effect-free work.</summary>
     BifrostEffectFreeRerunClient Reruns { get; }
 

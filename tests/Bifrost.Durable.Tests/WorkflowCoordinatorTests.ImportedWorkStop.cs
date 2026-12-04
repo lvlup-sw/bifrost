@@ -1,4 +1,12 @@
+using System.Net;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using Bifrost.AspNetCore;
+using Bifrost.Client;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Logging;
 using System.Text;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
@@ -91,11 +99,26 @@ public sealed partial class WorkflowCoordinatorTests
                 original == historical[2] ? Guid.NewGuid() : effect));
         }
 
-        var stops = scope.ServiceProvider.GetRequiredService<DurableImportedWorkStop>();
+        await using var originalApi = await StartHandoffApiAsync(scope.ServiceProvider.GetRequiredService<IImportedWorkStop>());
+        using var originalHttp = new HttpClient { BaseAddress = new Uri(originalApi.Urls.Single()) };
+        var http = originalHttp;
+        var client = new BifrostClient(http);
+        await using var disabled = await StartHandoffApiAsync(null);
+        using var disabledHttp = new HttpClient { BaseAddress = new Uri(disabled.Urls.Single()) };
+        disabledHttp.DefaultRequestHeaders.Authorization = new("Bearer", "other-actor-fixture");
+        var missingPort = await new BifrostClient(disabledHttp).Operations.StopImportedWorkAsync("tenant-test", historical[0].Work,
+            1, 0, Guid.NewGuid(), "Disabled.", ct);
+        await Assert.That(missingPort.Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         var decision = Guid.NewGuid();
         const string reason = "Stop transferred invoice.";
-        ValueTask<RemoteJobWorkStop> Stop(int index, RemoteJobPrincipal who, long sourceRevision = 1, long nativeRevision = 0) =>
-            stops.RequestStopAsync(who, historical[index].Work, sourceRevision, nativeRevision, decision, reason, ct);
+        Task<RemoteJobWorkStop> Stop(int index, RemoteJobPrincipal who, long sourceRevision = 1, long nativeRevision = 0)
+        {
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer",
+                who.TenantId == actor.TenantId ? "other-actor-fixture" : "other-tenant-fixture");
+            return client.Operations.StopImportedWorkAsync(historical[index].Tenant, historical[index].Work,
+                sourceRevision, nativeRevision, decision, reason, ct);
+        }
+
         await Assert.That((await Stop(0, actor with { TenantId = "other" })).Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
         approvals.Granted = false;
         await Assert.That((await Stop(0, actor)).Status).IsEqualTo(RemoteJobWorkStopStatus.NotFound);
@@ -108,6 +131,12 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await Stop(2, actor)).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
         var stopped = await Stop(0, actor);
         await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
+        await originalApi.StopAsync(ct);
+        await using var restartedScope = fixture.OpenEffectScope();
+        await using var restartedApi = await StartHandoffApiAsync(restartedScope.ServiceProvider.GetRequiredService<IImportedWorkStop>());
+        using var restartedHttp = new HttpClient { BaseAddress = new Uri(restartedApi.Urls.Single()) };
+        http = restartedHttp;
+        client = new BifrostClient(http);
         await Assert.That((await Stop(0, actor)).Audit).IsEqualTo(stopped.Audit);
         runner.Succeed(activeLaunch!.Value, 27);
         var completion = supervisor.AdvanceAsync(active!, ct);
@@ -120,6 +149,22 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.FindOutcomeAsync("tenant-test", bindings[1].WorkId, 2)).IsNull();
         await using var preserved = archive.CreateCommand("SELECT count(*) FROM bifrost_durable.work WHERE pool='operator-import' AND revision=1 AND state=0");
         await Assert.That(await preserved.ExecuteScalarAsync(ct)).IsEqualTo(3L);
+    }
+
+    private static async Task<WebApplication> StartHandoffApiAsync(IImportedWorkStop? stop)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
+        builder.Services.AddBifrostJobHttp();
+        if (stop is not null) builder.Services.AddSingleton(stop);
+        var app = builder.Build();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapBifrostImportedWorkStop();
+        await app.StartAsync();
+        return app;
     }
 
     private sealed class ImportedStopPolicy : IRetainedBifrostJournalAccess, IImportedWorkStopAccess

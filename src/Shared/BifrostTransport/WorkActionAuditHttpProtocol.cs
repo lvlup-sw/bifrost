@@ -20,6 +20,15 @@ internal static class WorkActionAuditHttpProtocol
         audit.CommittedRevision > audit.ExpectedRevision && audit.CommittedRevision - 1 == audit.ExpectedRevision &&
         audit.Outcome is OutcomeKindV1.Succeeded or OutcomeKindV1.Failed or OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired;
 
+    internal static bool MatchesImported(string source, string tenant, string pool, Guid historicalId, long sourceRevision,
+        long nativeRevision, Guid decision, string reason, ImportedWorkStopReceiptV1 result) =>
+        result.SchemaVersion == 1 && result.SourceSchema == source && result.Tenant == tenant && result.Pool == pool &&
+        result.WorkId == historicalId.ToString("D") && result.SourceRevision == sourceRevision &&
+        result.Audit is { Receipt: { } receipt } audit && receipt.TenantId == tenant && receipt.Job is not null &&
+        Guid.TryParseExact(receipt.WorkId, "N", out var nativeId) && nativeId != Guid.Empty &&
+        Matches(receipt.Job, nativeId, decision, audit) && audit.ExpectedRevision == nativeRevision && audit.DecisionReason == reason &&
+        audit.Outcome is OutcomeKindV1.Cancelled or OutcomeKindV1.ReviewRequired;
+
     internal static bool IsValidStopReason(string? reason) =>
         !string.IsNullOrWhiteSpace(reason) && !reason.Contains('\0') && Encoding.UTF8.GetByteCount(reason) <= 1024;
 }

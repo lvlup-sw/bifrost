@@ -25,6 +25,7 @@ public sealed class WireConformanceTests
                     nameof(ArchivedWorkPageV1) => RoundTrip<ArchivedWorkPageV1>(bytes),
                     nameof(ArchivedWorkSearchV1) => RoundTrip<ArchivedWorkSearchV1>(bytes),
                     nameof(ArchivedWorkHistoryV1) => RoundTrip<ArchivedWorkHistoryV1>(bytes),
+                    nameof(ImportedWorkStopReceiptV1) => RoundTrip<ImportedWorkStopReceiptV1>(bytes),
                     nameof(ArchivedWorkActionV1) => RoundTrip<ArchivedWorkActionV1>(bytes),
                     nameof(ArtifactRefV1) => RoundTrip<ArtifactRefV1>(bytes),
                     nameof(DispatchConflictV2) => RoundTrip<DispatchConflictV2>(bytes),
