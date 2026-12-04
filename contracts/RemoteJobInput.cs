@@ -8,9 +8,9 @@ namespace Strategos.Execution;
 /// <summary>The input contract for one versioned job, shared by trusted callers and HTTP ingress.</summary>
 public sealed class RemoteJobInput
 {
-    private readonly Func<JsonElement, bool> validate;
+    private readonly Func<JsonElement, InputDecision> validate;
 
-    private RemoteJobInput(JobKeyV1 job, string schema, Func<JsonElement, bool> validate)
+    private RemoteJobInput(JobKeyV1 job, string schema, Func<JsonElement, InputDecision> validate)
     {
         this.Job = job;
         this.Schema = schema;
@@ -39,17 +39,31 @@ public sealed class RemoteJobInput
             }
             catch (JsonException)
             {
-                return false;
+                return InputDecision.InvalidShape;
             }
 
-            return validate is null || (value is not null && validate(value));
+            if (validate is null)
+            {
+                return InputDecision.Accepted;
+            }
+
+            return value is null ? InputDecision.InvalidShape : validate(value) ? InputDecision.Accepted : InputDecision.Rejected;
         });
     }
 
     /// <summary>Checks the input against the configured job version, JSON metadata and application rule.</summary>
-    public bool Accepts(JobRequestV1 request) =>
-        request.Job == this.Job && request.InputSchema == this.Schema && request.Input.ValueKind != JsonValueKind.Undefined &&
-        this.validate(request.Input);
+    public bool Accepts(JobRequestV1 request) => this.Check(request) == InputDecision.Accepted;
+
+    internal enum InputDecision
+    {
+        Accepted,
+        InvalidShape,
+        Rejected,
+    }
+
+    internal InputDecision Check(JobRequestV1 request) =>
+        request.Job == this.Job && request.InputSchema == this.Schema && request.Input.ValueKind != JsonValueKind.Undefined
+            ? this.validate(request.Input) : InputDecision.InvalidShape;
 
     /// <summary>Submits the issued request after verifying its trusted tenant, job and payload.</summary>
     /// <remarks>The admission port applies its current visit grant and commits or replays the receipt.</remarks>
@@ -64,12 +78,15 @@ public sealed class RemoteJobInput
             return new(RemoteJobAdmissionDisposition.NotFound);
         }
 
-        if (this.Accepts(request))
+        switch (this.Check(request))
         {
-            return await admission.SubmitAsync(principal, request, cancellationToken).ConfigureAwait(false);
+            case InputDecision.Accepted:
+                return await admission.SubmitAsync(principal, request, cancellationToken).ConfigureAwait(false);
+            case InputDecision.Rejected:
+                return await RecoverValidatedReceiptAsync(admission, principal, request, cancellationToken).ConfigureAwait(false);
+            default:
+                return new(RemoteJobAdmissionDisposition.InvalidPayload);
         }
-
-        return await RecoverValidatedReceiptAsync(admission, principal, request, cancellationToken).ConfigureAwait(false);
     }
 
     internal static async ValueTask<RemoteJobAdmission> RecoverValidatedReceiptAsync(IRemoteJobAdmission admission, RemoteJobPrincipal principal,

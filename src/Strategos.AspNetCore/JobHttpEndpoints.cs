@@ -163,9 +163,11 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        if (!job.Input.Accepts(request))
+        var input = job.Input.Check(request);
+        if (input != RemoteJobInput.InputDecision.Accepted)
         {
-            if (operation is JobHttpOperation.Lookup or JobHttpOperation.Submit && job.Authorize(principal, JobHttpOperation.Lookup) &&
+            if (input == RemoteJobInput.InputDecision.Rejected && operation is JobHttpOperation.Lookup or JobHttpOperation.Submit &&
+                job.Authorize(principal, JobHttpOperation.Lookup) &&
                 services.GetRequiredService<IJobAdmissionStore>() is RemoteJobHttpStore remote)
             {
                 var retained = await remote.RecoverValidatedReceiptAsync(principal, request, context.RequestAborted).ConfigureAwait(false);
