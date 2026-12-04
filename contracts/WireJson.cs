@@ -79,6 +79,13 @@ public static class WireJson
             case "object":
                 ValidateObject(value, rule, schema, path);
                 break;
+            case "boolean":
+                if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                {
+                    throw Invalid(path, "must be a boolean");
+                }
+
+                break;
             case "array":
                 ValidateArray(value, rule, schema, path);
                 break;

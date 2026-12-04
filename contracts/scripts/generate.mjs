@@ -27,7 +27,7 @@ const declaredSchemaNames = [
   'ArtifactLocation', 'ArtifactRefV1', 'DashedUuid', 'DispatchConflictV2', 'HostRoleV1', 'Identifier', 'JobActionAuditV1', 'JobAttemptEventKindV1', 'JobAttemptEventKindV2', 'JobAttemptEventV1', 'JobAttemptEventV2',
   'JobAttemptHistoryV1', 'JobAttemptHistoryV2', 'JobEffectFreeRerunReceiptWireV1', 'JobEffectFreeRerunRequestWireV1', 'JobKeyV1',
   'JobOutcomeHistoryEntryV1', 'JobOutcomeHistoryV1', 'JobPoolSearchPageV1', 'JobPoolSearchV1', 'JobRequestV1', 'JobRerunLineageWireV1', 'JobResultV1', 'JobScopeSearchPageV1', 'JobScopeSearchV1', 'JobStateV1',
-  'JobStatusV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'MediaType', 'NonnegativeInteger',
+  'JobStatusV1', 'JobWorkerLaunchHistoryV1', 'JobWorkerLaunchStateV1', 'JobWorkerLaunchV1', 'LegacyWorkState', 'LegacyWorkStatusV2', 'MediaType', 'NonnegativeInteger',
   'OutcomeKindV1', 'ReceiptV1', 'RoleBindingV1', 'SequenceNumber', 'Sha256',
   'UtcInstant', 'WorkSearchCursor',
 ];
@@ -119,8 +119,8 @@ function csharpType(shape) {
     return 'long';
   }
 
-  if (shape.type === 'string') {
-    return 'string';
+  if (shape.type === 'string' || shape.type === 'boolean') {
+    return shape.type === 'boolean' ? 'bool' : 'string';
   }
 
   if (shape.type === 'array') {
@@ -173,7 +173,7 @@ function typescriptType(shape) {
     return shape.enum.map((value) => JSON.stringify(value)).join(' | ');
   }
 
-  if (shape.type === 'string' || shape.type === 'number') {
+  if (shape.type === 'string' || shape.type === 'number' || shape.type === 'boolean') {
     return shape.type;
   }
 

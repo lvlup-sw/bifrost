@@ -38,6 +38,29 @@ scalar ArtifactLocation extends string;
 @maxLength(127)
 scalar MediaType extends string;
 
+@doc("The state names consumed by the historical Bifrost status client.")
+enum LegacyWorkState {
+  Pending,
+  Running,
+  Succeeded,
+  Failed,
+  NeedsReview,
+  Cancelled,
+}
+
+@doc("The scope-authorized historical status projection for a retained native allocation.")
+model LegacyWorkStatusV2 {
+  workId: DashedUuid;
+  state: LegacyWorkState;
+  attempts: NonnegativeInteger;
+  acceptedAt: UtcInstant;
+  jobType: Identifier;
+  cancellationRequested: boolean;
+  revision: NonnegativeInteger;
+  parentWorkId?: DashedUuid;
+  rootWorkId?: DashedUuid;
+}
+
 @doc("Names a job independently of CLR and TypeScript type names.")
 model JobKeyV1 {
   service: Identifier;

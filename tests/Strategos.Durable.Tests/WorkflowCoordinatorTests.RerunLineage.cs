@@ -44,6 +44,10 @@ public sealed partial class WorkflowCoordinatorTests
         var childClaim = (await supervisor.ClaimAsync(child.Child, child.Allocation.WorkId, ct))!;
         await MarkForRerunAsync(childClaim);
 
+        var originalVisit = (await fixture.ReadVisitAsync(original.Address.InvocationId))!;
+        var job = ToWire(originalVisit.Visit.Intent).Job;
+        var aliases = new FixtureLegacyStatusAliases(job, originalVisit.Route.Pool);
+
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
@@ -53,6 +57,8 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(actions.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>());
         builder.Services.AddSingleton<IRemoteWorkflowRerunLineageAccess>(rights);
         builder.Services.AddStrategosDurableRerunLineage<FixtureLineageAccess>();
+        builder.Services.AddSingleton<ILegacyWorkStatusAliasResolver>(aliases);
+        builder.Services.AddStrategosDurableLegacyWorkStatus();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);
@@ -60,14 +66,13 @@ public sealed partial class WorkflowCoordinatorTests
         app.MapBifrostJobHttp();
         app.MapBifrostWorkRerunLineage();
         app.MapBifrostEffectFreeReruns();
+        app.MapBifrostLegacyWorkStatus();
         await app.StartAsync(ct);
 
         using var operatorHttp = Authenticated("other-actor-fixture");
         using var producerHttp = Authenticated("producer-fixture");
         using var foreignHttp = Authenticated("other-tenant-fixture");
         var lineageClient = new BifrostWorkRerunLineageClient(operatorHttp);
-        var originalVisit = (await fixture.ReadVisitAsync(original.Address.InvocationId))!;
-        var job = ToWire(originalVisit.Visit.Intent).Job;
         var decision = Guid.NewGuid();
         var reviewed = new JobEffectFreeRerunRequestV1(1, "Retry exact reviewed effect-free work.");
         var rerunClient = new BifrostEffectFreeRerunClient(operatorHttp);
@@ -114,6 +119,32 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(payload.DecisionId).IsEqualTo(decision.ToString("D"));
         }
 
+        var legacy = await ReadLegacyAsync(operatorHttp, workId);
+        await Assert.That(legacy.WorkId).IsEqualTo(workId.ToString("D"));
+        await Assert.That(legacy.State).IsEqualTo(LegacyWorkState.Pending);
+        await Assert.That(legacy.Attempts).IsEqualTo(0);
+        await Assert.That(legacy.Revision).IsEqualTo(0);
+        await Assert.That(legacy.ParentWorkId).IsEqualTo(child.Allocation.WorkId.ToString("D"));
+        await Assert.That(legacy.RootWorkId).IsEqualTo(original.WorkId.ToString("D"));
+        var reviewedParent = await ReadLegacyAsync(operatorHttp, child.Allocation.WorkId);
+        await Assert.That(reviewedParent.State).IsEqualTo(LegacyWorkState.Failed);
+        await Assert.That(reviewedParent.Attempts).IsEqualTo(1);
+        await Assert.That(reviewedParent.Revision).IsEqualTo(2);
+        await Assert.That(reviewedParent.CancellationRequested).IsFalse();
+
+        await RefuseLegacyAsync(foreignHttp, "invoice-v2", workId);
+        await RefuseLegacyAsync(operatorHttp, "incorrect-pool", workId);
+        await RefuseLegacyAsync(operatorHttp, "incorrect-job", workId);
+        await RefuseLegacyAsync(operatorHttp, "unbound", workId);
+        await RefuseLegacyAsync(operatorHttp, "invoice-v2", Guid.NewGuid());
+        aliases.Allowed = false;
+        await RefuseLegacyAsync(operatorHttp, "invoice-v2", workId);
+        aliases.Allowed = true;
+        rights.DeniedInvocation = replacement.Child.InvocationId;
+        await RefuseLegacyAsync(operatorHttp, "invoice-v2", workId);
+        rights.DeniedInvocation = null;
+        await Assert.That((await ReadLegacyAsync(producerHttp, workId)).RootWorkId).IsNull();
+
         rerunRights.RemoteAllowed = false;
         await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
@@ -156,6 +187,24 @@ public sealed partial class WorkflowCoordinatorTests
         rights.DeniedInvocation = null;
         await Assert.That(await fixture.PruneReceiptAsync(original.Address.Tenant, original.WorkId)).IsTrue();
         await RefusedAsync(operatorHttp, job, workId);
+        await RefuseLegacyAsync(operatorHttp, "invoice-v2", original.WorkId);
+        await Assert.That((await ReadLegacyAsync(operatorHttp, workId)).RootWorkId).IsNull();
+
+        async Task<LegacyWorkStatusV2> ReadLegacyAsync(HttpClient http, Guid work)
+        {
+            using var response = await http.GetAsync($"pools/invoice-v2/work/{work:D}/status/v2", ct);
+            response.EnsureSuccessStatusCode();
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            return WireJson.Deserialize<LegacyWorkStatusV2>(await response.Content.ReadAsByteArrayAsync(ct));
+        }
+
+        async Task RefuseLegacyAsync(HttpClient http, string alias, Guid work)
+        {
+            using var response = await http.GetAsync($"pools/{alias}/work/{work:D}/status/v2", ct);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+            await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
+            await Assert.That(await response.Content.ReadAsStringAsync(ct)).IsEmpty();
+        }
 
         async Task<WorkflowWorkRerunReceipt> RerunAsync(SupervisedClaim claim)
         {
@@ -191,6 +240,20 @@ public sealed partial class WorkflowCoordinatorTests
 
         static string Path(JobKeyV1 key, Guid work) =>
             $"bifrost/v1/jobs/by-work/{key.Service}/{key.Job}/{key.Version}/{work:N}/rerun-lineage";
+    }
+
+    private sealed class FixtureLegacyStatusAliases(JobKeyV1 job, string pool) : ILegacyWorkStatusAliasResolver
+    {
+        public bool Allowed { get; set; } = true;
+
+        public ValueTask<LegacyWorkStatusTarget?> ResolveAsync(JobHttpPrincipal principal, string alias, CancellationToken cancellationToken) =>
+            ValueTask.FromResult<LegacyWorkStatusTarget?>(this.Allowed ? alias switch
+            {
+                "invoice-v2" => new(job, pool),
+                "incorrect-pool" => new(job, "unrelated-pool"),
+                "incorrect-job" => new(job with { Version = job.Version + 1 }, pool),
+                _ => null,
+            } : null);
     }
 
     private sealed class FixtureHttpRerunAccess : IWorkflowWorkRerunAccess

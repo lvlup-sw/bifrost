@@ -207,6 +207,20 @@ export interface JobWorkerLaunchV1 {
   readonly outcome?: OutcomeKindV1;
 }
 
+export type LegacyWorkState = "Pending" | "Running" | "Succeeded" | "Failed" | "NeedsReview" | "Cancelled";
+
+export interface LegacyWorkStatusV2 {
+  readonly workId: DashedUuid;
+  readonly state: LegacyWorkState;
+  readonly attempts: NonnegativeInteger;
+  readonly acceptedAt: UtcInstant;
+  readonly jobType: Identifier;
+  readonly cancellationRequested: boolean;
+  readonly revision: NonnegativeInteger;
+  readonly parentWorkId?: DashedUuid;
+  readonly rootWorkId?: DashedUuid;
+}
+
 export type MediaType = string;
 
 export type NonnegativeInteger = number;
@@ -270,6 +284,8 @@ export interface WireTypes {
   readonly JobWorkerLaunchHistoryV1: JobWorkerLaunchHistoryV1;
   readonly JobWorkerLaunchStateV1: JobWorkerLaunchStateV1;
   readonly JobWorkerLaunchV1: JobWorkerLaunchV1;
+  readonly LegacyWorkState: LegacyWorkState;
+  readonly LegacyWorkStatusV2: LegacyWorkStatusV2;
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
@@ -303,6 +319,8 @@ export const schemaIds = {
   JobWorkerLaunchHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchHistoryV1.json",
   JobWorkerLaunchStateV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchStateV1.json",
   JobWorkerLaunchV1: "https://schemas.lvlup.software/bifrost/v1/JobWorkerLaunchV1.json",
+  LegacyWorkState: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json",
+  LegacyWorkStatusV2: "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStatusV2.json",
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
@@ -1159,6 +1177,65 @@ export const schemaDocuments = {
       "state"
     ],
     "description": "One persisted supervisor launch. Historical records can lack reservation or closure time.",
+    "additionalProperties": false
+  },
+  "LegacyWorkState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json",
+    "type": "string",
+    "enum": [
+      "Pending",
+      "Running",
+      "Succeeded",
+      "Failed",
+      "NeedsReview",
+      "Cancelled"
+    ],
+    "description": "The state names consumed by the historical Bifrost status client."
+  },
+  "LegacyWorkStatusV2": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStatusV2.json",
+    "type": "object",
+    "properties": {
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "state": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json"
+      },
+      "attempts": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "acceptedAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "jobType": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "cancellationRequested": {
+        "type": "boolean"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "parentWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "rootWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      }
+    },
+    "required": [
+      "workId",
+      "state",
+      "attempts",
+      "acceptedAt",
+      "jobType",
+      "cancellationRequested",
+      "revision"
+    ],
+    "description": "The scope-authorized historical status projection for a retained native allocation.",
     "additionalProperties": false
   },
   "MediaType": {

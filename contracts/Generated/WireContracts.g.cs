@@ -278,6 +278,42 @@ public sealed record JobWorkerLaunchV1(
     DateTimeOffset? RetryAt = null,
     OutcomeKindV1? Outcome = null);
 
+/// <summary>The state names consumed by the historical Bifrost status client.</summary>
+/// <summary>Allowed LegacyWorkState wire values.</summary>
+public enum LegacyWorkState
+{
+    /// <summary>Wire value Pending.</summary>
+    [JsonStringEnumMemberName("Pending")]
+    Pending,
+    /// <summary>Wire value Running.</summary>
+    [JsonStringEnumMemberName("Running")]
+    Running,
+    /// <summary>Wire value Succeeded.</summary>
+    [JsonStringEnumMemberName("Succeeded")]
+    Succeeded,
+    /// <summary>Wire value Failed.</summary>
+    [JsonStringEnumMemberName("Failed")]
+    Failed,
+    /// <summary>Wire value NeedsReview.</summary>
+    [JsonStringEnumMemberName("NeedsReview")]
+    NeedsReview,
+    /// <summary>Wire value Cancelled.</summary>
+    [JsonStringEnumMemberName("Cancelled")]
+    Cancelled,
+}
+
+/// <summary>The scope-authorized historical status projection for a retained native allocation.</summary>
+public sealed record LegacyWorkStatusV2(
+    string WorkId,
+    LegacyWorkState State,
+    long Attempts,
+    DateTimeOffset AcceptedAt,
+    string JobType,
+    bool CancellationRequested,
+    long Revision,
+    string? ParentWorkId = null,
+    string? RootWorkId = null);
+
 /// <summary>Allowed OutcomeKindV1 wire values.</summary>
 public enum OutcomeKindV1
 {
@@ -351,6 +387,8 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobWorkerLaunchHistoryV1))]
 [JsonSerializable(typeof(JobWorkerLaunchStateV1))]
 [JsonSerializable(typeof(JobWorkerLaunchV1))]
+[JsonSerializable(typeof(LegacyWorkState))]
+[JsonSerializable(typeof(LegacyWorkStatusV2))]
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]

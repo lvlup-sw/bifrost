@@ -604,5 +604,29 @@
     "contract": "JobEffectFreeRerunReceiptWireV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"childWorkId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"decisionId\":\"13afc79a-fbdb-406a-97fe-61cd6ce3c770\",\"committedParentRevision\":2,\"evidence\":\"private\"}"
+  },
+  {
+    "name": "legacy retained status uses original casing and flags",
+    "contract": "LegacyWorkStatusV2",
+    "valid": true,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
+  },
+  {
+    "name": "legacy status rejects numeric cancellation",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":1,\"revision\":1}"
+  },
+  {
+    "name": "legacy status rejects typed outcome vocabulary",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"reviewRequired\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
+  },
+  {
+    "name": "legacy status excludes internal effect identifiers",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1,\"providerEvidence\":\"internal\"}"
   }
 ]
