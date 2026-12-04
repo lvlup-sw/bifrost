@@ -56,6 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
             .AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("producer-fixture", _ => { });
         builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
         builder.Services.AddSingleton(actions.ServiceProvider.GetRequiredService<IRemoteJobEffectFreeRerun>());
+        builder.Services.AddSingleton(actions.ServiceProvider.GetRequiredService<IRemoteJobExternalRerun>());
         builder.Services.AddSingleton<IRemoteWorkflowRerunLineageAccess>(rights);
         builder.Services.AddStrategosDurableRerunLineage<FixtureLineageAccess>();
         builder.Services.AddSingleton<ILegacyWorkStatusAliasResolver>(aliases);
@@ -72,6 +73,7 @@ public sealed partial class WorkflowCoordinatorTests
         app.MapBifrostJobHttp();
         app.MapBifrostWorkRerunLineage();
         app.MapBifrostEffectFreeReruns();
+        app.MapBifrostExternalReruns();
         app.MapBifrostLegacyWorkStatus();
         app.MapBifrostLegacyWorkAudit();
         await app.StartAsync(ct);
@@ -95,6 +97,13 @@ public sealed partial class WorkflowCoordinatorTests
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
 
         string rerunPath = $"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{childClaim.WorkId:N}/effect-free-reruns/{decision:N}";
+        string transferPath = $"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{childClaim.WorkId:N}/effects/{Guid.NewGuid():N}/revisions/1/reruns/{decision:N}";
+        using (var body = new StringContent("""{"expectedRevision":1,"reason":"Scoped external transfer"}""", System.Text.Encoding.UTF8, "application/json"))
+        using (var denied = await producerHttp.PostAsync(transferPath, body, ct))
+        {
+            await Assert.That(denied.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+        }
+
         foreach (string invalid in new[]
         {
             """{"expectedRevision":9007199254740991,"reason":"Replay"}""",

@@ -24,13 +24,28 @@ public static partial class JobHttpEndpoints
         {
             group.MapPost(RerunLineageHttpProtocol.EffectFreeRerunRoute,
                 (HttpContext context, string service, string job, long version, Guid workId, Guid decisionId) =>
-                    IssueEffectFreeRerunAsync(context, new(service, job, version), workId, decisionId));
+                    IssueRerunAsync(context, new(service, job, version), workId, decisionId, null, 0));
         }
 
         return group;
     }
 
-    private static async Task IssueEffectFreeRerunAsync(HttpContext context, JobKeyV1 job, Guid workId, Guid decisionId)
+    /// <summary>Maps separately authorized replacements for work with an authoritative external exclusion.</summary>
+    public static RouteGroupBuilder MapBifrostExternalReruns(this IEndpointRouteBuilder endpoints)
+    {
+        ArgumentNullException.ThrowIfNull(endpoints);
+        var group = endpoints.MapGroup(JobHttpProtocol.Prefix).RequireAuthorization();
+        if (endpoints.ServiceProvider.GetService<IServiceProviderIsService>()?.IsService(typeof(IRemoteJobExternalRerun)) == true)
+        {
+            group.MapPost(JobHttpProtocol.WorkPattern + "/effects/{caseId:guid}/revisions/{caseRevision:long}/reruns/{decisionId:guid}",
+                (HttpContext context, string service, string job, long version, Guid workId, Guid decisionId, Guid caseId, long caseRevision) =>
+                    IssueRerunAsync(context, new(service, job, version), workId, decisionId, caseId, caseRevision));
+        }
+
+        return group;
+    }
+
+    private static async Task IssueRerunAsync(HttpContext context, JobKeyV1 job, Guid workId, Guid decisionId, Guid? caseId, long caseRevision)
     {
         if (AuthorizeWorkRead(context, job, workId) is not { } principal)
         {
@@ -57,15 +72,18 @@ public static partial class JobHttpEndpoints
         }
 
         var body = ReadRerunRequest(bytes);
-        if (decisionId == Guid.Empty || !RerunLineageHttpProtocol.Valid(body))
+        if (decisionId == Guid.Empty || (caseId.HasValue && (caseId == Guid.Empty || caseRevision < 1)) || !RerunLineageHttpProtocol.Valid(body))
         {
             context.Response.StatusCode = StatusCodes.Status400BadRequest;
             return;
         }
 
-        var reruns = context.RequestServices.GetRequiredService<IRemoteJobEffectFreeRerun>();
-        var result = await reruns.IssueEffectFreeRerunAsync(new(principal.TenantId, principal.ActorId), job, workId, decisionId, body!,
-            context.RequestAborted).ConfigureAwait(false);
+        var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var result = caseId is { } effect
+            ? await context.RequestServices.GetRequiredService<IRemoteJobExternalRerun>()
+                .IssueExternalRerunAsync(actor, job, workId, decisionId, effect, caseRevision, body!, context.RequestAborted).ConfigureAwait(false)
+            : await context.RequestServices.GetRequiredService<IRemoteJobEffectFreeRerun>()
+                .IssueEffectFreeRerunAsync(actor, job, workId, decisionId, body!, context.RequestAborted).ConfigureAwait(false);
         if (result.Status != RemoteJobEffectFreeRerunStatus.Recorded)
         {
             context.Response.StatusCode = result.Status switch

@@ -12,6 +12,17 @@ namespace Strategos.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
+    /// <summary>Enables remote replacement for an exact reviewed external effect.</summary>
+    public static IServiceCollection AddStrategosDurableRemoteExternalReruns<TAccess>(this IServiceCollection services)
+        where TAccess : class, IExternalWorkRerunAccess
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddStrategosExternalWorkReruns<TAccess>();
+        services.TryAddScoped<IRemoteJobExternalRerun, DurableRemoteExternalReruns>();
+        return services;
+    }
+
     /// <summary>Enables remote effect-free replacement with the application's explicit rerun grant.</summary>
     public static IServiceCollection AddStrategosDurableRemoteEffectFreeReruns<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowWorkRerunAccess
@@ -30,16 +41,25 @@ internal sealed class DurableRemoteEffectFreeReruns(
 {
     public ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
         Guid decisionId, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
-        admissions.IssueEffectFreeRerunAsync(coordinator, access, effects, journal, principal, job, parentWorkId, decisionId, request,
-            cancellationToken);
+        admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, job, parentWorkId, decisionId, request,
+            null, cancellationToken);
+}
+
+internal sealed class DurableRemoteExternalReruns(DurableRemoteJobAdmission admissions, DurableCoordinator coordinator,
+    IExternalWorkRerunAccess access, IWorkerEffectPlan effects, WorkflowEffectJournal journal) : IRemoteJobExternalRerun
+{
+    public ValueTask<RemoteJobEffectFreeRerun> IssueExternalRerunAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId,
+        Guid decisionId, Guid caseId, long caseRevision, JobEffectFreeRerunRequestV1 request, CancellationToken cancellationToken = default) =>
+        admissions.IssueReviewedRerunAsync(coordinator, access, effects, journal, principal, job, parentWorkId, decisionId, request,
+            new(caseId, caseRevision), cancellationToken);
 }
 
 internal sealed partial class DurableRemoteJobAdmission
 {
-    internal async ValueTask<RemoteJobEffectFreeRerun> IssueEffectFreeRerunAsync(
+    internal async ValueTask<RemoteJobEffectFreeRerun> IssueReviewedRerunAsync(
         DurableCoordinator coordinator, IWorkflowWorkRerunAccess access, IWorkerEffectPlan effects, WorkflowEffectJournal journal,
         RemoteJobPrincipal principal, JobKeyV1 job, Guid parentWorkId, Guid decisionId, JobEffectFreeRerunRequestV1 request,
-        CancellationToken ct)
+        ReviewedExternalEffect? reviewed, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         var parent = await this.ResolveWorkAsync(principal, job, parentWorkId, ct).ConfigureAwait(false);
@@ -48,9 +68,10 @@ internal sealed partial class DurableRemoteJobAdmission
             return new(RemoteJobEffectFreeRerunStatus.NotFound);
         }
 
-        var command = new WorkflowWorkRerun(parent.Visit.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason);
+        var command = new WorkflowWorkRerun(parent.Visit.Intent.Address, parentWorkId, decisionId, request.ExpectedRevision, request.Reason)
+            { ExternalEffect = reviewed };
         var authorization = new RemoteRerunAccess(this, access);
-        var result = await coordinator.IssueEffectFreeRerunAsync(principal, command, authorization, effects, journal, ct)
+        var result = await coordinator.IssueReviewedRerunAsync(principal, command, authorization, effects, journal, ct)
             .ConfigureAwait(false);
         return result.Status switch
         {

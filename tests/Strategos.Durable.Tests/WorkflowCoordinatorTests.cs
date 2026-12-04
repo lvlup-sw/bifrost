@@ -697,7 +697,7 @@ public sealed partial class WorkflowCoordinatorTests
                 if (rerunAccess is not null)
                 {
                     options.Services.AddSingleton(rerunAccess);
-                    options.Services.AddStrategosExternalWorkReruns<FixtureRerunAccess>();
+                    options.Services.AddStrategosDurableRemoteExternalReruns<FixtureRerunAccess>();
                     options.Services.AddStrategosDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
                 }
 
