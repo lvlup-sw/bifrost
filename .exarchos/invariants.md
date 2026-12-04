@@ -10,12 +10,12 @@
 # rejects INV-* ids in a user catalog. U-N here is the invariant this repo wrote
 # as INV-N before 2026-09-10 (specs, CHANGELOG entries and issues keep the old
 # spelling as history). Change an entry here and its U-N-*.md together;
-# tests/Strategos.Architecture.Tests asserts the two stay paired and that every
+# tests/Bifrost.Architecture.Tests asserts the two stay paired and that every
 # path under `references` exists.
 #
 # Every entry is `mode: audit`. The mechanical grep gates live in
 # docs/architecture/invariants/deterministic-checks.md and run as tests in
-# tests/Strategos.Architecture.Tests rather than as `mode: check` trees, so a
+# tests/Bifrost.Architecture.Tests rather than as `mode: check` trees, so a
 # gate that goes blind fails loudly in CI instead of returning zero hits.
 schema-version: 3
 invariants:
@@ -36,8 +36,8 @@ invariants:
     references:
       - docs/architecture/invariants/U-1-workflow-durability-via-wolverine-marten.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos.Generators/Emitters/SagaEmitter.cs
-      - src/Strategos.Generators/Emitters/ExtensionsEmitter.cs
+      - src/Bifrost.Generators/Emitters/SagaEmitter.cs
+      - src/Bifrost.Generators/Emitters/ExtensionsEmitter.cs
     severity:
       default: blocking
     enforcement:
@@ -56,8 +56,8 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - src/Strategos.Ontology/**
-      - src/Strategos.Ontology.*/**
+      - src/Bifrost.Ontology/**
+      - src/Bifrost.Ontology.*/**
     summary: >
       The ontology subsystem is a runtime descriptor model plus Roslyn analyzers
       (AONT* diagnostics). It never becomes a source generator and never takes a
@@ -66,7 +66,7 @@ invariants:
     references:
       - docs/architecture/invariants/U-2-ontology-analyzer-only-self-contained.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs
+      - src/Bifrost.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs
     severity:
       default: blocking
     enforcement:
@@ -85,9 +85,9 @@ invariants:
     cost-of-load: reference-only
     integrity-class: user
     applies-to:
-      - src/Strategos.Ontology.MCP/**
-      - src/Strategos.Ontology.MCP.Hosting/**
-      - src/Strategos.Agents.Mcp/**
+      - src/Bifrost.Ontology.MCP/**
+      - src/Bifrost.Ontology.MCP.Hosting/**
+      - src/Bifrost.Agents.Mcp/**
     summary: >
       MCP is first-class and tracks the current protocol revision (2026-07-28):
       every response record carries a _meta envelope, every tool descriptor an
@@ -96,8 +96,8 @@ invariants:
     references:
       - docs/architecture/invariants/U-3-mcp-first-class-latest-spec.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos.Ontology.MCP/ToolAnnotations.cs
-      - src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs
+      - src/Bifrost.Ontology.MCP/ToolAnnotations.cs
+      - src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs
     severity:
       default: advisory
     enforcement:
@@ -116,9 +116,9 @@ invariants:
     cost-of-load: reference-only
     integrity-class: user
     applies-to:
-      - src/Strategos/Builders/**
-      - src/Strategos/Abstractions/**
-      - src/Strategos/Definitions/**
+      - src/Bifrost/Builders/**
+      - src/Bifrost/Abstractions/**
+      - src/Bifrost/Definitions/**
     summary: >
       The public workflow DSL uses the words workflow authors think in (StartWith,
       Then, Branch, Fork, Join, RepeatUntil, AwaitApproval, OnFailure) and never
@@ -128,14 +128,14 @@ invariants:
     references:
       - docs/architecture/invariants/U-4-concrete-dsl-nomenclature.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos/Abstractions/IWorkflowBuilder.cs
+      - src/Bifrost/Abstractions/IWorkflowBuilder.cs
     severity:
       default: advisory
     enforcement:
       mode: audit
       audit-prompt: >
         Does the diff add a public type, member, diagnostic message, exception
-        message or trace name under src/Strategos/{Builders,Abstractions,Definitions}
+        message or trace name under src/Bifrost/{Builders,Abstractions,Definitions}
         whose name contains Node, Edge, Vertex or Graph, or borrow a name from
         the generator's internal model rather than from what a workflow author is
         doing? Cite the offending file + line and propose the domain-aligned name.
@@ -146,10 +146,10 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - src/Strategos/Builders/**
-      - src/Strategos.Generators/**
-      - src/Strategos.Ontology.Generators/**
-      - src/Strategos.Contracts/**/*.tsp
+      - src/Bifrost/Builders/**
+      - src/Bifrost.Generators/**
+      - src/Bifrost.Ontology.Generators/**
+      - src/Bifrost.Platform.Contracts/**/*.tsp
     summary: >
       Validation happens at three tiers (builder-runtime throw, Roslyn analyzer,
       emitter-time guard), preferring the earliest tier that can catch the error,
@@ -159,8 +159,8 @@ invariants:
     references:
       - docs/architecture/invariants/U-5-three-tiered-validation-stable-diagnostic-ids.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos.Generators/Diagnostics/WorkflowDiagnostics.cs
-      - src/Strategos.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs
+      - src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs
+      - src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs
     severity:
       default: blocking
     enforcement:
@@ -179,10 +179,10 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - src/Strategos/Builders/**
-      - src/Strategos/Definitions/**
-      - src/Strategos/Steps/**
-      - src/Strategos.Ontology/Descriptors/**
+      - src/Bifrost/Builders/**
+      - src/Bifrost/Definitions/**
+      - src/Bifrost/Steps/**
+      - src/Bifrost.Ontology/Descriptors/**
     summary: >
       DSL and descriptor types are sealed records or sealed classes by default.
       The source generator targets concrete types, so an override the generator
@@ -198,8 +198,8 @@ invariants:
       mode: audit
       audit-prompt: >
         Does the diff add a public non-sealed, non-static, non-abstract class or
-        a public virtual member under src/Strategos/{Builders,Definitions,Steps}
-        or src/Strategos.Ontology/Descriptors without a documented reason and an
+        a public virtual member under src/Bifrost/{Builders,Definitions,Steps}
+        or src/Bifrost.Ontology/Descriptors without a documented reason and an
         audit of the generator path that consumes the type? Could the extension
         point be an interface or extension method instead? Cite the offending
         file + line.
@@ -210,8 +210,8 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - src/Strategos/**
-      - src/Strategos.Generators/**
+      - src/Bifrost/**
+      - src/Bifrost.Generators/**
       - samples/**
     summary: >
       IWorkflowState implementations are records with init-only properties and
@@ -222,8 +222,8 @@ invariants:
     references:
       - docs/architecture/invariants/U-7-immutable-record-state.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos/Abstractions/IWorkflowState.cs
-      - src/Strategos/Steps/StepResult.cs
+      - src/Bifrost/Abstractions/IWorkflowState.cs
+      - src/Bifrost/Steps/StepResult.cs
     severity:
       default: blocking
     enforcement:
@@ -240,8 +240,8 @@ invariants:
     cost-of-load: always-load
     integrity-class: user
     applies-to:
-      - src/Strategos.Ontology/**
-      - src/Strategos.Ontology.*/**
+      - src/Bifrost.Ontology/**
+      - src/Bifrost.Ontology.*/**
     summary: >
       Ontology descriptor identity is ClrType or SymbolKey, both first-class; at
       least one is present, SymbolKey wins at merge. Builder, graph, evaluator
@@ -251,8 +251,8 @@ invariants:
     references:
       - docs/architecture/invariants/U-8-polyglot-identity.md
       - docs/architecture/invariants/deterministic-checks.md
-      - src/Strategos.Ontology/Descriptors/ObjectTypeDescriptor.cs
-      - src/Strategos.Ontology/Sources/IOntologySource.cs
+      - src/Bifrost.Ontology/Descriptors/ObjectTypeDescriptor.cs
+      - src/Bifrost.Ontology/Sources/IOntologySource.cs
     severity:
       default: blocking
     enforcement:

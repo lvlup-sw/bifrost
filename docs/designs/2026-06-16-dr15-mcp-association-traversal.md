@@ -59,7 +59,7 @@ pre-wired in DR-14), never a direct `IObjectSetWriter` call from a read tool.
 ## Reference
 
 In-process traversal contract:
-`src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
+`src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
 (`InstanceAnchoredTraversalTests`). Expression model:
-`src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`. Relate-store read:
+`src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`. Relate-store read:
 `InMemoryObjectSetProvider.GetRelations` (internal — not used by MCP).

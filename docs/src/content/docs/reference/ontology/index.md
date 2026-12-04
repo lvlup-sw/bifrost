@@ -26,7 +26,7 @@ Actions use immutable typed predicates through fluent `Requires`,
 
 ## Reference pages
 
-The pages below are sourced directly from the `.cs` files under `src/Strategos.Ontology/` and `src/Strategos.Ontology.Npgsql/`. Each page lists members with signatures, return types, and the XML-doc summary attached to the member.
+The pages below are sourced directly from the `.cs` files under `src/Bifrost.Ontology/` and `src/Bifrost.Ontology.Npgsql/`. Each page lists members with signatures, return types, and the XML-doc summary attached to the member.
 
 - [`IOntologyQuery`](/reference/ontology/api/ontology-query/) — runtime query surface (types, actions, links, lifecycle, blast radius, pattern violations).
 - [`IObjectSetProvider` & expressions](/reference/ontology/api/object-set-provider/) — read/write paths against an object backend and the expression tree they consume.

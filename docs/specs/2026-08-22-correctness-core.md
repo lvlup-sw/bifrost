@@ -32,7 +32,7 @@ Three concrete consequences, all verified empirically against the current genera
 A probe run of the exact `DeclaredButInertTests` fixtures through the real generator shows intermediate fork-path *and* loop-body confidence gating **already lower** into the saga: `StepCompletedHandlerEmitter.cs:85-93` gates on `context.StepModel?.Confidence` with no position test, and `StepsByName` (`SagaEmissionContext.cs:195-204`) is built from `model.Steps`, which already carries configured `StepModel`s for every position.
 The four `Deferred` entries at `StepConfigParityTests.cs:142-171` and the two AGWF022 emission blocks are **false positives**.
 
-**Corrected at plan-review (revision 1).** An earlier draft named the inert case as an instance-named fork-path step missing the `StepsByName` lookup. That was wrong twice over, and both corrections matter. First, the lookup **hits**: `StepInfo.PhaseName => InstanceName ?? StepName` (`StepExtractor.cs:72,82`), the walker keeps the instance name (`:640`), and `ParseForkPathStepModels` keeps it (`:1065`), so `StepsByName` contains the instance name. Second, the shape is **unauthorable**: `IForkPathBuilder` exposes `Then<TStep>()`, `Then<TStep>(string instanceName)`, `Then<TStep>(Action<IStepConfiguration<TState>>)` and `OnFailure` (`src/Strategos/Abstractions/IForkPathBuilder.cs:36,60,99,118`) — no overload takes an instance name **and** a configure lambda, so no compiling workflow can produce a fork-path step that is both instance-named and confidence-gated.
+**Corrected at plan-review (revision 1).** An earlier draft named the inert case as an instance-named fork-path step missing the `StepsByName` lookup. That was wrong twice over, and both corrections matter. First, the lookup **hits**: `StepInfo.PhaseName => InstanceName ?? StepName` (`StepExtractor.cs:72,82`), the walker keeps the instance name (`:640`), and `ParseForkPathStepModels` keeps it (`:1065`), so `StepsByName` contains the instance name. Second, the shape is **unauthorable**: `IForkPathBuilder` exposes `Then<TStep>()`, `Then<TStep>(string instanceName)`, `Then<TStep>(Action<IStepConfiguration<TState>>)` and `OnFailure` (`src/Bifrost/Abstractions/IForkPathBuilder.cs:36,60,99,118`) — no overload takes an instance name **and** a configure lambda, so no compiling workflow can produce a fork-path step that is both instance-named and confidence-gated.
 
 The real defect is a **duplicate**, not a miss. `TryBuildConfiguredForkPathStepModel` strips `InstanceName` (`StepExtractor.cs:233-236`), so `ForkPathModel.StepNames` (`Models/ForkPathModel.cs:49`) is type-named while the walker's entry is instance-named. `WorkflowIncrementalGenerator.cs:556-566` then appends the type name because the dedupe set holds only the instance name — yielding *n+1* entries for *n* authored steps: a phantom duplicate phase, command and handler, carrying a null `StepModel` and therefore no gate, and it is also the name the fork dispatch targets.
 
@@ -187,13 +187,13 @@ Three jobs in `ci.yml` consume org reusable workflows at `@main`.
 ### DR-10: Docs state what is true, including the invariant that governs them (#166)
 
 **Acceptance criteria:**
-- The MCP pin moves to **2026-07-28** (verified as the latest non-draft upstream revision) at the two production docstrings (`ToolAnnotations.cs:4`, `OntologyToolDescriptor.cs:7`) **and** at `src/Strategos.Agents.Mcp/README.md:9`, which ships in the nupkg and is the highest-visibility stale pin — and which #166 does not name.
+- The MCP pin moves to **2026-07-28** (verified as the latest non-draft upstream revision) at the two production docstrings (`ToolAnnotations.cs:4`, `OntologyToolDescriptor.cs:7`) **and** at `src/Bifrost.Agents.Mcp/README.md:9`, which ships in the nupkg and is the highest-visibility stale pin — and which #166 does not name.
 - `ToolAnnotations`' record shape is **unchanged**: the schema diff 2025-11-25 → 2026-07-28 shows `ToolAnnotations` identical, `Tool.execution` removed (Strategos never had it), `CallToolResult.resultType` added. The re-pin is a docstring change with no code change, and the issue's open question is answered rather than left open.
 - INV-3's own catalog is amended (12 sites across three files), including the executable grep gate at `deterministic-checks.md:101`, whose deny-list must gain `2025-11-25` and whose path scope excludes the `Agents.Mcp` README it should cover.
   > **Defect found at implementation, 2026-08-22: this half cannot ship in the PR.** `.claude/` is gitignored (`.gitignore:81`) and `git ls-files .claude` is empty, so the invariant catalog is **not under version control** — it can never appear in a diff, and an isolated implementer cannot reach it. The amendment is therefore an out-of-band local change, applied and verified separately from the PR, and the lane produced a ready-to-apply patch rather than a commit. The wider implication is filed as **#178**: the catalog that governs every design audit in this repo is untracked, unreviewable and un-shareable, which is why an 11-site staleness could accumulate unnoticed — including a grep gate whose deny-list omitted the revision it should have rejected, so it passed by being blind. The amendment itself was applied out-of-band on 2026-08-22 and kill-probed (it fires on the pre-fix source).
   >
   > **#178 follow-up:** the catalog is now tracked at `.agents/skills/strategos-design-invariants/` (`.agents/` is not gitignored). Live path references in this spec point there.
-- `CallToolResult.resultType` (#176) and the pre-existing `Tool.icons` gap (#177) stay **filed, not folded in** — both are `src/Strategos.Ontology.MCP/**` code changes beyond a docs PR. #176 touches the surface #171 also touches; sequence them so they do not collide.
+- `CallToolResult.resultType` (#176) and the pre-existing `Tool.icons` gap (#177) stay **filed, not folded in** — both are `src/Bifrost.Ontology.MCP/**` code changes beyond a docs PR. #176 touches the surface #171 also touches; sequence them so they do not collide.
 - **Both** `packages.md` files are corrected: `docs/packages.md` (named by #166, unpublished) and `docs/src/content/docs/reference/packages.md` (the page users actually read, not named by #166) — or the unpublished duplicate is deleted. Fixing only the one the issue names leaves the published page wrong.
   > **Corrected at implementation:** the listings were missing **nine** packages, not six. #166 names only the ontology family and misses `Contracts`, `Identity.Abstractions` and `Agents.Mcp`. Cross-check against the fourteen `.csproj` files carrying a `PackageId`, not against the issue's count.
 - Historical records under `docs/designs/**`, `docs/plans/**` and `CHANGELOG.md` are **not** rewritten — they are dated statements that were true when made. The same treatment covers release-scoped prose in the published guide (for example `docs/src/content/docs/guide/ontology/mcp-integration.md:6`, which describes what a named release shipped): it is a historical claim, not a live pin, and is left alone.
@@ -279,7 +279,7 @@ Teach the declared↔lowered parity guard to distinguish a real behavioral proof
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-5
-**Files:** `src/Strategos.Generators.Tests/Parity/StepConfigParityTests.cs`
+**Files:** `src/Bifrost.Generators.Tests/Parity/StepConfigParityTests.cs`
 **Verification:** a **synthetic** skipped-test fixture file is used as the negative case and is rejected by the hardened guard — not the live round-trip twin, whose skip task 012 removes, which would silently invert this assertion; a real, running proof is accepted; a name appearing only inside a `<see cref>` is rejected. `check_test_adequacy` kill-probe.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -289,7 +289,7 @@ The behavioral harness reports success the moment the Marten document is gone, s
 
 **Risk Tier:** medium · **Test Layer:** integration
 **Implements:** DR-5
-**Files:** `src/Strategos.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs`, `src/Strategos.Generators.Behavioral.Tests/Infrastructure/PostgresFixture.cs`
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs`, `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/PostgresFixture.cs`
 **Verification:** a workflow whose start command is unrouted fails the harness instead of reporting completion; with the daemon unreachable the failure names the daemon, not the workflow. Integration suite green.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -299,7 +299,7 @@ The twin's oracle is count-only, so a fix that runs every step once but places t
 
 **Risk Tier:** medium · **Test Layer:** integration
 **Implements:** DR-5
-**Files:** `src/Strategos.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs`
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs`
 **Verification:** the strengthened assertion is shown to reject a terminal-before-join sequence (fed as a constructed sequence, since the fix has not landed); the test remains skipped pending task 012. `check_test_adequacy`.
 **Dependencies:** 002 · **Parallelizable:** Yes
 
@@ -309,7 +309,7 @@ Nothing anywhere asserts the ordered step list of a C#-authored fork or branch w
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-2, DR-5
-**Files:** `src/Strategos.Generators.Tests/Helpers/StepExtractorContextTests.cs`
+**Files:** `src/Bifrost.Generators.Tests/Helpers/StepExtractorContextTests.cs`
 **Verification:** the two **top-level** assertions (fork, branch) fail against the current generator — that red state is the point, so they land carrying `[Skip("red until task 010")]` with the observed failure recorded in the skip reason, and task 010 removes the skip. Without the quarantine the shared suite is red for four waves, and the likely repair is an implementer inverting the assertions to match today's output, after which task 010's criterion is satisfied before task 010 starts.
 The **fork-inside-`RepeatUntil`** assertion is different and lands **green and unskipped**: the forward walkers already append in source order and both representations already agree there. It is the stay-green discriminator — an in-place `Insert(0, …)` edit to the shared helper turns it red, which is exactly the wrong fix being caught. Do not quarantine it and do not expect it to change state. `check_test_adequacy`.
 **Dependencies:** None · **Parallelizable:** Yes
@@ -320,7 +320,7 @@ Give the saga emission context a complete set of step names that are not on the 
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-1
-**Files:** `src/Strategos.Generators/Emitters/Saga/SagaEmissionContext.cs`, `src/Strategos.Generators/Models/WorkflowModel.cs`, `src/Strategos.Generators.Tests/Emitters/SagaEmissionContextTests.cs`
+**Files:** `src/Bifrost.Generators/Emitters/Saga/SagaEmissionContext.cs`, `src/Bifrost.Generators/Models/WorkflowModel.cs`, `src/Bifrost.Generators.Tests/Emitters/SagaEmissionContextTests.cs`
 **Tests:** `OffMainFlowSteps_AllFiveSources_ContainsEveryAppendedName`, `OffMainFlowSteps_LinearWorkflow_IsEmpty`
 **Verification:** for a workflow exercising all five sources, the classification contains exactly the off-main-flow names and no main-flow name; a duplicated literal skip-list in any consumer is a review-blocking defect. Integration suite across the emitter seam.
 **Dependencies:** 004 · **Parallelizable:** No
@@ -331,7 +331,7 @@ Three places resolve a step's successor. Two carry their own filter that skips c
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-1
-**Files:** `src/Strategos.Generators/Models/WorkflowModel.cs`, `src/Strategos.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `src/Strategos.Generators/Emitters/Saga/SagaApprovalComponentEmitter.cs`, `src/Strategos.Generators.Tests/Emitters/SagaStepHandlersEmitterTests.cs`
+**Files:** `src/Bifrost.Generators/Models/WorkflowModel.cs`, `src/Bifrost.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `src/Bifrost.Generators/Emitters/Saga/SagaApprovalComponentEmitter.cs`, `src/Bifrost.Generators.Tests/Emitters/SagaStepHandlersEmitterTests.cs`
 **Tests:** `Successor_TerminalFollowedByOffMainFlow_ResolvesToNull`, `SuccessorScans_AllThree_AgreeOnEveryStep`, `ApprovalResume_TargetFollowedByForkPath_SkipsToMainFlow`
 **Verification:** a workflow whose terminal is followed by an off-main-flow entry emits completion in the terminal's handler, one case per source; all **three** scans produce identical successors for every fixture in the corpus. The approval scan is the one with no filter at all today (`SagaApprovalComponentEmitter.cs:69-76` indexes `StepNames` raw), so it is already wrong before this slice and becomes a permanent hang after task 010 reorders — it must land here, not later. Integration suite.
 **Dependencies:** 005 · **Parallelizable:** No
@@ -342,7 +342,7 @@ Failure-handler steps are appended after the terminal and are invisible to the s
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** acceptance
 **Implements:** DR-1
-**Files:** `src/Strategos.Generators.Behavioral.Tests/Workflows/FailureHandlerWorkflow.cs` (**existing, 178 lines — extend**), `src/Strategos.Generators.Behavioral.Tests/Infrastructure/FailureHandlerHostFixture.cs` (existing, registration at `:89`), `src/Strategos.Generators.Behavioral.Tests/FailureHandlerSuccessPathTests.cs` (new)
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/Workflows/FailureHandlerWorkflow.cs` (**existing, 178 lines — extend**), `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/FailureHandlerHostFixture.cs` (existing, registration at `:89`), `src/Bifrost.Generators.Behavioral.Tests/FailureHandlerSuccessPathTests.cs` (new)
 **Tests:** `Saga_FailureHandlerWorkflow_CompletesOnSuccessPath`, `Saga_FailureHandlerWorkflow_RunsHandlerZeroTimesWhenNothingFails`
 **Verification:** on the real host the saga document is deleted and per-step counts are exact — the terminal runs once and the failure handler runs zero times on the success path. The existing `FailureHandlerChainTests` proof stays green; overwriting that file rather than extending it destroys a shipped proof. Fixture nomenclature is concrete domain vocabulary; state and step types are sealed records.
 **Dependencies:** 006, 002 · **Parallelizable:** Yes (with 008)
@@ -353,7 +353,7 @@ Approval rejection and escalation steps are appended after the terminal by the s
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** acceptance
 **Implements:** DR-1
-**Files:** `src/Strategos.Generators.Behavioral.Tests/Workflows/ApprovalGatedWorkflow.cs` (new), `src/Strategos.Generators.Behavioral.Tests/Infrastructure/ApprovalHostFixture.cs` (new — a behavioral workflow runs only if a host fixture calls its generated `Add{Pascal}Workflow()`), `src/Strategos.Generators.Behavioral.Tests/ApprovalBehaviorTests.cs` (new)
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/Workflows/ApprovalGatedWorkflow.cs` (new), `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/ApprovalHostFixture.cs` (new — a behavioral workflow runs only if a host fixture calls its generated `Add{Pascal}Workflow()`), `src/Bifrost.Generators.Behavioral.Tests/ApprovalBehaviorTests.cs` (new)
 **Tests:** `Saga_ApprovedPath_CompletesWithoutRunningRejection`, `Saga_ApprovalResume_TargetsMainFlowStep`
 **Verification:** on the real host the approved path completes with the rejection and escalation steps running zero times; the resume target after approval is a main-flow step, never a path step.
 **Dependencies:** 006, 002 · **Parallelizable:** Yes (with 007)
@@ -364,7 +364,7 @@ The classification must be inert for a workflow that has no off-main-flow steps.
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-1
-**Files:** `src/Strategos.Generators.Tests/Emitters/LinearWorkflowOutputRegressionTests.cs` (new)
+**Files:** `src/Bifrost.Generators.Tests/Emitters/LinearWorkflowOutputRegressionTests.cs` (new)
 **Verification:** non-event-sourced saga output for a linear workflow is byte-identical to the baseline captured in task 030. Authoring the expectation *after* the change would embed post-change output and be green by construction — the failure mode DR-5 exists to prevent — which is why the baseline is captured first and this task only compares against it. `check_test_adequacy`.
 **Dependencies:** 006, 030 · **Parallelizable:** Yes
 
@@ -374,7 +374,7 @@ The two path-collection helpers append into a caller-owned list, which is correc
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-2
-**Files:** `src/Strategos.Generators/Helpers/StepExtractor.cs`, `src/Strategos.Generators.Tests/Helpers/StepExtractorContextTests.cs`
+**Files:** `src/Bifrost.Generators/Helpers/StepExtractor.cs`, `src/Bifrost.Generators.Tests/Helpers/StepExtractorContextTests.cs`
 **Tests:** `StepNames_ForkWorkflow_MatchesDocumentOrder`, `StepNames_ForkInsideRepeatUntil_MatchesDocumentOrder`
 **Verification:** task 004's two quarantined assertions turn green and its nested-loop assertion **stays** green; an in-place edit to the shared helper instead of a per-caller splice leaves that case red. Integration suite.
 **Dependencies:** 006, 004 · **Parallelizable:** No
@@ -385,7 +385,7 @@ The step list is de-duplicated by taking the first occurrence of each name, so r
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-2
-**Files:** `src/Strategos.Generators/Helpers/StepExtractor.cs`, `src/Strategos.Generators.Tests/Helpers/StepExtractorContextTests.cs`
+**Files:** `src/Bifrost.Generators/Helpers/StepExtractor.cs`, `src/Bifrost.Generators.Tests/Helpers/StepExtractorContextTests.cs`
 **Verification:** a name appearing both linearly and on a path retains the context the emitter needs, asserted explicitly rather than incidentally. `check_test_adequacy`.
 **Dependencies:** 010 · **Parallelizable:** Yes
 
@@ -395,7 +395,7 @@ Remove the skip from the C#-authored fork twin and prove it equivalent to its im
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** acceptance
 **Implements:** DR-1, DR-2
-**Files:** `src/Strategos.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs`
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs`
 **Tests:** `ForkJoinCSharpTwin_RunsIdentically_ToJsonImport` (existing, un-skipped)
 **Verification:** the twin passes with exact per-step counts **and** the ordering assertion from task 003; the skip attribute and its prose are removed together.
 **Dependencies:** 010, 003, **#180** · **Parallelizable:** No
@@ -410,7 +410,7 @@ The catalog entry and the descriptor that satisfies it land together. Splitting 
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-3
-**Files:** `src/Strategos.Contracts/Diagnostics/AgwfCatalog.tsp`, regenerated `src/Strategos.Contracts/Generated/agwf-catalog.json`, `src/Strategos.Contracts/schemas/` and `docs/diagnostics/agwf.md` (the three trees the codegen guard diffs), `src/Strategos.Contracts/Strategos.Contracts.csproj` (`ContractsVersion`), `src/Strategos.Generators/Diagnostics/WorkflowDiagnostics.cs`, `src/Strategos.Generators/WorkflowIncrementalGenerator.cs`, `src/Strategos.Generators.Tests/Diagnostics/TerminalReachabilityDiagnosticTests.cs` (new)
+**Files:** `src/Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp`, regenerated `src/Bifrost.Platform.Contracts/Generated/agwf-catalog.json`, `src/Bifrost.Platform.Contracts/schemas/` and `docs/diagnostics/agwf.md` (the three trees the codegen guard diffs), `src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj` (`ContractsVersion`), `src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs`, `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs`, `src/Bifrost.Generators.Tests/Diagnostics/TerminalReachabilityDiagnosticTests.cs` (new)
 **Tests:** `Diagnostic_TerminalNotLastMainFlowStep_Fires`, `Diagnostic_SuccessorResolvesOffMainFlow_Fires`
 **Verification:** the diagnostic fires on a fixture for each of the two conditions; the catalog parity test stays green because the descriptor lands with the entry; regeneration is reproducible so the codegen guard's diff over `Generated/`, `schemas/` and `docs/diagnostics` is clean; `ContractsVersion` moves 0.4.0 → 0.5.0 and the consumer upgrade sequences first, because the emitted converter throws on an unknown member. Take the off-main-flow classification as a parameter rather than reading it from context — task 014's counterfactual needs that seam. No hand-authored code literal appears in production C#; a grep gate rejects those.
 **Dependencies:** 006, 010 · **Parallelizable:** No
@@ -421,9 +421,9 @@ A guard is only worth its cost if it fires on the defect it exists for and stays
 
 **Risk Tier:** high · **Test Layer:** integration
 **Implements:** DR-3
-**Files:** `src/Strategos.Generators.Tests/Diagnostics/TerminalReachabilityDiagnosticTests.cs`
+**Files:** `src/Bifrost.Generators.Tests/Diagnostics/TerminalReachabilityDiagnosticTests.cs`
 **Tests:** `Diagnostic_ClassificationReverted_WouldHaveCaughtTheShippedBug`, `Diagnostic_ExistingCorpus_NeverFires`
-**Verification:** the diagnostic takes the off-main-flow classification as a parameter, so the counterfactual is a real test rather than prose: passing an empty classification reproduces the pre-fix state and the diagnostic fires. Without that seam a test cannot revert production code, and the only implementable form collapses into task 013's first case. The corpus sweep runs over the 34 named workflow sources in `src/Strategos.Generators.Tests/Fixtures/SourceTexts.cs`, enumerated by reflection, and the diagnostic fires on none of them.
+**Verification:** the diagnostic takes the off-main-flow classification as a parameter, so the counterfactual is a real test rather than prose: passing an empty classification reproduces the pre-fix state and the diagnostic fires. Without that seam a test cannot revert production code, and the only implementable form collapses into task 013's first case. The corpus sweep runs over the 34 named workflow sources in `src/Bifrost.Generators.Tests/Fixtures/SourceTexts.cs`, enumerated by reflection, and the diagnostic fires on none of them.
 **Dependencies:** 013 · **Parallelizable:** No
 
 ### Task 015: Terminal branch cases can be recognised as terminal
@@ -432,7 +432,7 @@ Cases that end the workflow rather than rejoining are never distinguished at emi
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-4
-**Files:** `src/Strategos.Generators/Emitters/Saga/BranchHandlerEmitter.cs`, `src/Strategos.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `src/Strategos.Generators/Emitters/Saga/SagaEmissionContext.cs`, `src/Strategos.Generators/Helpers/BranchExtractor.cs`, `src/Strategos.Generators.Tests/Emitters/BranchTerminalCaseTests.cs` (new)
+**Files:** `src/Bifrost.Generators/Emitters/Saga/BranchHandlerEmitter.cs`, `src/Bifrost.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `src/Bifrost.Generators/Emitters/Saga/SagaEmissionContext.cs`, `src/Bifrost.Generators/Helpers/BranchExtractor.cs`, `src/Bifrost.Generators.Tests/Emitters/BranchTerminalCaseTests.cs` (new)
 **Tests:** `Branch_TerminalCase_MarksCompletedAtCaseLastStep`, `Branch_RejoiningCase_RoutesToRejoinTarget`
 **Verification:** in the mixed shape — one workflow-ending case, one rejoining case, and a declared terminal — the ending case completes at its own last step while the rejoining case still routes to the rejoin target. That shape is the discriminating one: because the branch-level rejoin flag is true there, any fix that reads only that flag routes the ending case to the declared terminal instead. Also delete the unused step-list parameter threaded through the branch extractor, which nothing reads. Integration suite.
 **Dependencies:** 006, 010 · **Parallelizable:** No
@@ -443,7 +443,7 @@ There is no real-host branch workflow anywhere in the repo. Author one covering 
 
 **Risk Tier:** high · **Test Layer:** acceptance
 **Implements:** DR-4
-**Files:** `src/Strategos.Generators.Behavioral.Tests/Workflows/RoundTripBranchWorkflow.cs` (new), `src/Strategos.Generators.Behavioral.Tests/Workflows/TerminalBranchWorkflow.cs` (new), `src/Strategos.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs`
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/Workflows/RoundTripBranchWorkflow.cs` (new), `src/Bifrost.Generators.Behavioral.Tests/Workflows/TerminalBranchWorkflow.cs` (new), `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs`
 **Tests:** `BranchFixture_Registers_OnSharedRoundTripHost`
 **Verification:** the fixture compiles and registers on the existing round-trip host rather than standing up a second database container; step names are concrete domain vocabulary in the house style, not abstract graph naming; state and step types are sealed records whose steps return a new state rather than mutating their input. Its shared invocation log means the test class runs non-parallel with a reset hook.
 **Dependencies:** 002 · **Parallelizable:** Yes
@@ -454,7 +454,7 @@ Prove the fix against the defect's actual signature: today the terminal cascades
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** acceptance
 **Implements:** DR-4
-**Files:** `src/Strategos.Generators.Behavioral.Tests/BranchBehaviorTests.cs` (new)
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/BranchBehaviorTests.cs` (new)
 **Tests:** `Saga_BranchWorkflow_CompletesWithTerminalRunningExactlyOnce`, `Saga_BranchWorkflow_RunsUntakenPathZeroTimes`, `Saga_TerminalBranchCase_CompletesAtCaseEnd`
 **Verification:** the saga document is deleted **and** counts are exact — the taken path runs once, the untaken path zero times, and the terminal **exactly once**. The count on the terminal is what distinguishes completion from the current unbounded cycle; a document-absence boolean alone cannot, and would pass against the broken generator once the cycle is externally killed.
 **Dependencies:** 015, 016 · **Parallelizable:** No
@@ -465,7 +465,7 @@ The generated transition table is built as a flat linear chain over the step lis
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-7
-**Files:** `src/Strategos.Generators/Emitters/TransitionsEmitter.cs`, `src/Strategos.Generators.Tests/Emitters/TransitionsEmitterUnitTests.cs`
+**Files:** `src/Bifrost.Generators/Emitters/TransitionsEmitter.cs`, `src/Bifrost.Generators.Tests/Emitters/TransitionsEmitterUnitTests.cs`
 **Tests:** `ValidTransitions_ForkWorkflow_HasNoTerminalToPathEdge`, `ValidTransitions_BranchWorkflow_DoesNotChainSiblingCases`
 **Verification:** no edge from the terminal to a path step; no edge chaining sibling exclusive paths; each case's last step transitions to its rejoin target, or to completion for a workflow-ending case. This changes emitted public API; task 032 records it in the release note.
 **Dependencies:** 010 · **Parallelizable:** Yes (with 019, 020)
@@ -476,7 +476,7 @@ The diagram builds lookup tables keyed on each loop's first and last body step, 
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-7
-**Files:** `src/Strategos.Generators/Emitters/MermaidEmitter.cs`, `src/Strategos.Generators.Tests/Emitters/MermaidEmitterUnitTests.cs`
+**Files:** `src/Bifrost.Generators/Emitters/MermaidEmitter.cs`, `src/Bifrost.Generators.Tests/Emitters/MermaidEmitterUnitTests.cs`
 **Verification:** a nested and a sibling loop shape both emit a diagram instead of throwing; fork paths are rendered as parallel rather than falling through to the linear arm. Note the existing unit fixtures are hand-built and use prefixed case names the branch extractor does not actually produce — align them or the test proves nothing. `check_test_adequacy`.
 **Dependencies:** 010 · **Parallelizable:** Yes (with 018, 020)
 
@@ -486,7 +486,7 @@ The generated phase enum is emitted with a string converter, so reordering its m
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-7
-**Files:** `src/Strategos.Generators.Behavioral.Tests/PhaseEnumPersistenceTests.cs` (new), `src/Strategos.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs` (registration)
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/PhaseEnumPersistenceTests.cs` (new), `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/RoundTripHostFixture.cs` (registration)
 **Tests:** `PersistedSaga_PhaseColumn_StoresEnumName`, `PersistedSaga_WrittenBeforeReorder_LoadsAfterReorder`
 **Verification:** the raw persisted document stores the phase as its name, and a saga written before the reorder loads correctly after it.
 **Dependencies:** 010, 002 · **Parallelizable:** Yes (with 018, 019)
@@ -497,7 +497,7 @@ This repo has no golden or snapshot files — the affected expectations are inli
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-7
-**Files:** `src/Strategos.Generators.Tests/Emitters/GeneratorIntegrationTests.cs`, `src/Strategos.Generators.Tests/Emitters/TransitionsEmitterUnitTests.cs`
+**Files:** `src/Bifrost.Generators.Tests/Emitters/GeneratorIntegrationTests.cs`, `src/Bifrost.Generators.Tests/Emitters/TransitionsEmitterUnitTests.cs`
 **Verification:** each re-asserted expectation is named in the task's completion note with a one-line statement of what changed and why it is now correct. A re-assertion with no such statement is a review-blocking defect.
 **Dependencies:** 010, 018, 019 · **Parallelizable:** No
 
@@ -507,7 +507,7 @@ Two diagnostic emission blocks claim intermediate confidence gating does not low
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-6
-**Files:** `src/Strategos.Generators/Helpers/StepExtractor.cs`, `src/Strategos.Generators/WorkflowIncrementalGenerator.cs`, `src/Strategos.Generators.Tests/Diagnostics/DeclaredButInertTests.cs`, `src/Strategos.Generators.Tests/Helpers/StepExtractorContextTests.cs`
+**Files:** `src/Bifrost.Generators/Helpers/StepExtractor.cs`, `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs`, `src/Bifrost.Generators.Tests/Diagnostics/DeclaredButInertTests.cs`, `src/Bifrost.Generators.Tests/Helpers/StepExtractorContextTests.cs`
 **Tests:** `StepNames_InstanceNamedForkPathStep_HasNoTypeNamedTwin`, `DeclaredButInert_IntermediateForkPathStep_DoesNotFire`, `DeclaredButInert_IntermediateLoopBodyStep_DoesNotFire`
 **Verification:** an instance-named fork-path step yields one entry per authored step, one command and one handler, with the fork dispatch targeting the name the handler is keyed on; the diagnostic no longer fires on the two fixtures it currently false-positives on; and no code path leaves it declared with no trigger. Record which way the diagnostic went — retargeted or retired — and, if retired, that the id is never reused. Integration suite.
 **Dependencies:** 010 · **Parallelizable:** Yes
@@ -518,7 +518,7 @@ Two real-host proofs — one intermediate path step, one intermediate loop-body 
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** acceptance
 **Implements:** DR-6
-**Files:** `src/Strategos.Generators.Behavioral.Tests/Workflows/IntermediateConfidenceWorkflow.cs` (new — a fork path and a loop body, each with a confidence-gated intermediate step), `src/Strategos.Generators.Behavioral.Tests/Infrastructure/ConfidenceHostFixture.cs` (**new** — no such fixture exists; the existing confidence tests bind to `WolverineHostFixture`, so either extend that or author this one), `src/Strategos.Generators.Behavioral.Tests/IntermediateConfidenceBehaviorTests.cs` (new)
+**Files:** `src/Bifrost.Generators.Behavioral.Tests/Workflows/IntermediateConfidenceWorkflow.cs` (new — a fork path and a loop body, each with a confidence-gated intermediate step), `src/Bifrost.Generators.Behavioral.Tests/Infrastructure/ConfidenceHostFixture.cs` (**new** — no such fixture exists; the existing confidence tests bind to `WolverineHostFixture`, so either extend that or author this one), `src/Bifrost.Generators.Behavioral.Tests/IntermediateConfidenceBehaviorTests.cs` (new)
 **Tests:** `Saga_IntermediateForkPathLowConfidence_RoutesToHandler`, `Saga_IntermediateLoopBodyLowConfidence_RoutesToHandler`
 **Verification:** both run on the real host and are rejected by the hardened parity guard if skipped. Note the ordering change alters which step is a loop's last body step for a fork inside a loop, and that is the step the loop-body proof asserts against — write the assertion against the post-change boundary.
 **Dependencies:** 022, 001, 002 · **Parallelizable:** No
@@ -529,7 +529,7 @@ Move the four entries from deferred to lowered against the proofs from task 023,
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-6
-**Files:** `src/Strategos.Generators.Tests/Parity/StepConfigParityTests.cs`, `docs/deferred-features.md`, `src/Strategos.Generators/WorkflowIncrementalGenerator.cs` (comment)
+**Files:** `src/Bifrost.Generators.Tests/Parity/StepConfigParityTests.cs`, `docs/deferred-features.md`, `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs` (comment)
 **Verification:** the hardened guard accepts all four, each against a proof that runs. A **remaining** deferred entry now also asserts that the diagnostic it cites actually fires — checking only for a positive issue number is how four false entries survived — but the four being flipped here must not be made to depend on AGWF022 firing, since task 022 may retire it. The stale in-source reference to a closed issue is corrected to the one that tracks the work.
 **Dependencies:** 023, 001 · **Parallelizable:** No
 
@@ -569,7 +569,7 @@ Task 009 compares linear-workflow saga output before and after, and there is no 
 
 **Risk Tier:** medium · **Test Layer:** unit
 **Implements:** DR-1, DR-5
-**Files:** `src/Strategos.Generators.Tests/Baselines/LinearWorkflowSaga.baseline.txt` (new), `src/Strategos.Generators.Tests/Emitters/LinearWorkflowOutputRegressionTests.cs` (new, capture half)
+**Files:** `src/Bifrost.Generators.Tests/Baselines/LinearWorkflowSaga.baseline.txt` (new), `src/Bifrost.Generators.Tests/Emitters/LinearWorkflowOutputRegressionTests.cs` (new, capture half)
 **Verification:** the baseline is generated at the pre-change commit and its provenance — the commit it was captured at — is recorded alongside it. A baseline captured after any task in the correctness spine has landed is worthless and must be recaptured.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -589,7 +589,7 @@ Move the protocol pin to the current upstream revision at all three production s
 
 **Risk Tier:** low · **Test Layer:** unit
 **Implements:** DR-10
-**Files:** `src/Strategos.Ontology.MCP/ToolAnnotations.cs`, `src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs`, `src/Strategos.Agents.Mcp/README.md`, `.agents/skills/strategos-design-invariants/references/INV-3-mcp-first-class-latest-spec.md`, `.agents/skills/strategos-design-invariants/references/deterministic-checks.md`, `.agents/skills/strategos-design-invariants/SKILL.md`
+**Files:** `src/Bifrost.Ontology.MCP/ToolAnnotations.cs`, `src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs`, `src/Bifrost.Agents.Mcp/README.md`, `.agents/skills/strategos-design-invariants/references/INV-3-mcp-first-class-latest-spec.md`, `.agents/skills/strategos-design-invariants/references/deterministic-checks.md`, `.agents/skills/strategos-design-invariants/SKILL.md`
 **Verification:** no code change — the annotation record's shape is identical across the two revisions, which is what makes this a docstring move. The catalog amendment goes through the invariant-amendment path rather than a hand edit. Historical records under design, plan and changelog paths are left alone; they were true when written. The two genuine revision gaps stay filed, not folded in.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -621,7 +621,7 @@ A **rejoining** case's last step has *always* gone through the path-end handler,
 
 **Risk Tier:** high · **Boundary Touching:** true · **Test Layer:** integration
 **Implements:** DR-4, DR-6
-**Files:** `src/Strategos.Generators/Emitters/Saga/BranchHandlerEmitter.cs`, `src/Strategos.Generators.Tests/Diagnostics/DeclaredButInertTests.cs`, `src/Strategos.Generators.Behavioral.Tests/BranchBehaviorTests.cs`
+**Files:** `src/Bifrost.Generators/Emitters/Saga/BranchHandlerEmitter.cs`, `src/Bifrost.Generators.Tests/Diagnostics/DeclaredButInertTests.cs`, `src/Bifrost.Generators.Behavioral.Tests/BranchBehaviorTests.cs`
 **Tests:** `BranchCase_TerminalLastStepConfidence_LowersIntoPathEndHandler`, `BranchCase_RejoiningLastStepConfidence_LowersIntoPathEndHandler`, `Saga_BranchCaseLowConfidence_RoutesToHandler`
 **Verification:** a confidence gate on a branch case's last step lowers for **both** case kinds, proven by the emitted gate and by a real-host run where a below-threshold score routes to the declared handler. `DeclaredButInert_TerminalBranchCaseLastStep_DoesNotFire` — currently red on the integration branch — goes green. Task 022's retargeted diagnostic loses its trigger; retire or re-aim it, and say which. Do not resolve this by widening the diagnostic to cover terminal cases: that accepts a capability regression and reports it, rather than removing it.
 **Dependencies:** 015, 022 · **Parallelizable:** No

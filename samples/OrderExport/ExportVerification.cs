@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 
+using Bifrost.Contracts;
 using Marten;
 
 using Microsoft.Extensions.DependencyInjection;
@@ -65,6 +66,7 @@ internal static class ExportVerification
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
             options.Services.AddSingleton(catalog);
+            ExportProducer.Register(options.Services);
             options.Services.AddSingleton<IDurableResultReader>(new ExportResultReader(artifactDigest));
             options.Services.AddSingleton(new DurableDispatchRoutes([graph.Dispatcher], [new(graph.Digest, worker.Key, pool, new(slots, slots))]));
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(runner);
@@ -85,21 +87,20 @@ internal static class ExportVerification
             await using var scope = host.Services.CreateAsyncScope();
             var services = scope.ServiceProvider;
             var documents = services.GetRequiredService<IDocumentStore>();
-            var coordinator = services.GetRequiredService<DurableCoordinator>();
             var supervisor = services.GetRequiredService<AttemptSupervisor>();
             runner.Supervisor = supervisor;
             var effects = services.GetRequiredService<WorkflowEffectJournal>();
-            var publisher = new ExportPublication(fence, documents, candidates, destination, effects);
+            var publisher = new ExportPublication(fence, documents, candidates, destination, effects, services.GetRequiredService<IServiceScopeFactory>());
             string sourcePath = Path.Combine(scratch, "source.json");
             if (slots == 2)
             {
-                await VerifyConcurrentStartsAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents, sourcePath, ct);
+                await VerifyConcurrentStartsAsync(graph, runSuffix, supervisor, runner, publisher, documents, sourcePath, ct);
                 return;
             }
 
-            await VerifyFlowAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
+            await VerifyFlowAsync(graph, runSuffix, supervisor, runner, publisher, documents,
                 host.Services, sourcePath, destination, destinationPath, effects, fault, ct);
-            await VerifyCandidateFenceAsync(graph, runSuffix, coordinator, supervisor, runner, publisher, documents,
+            await VerifyCandidateFenceAsync(graph, runSuffix, supervisor, runner, publisher, documents,
                 sourcePath, candidates, ct);
         }
         finally
@@ -108,9 +109,35 @@ internal static class ExportVerification
         }
     }
 
+    // Downstream claim assertions inspect the visit only after the producer has received its committed receipt.
+    private static async Task<DispatchIntent?> StartIssuedAsync(ExportPublication publisher, IDocumentStore documents,
+        WorkflowRunIdentity run, ExportState state, CancellationToken ct)
+    {
+        var decision = await publisher.StartAsync(run, state, ct);
+        if (decision is WorkflowStartResult.Rejected rejected)
+        {
+            throw new ExportStartException(rejected.Reason);
+        }
+
+        var receipt = ((WorkflowStartResult.Accepted)decision).Receipt;
+        if (receipt.Tenant != run.Tenant || receipt.Scope != run.Scope || receipt.Generation != run.Generation ||
+            receipt.GraphDigest != run.GraphDigest || receipt.FirstInvocation is not { } id)
+        {
+            throw new InvalidOperationException("The issued export does not match the authorized generation.");
+        }
+
+        await using var read = documents.QuerySession();
+        return (await read.LoadAsync<WorkflowVisitDocument>(id, ct))?.Visit.Intent;
+    }
+
+    private sealed class ExportStartException(JobStartFailure reason) : Exception(reason.ToString())
+    {
+        internal JobStartFailure Reason { get; } = reason;
+    }
+
     // Even equal bytes do not change the version pinned by the original generation.
     // Restore the original destination evidence in the fixture.
-    private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix, DurableCoordinator coordinator,
+    private static async Task VerifyFlowAsync(CompiledService graph, string scopeSuffix,
         AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
         IServiceProvider services, string sourcePath, ExportFileDestination destination, string destinationPath,
         WorkflowEffectJournal effects, PublicationFault fault, CancellationToken ct)
@@ -119,10 +146,9 @@ internal static class ExportVerification
         var newRun = oldRun with { Generation = 2 };
         var captured = DateTimeOffset.UtcNow;
         var deadline = captured.AddMinutes(2);
-        var activationInputs = new WorkflowActivationInputs(captured, "{}");
         var oldSource = await CaptureSourceAsync(sourcePath, "snapshot/v1", [new("order-old", 1)], ct);
-        var original = await publisher.StartAsync(coordinator, oldRun,
-            new("batch-a", oldRun.Generation, deadline, oldSource.Identity, oldSource.Rows), activationInputs, ct)
+        var original = await StartIssuedAsync(publisher, documents, oldRun,
+            new("batch-a", oldRun.Generation, deadline, oldSource.Identity, oldSource.Rows), ct)
             ?? throw new InvalidOperationException("Original order export did not dispatch.");
         var originalWork = await WaitForWorkAsync(documents, original.InvocationId, ct);
         var oldClaim = await supervisor.ClaimAsync(original.Address, originalWork, ct)
@@ -136,9 +162,9 @@ internal static class ExportVerification
             "Reordering the same rows must change the ordered digest.");
         await RequireSourceRefusedAsync(sourcePath, newSource.Identity with { Length = newSource.Identity.Length - 1 }, ct);
         var state = new ExportState("batch-a", newRun.Generation, deadline, newSource.Identity, newSource.Rows);
-        var current = await publisher.StartAsync(coordinator, newRun, state, activationInputs, ct)
+        var current = await StartIssuedAsync(publisher, documents, newRun, state, ct)
             ?? throw new InvalidOperationException("New generation did not commit under saturation.");
-        var replay = await publisher.StartAsync(coordinator, newRun, state, activationInputs, ct);
+        var replay = await StartIssuedAsync(publisher, documents, newRun, state, ct);
         Require(replay?.InvocationId == current.InvocationId && replay.OperationKey == current.OperationKey &&
                 replay.AdmissionDeadline == current.AdmissionDeadline && replay.InputBytes.SequenceEqual(current.InputBytes) && runner.Starts == 1,
             "Exact ingress replay changed the active request or launched more work.");
@@ -149,10 +175,10 @@ internal static class ExportVerification
             "The source version replay fixture must retain the exact source bytes and row order.");
         try
         {
-            await publisher.StartAsync(coordinator, newRun, state with { Source = relabelledSource.Identity }, activationInputs, ct);
+            await StartIssuedAsync(publisher, documents, newRun, state with { Source = relabelledSource.Identity }, ct);
             throw new InvalidOperationException("Replaying an existing export generation accepted a different source version.");
         }
-        catch (InvalidOperationException error) when (error.Message == "This workflow generation already has different immutable input.")
+        catch (ExportStartException error) when (error.Reason == JobStartFailure.Conflict)
         {
         }
 
@@ -224,8 +250,8 @@ internal static class ExportVerification
 
         var newestRun = newRun with { Generation = 3 };
         var newestSource = await CaptureSourceAsync(sourcePath, "snapshot/v3", [new("order-new", 7)], ct);
-        var newest = await publisher.StartAsync(coordinator, newestRun,
-            new("batch-a", newestRun.Generation, deadline, newestSource.Identity, newestSource.Rows), activationInputs, ct)
+        var newest = await StartIssuedAsync(publisher, documents, newestRun,
+            new("batch-a", newestRun.Generation, deadline, newestSource.Identity, newestSource.Rows), ct)
             ?? throw new InvalidOperationException("The newer export did not dispatch.");
         var newestWork = await WaitForWorkAsync(documents, newest.InvocationId, ct);
         var newestClaim = await supervisor.ClaimAsync(newest.Address, newestWork, ct)
@@ -263,17 +289,16 @@ internal static class ExportVerification
         Console.WriteLine("Order export verified supersession, launch recovery, pause, advisory, replay and immutable conflict.");
     }
 
-    private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix, DurableCoordinator coordinator,
+    private static async Task VerifyCandidateFenceAsync(CompiledService graph, string scopeSuffix,
         AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
         string sourcePath, string candidates, CancellationToken ct)
     {
         var oldRun = new WorkflowRunIdentity(Tenant, Scope + ":" + scopeSuffix + ":candidate-fence",
             1, OrderExportDefinition.Workflow, graph.Digest);
         var captured = DateTimeOffset.UtcNow;
-        var inputs = new WorkflowActivationInputs(captured, "{}");
         var source = await CaptureSourceAsync(sourcePath, "snapshot/candidate-fence", [new("order-fence", 3)], ct);
         var initial = new ExportState("batch-fence", oldRun.Generation, captured.AddMinutes(2), source.Identity, source.Rows);
-        var original = await publisher.StartAsync(coordinator, oldRun, initial, inputs, ct)
+        var original = await StartIssuedAsync(publisher, documents, oldRun, initial, ct)
             ?? throw new InvalidOperationException("The candidate fence fixture did not dispatch.");
         var work = await WaitForWorkAsync(documents, original.InvocationId, ct);
         var claim = await supervisor.ClaimAsync(original.Address, work, ct)
@@ -302,7 +327,7 @@ internal static class ExportVerification
             Require(!File.Exists(path) && Directory.GetFiles(directory, temporaryPattern).Length == 1,
                 "The supersession race must run after writing temporary bytes and before candidate acceptance.");
             var newRun = oldRun with { Generation = 2 };
-            replacement = await publisher.StartAsync(coordinator, newRun, initial with { Generation = newRun.Generation }, inputs, ct)
+            replacement = await StartIssuedAsync(publisher, documents, newRun, initial with { Generation = newRun.Generation }, ct)
                 ?? throw new InvalidOperationException("The candidate fence replacement did not dispatch.");
             Require(!await supervisor.VerifyLaunchAuthorityAsync(claim, launchId, ct),
                 "Normal ingress did not revoke the superseded claim before releasing the candidate write.");
@@ -330,7 +355,7 @@ internal static class ExportVerification
         Console.WriteLine("Order export verified that supersession after staging blocks candidate acceptance and clears temporary bytes.");
     }
 
-    private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix, DurableCoordinator coordinator,
+    private static async Task VerifyConcurrentStartsAsync(CompiledService graph, string suffix,
         AttemptSupervisor supervisor, LocalExportWorker runner, ExportPublication publisher, IDocumentStore documents,
         string sourcePath, CancellationToken ct)
     {
@@ -340,8 +365,8 @@ internal static class ExportVerification
         foreach (string scope in new[] { "east", "west" })
         {
             var run = new WorkflowRunIdentity(Tenant, scope + suffix, 1, OrderExportDefinition.Workflow, graph.Digest);
-            var intent = await publisher.StartAsync(coordinator, run,
-                new(scope, 1, captured.AddMinutes(2), source.Identity, source.Rows), new(captured, "{}"), ct)
+            var intent = await StartIssuedAsync(publisher, documents, run,
+                new(scope, 1, captured.AddMinutes(2), source.Identity, source.Rows), ct)
                 ?? throw new InvalidOperationException("The independent export did not dispatch.");
             var work = await WaitForWorkAsync(documents, intent.InvocationId, ct);
             claims.Add(await supervisor.ClaimAsync(intent.Address, work, ct)

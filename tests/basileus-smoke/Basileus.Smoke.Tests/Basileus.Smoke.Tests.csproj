@@ -9,11 +9,11 @@
     scripts/pack-to-local-feed.sh. CI uses verify-basileus-smoke.sh to restore
     into an empty per-run package directory and verify exact nupkg bytes. Lives
     outside src/ to avoid being
-    swept into CI's main build-test job (which restores strategos.slnx
+    swept into CI's main build-test job (which restores bifrost.slnx
     BEFORE we have packed the local feed — chicken-and-egg).
 
     Layout: standalone Basileus.Smoke.slnx in this directory (separate
-    from strategos.slnx). Justification documented in
+    from bifrost.slnx). Justification documented in
     BasileusConsumedSurfaceTests.cs file header.
   -->
   <PropertyGroup>

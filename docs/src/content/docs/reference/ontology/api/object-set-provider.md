@@ -6,7 +6,7 @@ sidebar:
 
 An object set is a queryable, typed collection of instances of an ontology Object Type. `IObjectSetProvider` is the read path and `IObjectSetWriter` is the write path; both are backed by an `ObjectSetExpression` tree built from a fluent root (`IOntologyQuery.GetObjectSet<T>(name)`) and then executed against a backend implementation (in-memory for tests, pgvector for production).
 
-Namespace: `Strategos.Ontology.ObjectSets`. Source: `src/Strategos.Ontology/ObjectSets/`.
+Namespace: `Strategos.Ontology.ObjectSets`. Source: `src/Bifrost.Ontology/ObjectSets/`.
 
 ## IObjectSetProvider
 

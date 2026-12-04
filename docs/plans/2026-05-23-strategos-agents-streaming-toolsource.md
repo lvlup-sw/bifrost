@@ -17,7 +17,7 @@ Link: [`docs/designs/2026-05-23-strategos-agents-streaming-toolsource.md`](../de
 - Test runner: TUnit. Invocation MUST use `dotnet test --project <proj> -- --treenode-filter "/*/*/*/Name"` (NOT `dotnet test --filter`). See [[feedback_tunit_test_invocation]].
 - Mocking allowed only at the `IChatClient` boundary. Internal collaborators (`AgentStepBuilder`, `AgentToolSource`, `StrategosFunctionsChatClient`, `AgentStepConfiguration`) constructed real. See [[feedback_implementer_no_exarchos_mcp]].
 - All new public types `sealed` ([[INV-6]]); value types are records ([[INV-7]]).
-- `AgentDiagnostics` lives at `src/Strategos.Agents/Diagnostics/AgentDiagnostics.cs` (namespace `Strategos.Agents.Diagnostics`) — no separate Abstractions project; abstractions live under `src/Strategos.Agents/Abstractions/`.
+- `AgentDiagnostics` lives at `src/Bifrost.Agents/Diagnostics/AgentDiagnostics.cs` (namespace `Strategos.Agents.Diagnostics`) — no separate Abstractions project; abstractions live under `src/Bifrost.Agents/Abstractions/`.
 - **Clean break:** `IMcpToolSource`/`WithMcpToolSource` are *deleted*, not shimmed — no `[Obsolete]` ([[feedback_no_handwavy_mitigations]]).
 
 ## Spec Traceability
@@ -47,7 +47,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED · **Test Layer:** acceptance · **Implements:** DR-12, DR-1, DR-8, DR-9
 
 1. [RED] Write test: `FullChain_StreamingWithToolSourceAndMcp_RoundTripsThroughPipeline`
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
    - Expected failure: `IToolSource`, `AgentToolSource`, `WithToolSource`, `WithStreaming` do not exist → `CS0246`.
    - Run: `dotnet build` MUST fail.
 2. [GREEN] Deferred — passes only after T-020.
@@ -64,10 +64,10 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-11
 
 1. [RED] Write test: `AgentDiagnostics_AGAG007AndAGAG009_DeclaredAsConstMatchingPattern`
-   - File: `src/Strategos.Agents.Tests/Unit/Diagnostics/AgentDiagnosticsTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Diagnostics/AgentDiagnosticsTests.cs`
    - Behavior: reflection finds `AGAG007`,`AGAG009` `const string` matching `^AGAG\d{3}$`; `AGAG008` intentionally absent.
    - Expected failure: fields do not exist.
-2. [GREEN] Add the two consts to `src/Strategos.Agents/Diagnostics/AgentDiagnostics.cs` with a comment reserving `AGAG008`.
+2. [GREEN] Add the two consts to `src/Bifrost.Agents/Diagnostics/AgentDiagnostics.cs` with a comment reserving `AGAG008`.
 3. [REFACTOR] One-line domain-voice XML doc per code (prose-gated in T-019).
 
 **Verification:** [ ] witnessed fail · [ ] green · [ ] AGAG008 not declared.
@@ -81,9 +81,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-11, DR-8, DR-4
 
 1. [RED] Write tests: `AgentToolSourceException_Always_CarriesAGAG007`, `AgentStreamingException_Always_CarriesAGAG009`, and extend `AgentExceptionHierarchy_EverySubclass_DeclaresPopulatedDiagnostic`.
-   - File: `src/Strategos.Agents.Tests/Unit/Exceptions/AgentExceptionHierarchyTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Exceptions/AgentExceptionHierarchyTests.cs`
    - Expected failure: types do not exist.
-2. [GREEN] Add `src/Strategos.Agents/Exceptions/AgentToolSourceException.cs` and `AgentStreamingException.cs` (sealed, `Diagnostic` override).
+2. [GREEN] Add `src/Bifrost.Agents/Exceptions/AgentToolSourceException.cs` and `AgentStreamingException.cs` (sealed, `Diagnostic` override).
 3. [REFACTOR] Align constructor messages with the existing "what/why/Diagnostic:" pattern.
 
 **Verification:** [ ] witnessed fail · [ ] reflection green over all subclasses · [ ] both sealed.
@@ -93,11 +93,11 @@ Every DR → ≥1 task. Provenance chain complete.
 ---
 
 ### Task 4: Declare `IToolSource`; delete `IMcpToolSource` (DR-6)
-**Description:** Introduce `IToolSource` (`Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`) in `src/Strategos.Agents/Abstractions/`; delete `IMcpToolSource.cs`. Port stays MCP-dependency-free (INV-3 separation).
+**Description:** Introduce `IToolSource` (`Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`) in `src/Bifrost.Agents/Abstractions/`; delete `IMcpToolSource.cs`. Port stays MCP-dependency-free (INV-3 separation).
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-6
 
 1. [RED] Write test: `IToolSource_IsMcpFreePortWithSingleResolveMethod` + `IMcpToolSource_DoesNotExist` (reflection over the `Strategos.Agents` assembly; grep gate as backstop).
-   - File: `src/Strategos.Agents.Tests/Unit/Abstractions/IToolSourceContractTests.cs` (rename from `IMcpToolSourceContractTests.cs`).
+   - File: `src/Bifrost.Agents.Tests/Unit/Abstractions/IToolSourceContractTests.cs` (rename from `IMcpToolSourceContractTests.cs`).
    - Expected failure: `IToolSource` missing / `IMcpToolSource` still present.
 2. [GREEN] Add `IToolSource.cs`; delete `IMcpToolSource.cs`.
 3. [REFACTOR] Domain-voice summary; no `Mcp` term on the port.
@@ -113,7 +113,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-7
 
 1. [RED] Update `McpToolSourceTests`: `McpToolSource_Implements_IToolSource`, retain `..._HandshakeFailure_ThrowsAgentMcpExceptionWithAGAG004Redacted`.
-   - File: `src/Strategos.Agents.Mcp.Tests/McpToolSourceTests.cs`
+   - File: `src/Bifrost.Agents.Mcp.Tests/McpToolSourceTests.cs`
    - Expected failure: `McpToolSource` still names `IMcpToolSource`.
 2. [GREEN] Change base list to `IToolSource`; full-spec resolve unchanged.
 3. [REFACTOR] None.
@@ -129,9 +129,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-8
 
 1. [RED] Write test: `AgentToolAttribute_TargetsMethods_WithOptionalNameOverride`.
-   - File: `src/Strategos.Agents.Tests/Unit/AgentToolAttributeTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentToolAttributeTests.cs`
    - Expected failure: attribute does not exist.
-2. [GREEN] Add `src/Strategos.Agents/Abstractions/AgentToolAttribute.cs` (sealed, `AttributeUsage(Method)`).
+2. [GREEN] Add `src/Bifrost.Agents/Abstractions/AgentToolAttribute.cs` (sealed, `AttributeUsage(Method)`).
 3. [REFACTOR] Domain-voice summary.
 
 **Verification:** [ ] fail witnessed · [ ] `AttributeUsage` = Method · [ ] sealed.
@@ -145,9 +145,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-8
 
 1. [RED] Write tests: `FromObject_AnnotatedMethods_YieldOneAIFunctionEach`, `FromObject_MethodDescription_FlowsToAIFunction`.
-   - File: `src/Strategos.Agents.Tests/Unit/AgentToolSourceTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentToolSourceTests.cs`
    - Expected failure: `AgentToolSource` missing.
-2. [GREEN] Add `src/Strategos.Agents/AgentToolSource.cs`; `GetToolsAsync` returns the cached reflected list.
+2. [GREEN] Add `src/Bifrost.Agents/AgentToolSource.cs`; `GetToolsAsync` returns the cached reflected list.
 3. [REFACTOR] None.
 
 **Verification:** [ ] fail witnessed · [ ] one tool per annotated method · [ ] description flows · [ ] no `ModelContextProtocol` using (grep).
@@ -161,7 +161,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-8, DR-11
 
 1. [RED] Write tests: `FromDelegates_TwoDelegates_YieldTwoTools`, `FromObject_EmptyType_YieldsEmptyNotNull`, `GetToolsAsync_FactoryThrows_RaisesAGAG007NamingSource`.
-   - File: `src/Strategos.Agents.Tests/Unit/AgentToolSourceTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentToolSourceTests.cs`
    - Expected failure: members/behavior missing.
 2. [GREEN] Implement `FromDelegates`; wrap resolution failure as `AgentToolSourceException`.
 3. [REFACTOR] None.
@@ -177,9 +177,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-9
 
 1. [RED] Update `AgentStepConfigurationTests`: `Configuration_ToolSources_RejectsNullEntries`, `Configuration_NoMcpToolSourceMember`.
-   - File: `src/Strategos.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
    - Expected failure: `ToolSources` missing / `McpToolSource` still present.
-2. [GREEN] Edit `src/Strategos.Agents/Configuration/AgentStepConfiguration.cs`.
+2. [GREEN] Edit `src/Bifrost.Agents/Configuration/AgentStepConfiguration.cs`.
 3. [REFACTOR] Update XML doc.
 
 **Verification:** [ ] fail witnessed · [ ] null-entry guard · [ ] no `McpToolSource` member.
@@ -193,7 +193,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-2
 
 1. [RED] Write test: `Configuration_StreamingHandler_RoundTrips`.
-   - File: `src/Strategos.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
    - Expected failure: member missing.
 2. [GREEN] Add the nullable field/ctor param (default null).
 3. [REFACTOR] None.
@@ -209,9 +209,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-9
 
 1. [RED] Update `AgentStepBuilderToolsTests`: `WithToolSource_MultipleCalls_Accumulate`, `WithMcpToolSource_DoesNotExist`, `WithToolSource_Null_ThrowsArgumentNull`.
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderToolsTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderToolsTests.cs`
    - Expected failure: method shape changed.
-2. [GREEN] Edit `src/Strategos.Agents/AgentStepBuilder.cs`; thread `toolSources` into config + `ComposeChatClient`.
+2. [GREEN] Edit `src/Bifrost.Agents/AgentStepBuilder.cs`; thread `toolSources` into config + `ComposeChatClient`.
 3. [REFACTOR] None.
 
 **Verification:** [ ] fail witnessed · [ ] accumulation · [ ] `WithMcpToolSource` gone · [ ] AGAG003 dup-name guard intact.
@@ -225,7 +225,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-2
 
 1. [RED] Write tests: `WithStreaming_Null_ThrowsArgumentNull`, `WithStreaming_CalledTwice_ThrowsInvalidOperation`, `WithStreaming_ReachesConfiguration`, `NewAgentTypes_AreSealed` (reflection).
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderOptionsTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderOptionsTests.cs`
    - Expected failure: method missing.
 2. [GREEN] Add field + method; pass to `AgentStepConfiguration`.
 3. [REFACTOR] None.
@@ -241,9 +241,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** unit · **Implements:** DR-9
 
 1. [RED] Update `StrategosFunctionsChatClient*InjectionTests`: `TwoToolSources_BothResolved_MergedByPrecedence`, `ToolSource_ResolvedAtMostOnce_Cached`, `HostTool_WinsOverSourceTool_OnNameCollision`.
-   - Files: `src/Strategos.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientMcpInjectionTests.cs` (+ rename to drop `Mcp`).
+   - Files: `src/Bifrost.Agents.Tests/Unit/Configuration/StrategosFunctionsChatClientMcpInjectionTests.cs` (+ rename to drop `Mcp`).
    - Expected failure: single-source shape.
-2. [GREEN] Edit `src/Strategos.Agents/Configuration/StrategosFunctionsChatClient.cs` + `UseStrategosFunctions` signature (`IReadOnlyList<IToolSource>`).
+2. [GREEN] Edit `src/Bifrost.Agents/Configuration/StrategosFunctionsChatClient.cs` + `UseStrategosFunctions` signature (`IReadOnlyList<IToolSource>`).
 3. [REFACTOR] Keep `MergeToolsAsync` precedence logic; only the source-resolution loop changes.
 
 **Verification:** [ ] fail witnessed · [ ] resolve-once cache · [ ] precedence preserved · [ ] per-source exception not reclassified.
@@ -257,9 +257,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** integration · **Implements:** DR-1
 
 1. [RED] Write tests: `Execute_StreamingConfigured_UsesStreamingNotBuffered` (fake records method), `Execute_StreamingMalformedPayload_ThrowsAGAG002`, `Execute_StreamingValidPayload_AppliesTypedResultOnce`.
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
    - Expected failure: streaming branch absent.
-2. [GREEN] Edit `src/Strategos.Agents/AgentStepBase.cs` — branch on handler; share the terminal checks (extract a private `FinalizeAsync(ChatResponse<TResult>, ...)` so both paths converge).
+2. [GREEN] Edit `src/Bifrost.Agents/AgentStepBase.cs` — branch on handler; share the terminal checks (extract a private `FinalizeAsync(ChatResponse<TResult>, ...)` so both paths converge).
 3. [REFACTOR] Ensure buffered tests still green (no behavioral drift).
 
 **Verification:** [ ] fail witnessed · [ ] streaming→same AGAG002 · [ ] `ApplyResult` once · [ ] buffered unchanged.
@@ -273,7 +273,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** integration · **Implements:** DR-3
 
 1. [RED] Write tests: `Streaming_Tokens_DeliveredInOrderThenCompletion`, `Streaming_WorkflowAndStep_SourcedFromContext`, and a grep-gate unit test `StreamingPath_DoesNotReference_ProgressEventStoreOrStreamingTokenReceived`.
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
    - Expected failure: no callbacks fire.
 2. [GREEN] Wire the handler calls inside the streaming enumeration in `AgentStepBase`.
 3. [REFACTOR] None.
@@ -289,12 +289,12 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** RED → GREEN · **Test Layer:** integration · **Implements:** DR-4, DR-11
 
 1. [RED] Write tests: `Streaming_StreamCancelled_PropagatesUnwrapped`, `Streaming_HandlerThrows_RaisesAGAG009StatePreserved`, `Streaming_ZeroUpdates_ThrowsAGAG006`.
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseStreamingTests.cs`
    - Expected failure: paths absent.
 2. [GREEN] Add explicit-type catches in `AgentStepBase` streaming path; wrap handler failure as `AgentStreamingException`.
 3. [REFACTOR] None.
 
-**Verification:** [ ] fail witnessed · [ ] OCE unwrapped · [ ] AGAG009 + ref-equal state · [ ] `grep -rEn 'catch *\(' src/Strategos.Agents/ | grep -v 'catch (Exception\|catch (Operation\|catch (Argument'` shows no new bare catch.
+**Verification:** [ ] fail witnessed · [ ] OCE unwrapped · [ ] AGAG009 + ref-equal state · [ ] `grep -rEn 'catch *\(' src/Bifrost.Agents/ | grep -v 'catch (Exception\|catch (Operation\|catch (Argument'` shows no new bare catch.
 **Dependencies:** T-014, T-003. **Parallelizable:** No.
 **testingStrategy:** `{ layer: "integration", propertyTests: false, benchmarks: false, characterizationRequired: false }`
 
@@ -305,9 +305,9 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** GREEN · **Test Layer:** unit (doc/grep gate) · **Implements:** DR-10, DR-7
 
 1. [RED] Write/extend `DocumentationAndProseGateTests`: `Readme_UsesWithToolSource_NotWithMcpToolSource`, `Changelog_HasToolSourceBreakingSection`.
-   - File: `src/Strategos.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`
    - Expected failure: docs not updated.
-2. [GREEN] Edit `CHANGELOG.md`, `src/Strategos.Agents/README.md`.
+2. [GREEN] Edit `CHANGELOG.md`, `src/Bifrost.Agents/README.md`.
 3. [REFACTOR] Prose-gate pass.
 
 **Verification:** [ ] fail witnessed · [ ] BREAKING recipe present · [ ] README dual example ≤ guidance · [ ] grep gate green.
@@ -321,7 +321,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Phase:** GREEN · **Test Layer:** unit (doc/prose gate) · **Implements:** DR-5
 
 1. [RED] Extend `DocumentationAndProseGateTests`: `Readme_HasStreamingExample_Within15Lines`.
-   - File: `src/Strategos.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`
    - Expected failure: example absent.
 2. [GREEN] Edit README; run the consumer audit; delete/annotate orphaned types.
 3. [REFACTOR] Prose-gate pass on all new summaries.
@@ -354,7 +354,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 1. [RED] Already RED from T-001.
 2. [GREEN] Implement the assertions against the now-complete chain; reuse the in-process `InProcessTestToolSource` fixture (an `IToolSource` fake).
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
 3. [REFACTOR] Deduplicate fixture wiring with existing integration helpers.
 
 **Verification:** [ ] T-001 now GREEN · [ ] handler-before-apply ordering asserted · [ ] AgentToolSource invoked (round-trip) · [ ] no category-skip · [ ] mock only at IChatClient.

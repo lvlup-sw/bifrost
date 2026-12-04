@@ -50,7 +50,7 @@ Two corollary findings:
 
 ### 1.1 `OntologyGraph` — the authoritative schema
 
-`strategos/src/Strategos.Ontology/OntologyGraph.cs` (read during Phase 1) is an **in-memory, immutable, dictionary-indexed graph** with these primary shapes:
+`strategos/src/Bifrost.Ontology/OntologyGraph.cs` (read during Phase 1) is an **in-memory, immutable, dictionary-indexed graph** with these primary shapes:
 
 ```csharp
 IReadOnlyList<DomainDescriptor>         Domains
@@ -472,7 +472,7 @@ The ingest design §4.3.1 scopes the chunk-embedding cache per-workspace to avoi
 - `docs/designs/2026-04-05-data-fabric-ontology-context.md` §§2, 3 (three-phase assembly)
 - `shared/Basileus.Core/DataFabric/SemanticDocument.cs` (current shape)
 - `shared/Basileus.AgentHost.Abstractions/DataFabric/{IActionDispatcher,IReranker,IToolInvoker,SemanticSearchResult,ContextQualityTier}.cs`
-- `strategos/src/Strategos.Ontology/OntologyGraph.cs` (current lookup shape)
+- `strategos/src/Bifrost.Ontology/OntologyGraph.cs` (current lookup shape)
 
 ### 6.5 Issue references
 - basileus #114 (IActionDispatcher), #70 (semantic RAG), #145 (data fabric ingestion), #147 (Phronesis Code Review), #152 (Strategos.Contracts), #112 (Cross-Tier Event Bridge)

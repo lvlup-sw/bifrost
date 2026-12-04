@@ -72,15 +72,15 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 **TDD Steps:**
 1. [RED] Write test: `Build_StrategosOntologyProject_Compiles`
-   - File: `src/Strategos.Ontology.Tests/ProjectSetupTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Strategos.Ontology/Strategos.Ontology.csproj` (net10.0, PackageId, InternalsVisibleTo)
-     - `src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj` (TUnit, NSubstitute)
-     - `src/Strategos.Ontology.Tests/GlobalUsings.cs`
+     - `src/Bifrost.Ontology/Strategos.Ontology.csproj` (net10.0, PackageId, InternalsVisibleTo)
+     - `src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj` (TUnit, NSubstitute)
+     - `src/Bifrost.Ontology.Tests/GlobalUsings.cs`
    - Add both to `src/strategos.sln`
    - Add `Microsoft.Extensions.DependencyInjection.Abstractions` to Ontology csproj
    - Run: `dotnet test` — MUST PASS
@@ -100,14 +100,14 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 **TDD Steps:**
 1. [RED] Write test: `Build_StrategosOntologyGeneratorsProject_Compiles`
-   - File: `src/Strategos.Ontology.Generators.Tests/ProjectSetupTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Strategos.Ontology.Generators/Strategos.Ontology.Generators.csproj` (netstandard2.0, IsRoslynComponent, DiagnosticAnalyzer pack config)
-     - `src/Strategos.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj` (TUnit, references Generators as Analyzer + ReferenceOutputAssembly, references Strategos.Ontology)
+     - `src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj` (netstandard2.0, IsRoslynComponent, DiagnosticAnalyzer pack config)
+     - `src/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj` (TUnit, references Generators as Analyzer + ReferenceOutputAssembly, references Strategos.Ontology)
    - Add both to `src/strategos.sln`
    - Run: `dotnet test` — MUST PASS
 
@@ -122,14 +122,14 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 **TDD Steps:**
 1. [RED] Write test: `Build_StrategosOntologyMcpProject_Compiles`
-   - File: `src/Strategos.Ontology.MCP.Tests/ProjectSetupTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Strategos.Ontology.MCP/Strategos.Ontology.MCP.csproj` (net10.0, references Strategos.Ontology)
-     - `src/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj` (TUnit, NSubstitute)
+     - `src/Bifrost.Ontology.MCP/Strategos.Ontology.MCP.csproj` (net10.0, references Strategos.Ontology)
+     - `src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj` (TUnit, NSubstitute)
    - Add both to `src/strategos.sln`
    - Run: `dotnet test` — MUST PASS
 
@@ -154,12 +154,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `PropertyDescriptor_Create_HasNameAndType`: Verify Name, PropertyType are set
    - `PropertyDescriptor_Required_DefaultsFalse`: Verify IsRequired defaults false
    - `PropertyDescriptor_Computed_DefaultsFalse`: Verify IsComputed defaults false
-   - File: `src/Strategos.Ontology.Tests/Descriptors/PropertyDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/PropertyDescriptorTests.cs`
    - Expected failure: Type does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Implement PropertyDescriptor
-   - File: `src/Strategos.Ontology/Descriptors/PropertyDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/PropertyDescriptor.cs`
    - Sealed record with `Name`, `PropertyType`, `IsRequired`, `IsComputed`, `ExpressionPath`
 
 **Dependencies:** 001
@@ -176,13 +176,13 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `LinkCardinality_HasExpectedValues`: Verify OneToOne, OneToMany, ManyToMany
    - `LinkDescriptor_Create_HasNameCardinalityAndTargetType`: Verify construction
    - `LinkDescriptor_EdgeProperties_DefaultsEmpty`: Verify empty edge collection
-   - File: `src/Strategos.Ontology.Tests/Descriptors/LinkDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/LinkDescriptorTests.cs`
    - Expected failure: Types do not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/LinkCardinality.cs`
-   - File: `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/LinkCardinality.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs`
    - Sealed record: `Name`, `TargetTypeName`, `Cardinality`, `EdgeProperties` (list of PropertyDescriptor)
 
 **Dependencies:** 004
@@ -201,12 +201,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ActionDescriptor_BoundToWorkflow_SetsBindingType`: Verify workflow binding
    - `ActionDescriptor_BoundToTool_SetsToolReference`: Verify tool name + method
    - `ActionDescriptor_Unbound_DefaultBinding`: Verify default is Unbound
-   - File: `src/Strategos.Ontology.Tests/Descriptors/ActionDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/ActionDescriptorTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/ActionBindingType.cs`
-   - File: `src/Strategos.Ontology/Descriptors/ActionDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/ActionBindingType.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/ActionDescriptor.cs`
    - Sealed record: `Name`, `Description`, `AcceptsType`, `ReturnsType`, `BindingType`, `BoundWorkflowName`, `BoundToolName`, `BoundToolMethod`
 
 **Dependencies:** 004
@@ -225,12 +225,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `EventDescriptor_MaterializesLink_RecordsLinkName`
    - `EventDescriptor_UpdatesProperty_RecordsPropertyName`
    - `EventDescriptor_Severity_DefaultsInfo`
-   - File: `src/Strategos.Ontology.Tests/Descriptors/EventDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/EventDescriptorTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/EventSeverity.cs`
-   - File: `src/Strategos.Ontology/Descriptors/EventDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/EventSeverity.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/EventDescriptor.cs`
    - Sealed record: `EventType`, `Description`, `Severity`, `MaterializedLinks` (list), `UpdatedProperties` (list)
 
 **Dependencies:** 004
@@ -246,11 +246,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `InterfaceDescriptor_Create_HasNameAndInterfaceType`
    - `InterfaceDescriptor_Properties_DefaultsEmpty`
-   - File: `src/Strategos.Ontology.Tests/Descriptors/InterfaceDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/InterfaceDescriptorTests.cs`
    - Expected failure: Type does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/InterfaceDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/InterfaceDescriptor.cs`
    - Sealed record: `Name`, `InterfaceType`, `Properties` (list of PropertyDescriptor)
 
 **Dependencies:** 004
@@ -266,11 +266,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `DomainDescriptor_Create_HasDomainName`
    - `DomainDescriptor_ObjectTypes_DefaultsEmpty`
-   - File: `src/Strategos.Ontology.Tests/Descriptors/DomainDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/DomainDescriptorTests.cs`
    - Expected failure: Type does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/DomainDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/DomainDescriptor.cs`
    - Sealed record: `DomainName`, `ObjectTypes` (list of ObjectTypeDescriptor)
 
 **Dependencies:** 010
@@ -291,11 +291,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectTypeDescriptor_Events_DefaultsEmpty`
    - `ObjectTypeDescriptor_Interfaces_DefaultsEmpty`
    - `ObjectTypeDescriptor_KeyProperty_IsNull`
-   - File: `src/Strategos.Ontology.Tests/Descriptors/ObjectTypeDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/ObjectTypeDescriptorTests.cs`
    - Expected failure: Type does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Descriptors/ObjectTypeDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/ObjectTypeDescriptor.cs`
    - Sealed record: `Name`, `ClrType`, `DomainName`, `KeyProperty`, `Properties`, `Links`, `Actions`, `Events`, `ImplementedInterfaces`
 
 **Dependencies:** 004-008
@@ -311,11 +311,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write test:
    - `IPropertyBuilder_Required_ReturnsSelf`: Interface method exists
    - `IPropertyBuilder_Computed_ReturnsSelf`: Interface method exists
-   - File: `src/Strategos.Ontology.Tests/Builder/IPropertyBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IPropertyBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IPropertyBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IPropertyBuilder.cs`
    - Methods: `Required()`, `Computed()` — both return `IPropertyBuilder` for chaining
 
 **Dependencies:** 004
@@ -334,11 +334,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `IActionBuilder_Returns_ReturnsSelf`
    - `IActionBuilder_BoundToWorkflow_ReturnsSelf`
    - `IActionBuilder_BoundToTool_ReturnsSelf`
-   - File: `src/Strategos.Ontology.Tests/Builder/IActionBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IActionBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IActionBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IActionBuilder.cs`
    - Methods: `Description(string)`, `Accepts<T>()`, `Returns<T>()`, `BoundToWorkflow(string)`, `BoundToTool(string, string)`
 
 **Dependencies:** 006
@@ -356,11 +356,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `IEventBuilder_MaterializesLink_AcceptsLinkNameAndExpression`
    - `IEventBuilder_UpdatesProperty_AcceptsPropertyAndExpression`
    - `IEventBuilder_Severity_AcceptsEventSeverity`
-   - File: `src/Strategos.Ontology.Tests/Builder/IEventBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IEventBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IEventBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IEventBuilder.cs`
    - Generic: `IEventBuilder<TEvent>` with expression-based methods
 
 **Dependencies:** 007
@@ -376,12 +376,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `IInterfaceBuilder_Property_AcceptsExpression`
    - `IInterfaceMapping_Via_MapsSourceToTarget`
-   - File: `src/Strategos.Ontology.Tests/Builder/IInterfaceBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IInterfaceBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IInterfaceBuilder.cs`
-   - File: `src/Strategos.Ontology/Builder/IInterfaceMapping.cs`
+   - File: `src/Bifrost.Ontology/Builder/IInterfaceBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IInterfaceMapping.cs`
    - `IInterfaceBuilder<TInterface>`: `Property(Expression<Func<TInterface, object>>)`
    - `IInterfaceMapping<TObject, TInterface>`: `Via(sourceExpr, targetExpr)`
 
@@ -404,11 +404,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `IObjectTypeBuilder_Action_ReturnsActionBuilder`
    - `IObjectTypeBuilder_Event_ReturnsEventBuilder`
    - `IObjectTypeBuilder_Implements_AcceptsMapping`
-   - File: `src/Strategos.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IObjectTypeBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IObjectTypeBuilder.cs`
    - Generic: `IObjectTypeBuilder<T>` with all DSL methods from design section 6.2-6.6
 
 **Dependencies:** 011-014
@@ -426,11 +426,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ICrossDomainLinkBuilder_ToExternal_SetsDomainAndType`
    - `ICrossDomainLinkBuilder_ManyToMany_SetsCardinality`
    - `ICrossDomainLinkBuilder_WithEdge_AllowsEdgeProperties`
-   - File: `src/Strategos.Ontology.Tests/Builder/ICrossDomainLinkBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/ICrossDomainLinkBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/ICrossDomainLinkBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/ICrossDomainLinkBuilder.cs`
    - Fluent chain: `From<T>() → ToExternal(domain, type) → ManyToMany() → WithEdge(Action<IEdgeBuilder>)`
 
 **Dependencies:** 005
@@ -447,11 +447,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `IOntologyBuilder_Object_AcceptsConfigAction`
    - `IOntologyBuilder_Interface_AcceptsConfigAction`
    - `IOntologyBuilder_CrossDomainLink_ReturnsLinkBuilder`
-   - File: `src/Strategos.Ontology.Tests/Builder/IOntologyBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/IOntologyBuilderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/IOntologyBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs`
    - Methods: `Object<T>(Action<IObjectTypeBuilder<T>>)`, `Interface<T>(string, Action<IInterfaceBuilder<T>>)`, `CrossDomainLink(string)` returns `ICrossDomainLinkBuilder`
 
 **Dependencies:** 015, 016
@@ -469,11 +469,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `PropertyBuilder_Required_SetsIsRequired`
    - `PropertyBuilder_Computed_SetsIsComputed`
    - `PropertyBuilder_ChainedCalls_AllApplied`
-   - File: `src/Strategos.Ontology.Tests/Builder/PropertyBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/PropertyBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/PropertyBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/PropertyBuilder.cs`
    - Internal class implementing `IPropertyBuilder`, produces `PropertyDescriptor`
 
 3. [REFACTOR] Extract common builder pattern if needed
@@ -496,11 +496,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ActionBuilder_BoundToWorkflow_SetsBindingAndWorkflowName`
    - `ActionBuilder_BoundToTool_SetsBindingAndToolReference`
    - `ActionBuilder_Unbound_DefaultsToUnbound`
-   - File: `src/Strategos.Ontology.Tests/Builder/ActionBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/ActionBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/ActionBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/ActionBuilder.cs`
    - Internal class implementing `IActionBuilder`, produces `ActionDescriptor`
 
 **Dependencies:** 012
@@ -520,11 +520,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `EventBuilder_UpdatesProperty_AddsPropertyToDescriptor`
    - `EventBuilder_Severity_SetsSeverity`
    - `EventBuilder_MultipleMaterializesLink_AllRecorded`
-   - File: `src/Strategos.Ontology.Tests/Builder/EventBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/EventBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/EventBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/EventBuilder.cs`
    - Internal class implementing `IEventBuilder<TEvent>`, produces `EventDescriptor`
 
 **Dependencies:** 013
@@ -541,12 +541,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `InterfaceBuilder_Build_ProducesDescriptorWithProperties`
    - `InterfaceBuilder_Property_AddsToPropertyList`
    - `InterfaceMapping_Via_RecordsMappingPair`
-   - File: `src/Strategos.Ontology.Tests/Builder/InterfaceBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/InterfaceBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/InterfaceBuilder.cs`
-   - File: `src/Strategos.Ontology/Builder/InterfaceMapping.cs`
+   - File: `src/Bifrost.Ontology/Builder/InterfaceBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/InterfaceMapping.cs`
    - Internal classes implementing `IInterfaceBuilder<T>` and `IInterfaceMapping<TObj, TIface>`
 
 **Dependencies:** 014
@@ -569,11 +569,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectTypeBuilder_Action_AddsActionDescriptor`
    - `ObjectTypeBuilder_Event_AddsEventDescriptor`
    - `ObjectTypeBuilder_Implements_RecordsInterfaceMapping`
-   - File: `src/Strategos.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs`
    - Internal class implementing `IObjectTypeBuilder<T>`, produces `ObjectTypeDescriptor`
    - Delegates to PropertyBuilder, ActionBuilder, EventBuilder as needed
 
@@ -594,11 +594,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `CrossDomainLinkBuilder_FromToExternal_SetsSourceAndTarget`
    - `CrossDomainLinkBuilder_ManyToMany_SetsCardinality`
    - `CrossDomainLinkBuilder_WithEdge_RecordsEdgeProperties`
-   - File: `src/Strategos.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/CrossDomainLinkBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/CrossDomainLinkBuilder.cs`
    - Internal class implementing `ICrossDomainLinkBuilder` fluent chain
 
 **Dependencies:** 016
@@ -616,11 +616,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyBuilder_Interface_CollectsInterfaceDescriptor`
    - `OntologyBuilder_CrossDomainLink_CollectsLinkDefinition`
    - `OntologyBuilder_MultipleObjects_AllCollected`
-   - File: `src/Strategos.Ontology.Tests/Builder/OntologyBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/OntologyBuilderTests.cs`
    - Expected failure: Implementation does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Builder/OntologyBuilder.cs`
+   - File: `src/Bifrost.Ontology/Builder/OntologyBuilder.cs`
    - Internal class implementing `IOntologyBuilder`, collects all descriptors
 
 **Dependencies:** 017, 022, 023
@@ -637,12 +637,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `DomainOntology_DomainName_ReturnsSubclassValue`
    - `DomainOntology_Define_ReceivesOntologyBuilder`
    - `DomainOntology_Subclass_CanDefineObjectTypes`
-   - File: `src/Strategos.Ontology.Tests/DomainOntologyTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/DomainOntologyTests.cs`
    - Expected failure: Type does not exist
    - Create a `TestDomainOntology : DomainOntology` test double
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/DomainOntology.cs`
+   - File: `src/Bifrost.Ontology/DomainOntology.cs`
    - Abstract class: `abstract string DomainName`, `abstract void Define(IOntologyBuilder)`
 
 **Dependencies:** 017
@@ -665,11 +665,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write test:
    - `IObjectSetProvider_ExecuteAsync_MethodSignatureExists`
    - `IObjectSetProvider_StreamAsync_MethodSignatureExists`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/IObjectSetProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/IObjectSetProviderTests.cs`
    - Expected failure: Interface does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/ObjectSets/IObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/IObjectSetProvider.cs`
    - `ExecuteAsync<T>(ObjectSetExpression, CancellationToken)`, `StreamAsync<T>(ObjectSetExpression, CancellationToken)`
 
 **Dependencies:** 001
@@ -685,12 +685,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `IEventStreamProvider_QueryEventsAsync_MethodSignatureExists`
    - `IOntologyProjection_InterfaceExists`
-   - File: `src/Strategos.Ontology.Tests/Events/EventProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Events/EventProviderTests.cs`
    - Expected failure: Interfaces do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Events/IEventStreamProvider.cs`
-   - File: `src/Strategos.Ontology/Events/IOntologyProjection.cs`
+   - File: `src/Bifrost.Ontology/Events/IEventStreamProvider.cs`
+   - File: `src/Bifrost.Ontology/Events/IOntologyProjection.cs`
    - `IEventStreamProvider`: `QueryEventsAsync(domain, objectType, objectId?, since?, eventTypes?, ct)`
    - `IOntologyProjection`: marker interface for projection registration
 
@@ -709,13 +709,13 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ActionResult_Success_IsSuccessTrue`
    - `ActionResult_Failure_IsSuccessFalseWithError`
    - `IActionDispatcher_DispatchAsync_MethodSignatureExists`
-   - File: `src/Strategos.Ontology.Tests/Actions/ActionDispatcherTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Actions/ActionDispatcherTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Actions/IActionDispatcher.cs`
-   - File: `src/Strategos.Ontology/Actions/ActionContext.cs`
-   - File: `src/Strategos.Ontology/Actions/ActionResult.cs`
+   - File: `src/Bifrost.Ontology/Actions/IActionDispatcher.cs`
+   - File: `src/Bifrost.Ontology/Actions/ActionContext.cs`
+   - File: `src/Bifrost.Ontology/Actions/ActionResult.cs`
    - `IActionDispatcher`: `DispatchAsync(ActionContext, object request, CancellationToken)`
    - `ActionContext`: record with Domain, ObjectType, ObjectId, ActionName, TelemetryContext
    - `ActionResult`: record with IsSuccess, Result, Error
@@ -733,12 +733,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `IOntologyQuery_InterfaceExists`
    - `OntologyQueryResult_Create_HasObjectTypes`
-   - File: `src/Strategos.Ontology.Tests/Query/OntologyQueryTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Query/OntologyQueryTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Query/IOntologyQuery.cs`
-   - File: `src/Strategos.Ontology/Query/OntologyQueryResult.cs`
+   - File: `src/Bifrost.Ontology/Query/IOntologyQuery.cs`
+   - File: `src/Bifrost.Ontology/Query/OntologyQueryResult.cs`
    - Schema-level query interface for agents exploring the ontology graph
 
 **Dependencies:** 001
@@ -756,11 +756,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `TraverseLinkExpression_Create_HasLinkNameAndSourceExpression`
    - `InterfaceNarrowExpression_Create_HasInterfaceType`
    - `RootExpression_Create_HasObjectType`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs`
    - Abstract base + concrete nodes: `RootExpression`, `FilterExpression`, `TraverseLinkExpression`, `InterfaceNarrowExpression`, `IncludeExpression`
 
 **Dependencies:** 001
@@ -778,12 +778,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSetInclusion_Full_IncludesAll`: Full = Schema | Events | LinkedObjects
    - `ObjectSetResult_Create_HasItemsAndTotalCount`
    - `ObjectSetResult_Empty_HasZeroItems`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTypesTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTypesTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetInclusion.cs`
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSetResult.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetInclusion.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSetResult.cs`
    - `[Flags]` enum per design section 7.2
    - `ObjectSetResult<T>`: `Items`, `TotalCount`, `Inclusion`
 
@@ -802,12 +802,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `EventQuery_Create_HasDomainAndObjectType`
    - `EventQuery_WithSince_FiltersByTime`
    - `EventQuery_WithEventTypes_FiltersByType`
-   - File: `src/Strategos.Ontology.Tests/Events/EventQueryTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Events/EventQueryTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Events/OntologyEvent.cs`
-   - File: `src/Strategos.Ontology/Events/EventQuery.cs`
+   - File: `src/Bifrost.Ontology/Events/OntologyEvent.cs`
+   - File: `src/Bifrost.Ontology/Events/EventQuery.cs`
    - `OntologyEvent`: record with Domain, ObjectType, ObjectId, EventType, Timestamp, Payload
    - `EventQuery`: record with Domain, ObjectTypeName, ObjectId, Since, EventTypes
 
@@ -826,11 +826,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSet_Where_ReturnsNewObjectSetWithFilterExpression`
    - `ObjectSet_Where_PreservesOriginalObjectSet` (immutable)
    - `ObjectSet_MultipleWheres_ChainsExpressions`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTests.cs`
    - Expected failure: Type does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/ObjectSets/ObjectSet.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/ObjectSet.cs`
    - `ObjectSet<T>` with internal expression tree, `Where(Expression<Func<T, bool>>)` returns new ObjectSet
 
 **Dependencies:** 030, 031
@@ -848,7 +848,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSet_TraverseLink_AddsTraverseLinkExpression`
    - `ObjectSet_OfInterface_ReturnsObjectSetOfInterfaceType`
    - `ObjectSet_OfInterface_AddsInterfaceNarrowExpression`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
    - Expected failure: Methods do not exist
 
 2. [GREEN] Implement in `ObjectSet.cs`:
@@ -869,7 +869,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSet_Include_SetsInclusionOnExpression`
    - `ObjectSet_Include_Schema_IncludesPropertiesActionsLinksInterfaces`
    - `ObjectSet_Include_Full_IncludesEverything`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetIncludeTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetIncludeTests.cs`
    - Expected failure: Method does not exist
 
 2. [GREEN] Implement in `ObjectSet.cs`:
@@ -889,7 +889,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSet_ExecuteAsync_DelegatesToProvider`
    - `ObjectSet_StreamAsync_DelegatesToProvider`
    - `ObjectSet_ExecuteAsync_PassesExpressionTree`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetMaterializationTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetMaterializationTests.cs`
    - Expected failure: Methods do not exist
    - Use NSubstitute mock for `IObjectSetProvider`
 
@@ -912,7 +912,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ObjectSet_EventsAsync_DelegatesToEventStreamProvider`
    - `ObjectSet_ApplyAsync_PassesActionNameAndRequest`
    - `ObjectSet_EventsAsync_PassesSinceAndEventTypes`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetActionEventTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetActionEventTests.cs`
    - Expected failure: Methods do not exist
    - Use NSubstitute mocks for `IActionDispatcher` and `IEventStreamProvider`
 
@@ -935,12 +935,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyTelemetryContext_TraversedLinks_DefaultsEmpty`
    - `OntologyTelemetryContext_ProducedEvents_DefaultsEmpty`
    - `IOntologyMetrics_InterfaceExists`
-   - File: `src/Strategos.Ontology.Tests/Telemetry/TelemetryTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Telemetry/TelemetryTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Telemetry/OntologyTelemetryContext.cs`
-   - File: `src/Strategos.Ontology/Telemetry/IOntologyMetrics.cs`
+   - File: `src/Bifrost.Ontology/Telemetry/OntologyTelemetryContext.cs`
+   - File: `src/Bifrost.Ontology/Telemetry/IOntologyMetrics.cs`
    - `OntologyTelemetryContext`: sealed record per design section 11.1
    - `IOntologyMetrics`: interface for per-action/type metrics collection
 
@@ -965,12 +965,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `ResolvedCrossDomainLink_Create_HasSourceAndTargetDomains`
    - `ResolvedCrossDomainLink_Create_HasResolvedObjectTypes`
    - `WorkflowChain_Create_HasWorkflowNameAndConsumedProducedTypes`
-   - File: `src/Strategos.Ontology.Tests/ResolvedTypesTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ResolvedTypesTests.cs`
    - Expected failure: Types do not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/ResolvedCrossDomainLink.cs`
-   - File: `src/Strategos.Ontology/WorkflowChain.cs`
+   - File: `src/Bifrost.Ontology/ResolvedCrossDomainLink.cs`
+   - File: `src/Bifrost.Ontology/WorkflowChain.cs`
    - Records that OntologyGraph produces after validation
 
 **Dependencies:** 010 (Team 1A), 001 (Team 1B)
@@ -988,12 +988,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraphBuilder_AddDomain_Multiple_AllRegistered`
    - `OntologyGraphBuilder_Build_ProducesOntologyGraph`
    - `OntologyGraphBuilder_Build_DomainDescriptorsPopulated`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs`
    - Expected failure: Type does not exist
    - Use TestDomainOntology subclasses with known descriptors
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
    - Internal class: `AddDomain<T>()` where T : DomainOntology, `Build()` returns `OntologyGraph`
    - Executes `DomainOntology.Define(IOntologyBuilder)` for each registered domain
 
@@ -1012,7 +1012,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraphBuilder_Build_InvalidCrossDomainLink_ThrowsOntologyCompositionException`
    - `OntologyGraphBuilder_Build_UnresolvableDomain_ThrowsWithDomainName`
    - `OntologyGraphBuilder_Build_UnresolvableObjectType_ThrowsWithTypeName`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphBuilderValidationTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphBuilderValidationTests.cs`
    - Expected failure: Validation logic does not exist
 
 2. [GREEN] Implement validation in `OntologyGraphBuilder.Build()`:
@@ -1034,7 +1034,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraphBuilder_Build_IncompatibleInterfacePropertyType_Throws`
    - `OntologyGraphBuilder_Build_ValidWorkflowChain_Succeeds`
    - `OntologyGraphBuilder_Build_OrphanedProduces_DoesNotThrow` (warning only)
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphBuilderInterfaceValidationTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphBuilderInterfaceValidationTests.cs`
    - Expected failure: Validation logic does not exist
 
 2. [GREEN] Implement validation in `OntologyGraphBuilder.Build()`:
@@ -1058,11 +1058,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraph_Create_HasCrossDomainLinks`
    - `OntologyGraph_Create_HasWorkflowChains`
    - `OntologyGraph_IsFrozen_CollectionsAreImmutable`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphTests.cs`
    - Expected failure: Frozen graph logic does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/OntologyGraph.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraph.cs`
    - Sealed class with IReadOnlyList collections
    - Constructed by OntologyGraphBuilder.Build(), immutable after construction
 
@@ -1082,7 +1082,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraph_GetObjectType_WithDomain_FiltersCorrectly`
    - `OntologyGraph_GetImplementors_ExistingInterface_ReturnsImplementors`
    - `OntologyGraph_GetImplementors_UnknownInterface_ReturnsEmpty`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphLookupTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphLookupTests.cs`
    - Expected failure: Methods do not exist
 
 2. [GREEN] Implement in `OntologyGraph.cs`:
@@ -1107,7 +1107,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyGraph_TraverseLinks_CircularLinks_DoesNotLoop`
    - `OntologyGraph_FindWorkflowChains_ExistingWorkflow_ReturnsChains`
    - `OntologyGraph_FindWorkflowChains_UnknownWorkflow_ReturnsEmpty`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphTraversalTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphTraversalTests.cs`
    - Expected failure: Methods do not exist
 
 2. [GREEN] Implement in `OntologyGraph.cs`:
@@ -1133,12 +1133,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 **TDD Steps:**
 1. [RED] Write test:
    - `OntologyDiagnosticAnalyzer_SupportedDiagnostics_ReturnsAllOntoDiagnostics`
-   - File: `src/Strategos.Ontology.Generators.Tests/OntologyDiagnosticAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/OntologyDiagnosticAnalyzerTests.cs`
    - Expected failure: Analyzer class does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.Generators/OntologyDiagnosticAnalyzer.cs`
-   - File: `src/Strategos.Ontology.Generators/OntologyDiagnostics.cs` (diagnostic descriptors)
+   - File: `src/Bifrost.Ontology.Generators/OntologyDiagnosticAnalyzer.cs`
+   - File: `src/Bifrost.Ontology.Generators/OntologyDiagnostics.cs` (diagnostic descriptors)
    - `[DiagnosticAnalyzer(LanguageNames.CSharp)]` entry point
    - Register all 10 diagnostic descriptors (AONT001-AONT010)
 
@@ -1157,11 +1157,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `AONT001_ObjectTypeWithKey_NoError`
    - `AONT007_DuplicateObjectType_ReportsError`
    - `AONT007_UniqueObjectTypes_NoError`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/ObjectTypeAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/ObjectTypeAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.Generators/Analyzers/DomainOntologyAnalyzer.cs`
+   - File: `src/Bifrost.Ontology.Generators/Analyzers/DomainOntologyAnalyzer.cs`
    - Analyze `obj.Key()` invocations in `Object<T>()` callbacks
    - Track type names per domain for duplicates
 
@@ -1178,11 +1178,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `AONT002_PropertyExpressionValidMember_NoError`
    - `AONT002_PropertyExpressionInvalidMember_ReportsError`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/PropertyAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/PropertyAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.Generators/Analyzers/PropertyAnalyzer.cs`
+   - File: `src/Bifrost.Ontology.Generators/Analyzers/PropertyAnalyzer.cs`
    - Analyze expression trees in `Property()` and `Key()` calls for member resolution
 
 **Dependencies:** 047
@@ -1198,7 +1198,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `AONT005_CompatiblePropertyMapping_NoError`
    - `AONT005_IncompatiblePropertyTypes_ReportsError`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/InterfaceAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/InterfaceAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement in `DomainOntologyAnalyzer.cs` or new `InterfaceAnalyzer.cs`:
@@ -1217,11 +1217,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `AONT009_MaterializesLinkDeclaredLink_NoError`
    - `AONT009_MaterializesLinkUndeclaredLink_ReportsError`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/EventAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/EventAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.Generators/Analyzers/EventAnalyzer.cs`
+   - File: `src/Bifrost.Ontology.Generators/Analyzers/EventAnalyzer.cs`
    - Cross-reference `MaterializesLink("linkName")` against `HasOne`/`HasMany`/`ManyToMany` declarations
 
 **Dependencies:** 047
@@ -1239,11 +1239,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `AONT003_CrossDomainLinkKnownDomain_NoWarning` (limited — can't validate cross-assembly)
    - `AONT004_ObjectTypeNoActions_ReportsInfo`
    - `AONT004_ObjectTypeWithActions_NoInfo`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/CrossDomainLinkAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/CrossDomainLinkAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.Generators/Analyzers/CrossDomainLinkAnalyzer.cs`
+   - File: `src/Bifrost.Ontology.Generators/Analyzers/CrossDomainLinkAnalyzer.cs`
    - AONT003: Warn when `ToExternal()` references domain not visible in same assembly
    - AONT004: Info when `Object<T>()` has no `Action()` calls
 
@@ -1262,7 +1262,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `AONT006_ProducesWithConsumer_NoWarning`
    - `AONT008_EventTypeNotDeclaredOnObjectType_ReportsWarning`
    - `AONT008_EventTypeDeclared_NoWarning`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/WorkflowChainAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/WorkflowChainAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement analysis for workflow chain and event references
@@ -1280,7 +1280,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `AONT010_EventsWithoutProviderRegistration_ReportsWarning`
    - `AONT010_EventsWithProviderRegistration_NoWarning`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/EventProviderAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/EventProviderAnalyzerTests.cs`
    - Expected failure: Analyzer logic does not exist
 
 2. [GREEN] Implement analysis:
@@ -1307,12 +1307,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyToolDiscovery_Discover_ReturnsOntologyTools`
    - `OntologyToolDiscovery_Discover_IncludesQueryActionExplore`
    - `OntologyToolDiscovery_EnrichWithOntology_AddsSemanticMetadata`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyToolDiscoveryTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyToolDiscoveryTests.cs`
    - Expected failure: Type does not exist
    - Use NSubstitute mock for `OntologyGraph`
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/OntologyToolDiscovery.cs`
+   - File: `src/Bifrost.Ontology.MCP/OntologyToolDiscovery.cs`
    - Produces enriched tool descriptors from the OntologyGraph for progressive disclosure
 
 **Dependencies:** 003, 043
@@ -1332,11 +1332,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyExplore_Links_ReturnsLinksFromObjectType`
    - `OntologyExplore_Events_ReturnsEventsOnObjectType`
    - `OntologyExplore_TraverseFrom_ReturnsGraphTraversal`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyExploreToolTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyExploreToolTests.cs`
    - Expected failure: Tool does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/OntologyMcpTools.cs` (partial: explore)
+   - File: `src/Bifrost.Ontology.MCP/OntologyMcpTools.cs` (partial: explore)
    - Implements `ontology_explore` tool per design section 9.2
    - Routes scope parameter to OntologyGraph queries
 
@@ -1357,12 +1357,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyQuery_WithInterface_NarrowsToImplementors`
    - `OntologyQuery_Include_ControlsReturnedData`
    - `OntologyQuery_Events_ReturnTemporalEvents`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyQueryToolTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyQueryToolTests.cs`
    - Expected failure: Tool does not exist
    - Use NSubstitute mocks for IObjectSetProvider, IEventStreamProvider
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/OntologyMcpTools.cs` (partial: query)
+   - File: `src/Bifrost.Ontology.MCP/OntologyMcpTools.cs` (partial: query)
    - Implements `ontology_query` tool per design section 9.2
    - Translates JSON parameters to ObjectSet<T> expression tree
 
@@ -1381,12 +1381,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyAction_WithFilter_AppliesBatch`
    - `OntologyAction_UnknownAction_ReturnsError`
    - `OntologyAction_UnknownObjectType_ReturnsError`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyActionToolTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyActionToolTests.cs`
    - Expected failure: Tool does not exist
    - Use NSubstitute mock for IActionDispatcher
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/OntologyMcpTools.cs` (partial: action)
+   - File: `src/Bifrost.Ontology.MCP/OntologyMcpTools.cs` (partial: action)
    - Implements `ontology_action` tool per design section 9.2
    - Routes to IActionDispatcher with ActionContext
 
@@ -1407,11 +1407,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `OntologyStubGenerator_Generate_IncludesLinks`
    - `OntologyStubGenerator_Generate_IncludesEvents`
    - `OntologyStubGenerator_Generate_IncludesInterfaces`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyStubGeneratorTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyStubGeneratorTests.cs`
    - Expected failure: Type does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/OntologyStubGenerator.cs`
+   - File: `src/Bifrost.Ontology.MCP/OntologyStubGenerator.cs`
    - Generates enriched `.pyi` stubs from OntologyGraph per design section 9.3
 
 **Dependencies:** 054
@@ -1434,11 +1434,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `Consumes_RegistersConsumedTypeOnWorkflow`
    - `Consumes_ReturnsBuilderForChaining`
-   - File: `src/Strategos.Ontology.Tests/Extensions/WorkflowOntologyExtensionsTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Extensions/WorkflowOntologyExtensionsTests.cs`
    - Expected failure: Extension method does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Extensions/WorkflowOntologyExtensions.cs`
+   - File: `src/Bifrost.Ontology/Extensions/WorkflowOntologyExtensions.cs`
    - `Consumes<T>()` extension on `IWorkflowBuilder<TState>` — registers consumed type metadata
 
 **Dependencies:** 043 (needs OntologyGraph awareness)
@@ -1455,7 +1455,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `Produces_RegistersProducedTypeOnWorkflow`
    - `Produces_ReturnsBuilderForChaining`
    - `Produces_EnablesWorkflowChainInference`
-   - File: `src/Strategos.Ontology.Tests/Extensions/ProducesExtensionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Extensions/ProducesExtensionTests.cs`
    - Expected failure: Extension method does not exist
 
 2. [GREEN] Implement in `WorkflowOntologyExtensions.cs`:
@@ -1479,12 +1479,12 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `AddOntology_UseObjectSetProvider_RegistersProvider`
    - `AddOntology_UseEventStreamProvider_RegistersProvider`
    - `AddOntology_UseActionDispatcher_RegistersDispatcher`
-   - File: `src/Strategos.Ontology.Tests/Configuration/AddOntologyTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Configuration/AddOntologyTests.cs`
    - Expected failure: Extension method does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology/Configuration/OntologyServiceCollectionExtensions.cs`
-   - File: `src/Strategos.Ontology/Configuration/OntologyOptions.cs` (options class)
+   - File: `src/Bifrost.Ontology/Configuration/OntologyServiceCollectionExtensions.cs`
+   - File: `src/Bifrost.Ontology/Configuration/OntologyOptions.cs` (options class)
    - `services.AddOntology(Action<OntologyOptions>)` per design section 5.1
 
 **Dependencies:** 040, 043
@@ -1500,11 +1500,11 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 1. [RED] Write tests:
    - `AddOntologyMcpTools_RegistersToolDiscovery`
    - `AddOntologyMcpTools_RegistersMcpTools`
-   - File: `src/Strategos.Ontology.MCP.Tests/Configuration/AddOntologyMcpToolsTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/Configuration/AddOntologyMcpToolsTests.cs`
    - Expected failure: Extension method does not exist
 
 2. [GREEN] Implement
-   - File: `src/Strategos.Ontology.MCP/Configuration/McpServiceCollectionExtensions.cs`
+   - File: `src/Bifrost.Ontology.MCP/Configuration/McpServiceCollectionExtensions.cs`
    - `services.AddOntologyMcpTools()` registers tool discovery + MCP tool implementations
 
 **Dependencies:** 054-057, 061
@@ -1523,7 +1523,7 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
    - `Ontology_FullRegistration_InterfaceImplementorsDiscoverable`
    - `Ontology_FullRegistration_ObjectSetQueriesWork`
    - `Ontology_InvalidCrossDomainLink_FailsFast`
-   - File: `src/Strategos.Ontology.Tests/Integration/OntologyIntegrationTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Integration/OntologyIntegrationTests.cs`
    - Expected failure: End-to-end flow not wired up
    - Create two test DomainOntology subclasses with cross-domain links
 

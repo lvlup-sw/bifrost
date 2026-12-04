@@ -10,8 +10,8 @@ git rev-parse HEAD
 sha256sum "$run/feed/"*.nupkg
 NUGET_PACKAGES="$run/packages" dotnet tool install LevelUp.Bifrost.Recovery.Tool --version "$version" --source "$run/feed" --tool-path "$run/tool"
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
-dotnet build tests/Strategos.Durable.Tests -m:1 -c Release
-cp -a tests/Strategos.Durable.Tests/bin/Release/net10.0 "$run/inventory"
+dotnet build tests/Bifrost.Durable.Tests -m:1 -c Release
+cp -a tests/Bifrost.Durable.Tests/bin/Release/net10.0 "$run/inventory"
 # Copy just the .NET host/runtime. Avoid exposing a home directory or an SDK to the container.
 runtime=$(dirname "$(readlink -f "$(command -v dotnet)")")
 mkdir -p "$run/runtime/shared"

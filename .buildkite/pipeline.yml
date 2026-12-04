@@ -28,7 +28,7 @@ steps:
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
@@ -70,7 +70,7 @@ steps:
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
@@ -111,7 +111,7 @@ steps:
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
@@ -127,8 +127,8 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 5
     if_changed:
-      - "src/Strategos.Ontology/**"
-      - "tests/Strategos.Ontology.Tests/**"
+      - "src/Bifrost.Ontology/**"
+      - "tests/Bifrost.Ontology.Tests/**"
       - "eng/Bifrost.DbsfOracle/**"
 
   - label: "Docs site"
@@ -163,16 +163,16 @@ steps:
     timeout_in_minutes: 18
     if_changed:
       - "contracts/**"
-      - "tests/Strategos.Bifrost.Contracts.Tests/**"
-      - "src/Strategos.Contracts/**"
-      - "src/Strategos.Contracts.Codegen/**"
-      - "tests/Strategos.Contracts.Tests/**"
+      - "tests/Bifrost.Contracts.Tests/**"
+      - "src/Bifrost.Platform.Contracts/**"
+      - "src/Bifrost.Contracts.Codegen/**"
+      - "tests/Bifrost.Platform.Contracts.Tests/**"
       - "scripts/contracts-*.sh"
       - "scripts/contracts-*.mjs"
       - "global.json"
       - "Directory.*"
       - ".github/workflows/contracts-*.yml"
-      - "src/Strategos.Ontology/Contracts/**"
+      - "src/Bifrost.Ontology/Contracts/**"
       - "docs/diagnostics/**"
       - ".github/workflows/publish-contracts.yml"
       - "scripts/ci/contracts.sh"
@@ -184,15 +184,15 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 8
     if_changed:
-      - "src/Strategos.Contracts/**"
-      - "src/Strategos.Contracts.Codegen/**"
-      - "tests/Strategos.Contracts.Tests/**"
+      - "src/Bifrost.Platform.Contracts/**"
+      - "src/Bifrost.Contracts.Codegen/**"
+      - "tests/Bifrost.Platform.Contracts.Tests/**"
       - "scripts/contracts-*.sh"
       - "scripts/contracts-*.mjs"
       - "global.json"
       - "Directory.*"
       - ".github/workflows/contracts-*.yml"
-      - "src/Strategos.Ontology/Contracts/**"
+      - "src/Bifrost.Ontology/Contracts/**"
       - "docs/diagnostics/**"
       - "scripts/ci/schema-diff.sh"
       - "scripts/ci/lib.sh"
@@ -204,8 +204,8 @@ steps:
     timeout_in_minutes: 4
     artifact_paths: "ci-out/api-drift.txt"
     if_changed:
-      - "src/Strategos/PublicAPI/PublicAPI.*.txt"
-      - "src/Strategos.Ontology/PublicAPI.*.txt"
+      - "src/Bifrost/PublicAPI/PublicAPI.*.txt"
+      - "src/Bifrost.Ontology/PublicAPI.*.txt"
       - "scripts/ci/api-drift.sh"
       - "scripts/ci/lib.sh"
 
@@ -225,6 +225,6 @@ steps:
       - "**/Ledgers/**"
       - "**/Budget/**"
       - "**/Rag/**"
-      - "src/Strategos.Benchmarks/**"
+      - "src/Bifrost.Benchmarks/**"
       - "scripts/ci/benchmark.sh"
       - "scripts/ci/lib.sh"

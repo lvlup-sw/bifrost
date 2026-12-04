@@ -1,12 +1,12 @@
 # U-6: Sealed-by-default for DSL and descriptor types
 
-DSL types (`Strategos/Builders/`, `Strategos/Definitions/`, `Strategos/Steps/`) and descriptor types (`Strategos.Ontology/Descriptors/`) are `sealed record` or `sealed class` by default. The source generator targets *concrete* types when emitting Wolverine sagas and Marten event stores; a subclass with overridden behavior would be bypassed at the generated-code boundary, causing silent runtime divergence from author intent.
+DSL types (`Bifrost/Builders/`, `Bifrost/Definitions/`, `Bifrost/Steps/`) and descriptor types (`Bifrost.Ontology/Descriptors/`) are `sealed record` or `sealed class` by default. The source generator targets *concrete* types when emitting Wolverine sagas and Marten event stores; a subclass with overridden behavior would be bypassed at the generated-code boundary, causing silent runtime divergence from author intent.
 
 Extension is expressed through composition — interfaces, fluent extension methods, `IOntologySource` — not subclassing.
 
 ## Acceptance questions
 
-- Does the proposal add a `public class` (non-`sealed`, non-`static`, non-`abstract`-by-design) under `Strategos/Builders/`, `Strategos/Definitions/`, `Strategos/Steps/`, or `Strategos.Ontology/Descriptors/`?
+- Does the proposal add a `public class` (non-`sealed`, non-`static`, non-`abstract`-by-design) under `Bifrost/Builders/`, `Bifrost/Definitions/`, `Bifrost/Steps/`, or `Bifrost.Ontology/Descriptors/`?
 - If so, is there a documented reason it must be subclassable, *and* has the SG path that consumes that type been audited to make sure overrides won't be silently bypassed?
 - Could the extension point be exposed as an interface or a fluent extension method instead?
 - For ontology extensibility: does the new surface use `IOntologySource` (the documented extension point) rather than inheritance?
@@ -14,11 +14,11 @@ Extension is expressed through composition — interfaces, fluent extension meth
 
 ## Repo-grounded checks
 
-- `~40` `public sealed record` / `internal sealed class` / `public sealed class` declarations in `src/Strategos/{Builders,Definitions,Steps}/` and `src/Strategos.Ontology/Descriptors/`
+- `~40` `public sealed record` / `internal sealed class` / `public sealed class` declarations in `src/Bifrost/{Builders,Definitions,Steps}/` and `src/Bifrost.Ontology/Descriptors/`
 - Exactly `1` `public abstract record` in scope (audited and intentional)
-- `src/Strategos/Builders/Workflow.cs:25` — entry point is `static class Workflow<TState>`, not extendable
-- `src/Strategos/Steps/StepResult.cs:26` — `public sealed record StepResult<TState>`
-- `src/Strategos.Ontology/Descriptors/` — descriptor types in the sealed-by-default scan (not `OntologyStubGenerator`, which is MCP hosting)
+- `src/Bifrost/Builders/Workflow.cs:25` — entry point is `static class Workflow<TState>`, not extendable
+- `src/Bifrost/Steps/StepResult.cs:26` — `public sealed record StepResult<TState>`
+- `src/Bifrost.Ontology/Descriptors/` — descriptor types in the sealed-by-default scan (not `OntologyStubGenerator`, which is MCP hosting)
 
 ## Cross-cutting overlap
 
@@ -31,7 +31,7 @@ Extension is expressed through composition — interfaces, fluent extension meth
 
 ## Severity guide
 
-- **HIGH:** A `public class` (non-`sealed`) lands in `Strategos/Builders/` or `Strategos.Ontology/Descriptors/`, and the SG path that targets that type has not been audited for override-safety.
+- **HIGH:** A `public class` (non-`sealed`) lands in `Bifrost/Builders/` or `Bifrost.Ontology/Descriptors/`, and the SG path that targets that type has not been audited for override-safety.
 - **MEDIUM:** A new public type is added but accidentally non-sealed; trivial to fix before ship, but a contract change once shipped.
 - **LOW:** An `internal class` is left non-sealed (no consumer impact, but tighter is better).
 
@@ -40,7 +40,7 @@ Extension is expressed through composition — interfaces, fluent extension meth
 **Violation:**
 
 ```csharp
-// src/Strategos/Builders/WorkflowBuilder.cs
+// src/Bifrost/Builders/WorkflowBuilder.cs
 public class WorkflowBuilder<TState> : IWorkflowBuilder<TState>   // not sealed
 {
     public virtual IWorkflowBuilder<TState> Then(...) { /* ... */ }

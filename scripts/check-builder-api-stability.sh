@@ -4,7 +4,7 @@
 #
 # #51 builder API-stability gate (PR-B), task T11 — fail-closed CI step.
 #
-# Builds src/Strategos with Microsoft.CodeAnalysis.PublicApiAnalyzers. The
+# Builds src/Bifrost with Microsoft.CodeAnalysis.PublicApiAnalyzers. The
 # historical 7 Strategos.Builders entrypoints remain the downstream mirror's
 # named subset. The local allowlist also covers the 3 continuation interfaces
 # changed by #167, WorkflowActionReference, its StepDefinition carrier,
@@ -17,17 +17,17 @@
 # message being stable). Exit non-zero so CI fails closed.
 #
 # Usage: check-builder-api-stability.sh [project.csproj ...]
-#   With no arguments the gate builds src/Strategos/Strategos.csproj only (the
+#   With no arguments the gate builds src/Bifrost/Strategos.csproj only (the
 #   historical default). Pass several projects to gate each baseline in turn;
 #   the first failing project ends the run with its exit status. CI passes
-#   both src/Strategos and src/Strategos.Ontology, because the Ontology
+#   both src/Bifrost and src/Bifrost.Ontology, because the Ontology
 #   package publishes its own PublicAPI.*.txt baseline that the exarchos
 #   mirror also consumes.
 # -----------------------------------------------------------------------
 set -uo pipefail
 
 if [ $# -eq 0 ]; then
-  set -- src/Strategos/Strategos.csproj
+  set -- src/Bifrost/Strategos.csproj
 fi
 
 # The verbatim remediation protocol. Keep this string byte-for-byte stable:

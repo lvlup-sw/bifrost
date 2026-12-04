@@ -33,7 +33,7 @@ TypeSpec enum with **snake_case** wire names (`typecheck | lint | scoped_test | 
 Snake_case deviates from #150's illustrative kebab list deliberately: existing wire enum casings are snake_case/camelCase (nothing kebab), and `ForkTrigger` (DR-8) is snake_case by issue text — one casing feeds the shared Zod consumer.
 
 **Acceptance criteria:**
-- `GateClass` model exists in a new `.tsp` under `src/Strategos.Contracts/`, imported from `main.tsp`; `tsp compile` + codegen emit the JSON Schema and the C# enum with snake_case wire values.
+- `GateClass` model exists in a new `.tsp` under `src/Bifrost.Platform.Contracts/`, imported from `main.tsp`; `tsp compile` + codegen emit the JSON Schema and the C# enum with snake_case wire values.
 - An unclassified gate is unrepresentable: `GateDeclaration.class` is non-optional and enum-typed in both projections.
 - `ZodConsumabilityTests` / cross-product round-trip covers the new schema file.
 - Member-list freeze: the proposal comment on #150 (tagging basileus#392 + exarchos#1646) is posted before implementation starts; absent objection by implementation start, the list above is the timeboxed default — later additions follow the DR-18 enum-evolution policy.
@@ -244,18 +244,18 @@ DR-1/2/3 + DR-8 + DR-16/17 wire shapes land first (unblocks basileus #392 and ex
 
 ## Integration Points
 
-- `src/Strategos.Contracts/main.tsp` + new `.tsp` models — gate family, fork trigger/declaration/occurrence, abstention union, abstained event, approval `hasContext` marker
-- `src/Strategos.Contracts/Workflow/WorkflowDefinitionV1.tsp` + `Structural.tsp` + `ApprovalFailureConfig.tsp` — additive `gates`, `gateId`, `DiagnosticForkDefinition`, `hasContext`
-- `src/Strategos.Contracts/Diagnostics/AgwfCatalog.tsp` — AGWF023+ allocations
-- `src/Strategos.Contracts/SchemaDiff/JsonSchemaDiff.cs` + `scripts/contracts-schema-diff.mjs` — enum awareness (DR-18)
-- `src/Strategos/Contracts/WorkflowDefinitionProjection.cs` — fork-edge export + lossiness markers
-- `src/Strategos/Builders/` (`StepConfigurationBuilder.cs`, new fork-edge builder) — DR-6/7
-- `src/Strategos.Generators/Helpers/StepExtractor.cs` (`ParseLoopBody` :450 / `ParseLoopBodyWithContext` :500), `Models/LoopModel.cs`, `Models/WorkflowModel.cs` — DR-5, fork-edge model
-- `src/Strategos.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `StepCompletedHandlerEmitter.cs`, `SagaCompensationComponentEmitter.cs`, `EventsEmitter.cs` — DR-4/9 lowering + events
-- `src/Strategos.Generators/WorkflowIncrementalGenerator.cs` + new `Import/` (DTO twins, reader, resolver, bridge) — AdditionalFiles front-end, AGWF022 update, new diagnostics
-- `src/Strategos.Generators.Tests/Parity/StepConfigParityTests.cs` + `Diagnostics/DeclaredButInertTests.cs` — parity moves
-- `src/Strategos.Tests/FixtureExport/` + `Strategos.Generators.Behavioral.Tests/` — DR-15 round-trip gate, source twins, import-fixture family
-- `src/Strategos.Ontology.MCP/` (union + composer + sink beside `QueryResultUnion.cs`), `src/Strategos.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` (sink wiring) — DR-11/17
+- `src/Bifrost.Platform.Contracts/main.tsp` + new `.tsp` models — gate family, fork trigger/declaration/occurrence, abstention union, abstained event, approval `hasContext` marker
+- `src/Bifrost.Platform.Contracts/Workflow/WorkflowDefinitionV1.tsp` + `Structural.tsp` + `ApprovalFailureConfig.tsp` — additive `gates`, `gateId`, `DiagnosticForkDefinition`, `hasContext`
+- `src/Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp` — AGWF023+ allocations
+- `src/Bifrost.Platform.Contracts/SchemaDiff/JsonSchemaDiff.cs` + `scripts/contracts-schema-diff.mjs` — enum awareness (DR-18)
+- `src/Bifrost/Contracts/WorkflowDefinitionProjection.cs` — fork-edge export + lossiness markers
+- `src/Bifrost/Builders/` (`StepConfigurationBuilder.cs`, new fork-edge builder) — DR-6/7
+- `src/Bifrost.Generators/Helpers/StepExtractor.cs` (`ParseLoopBody` :450 / `ParseLoopBodyWithContext` :500), `Models/LoopModel.cs`, `Models/WorkflowModel.cs` — DR-5, fork-edge model
+- `src/Bifrost.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs`, `StepCompletedHandlerEmitter.cs`, `SagaCompensationComponentEmitter.cs`, `EventsEmitter.cs` — DR-4/9 lowering + events
+- `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs` + new `Import/` (DTO twins, reader, resolver, bridge) — AdditionalFiles front-end, AGWF022 update, new diagnostics
+- `src/Bifrost.Generators.Tests/Parity/StepConfigParityTests.cs` + `Diagnostics/DeclaredButInertTests.cs` — parity moves
+- `src/Bifrost.Tests/FixtureExport/` + `Bifrost.Generators.Behavioral.Tests/` — DR-15 round-trip gate, source twins, import-fixture family
+- `src/Bifrost.Ontology.MCP/` (union + composer + sink beside `QueryResultUnion.cs`), `src/Bifrost.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` (sink wiring) — DR-11/17
 - `PublicAPI.Unshipped.txt` per touched project (bootstrapped for the three ontology projects) + `docs/deferred-features.md` + CHANGELOG
 
 ## Exploration
@@ -332,7 +332,7 @@ Contracts-track tasks (001–006, 024) serialize — they all touch `main.tsp` a
 Author the `GateClass` closed enum as a TypeSpec model and regenerate the contracts projections so both runtimes consume one typed gate identity.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-1
-**Files:** `src/Strategos.Contracts/Gates/GateClass.tsp` (new), `src/Strategos.Contracts/main.tsp`, regenerated `schemas/` + `Generated/`, `src/Strategos.Contracts.Tests/Gates/GateClassSchemaTests.cs` (new)
+**Files:** `src/Bifrost.Platform.Contracts/Gates/GateClass.tsp` (new), `src/Bifrost.Platform.Contracts/main.tsp`, regenerated `schemas/` + `Generated/`, `src/Bifrost.Platform.Contracts.Tests/Gates/GateClassSchemaTests.cs` (new)
 **Verification:** `TspCompileTests`-family compile pass; emitted C# enum carries snake_case `[JsonStringEnumMemberName]` values (shape test); `ZodConsumabilityTests` extended to the new schema; integration: cross-product round-trip script green. Preconditions: the #150 member-list proposal comment is posted (timeboxed default = DR-1 list).
 **Dependencies:** None · **Parallelizable:** Yes (vs tracks G/O/tooling; serial within contracts track)
 
@@ -341,7 +341,7 @@ Author the `GateClass` closed enum as a TypeSpec model and regenerate the contra
 Add the `GateDeclaration` record with its optional measured-reliability annotation — provenance-required, sealed, immutable — plus the corpus zero-reliability assertion (the import-channel rejection lands in task 018).
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-2
-**Files:** `src/Strategos.Contracts/Gates/GateDeclaration.tsp` (new), regenerated projections, `src/Strategos.Contracts.Tests/Gates/GateDeclarationSchemaTests.cs` (new; schema-required `source`, sealed/init shape via `EmitterShapeTests`), `src/Strategos.Tests/` (fixture corpus asserts zero reliability blocks)
+**Files:** `src/Bifrost.Platform.Contracts/Gates/GateDeclaration.tsp` (new), regenerated projections, `src/Bifrost.Platform.Contracts.Tests/Gates/GateDeclarationSchemaTests.cs` (new; schema-required `source`, sealed/init shape via `EmitterShapeTests`), `src/Bifrost.Tests/` (fixture corpus asserts zero reliability blocks)
 **Verification:** scoped tests + kill-probe; `JsonSchemaDiff` NON-BREAKING assertion; integration: corpus re-validation.
 **Dependencies:** 001 · **Parallelizable:** No (contracts track)
 
@@ -350,7 +350,7 @@ Add the `GateDeclaration` record with its optional measured-reliability annotati
 Extend the workflow wire IR with optional `gates` and `gateId` so gate declarations flow through the shared IR to both runtimes from birth; document the dangling-`gateId` semantic rule for schema-only consumers.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-3
-**Files:** `src/Strategos.Contracts/Workflow/WorkflowDefinitionV1.tsp`, `Workflow/StepDefinition.tsp`, `src/Strategos.Contracts.Tests/Workflow/GateSlotSchemaTests.cs` (new), `src/Strategos.Contracts/README.md` (semantic-rule note for Zod consumers), regenerated projections
+**Files:** `src/Bifrost.Platform.Contracts/Workflow/WorkflowDefinitionV1.tsp`, `Workflow/StepDefinition.tsp`, `src/Bifrost.Platform.Contracts.Tests/Workflow/GateSlotSchemaTests.cs` (new), `src/Bifrost.Platform.Contracts/README.md` (semantic-rule note for Zod consumers), regenerated projections
 **Verification:** scoped tests + kill-probe; `JsonSchemaDiff` NON-BREAKING; existing #53 fixtures re-validate byte-unchanged; integration suite over Contracts.Tests. (Dangling-`gateId` rejection is import-side — task 018.)
 **Dependencies:** 002 · **Parallelizable:** No (contracts track)
 
@@ -359,7 +359,7 @@ Extend the workflow wire IR with optional `gates` and `gateId` so gate declarati
 Author the closed `ForkTrigger` enum (declaration side) and the `ForkOccurrence` runtime-payload model (occurrence side) with a versioned schema marker admitting a future `exploratory` member additively.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-8
-**Files:** `src/Strategos.Contracts/Workflow/ForkTrigger.tsp` (new), `src/Strategos.Contracts/Events/ForkOccurrence.tsp` (new), version marker + evolution doc-comment, `src/Strategos.Contracts.Tests/Workflow/ForkTriggerSchemaTests.cs` (new; occurrence missing required evidence fields fails schema), regenerated projections
+**Files:** `src/Bifrost.Platform.Contracts/Workflow/ForkTrigger.tsp` (new), `src/Bifrost.Platform.Contracts/Events/ForkOccurrence.tsp` (new), version marker + evolution doc-comment, `src/Bifrost.Platform.Contracts.Tests/Workflow/ForkTriggerSchemaTests.cs` (new; occurrence missing required evidence fields fails schema), regenerated projections
 **Verification:** scoped tests + kill-probe; schema version marker asserted; Zod consumability; `JsonSchemaDiff` NON-BREAKING.
 **Dependencies:** 003 · **Parallelizable:** No (contracts track)
 
@@ -368,7 +368,7 @@ Author the closed `ForkTrigger` enum (declaration side) and the `ForkOccurrence`
 Add the `DiagnosticForkDefinition` structural shape (permitted triggers + evidence-ref schema + `maxForks` + compensation seed moniker) to the workflow wire IR as an additive, moniker-only contract (INV-8).
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-10 (wire half)
-**Files:** `src/Strategos.Contracts/Workflow/Structural.tsp` (or new `.tsp`), `WorkflowDefinitionV1.tsp` additive slot, `src/Strategos.Contracts.Tests/Workflow/DiagnosticForkSchemaTests.cs` (new; INV-8: monikers only — no CLR-type-shaped fields)
+**Files:** `src/Bifrost.Platform.Contracts/Workflow/Structural.tsp` (or new `.tsp`), `WorkflowDefinitionV1.tsp` additive slot, `src/Bifrost.Platform.Contracts.Tests/Workflow/DiagnosticForkSchemaTests.cs` (new; INV-8: monikers only — no CLR-type-shaped fields)
 **Verification:** scoped tests + kill-probe; `JsonSchemaDiff` NON-BREAKING.
 **Dependencies:** 004 · **Parallelizable:** No (contracts track)
 
@@ -377,7 +377,7 @@ Add the `DiagnosticForkDefinition` structural shape (permitted triggers + eviden
 Author the abstention response union and the `ontology.abstained` event envelope (with the server-side-emission clause in its doc-comment) as Contracts TypeSpec models on the discriminated-union emission path.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-16 (twin half), DR-17 (event shape)
-**Files:** `src/Strategos.Contracts/Ontology/AbstentionResponse.tsp` (new — union via const-discriminator pattern), `Events/OntologyAbstained.tsp` (new), `main.tsp`, regenerated projections, `src/Strategos.Contracts.Tests/Ontology/AbstentionUnionSchemaTests.cs` (new; Zod consumability)
+**Files:** `src/Bifrost.Platform.Contracts/Ontology/AbstentionResponse.tsp` (new — union via const-discriminator pattern), `Events/OntologyAbstained.tsp` (new), `main.tsp`, regenerated projections, `src/Bifrost.Platform.Contracts.Tests/Ontology/AbstentionUnionSchemaTests.cs` (new; Zod consumability)
 **Verification:** scoped tests + kill-probe; discriminated-union emission shape (`[JsonPolymorphic]` abstract record) asserted; `JsonSchemaDiff` NON-BREAKING.
 **Dependencies:** 005 (main.tsp serialization only) · **Parallelizable:** No (contracts track)
 
@@ -386,7 +386,7 @@ Author the abstention response union and the `ontology.abstained` event envelope
 Fix the replace-not-merge latent bug so confidence configuration composes with other setters in either order.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-6
-**Files:** `src/Strategos/Builders/StepConfigurationBuilder.cs`, both-orders regression tests in `src/Strategos.Tests/`
+**Files:** `src/Bifrost/Builders/StepConfigurationBuilder.cs`, both-orders regression tests in `src/Bifrost.Tests/`
 **Verification:** scoped tests + `check_test_adequacy` kill-probe.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -395,7 +395,7 @@ Fix the replace-not-merge latent bug so confidence configuration composes with o
 Lower fork-path `RequireConfidence`/`OnLowConfidence` into the generated fork handlers, mirroring the top-level confidence gate reference implementation.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-4
-**Files:** `src/Strategos.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs` (+ fork emitters), `src/Strategos.Generators.Behavioral.Tests/ForkPathConfidenceTests.cs` (new behavioral proof), `Parity/StepConfigParityTests.cs` (2 entries → `Lowered`), `Diagnostics/DeclaredButInertTests.cs`, byte-unchanged SagaDocument regression guard
+**Files:** `src/Bifrost.Generators/Emitters/Saga/SagaStepHandlersEmitter.cs` (+ fork emitters), `src/Bifrost.Generators.Behavioral.Tests/ForkPathConfidenceTests.cs` (new behavioral proof), `Parity/StepConfigParityTests.cs` (2 entries → `Lowered`), `Diagnostics/DeclaredButInertTests.cs`, byte-unchanged SagaDocument regression guard
 **Verification:** real-host behavioral proof (below-threshold routes + `LowConfidenceRouted` appended in ES mode); kill-probe; full generator test suite.
 **Dependencies:** None · **Parallelizable:** Yes (before 013 on the fork emitters)
 
@@ -404,7 +404,7 @@ Lower fork-path `RequireConfidence`/`OnLowConfidence` into the generated fork ha
 Promote loop-body extraction from bare `StepInfo` to configured `StepModel`, keeping `FirstBodyStepName`/`LastBodyStepName` as computed projections (ForkPathModel precedent) so emitters compile unchanged.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-5 (IR half)
-**Files:** `src/Strategos.Generators/Helpers/StepExtractor.cs` (`ParseLoopBody` :450 / `ParseLoopBodyWithContext` :500), `Models/LoopModel.cs`, `Models/WorkflowModel.cs`, IR unit tests
+**Files:** `src/Bifrost.Generators/Helpers/StepExtractor.cs` (`ParseLoopBody` :450 / `ParseLoopBodyWithContext` :500), `Models/LoopModel.cs`, `Models/WorkflowModel.cs`, IR unit tests
 **Verification:** scoped generator unit tests (config reaches `StepModel.Confidence`) + kill-probe; existing generator suite green (emission unchanged until 010).
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -413,7 +413,7 @@ Promote loop-body extraction from bare `StepInfo` to configured `StepModel`, kee
 Parse loop-body configure lambdas and lower nested-`RepeatUntil` `OnLowConfidence` into the generated loop handlers, retiring the structurally-undiagnosable deferral.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-5 (lowering half)
-**Files:** loop condition/handler emitters, `src/Strategos.Generators.Behavioral.Tests/NestedRepeatUntilConfidenceTests.cs` (new behavioral proof), `StepConfigParityTests` (`OnLowConfidence(nested-RepeatUntil)` → `Lowered`), `docs/deferred-features.md`
+**Files:** loop condition/handler emitters, `src/Bifrost.Generators.Behavioral.Tests/NestedRepeatUntilConfidenceTests.cs` (new behavioral proof), `StepConfigParityTests` (`OnLowConfidence(nested-RepeatUntil)` → `Lowered`), `docs/deferred-features.md`
 **Verification:** real-host behavioral proof; kill-probe; AGWF022 diagnosability test for any remaining inert loop-body member.
 **Dependencies:** 009 · **Parallelizable:** No
 
@@ -422,7 +422,7 @@ Parse loop-body configure lambdas and lower nested-`RepeatUntil` `OnLowConfidenc
 Introduce the `AllowDiagnosticFork` builder surface expressing anchor, permitted triggers with their evidence-ref schema, compensation seed, and the `maxForks` bound.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-7
-**Files:** `src/Strategos/Builders/DiagnosticForkBuilder.cs` (new) + abstractions, `src/Strategos.Tests/Builders/DiagnosticForkBuilderTests.cs` (new; API-shape/required-parameter tests), compilation-refusal cases in `src/Strategos.Generators.Tests/` (existing Roslyn harness), `PublicAPI.Unshipped.txt`, sealed-type guard, XML lowering-contract docs
+**Files:** `src/Bifrost/Builders/DiagnosticForkBuilder.cs` (new) + abstractions, `src/Bifrost.Tests/Builders/DiagnosticForkBuilderTests.cs` (new; API-shape/required-parameter tests), compilation-refusal cases in `src/Bifrost.Generators.Tests/` (existing Roslyn harness), `PublicAPI.Unshipped.txt`, sealed-type guard, XML lowering-contract docs
 **Verification:** scoped tests + kill-probe; INV-4 nomenclature check against the invariants skill; parity-guard entries added in the same PR (no silent declared-but-inert).
 **Dependencies:** 004 (`ForkTrigger` contract type) · **Parallelizable:** Yes (after 004)
 
@@ -431,7 +431,7 @@ Introduce the `AllowDiagnosticFork` builder surface expressing anchor, permitted
 Model the fork edge in the generator IR and parse the new builder surface into it.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-9 (IR half)
-**Files:** `src/Strategos.Generators/Models/` (new model), `FluentDslParser.cs` + extractor for the new surface, IR unit tests
+**Files:** `src/Bifrost.Generators/Models/` (new model), `FluentDslParser.cs` + extractor for the new surface, IR unit tests
 **Verification:** scoped tests + kill-probe.
 **Dependencies:** 011 · **Parallelizable:** No
 
@@ -440,7 +440,7 @@ Model the fork edge in the generator IR and parse the new builder surface into i
 Emit fork handling, the `maxForks` + evidence-required guards, the `WorkflowForked` event (ForkOccurrence payload), and compensation seeding from the `DiagnosticForkModel` into the saga.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-9 (lowering half)
-**Files:** saga component emitters (`SagaStepHandlersEmitter.cs`, `SagaCompensationComponentEmitter.cs`), `EventsEmitter.cs` (`{Pascal}WorkflowForked`, ES-gated), `src/Strategos.Generators.Behavioral.Tests/DiagnosticForkLoweringTests.cs` (new; maxForks blocked→human escalation; fork-without-evidence refused; compensation composes with #140 merged trigger site), SagaDocument byte-unchanged guard
+**Files:** saga component emitters (`SagaStepHandlersEmitter.cs`, `SagaCompensationComponentEmitter.cs`), `EventsEmitter.cs` (`{Pascal}WorkflowForked`, ES-gated), `src/Bifrost.Generators.Behavioral.Tests/DiagnosticForkLoweringTests.cs` (new; maxForks blocked→human escalation; fork-without-evidence refused; compensation composes with #140 merged trigger site), SagaDocument byte-unchanged guard
 **Verification:** real-host behavioral proofs; kill-probe; full generator suite + Behavioral.Tests build (the real semantic check for generator output).
 **Dependencies:** 012, 008 (same emitter files) · **Parallelizable:** No
 
@@ -449,7 +449,7 @@ Emit fork handling, the `maxForks` + evidence-required guards, the `WorkflowFork
 Project the diagnostic fork edge through `ToContract()` and extend the fixture corpus with fork-edge fixtures.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-10 (projection half)
-**Files:** `src/Strategos/Contracts/WorkflowDefinitionProjection.cs`, `ProjectionExhaustivenessTests`/`ProjectionStepKindMappingTests`, `src/Strategos.Tests/FixtureExport/ForkEdgeFixtureTests.cs` (new fork-edge fixtures)
+**Files:** `src/Bifrost/Contracts/WorkflowDefinitionProjection.cs`, `ProjectionExhaustivenessTests`/`ProjectionStepKindMappingTests`, `src/Bifrost.Tests/FixtureExport/ForkEdgeFixtureTests.cs` (new fork-edge fixtures)
 **Verification:** scoped tests + kill-probe; `JsonSchemaDiff` NON-BREAKING; fixture corpus regenerates cleanly.
 **Dependencies:** 011, 005, 024 (shared projection file) · **Parallelizable:** No
 
@@ -458,7 +458,7 @@ Project the diagnostic fork edge through `ToContract()` and extend the fixture c
 Register the `AdditionalFiles` provider and wire the task-026 reader into the incremental generator with typed failure diagnostics for malformed input and `schemaVersion` skew.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-12 (ingestion half)
-**Files:** `src/Strategos.Generators/` (provider registration in `WorkflowIncrementalGenerator.cs`), `src/Strategos.Contracts/Diagnostics/AgwfCatalog.tsp` (malformed-input + version-skew diagnostics, next free AGWF ids) + regeneration, `src/Strategos.Generators.Tests/Import/WireIrReaderTests.cs` (new generator-driver tests: malformed JSON ⇒ diagnostic, `schemaVersion` ≠ "1.0" ⇒ diagnostic, never a crash)
+**Files:** `src/Bifrost.Generators/` (provider registration in `WorkflowIncrementalGenerator.cs`), `src/Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp` (malformed-input + version-skew diagnostics, next free AGWF ids) + regeneration, `src/Bifrost.Generators.Tests/Import/WireIrReaderTests.cs` (new generator-driver tests: malformed JSON ⇒ diagnostic, `schemaVersion` ≠ "1.0" ⇒ diagnostic, never a crash)
 **Verification:** scoped tests + kill-probe; incremental-generator cache test (JSON edit invalidates).
 **Dependencies:** 026 · **Parallelizable:** No
 
@@ -467,7 +467,7 @@ Register the `AdditionalFiles` provider and wire the task-026 reader into the in
 Resolve wire monikers to CLR step types against the compilation symbol table with stable diagnostics for miss and ambiguity.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-13
-**Files:** `src/Strategos.Generators/Import/WireMonikerResolver.cs` (new), `src/Strategos.Generators.Tests/Import/WireMonikerResolverTests.cs` (new), `AgwfCatalog.tsp` (unresolvable + ambiguous ids) + regeneration, analyzer tests (happy path, miss, deterministic ambiguity listing, CS0101-class duplicate coverage)
+**Files:** `src/Bifrost.Generators/Import/WireMonikerResolver.cs` (new), `src/Bifrost.Generators.Tests/Import/WireMonikerResolverTests.cs` (new), `AgwfCatalog.tsp` (unresolvable + ambiguous ids) + regeneration, analyzer tests (happy path, miss, deterministic ambiguity listing, CS0101-class duplicate coverage)
 **Verification:** scoped tests + kill-probe; INV-8 assertion (no CLR `Type` persisted into contract state).
 **Dependencies:** 015 · **Parallelizable:** No
 
@@ -476,7 +476,7 @@ Resolve wire monikers to CLR step types against the compilation symbol table wit
 Bridge the parsed wire IR into `WorkflowModel` so JSON-authored workflows lower through the identical saga emitters as C#-authored ones; gate-bearing definitions import with the saga unaffected.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-12 (bridge half), DR-3 (gates tolerated, saga unaffected)
-**Files:** `src/Strategos.Generators/Import/WireToModelBridge.cs` (new), `src/Strategos.Generators.Tests/Import/SingleLoweringPathGuardTests.cs` (new architecture guard), `src/Strategos.Generators.Behavioral.Tests/JsonWorkflowImportTests.cs` (new real-host proof; includes gate-bearing ≡ gate-free twin)
+**Files:** `src/Bifrost.Generators/Import/WireToModelBridge.cs` (new), `src/Bifrost.Generators.Tests/Import/SingleLoweringPathGuardTests.cs` (new architecture guard), `src/Bifrost.Generators.Behavioral.Tests/JsonWorkflowImportTests.cs` (new real-host proof; includes gate-bearing ≡ gate-free twin)
 **Verification:** real-host behavioral proof; kill-probe; full generator + Behavioral.Tests suites.
 **Dependencies:** 016, 009 (LoopModel shape), 012 (fork model importable) · **Parallelizable:** No
 
@@ -485,7 +485,7 @@ Bridge the parsed wire IR into `WorkflowModel` so JSON-authored workflows lower 
 Reject every runtime-bindable-behavior carrier (delegate step, branch point, loop, validation predicate, approval-with-context) and every semantic violation (dangling `gateId`, reliability-bearing gate declaration) with per-case stable diagnostics.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-14 (rejection half), DR-2 (import-channel machine-check), DR-3 (dangling `gateId`)
-**Files:** bridge rejection paths, `AgwfCatalog.tsp` (per-carrier + semantic ids) + regeneration, `docs/deferred-features.md` (re-binding deferrals → #100 follow-on), `src/Strategos.Generators.Tests/Import/ImportRejectionTests.cs` (new; each diagnostic names the construct + JSON path; no saga emitted)
+**Files:** bridge rejection paths, `AgwfCatalog.tsp` (per-carrier + semantic ids) + regeneration, `docs/deferred-features.md` (re-binding deferrals → #100 follow-on), `src/Bifrost.Generators.Tests/Import/ImportRejectionTests.cs` (new; each diagnostic names the construct + JSON path; no saga emitted)
 **Verification:** scoped tests + kill-probe.
 **Dependencies:** 017 · **Parallelizable:** No
 
@@ -494,7 +494,7 @@ Reject every runtime-bindable-behavior carrier (delegate step, branch point, loo
 Prove the two-bucket partition over the whole corpus (importable ⇒ equivalent; carrier-bearing ⇒ the specific rejection diagnostic; nothing in neither), with behavioral equivalence via hand-authored source twins and full-partition IR fidelity.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-15, DR-3 (gates import fixtures)
-**Files:** `src/Strategos.Tests/FixtureExport/RoundTripEquivalenceTests.cs` (new; partition + IR fidelity — if the generator's internal `WorkflowModel` is needed, home the test in `Strategos.Generators.Tests` or extend its IVT rather than widening generator visibility), `src/Strategos.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs` (new; per-family `[Workflow]` source twins), hand-authored import-fixture family (delegate, gates, reliability-bearing, dangling `gateId`, version skew), CI wiring alongside fixture-export tests
+**Files:** `src/Bifrost.Tests/FixtureExport/RoundTripEquivalenceTests.cs` (new; partition + IR fidelity — if the generator's internal `WorkflowModel` is needed, home the test in `Strategos.Generators.Tests` or extend its IVT rather than widening generator visibility), `src/Bifrost.Generators.Behavioral.Tests/RoundTripBehavioralTests.cs` (new; per-family `[Workflow]` source twins), hand-authored import-fixture family (delegate, gates, reliability-bearing, dangling `gateId`, version skew), CI wiring alongside fixture-export tests
 **Verification:** partition assertion (every fixture in exactly one bucket); twin behavioral equivalence per importable family; IR field-for-field fidelity across the importable partition; integration suite.
 **Dependencies:** 017, 018, 014 · **Parallelizable:** No
 
@@ -503,7 +503,7 @@ Prove the two-bucket partition over the whole corpus (importable ⇒ equivalent;
 Implement the closed abstention union (internal constructors) with `RecordRef` beside `QueryResultUnion`, and the `OntologyAnswerComposer` as the sole producer with retrieval-decided nulls; bootstrap PublicAPI tracking for the three ontology projects.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-11
-**Files:** new records + composer beside `QueryResultUnion.cs`, advertised output schema (`minItems: 1`), `src/Strategos.Ontology.MCP.Tests/AbstentionUnionTests.cs` (new; empty retrieval ⇒ `NoAnswerRecorded` + nearest records; empty-citation refusal; internal-ctor enforcement), PublicAPI tracking bootstrapped for `Strategos.Ontology`/`.MCP`/`.MCP.Hosting` + `PublicAPI.Unshipped.txt`, sealed-type guard
+**Files:** new records + composer beside `QueryResultUnion.cs`, advertised output schema (`minItems: 1`), `src/Bifrost.Ontology.MCP.Tests/AbstentionUnionTests.cs` (new; empty retrieval ⇒ `NoAnswerRecorded` + nearest records; empty-citation refusal; internal-ctor enforcement), PublicAPI tracking bootstrapped for `Strategos.Ontology`/`.MCP`/`.MCP.Hosting` + `PublicAPI.Unshipped.txt`, sealed-type guard
 **Verification:** scoped tests + kill-probe; discriminator emission test; INV-8 (string identity pair, no CLR types); dependency-set unchanged (no Contracts reference).
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -512,7 +512,7 @@ Implement the closed abstention union (internal constructors) with `RecordRef` b
 Add the minimal `IOntologyAuditSink` abstraction (no-op default) beside the composer and emit the abstained record on every `NoAnswerRecorded` production — MCP-hosted or direct — with hosting wiring a concrete sink.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-17 (emission half)
-**Files:** `src/Strategos.Ontology.MCP/` (sink abstraction + composer emission), `src/Strategos.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` (wiring), `src/Strategos.Ontology.MCP.Tests/AbstainedEmissionTests.cs` (new; direct composer use), `src/Strategos.Ontology.MCP.Hosting.Tests/AbstainedEmissionHostingTests.cs` (new; MCP entry), `PublicAPI.Unshipped.txt`
+**Files:** `src/Bifrost.Ontology.MCP/` (sink abstraction + composer emission), `src/Bifrost.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` (wiring), `src/Bifrost.Ontology.MCP.Tests/AbstainedEmissionTests.cs` (new; direct composer use), `src/Bifrost.Ontology.MCP.Hosting.Tests/AbstainedEmissionHostingTests.cs` (new; MCP entry), `PublicAPI.Unshipped.txt`
 **Verification:** scoped tests + kill-probe; integration across the hosting seam; `IsAotCompatible` + dependency-set unchanged assertions; payload carries counts, not record contents; `Strategos.Ontology` core diff is empty.
 **Dependencies:** 020 · **Parallelizable:** No
 
@@ -521,7 +521,7 @@ Add the minimal `IOntologyAuditSink` abstraction (no-op default) beside the comp
 Pin C#-union ↔ Contracts-schema parity mechanically on both halves: union arms against the response schema, and the hosting-mapped abstained payload against the `OntologyAbstained` event schema — red on drift in either direction.
 **Risk Tier:** medium · **Boundary Touching:** true
 **Implements:** DR-16 (parity half)
-**Files:** `src/Strategos.Ontology.MCP.Tests/AbstentionSchemaConformanceTests.cs` (new; serializes both union arms + edge cases against the Contracts-emitted JSON Schema), `src/Strategos.Ontology.MCP.Hosting.Tests/AbstainedPayloadConformanceTests.cs` (new; event-half parity)
+**Files:** `src/Bifrost.Ontology.MCP.Tests/AbstentionSchemaConformanceTests.cs` (new; serializes both union arms + edge cases against the Contracts-emitted JSON Schema), `src/Bifrost.Ontology.MCP.Hosting.Tests/AbstainedPayloadConformanceTests.cs` (new; event-half parity)
 **Verification:** scoped tests + kill-probe (mutate one side ⇒ red).
 **Dependencies:** 006, 021 · **Parallelizable:** Yes (after both)
 
@@ -539,7 +539,7 @@ Sweep the bundle close-out — Contracts version bump, CHANGELOG, deferred-featu
 Add the `hasContext` approval marker to the wire (additive), emit it (and verify presence rules for branch/loop/validation carriers) from the projection, and pin a parity-style exhaustiveness guard pairing every projection drop-site with its marker or presence rule.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-14 (marking half)
-**Files:** `src/Strategos.Contracts/Workflow/ApprovalFailureConfig.tsp` (additive `hasContext`), regenerated projections, `src/Strategos/Contracts/WorkflowDefinitionProjection.cs` (marker emission), `src/Strategos.Tests/Contracts/LossinessMarkerTests.cs` (new; drop-site ↔ marker/presence exhaustiveness guard)
+**Files:** `src/Bifrost.Platform.Contracts/Workflow/ApprovalFailureConfig.tsp` (additive `hasContext`), regenerated projections, `src/Bifrost/Contracts/WorkflowDefinitionProjection.cs` (marker emission), `src/Bifrost.Tests/Contracts/LossinessMarkerTests.cs` (new; drop-site ↔ marker/presence exhaustiveness guard)
 **Verification:** scoped tests + kill-probe; `JsonSchemaDiff` NON-BREAKING; corpus regenerates (context-bearing approval fixtures now carry the marker).
 **Dependencies:** 006 (contracts track tail) · **Parallelizable:** No (contracts track; precedes 014 on the shared projection file)
 
@@ -548,7 +548,7 @@ Add the `hasContext` approval marker to the wire (additive), emit it (and verify
 Teach the schema differ and its CI driver to classify enum-member removal/rename as BREAKING and addition as flagged NOTICE, per the DR-18 evolution policy; pin the strict-converter `JsonException` posture.
 **Risk Tier:** medium · **Boundary Touching:** false
 **Implements:** DR-18 (machine-verification half)
-**Files:** `src/Strategos.Contracts/SchemaDiff/JsonSchemaDiff.cs`, `scripts/contracts-schema-diff.mjs`, `src/Strategos.Contracts.Tests/Pipeline/SchemaDiffTests.cs` (removal/rename/addition cases), strict-converter unknown-member test
+**Files:** `src/Bifrost.Platform.Contracts/SchemaDiff/JsonSchemaDiff.cs`, `scripts/contracts-schema-diff.mjs`, `src/Bifrost.Platform.Contracts.Tests/Pipeline/SchemaDiffTests.cs` (removal/rename/addition cases), strict-converter unknown-member test
 **Verification:** scoped tests + kill-probe; CI driver dry-run over the current schema set stays green.
 **Dependencies:** None · **Parallelizable:** Yes
 
@@ -557,7 +557,7 @@ Teach the schema differ and its CI driver to classify enum-member removal/rename
 Hand-author the internal wire-DTO twins and the vendored minimal JSON reader inside the isolated netstandard2.0 generator (zero analyzer package dependencies), schema-pinned from the net-current test project.
 **Risk Tier:** high · **Boundary Touching:** true
 **Implements:** DR-12 (ingestion mechanism)
-**Files:** `src/Strategos.Generators/Import/WireDtos.cs` (new; netstandard2.0-safe twins), `src/Strategos.Generators/Import/MinimalJsonReader.cs` (new; vendored, dependency-free), `src/Strategos.Generators.Tests/Import/WireDtoSchemaConformanceTests.cs` (new; twins validated against the Contracts-emitted JSON Schema — drift in either direction fails)
+**Files:** `src/Bifrost.Generators/Import/WireDtos.cs` (new; netstandard2.0-safe twins), `src/Bifrost.Generators/Import/MinimalJsonReader.cs` (new; vendored, dependency-free), `src/Bifrost.Generators.Tests/Import/WireDtoSchemaConformanceTests.cs` (new; twins validated against the Contracts-emitted JSON Schema — drift in either direction fails)
 **Verification:** scoped tests + kill-probe; generator packaging unchanged (no new analyzer dependencies — packaging test); conformance test red on either-direction drift.
 **Dependencies:** 006, 024 (twins must include the `hasContext` marker from birth — avoids a known-red conformance window) · **Parallelizable:** Yes (after contracts track)
 

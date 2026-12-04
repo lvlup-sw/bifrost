@@ -229,14 +229,14 @@ Normative list — reviewers should reject any task that touches an item below.
 
 All tests use TUnit with NSubstitute (existing convention). Descriptor-name dispatch is tested at the builder, graph, expression, query, and provider layers. TUnit invocation: `dotnet test -- --treenode-filter "/*/*/*/TestName"` per the established convention.
 
-### 5.1 Builder-layer tests (`Strategos.Ontology.Tests/Builder/`)
+### 5.1 Builder-layer tests (`Bifrost.Ontology.Tests/Builder/`)
 
 - `ObjectTypeBuilder_with_explicit_name_uses_explicit_name` — `Object<T>("custom_name", ...)` produces a descriptor with `Name == "custom_name"`
 - `ObjectTypeBuilder_without_explicit_name_uses_typeof_T_name` — regression guard for default behavior
 - `ObjectTypeBuilder_with_explicit_name_validates_identifier_regex` — `Object<T>("has spaces", ...)` throws `ArgumentException`
 - `ObjectTypeBuilder_with_null_explicit_name_falls_back_to_default` — `Object<T>(null, ...)` is equivalent to `Object<T>(...)`
 
-### 5.2 Graph-freeze tests (`Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs`)
+### 5.2 Graph-freeze tests (`Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs`)
 
 - `GraphBuilder_allows_same_clr_type_under_distinct_names_in_same_domain` — multi-registration succeeds when names differ
 - `GraphBuilder_raises_AONT040_when_same_descriptor_name_registered_twice` — explicit diagnostic replaces today's implicit `ArgumentException`
@@ -246,7 +246,7 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 - `GraphBuilder_allows_multi_registered_leaf_type_without_links` — positive case: `SemanticDocument` registered twice with no structural link references succeeds
 - `GraphBuilder_exposes_ObjectTypeNamesByType_reverse_index` — single-registration and multi-registration both populate correctly
 
-### 5.3 Expression-tree tests (`Strategos.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`)
+### 5.3 Expression-tree tests (`Bifrost.Ontology.Tests/ObjectSets/ObjectSetExpressionTests.cs`)
 
 - `RootExpression_requires_ObjectTypeName_in_constructor` — cannot construct without descriptor name
 - `FilterExpression_RootObjectTypeName_walks_to_source_root` — walk-to-root correctness
@@ -257,7 +257,7 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 - `TraverseLinkExpression_RootObjectTypeName_returns_linked_type_name` — override behavior; guarded by Option X single-registration invariant
 - `ComposedExpression_Root_Filter_Similarity_returns_correct_name` — end-to-end: `GetObjectSet("trading").Where(...).SimilarTo("q")` walks to `"trading"`
 
-### 5.4 Query-service tests (`Strategos.Ontology.Tests/Query/OntologyQueryServiceTests.cs`)
+### 5.4 Query-service tests (`Bifrost.Ontology.Tests/Query/OntologyQueryServiceTests.cs`)
 
 - `GetObjectSet_threads_descriptor_name_into_RootExpression` — the core dispatch-correctness test; the regression guard against #31 reappearing
 - `GetObjectSet_unknown_name_throws_KeyNotFoundException` — existing behavior preserved
@@ -266,13 +266,13 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 - `GetObjectTypeNames_returns_single_entry_for_single_registered_type`
 - `GetObjectTypeNames_returns_empty_list_for_unregistered_type`
 
-### 5.5 InMemory provider tests (`Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`)
+### 5.5 InMemory provider tests (`Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`)
 
 - `InMemoryProvider_partitions_by_descriptor_name_not_clr_type` — seed `SemanticDocument` under name "trading_documents"; query under name "knowledge_documents"; assert empty result
 - `InMemoryProvider_default_seed_uses_typeof_T_name` — regression guard for existing test code
 - `InMemoryProvider_similarity_search_dispatches_by_descriptor_name` — end-to-end: seed under two distinct names, run `SimilarTo` on each, verify distinct result sets
 
-### 5.6 PgVector provider tests — reads (`Strategos.Ontology.Npgsql.Tests/`)
+### 5.6 PgVector provider tests — reads (`Bifrost.Ontology.Npgsql.Tests/`)
 
 - `PgVectorProvider_ExecuteSimilarityAsync_uses_descriptor_name_from_expression` — SQL generation asserts the `FROM` clause is `trading_documents`, not `semantic_document`
 - `PgVectorProvider_ExecuteAsync_uses_descriptor_name_from_expression` — non-similarity path
@@ -282,7 +282,7 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 
 ### 5.7 Write-path tests — `IObjectSetWriter` descriptor-name overloads
 
-**`Strategos.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new file):**
+**`Bifrost.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs` (new file):**
 
 - `InMemoryWriter_StoreAsync_default_overload_uses_typeof_T_name` — backwards-compat regression guard
 - `InMemoryWriter_StoreAsync_explicit_name_overload_uses_supplied_name` — new overload threads through correctly
@@ -290,7 +290,7 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 - `InMemoryWriter_StoreAsync_default_overload_throws_when_type_has_multiple_registrations` — safety check: default overload refuses to silently guess for multi-registered types (when graph is present)
 - `InMemoryWriter_StoreAsync_default_overload_falls_back_to_typeof_T_name_when_graph_absent` — unit-test-mode fallback
 
-**`Strategos.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`:**
+**`Bifrost.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`:**
 
 - `PgVectorProvider_StoreAsync_explicit_name_writes_to_named_table` — SQL generation asserts `INSERT INTO trading_documents`
 - `PgVectorProvider_StoreBatchAsync_explicit_name_uses_COPY_to_named_table` — COPY target table assertion
@@ -298,7 +298,7 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 - `PgVectorProvider_StoreAsync_default_overload_resolves_via_graph_reverse_index` — graph-backed single-registration resolution
 - `PgVectorProvider_StoreAsync_default_overload_throws_with_diagnostic_when_type_has_multiple_registrations` — safety check with clear error message
 
-**`Strategos.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`:**
+**`Bifrost.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`:**
 
 - `IngestionPipeline_WriteTo_with_descriptor_name_threads_name_into_StoreBatchAsync` — pipeline builder overload plumbs the name through
 - `IngestionPipeline_WriteTo_without_descriptor_name_calls_default_StoreBatchAsync` — backwards-compat for existing pipeline tests
@@ -348,15 +348,15 @@ All tests use TUnit with NSubstitute (existing convention). Descriptor-name disp
 
 ### Current implementation (call sites touched)
 
-- `src/Strategos.Ontology/Builder/OntologyBuilder.cs:18` — `Object<T>` entry point
-- `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs:136` — descriptor name construction
-- `src/Strategos.Ontology/OntologyGraphBuilder.cs:59-61` — graph key and duplicate detection
-- `src/Strategos.Ontology/ObjectSets/ObjectSetExpression.cs:24` — `RootExpression`
-- `src/Strategos.Ontology/ObjectSets/ObjectSet.cs:22-33` — ObjectSet constructors
-- `src/Strategos.Ontology/Query/OntologyQueryService.cs:49-68` — the discard site
-- `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs:21` — partition key
-- `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs:60` — dispatch site
-- `src/Strategos.Ontology.Npgsql/Internal/TypeMapper.cs:53` — `GetTableName<T>()` removal
+- `src/Bifrost.Ontology/Builder/OntologyBuilder.cs:18` — `Object<T>` entry point
+- `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs:136` — descriptor name construction
+- `src/Bifrost.Ontology/OntologyGraphBuilder.cs:59-61` — graph key and duplicate detection
+- `src/Bifrost.Ontology/ObjectSets/ObjectSetExpression.cs:24` — `RootExpression`
+- `src/Bifrost.Ontology/ObjectSets/ObjectSet.cs:22-33` — ObjectSet constructors
+- `src/Bifrost.Ontology/Query/OntologyQueryService.cs:49-68` — the discard site
+- `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs:21` — partition key
+- `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs:60` — dispatch site
+- `src/Bifrost.Ontology.Npgsql/Internal/TypeMapper.cs:53` — `GetTableName<T>()` removal
 
 ### Downstream (not modified in this PR)
 

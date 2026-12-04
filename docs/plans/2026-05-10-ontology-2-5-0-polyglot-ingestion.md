@@ -33,7 +33,7 @@ PR-B depends on PR-A being merged.
 ## Conventions
 
 - Test naming: `Method_Scenario_Outcome` (e.g., `Build_IngestedDescriptorWithActions_ThrowsAONT205`).
-- Test framework: TUnit (Strategos convention). Invocation: `dotnet test src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
+- Test framework: TUnit (Strategos convention). Invocation: `dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
 - Each task: [RED] failing test → [GREEN] minimum code → [REFACTOR] if needed.
 - File paths absolute from repo root.
 
@@ -46,9 +46,9 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-6
 **Phase:** RED → GREEN
 
-1. [RED] Add test `DescriptorSource_DefaultValue_IsHandAuthored` to `src/Strategos.Ontology.Tests/Descriptors/DescriptorSourceTests.cs` asserting `default(DescriptorSource) == DescriptorSource.HandAuthored`.
+1. [RED] Add test `DescriptorSource_DefaultValue_IsHandAuthored` to `src/Bifrost.Ontology.Tests/Descriptors/DescriptorSourceTests.cs` asserting `default(DescriptorSource) == DescriptorSource.HandAuthored`.
    - Expected failure: `DescriptorSource` does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Descriptors/DescriptorSource.cs` with enum: `HandAuthored = 0, Ingested = 1`.
+2. [GREEN] Create `src/Bifrost.Ontology/Descriptors/DescriptorSource.cs` with enum: `HandAuthored = 0, Ingested = 1`.
 
 **Dependencies:** None
 **Parallelizable:** Yes
@@ -59,12 +59,12 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-1
 **Phase:** RED → GREEN → REFACTOR
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Descriptors/ObjectTypeDescriptorPolyglotTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Descriptors/ObjectTypeDescriptorPolyglotTests.cs`:
    - `Ctor_HandAuthoredDefault_LanguageIdIsDotnet` — descriptor built via existing positional ctor `(Name, ClrType, DomainName)` has `LanguageId == "dotnet"`.
    - `Ctor_IngestedDescriptor_AcceptsNullClrTypeAndSymbolKey` — descriptor built with `SymbolKey != null, ClrType == null` compiles and round-trips.
    - `Ctor_BothNull_ThrowsInvalidOperationException` — descriptor with `ClrType == null` and `SymbolKey == null` throws at construction with message naming the invariant.
    - Expected failure: properties do not exist; positional ctor still requires `Type ClrType`.
-2. [GREEN] Refactor `src/Strategos.Ontology/Descriptors/ObjectTypeDescriptor.cs`:
+2. [GREEN] Refactor `src/Bifrost.Ontology/Descriptors/ObjectTypeDescriptor.cs`:
    - Change from positional record `(string Name, Type ClrType, string DomainName)` to property-init record with `Name`, `DomainName` required, `ClrType` optional, `SymbolKey`, `SymbolFqn`, `LanguageId` (default `"dotnet"`), `Source` (default `HandAuthored`), `SourceId`, `IngestedAt` optional.
    - Preserve backward-compat constructor `(string name, Type clrType, string domainName)` that calls the new init form with `ClrType = clrType, LanguageId = "dotnet"`.
    - Add invariant guard in the constructor body.
@@ -79,11 +79,11 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-1
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Descriptors/LinkDescriptorPolyglotTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Descriptors/LinkDescriptorPolyglotTests.cs`:
    - `Ctor_SymbolKeyTargetOnly_ParentTypeNullOk` — `LinkDescriptor` with `TargetSymbolKey != null` and `TargetType == null` constructs.
    - `Source_DefaultValue_IsHandAuthored`.
    - Expected failure: `TargetSymbolKey`, `Source` don't exist on `LinkDescriptor`.
-2. [GREEN] Update `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs`:
+2. [GREEN] Update `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs`:
    - Add `string? TargetSymbolKey { get; init; }` parallel to existing `TargetTypeName`.
    - Add `DescriptorSource Source { get; init; } = HandAuthored`.
 
@@ -96,11 +96,11 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-1, DR-6
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Descriptors/PropertyDescriptorPolyglotTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Descriptors/PropertyDescriptorPolyglotTests.cs`:
    - `Ctor_ReferenceTypeBySymbolKey_AcceptsNullClrType` — for reference-typed properties, `ReferenceSymbolKey != null` + `ReferenceType == null` constructs.
    - `Source_DefaultValue_IsHandAuthored`.
    - Expected failure: properties don't exist.
-2. [GREEN] Update `src/Strategos.Ontology/Descriptors/PropertyDescriptor.cs`:
+2. [GREEN] Update `src/Bifrost.Ontology/Descriptors/PropertyDescriptor.cs`:
    - Add `string? ReferenceSymbolKey { get; init; }` parallel to existing `ReferenceType`.
    - Add `DescriptorSource Source { get; init; } = HandAuthored`.
 
@@ -113,10 +113,10 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-10
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Exceptions/OntologyCompositionExceptionTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Exceptions/OntologyCompositionExceptionTests.cs`:
    - `Ctor_WithDiagnostics_ExposesDiagnosticsProperty` — exception constructed with a list of `(DiagnosticId, Message, Severity)` exposes them via `Diagnostics: ImmutableArray<OntologyDiagnostic>`.
    - `Ctor_MessageContainsFirstDiagnosticId` — default message lists the first diagnostic ID.
-2. [GREEN] Extend or create `src/Strategos.Ontology/Exceptions/OntologyCompositionException.cs` (check whether one exists; if so extend; if not create) with `Diagnostics` and `NonFatalDiagnostics` properties. Add `OntologyDiagnostic` record (`Id`, `Message`, `Severity`, `DomainName?`, `TypeName?`, `PropertyName?`).
+2. [GREEN] Extend or create `src/Bifrost.Ontology/Exceptions/OntologyCompositionException.cs` (check whether one exists; if so extend; if not create) with `Diagnostics` and `NonFatalDiagnostics` properties. Add `OntologyDiagnostic` record (`Id`, `Message`, `Severity`, `DomainName?`, `TypeName?`, `PropertyName?`).
 
 **Dependencies:** None
 **Parallelizable:** Yes
@@ -127,8 +127,8 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-6, DR-10
 **Phase:** RED → GREEN
 
-1. [RED] Add test `OntologyDiagnostic_Construction_PreservesFields` to `src/Strategos.Ontology.Tests/Diagnostics/OntologyDiagnosticTests.cs` asserting field round-trip.
-2. [GREEN] Create `src/Strategos.Ontology/Diagnostics/OntologyDiagnostic.cs`. Mirror Roslyn's `DiagnosticSeverity` enum locally to avoid runtime-binding to `Microsoft.CodeAnalysis` from the runtime assembly.
+1. [RED] Add test `OntologyDiagnostic_Construction_PreservesFields` to `src/Bifrost.Ontology.Tests/Diagnostics/OntologyDiagnosticTests.cs` asserting field round-trip.
+2. [GREEN] Create `src/Bifrost.Ontology/Diagnostics/OntologyDiagnostic.cs`. Mirror Roslyn's `DiagnosticSeverity` enum locally to avoid runtime-binding to `Microsoft.CodeAnalysis` from the runtime assembly.
 
 **Dependencies:** Task 5
 **Parallelizable:** Yes
@@ -139,9 +139,9 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add test `IOntologySource_ImplementedByTestSource_ExposesSourceId` to `src/Strategos.Ontology.Tests/Sources/IOntologySourceContractTests.cs`. Construct an inline test impl; assert `SourceId` returns the configured value.
+1. [RED] Add test `IOntologySource_ImplementedByTestSource_ExposesSourceId` to `src/Bifrost.Ontology.Tests/Sources/IOntologySourceContractTests.cs`. Construct an inline test impl; assert `SourceId` returns the configured value.
    - Expected failure: `IOntologySource` namespace does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Sources/IOntologySource.cs` with the interface (`SourceId`, `LoadAsync`, `SubscribeAsync`).
+2. [GREEN] Create `src/Bifrost.Ontology/Sources/IOntologySource.cs` with the interface (`SourceId`, `LoadAsync`, `SubscribeAsync`).
 
 **Dependencies:** None
 **Parallelizable:** Yes
@@ -152,11 +152,11 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-4
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Sources/OntologyDeltaTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Sources/OntologyDeltaTests.cs`:
    - `AddObjectType_Construction_RoundTrips` (and one test per variant for: `UpdateObjectType`, `RemoveObjectType`, `AddProperty`, `RenameProperty`, `RemoveProperty`, `AddLink`, `RemoveLink`).
    - `RenameProperty_IsSingleDelta_NotRemoveThenAdd` — assert via type assertion that a property-rename delta is `OntologyDelta.RenameProperty`, not a pair.
    - Expected failure: `OntologyDelta` does not exist.
-2. [GREEN] Create `src/Strategos.Ontology/Sources/OntologyDelta.cs` with the eight sealed-record variants under the abstract base.
+2. [GREEN] Create `src/Bifrost.Ontology/Sources/OntologyDelta.cs` with the eight sealed-record variants under the abstract base.
 
 **Dependencies:** Task 1, Task 7
 **Parallelizable:** No
@@ -167,9 +167,9 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-5
 **Phase:** RED → GREEN
 
-1. [RED] Add test `ObjectTypeFromDescriptor_IngestedDescriptor_AppearsInBuiltGraph` to `src/Strategos.Ontology.Tests/Builder/IOntologyBuilderDescriptorPathTests.cs`. Construct an `OntologyBuilder`, call `ObjectTypeFromDescriptor` with `Source = Ingested`, build, assert the descriptor is present with `Source == Ingested`.
+1. [RED] Add test `ObjectTypeFromDescriptor_IngestedDescriptor_AppearsInBuiltGraph` to `src/Bifrost.Ontology.Tests/Builder/IOntologyBuilderDescriptorPathTests.cs`. Construct an `OntologyBuilder`, call `ObjectTypeFromDescriptor` with `Source = Ingested`, build, assert the descriptor is present with `Source == Ingested`.
    - Expected failure: method doesn't exist.
-2. [GREEN] Add `ObjectTypeFromDescriptor(ObjectTypeDescriptor)` to `IOntologyBuilder` (`src/Strategos.Ontology/Builder/`). Implement on the concrete `OntologyBuilder` to register the descriptor in the builder's internal store.
+2. [GREEN] Add `ObjectTypeFromDescriptor(ObjectTypeDescriptor)` to `IOntologyBuilder` (`src/Bifrost.Ontology/Builder/`). Implement on the concrete `OntologyBuilder` to register the descriptor in the builder's internal store.
 
 **Dependencies:** Task 2, Task 7
 **Parallelizable:** No
@@ -180,7 +180,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-5
 **Phase:** RED → GREEN
 
-1. [RED] Add test `ApplyDelta_AddObjectType_RegistersDescriptor` to `src/Strategos.Ontology.Tests/Builder/IOntologyBuilderApplyDeltaTests.cs`. Builder applies an `OntologyDelta.AddObjectType` delta; built graph contains the type.
+1. [RED] Add test `ApplyDelta_AddObjectType_RegistersDescriptor` to `src/Bifrost.Ontology.Tests/Builder/IOntologyBuilderApplyDeltaTests.cs`. Builder applies an `OntologyDelta.AddObjectType` delta; built graph contains the type.
 2. [GREEN] Implement `ApplyDelta(OntologyDelta)` on `OntologyBuilder` with the `AddObjectType` branch routing to `ObjectTypeFromDescriptor`.
 
 **Dependencies:** Task 8, Task 9
@@ -212,9 +212,9 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add test `AddSource_TestSource_RegistersAsTransient` to `src/Strategos.Ontology.Tests/Extensions/OntologyBuilderOptionsExtensionsTests.cs`. Configure DI via `services.AddOntology(opts => opts.AddSource<TestOntologySource>())`; resolve `IEnumerable<IOntologySource>`; assert one instance.
+1. [RED] Add test `AddSource_TestSource_RegistersAsTransient` to `src/Bifrost.Ontology.Tests/Extensions/OntologyBuilderOptionsExtensionsTests.cs`. Configure DI via `services.AddOntology(opts => opts.AddSource<TestOntologySource>())`; resolve `IEnumerable<IOntologySource>`; assert one instance.
    - Expected failure: `AddSource<T>` does not exist.
-2. [GREEN] Add extension method to `src/Strategos.Ontology/Extensions/OntologyBuilderOptionsExtensions.cs` (locate existing file under that name or `Strategos.Ontology/Configuration/`). Register `T : IOntologySource` as transient.
+2. [GREEN] Add extension method to `src/Bifrost.Ontology/Extensions/OntologyBuilderOptionsExtensions.cs` (locate existing file under that name or `Bifrost.Ontology/Configuration/`). Register `T : IOntologySource` as transient.
 
 **Dependencies:** Task 7, Task 20 (TestOntologySource)
 **Parallelizable:** No
@@ -225,9 +225,9 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-3
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Build_TwoSourcesContributingDifferentFields_BothAppearInGraph` to `src/Strategos.Ontology.Tests/OntologyGraphBuilderSourcesTests.cs`. Register two `TestOntologySource` instances; verify both contribute to the composed graph.
+1. [RED] Add test `Build_TwoSourcesContributingDifferentFields_BothAppearInGraph` to `src/Bifrost.Ontology.Tests/OntologyGraphBuilderSourcesTests.cs`. Register two `TestOntologySource` instances; verify both contribute to the composed graph.
    - Expected failure: builder doesn't drain sources.
-2. [GREEN] In `src/Strategos.Ontology/OntologyGraphBuilder.cs`, drain `IEnumerable<IOntologySource>` from DI; for each source, iterate `LoadAsync`, apply each delta via the existing builder. Run before composition.
+2. [GREEN] In `src/Bifrost.Ontology/OntologyGraphBuilder.cs`, drain `IEnumerable<IOntologySource>` from DI; for each source, iterate `LoadAsync`, apply each delta via the existing builder. Run before composition.
 
 **Dependencies:** Task 11, Task 12, Task 20
 **Parallelizable:** No
@@ -238,12 +238,12 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-6
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Merge/MergeTwoIdentityTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Merge/MergeTwoIdentityTests.cs`:
    - `MergeTwo_ClrType_HandWinsOverIngested`.
    - `MergeTwo_SymbolKey_IngestedWinsOverHand` — SCIP moniker is authoritative.
    - `MergeTwo_LanguageId_HandWins`.
    - Expected failure: `MergeTwo` doesn't exist or doesn't follow ADR §9.2 rules.
-2. [GREEN] Implement `MergeTwo(ObjectTypeDescriptor hand, ObjectTypeDescriptor ingested) → ObjectTypeDescriptor` in `OntologyGraphBuilder.cs` (or new `src/Strategos.Ontology/Merge/MergeTwo.cs`). Follow the lattice rule from design §4 DR-6.
+2. [GREEN] Implement `MergeTwo(ObjectTypeDescriptor hand, ObjectTypeDescriptor ingested) → ObjectTypeDescriptor` in `OntologyGraphBuilder.cs` (or new `src/Bifrost.Ontology/Merge/MergeTwo.cs`). Follow the lattice rule from design §4 DR-6.
 
 **Dependencies:** Task 2
 **Parallelizable:** No
@@ -254,7 +254,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-6
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Merge/MergeTwoPropertyLinkTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Merge/MergeTwoPropertyLinkTests.cs`:
    - `MergeTwo_HandPropertyMissingFromIngested_BothPresent` — set union semantics.
    - `MergeTwo_PropertyConflict_HandWins` — per-name conflict resolves to hand.
    - `MergeTwo_IngestedOnlyProperty_TaggedIngested` — provenance preserved.
@@ -270,7 +270,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-6, DR-10
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Builder/IOntologyBuilderInvariantTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Builder/IOntologyBuilderInvariantTests.cs`:
    - `ApplyDelta_AddIngestedDescriptorWithActions_ThrowsOntologyCompositionException` — exception's `Diagnostics` contains AONT205.
    - `ApplyDelta_AddIngestedDescriptorWithLifecycle_ThrowsAONT205`.
    - `ApplyDelta_AddIngestedDescriptorWithEvents_ThrowsAONT205`.
@@ -298,7 +298,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add test `Diagnostic_AONT037_IsRegistered` to `src/Strategos.Ontology.Generators.Tests/Analyzers/AONT037RegistrationTests.cs` asserting `OntologyDiagnostics` exposes a `DiagnosticDescriptor` with ID `"AONT037"`, Title contains `"polyglot"`, severity Error.
+1. [RED] Add test `Diagnostic_AONT037_IsRegistered` to `src/Bifrost.Ontology.Generators.Tests/Analyzers/AONT037RegistrationTests.cs` asserting `OntologyDiagnostics` exposes a `DiagnosticDescriptor` with ID `"AONT037"`, Title contains `"polyglot"`, severity Error.
 2. [GREEN] Add `AONT037 PolyglotInvariantViolated` to `OntologyDiagnosticIds.cs` and a matching `DiagnosticDescriptor` to `OntologyDiagnostics.cs`. Helper text: requires `ClrType` or `SymbolKey` non-null.
 3. [GREEN] If `docs/reference/ontology-diagnostics.md` (or equivalent) exists, append AONT037 entry with title, severity, trigger description, and fix guidance.
 
@@ -311,7 +311,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-2
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Generators.Tests/Analyzers/AONT037AnalyzerTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Generators.Tests/Analyzers/AONT037AnalyzerTests.cs`:
    - `Analyze_DescriptorOverloadWithoutSymbolKey_FiresAONT037` — `obj.ObjectType("Foo", domainName: "Trading")` produces AONT037.
    - `Analyze_GenericObjectTypeCall_DoesNotFireAONT037` — `obj.ObjectType<TradeOrder>()` is clean.
 2. [GREEN] In `OntologyDefinitionAnalyzer.cs`, register an action for `InvocationExpressionSyntax` matching `obj.ObjectType(name, …)` non-generic overload. If the call provides neither a `Type` argument nor a `symbolKey:` named argument, report AONT037.
@@ -325,8 +325,8 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-9
 **Phase:** RED → GREEN
 
-1. [RED] Add test `TestOntologySource_LoadAsync_YieldsConfiguredDeltas` to `src/Strategos.Ontology.Tests/TestInfrastructure/TestOntologySourceTests.cs`. Construct with three deltas; verify enumeration order matches.
-2. [GREEN] Create `src/Strategos.Ontology.Tests/TestInfrastructure/TestOntologySource.cs` per design §4 DR-9 shape. `LoadAsync` yields configured deltas; `SubscribeAsync` completes immediately.
+1. [RED] Add test `TestOntologySource_LoadAsync_YieldsConfiguredDeltas` to `src/Bifrost.Ontology.Tests/TestInfrastructure/TestOntologySourceTests.cs`. Construct with three deltas; verify enumeration order matches.
+2. [GREEN] Create `src/Bifrost.Ontology.Tests/TestInfrastructure/TestOntologySource.cs` per design §4 DR-9 shape. `LoadAsync` yields configured deltas; `SubscribeAsync` completes immediately.
 
 **Dependencies:** Task 7, Task 8
 **Parallelizable:** No
@@ -337,7 +337,7 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-9, DR-6
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Merge/MergeMatrixTests.cs` using `TestOntologySource`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Merge/MergeMatrixTests.cs` using `TestOntologySource`:
    - `Merge_HandOnly_GraphMatchesHand`
    - `Merge_IngestedOnly_GraphMatchesIngested`
    - `Merge_HandOverridesIngestedProperty_HandWins`
@@ -354,10 +354,10 @@ PR-B depends on PR-A being merged.
 **Implements:** DR-9
 **Phase:** RED → GREEN
 
-1. [RED] Add test `RoslynSymbolKey_RoundTripThroughBuilder_PreservesIdentity` to `src/Strategos.Ontology.Tests/Integration/RoslynSymbolKeyIntegrationTests.cs`. Compile a small `.cs` source string via `CSharpCompilation.Create`, extract a named type's `INamedTypeSymbol`, serialize via `SymbolKey.Create(symbol).ToString()`, build an `ObjectTypeDescriptor` with that `SymbolKey`, push through `OntologyBuilder.ApplyDelta`, assert the built graph contains a descriptor whose `SymbolKey` equals the serialized form.
+1. [RED] Add test `RoslynSymbolKey_RoundTripThroughBuilder_PreservesIdentity` to `src/Bifrost.Ontology.Tests/Integration/RoslynSymbolKeyIntegrationTests.cs`. Compile a small `.cs` source string via `CSharpCompilation.Create`, extract a named type's `INamedTypeSymbol`, serialize via `SymbolKey.Create(symbol).ToString()`, build an `ObjectTypeDescriptor` with that `SymbolKey`, push through `OntologyBuilder.ApplyDelta`, assert the built graph contains a descriptor whose `SymbolKey` equals the serialized form.
    - Gate behind MSBuild property `SkipRoslynIntegrationTests` — skip if set.
    - Expected failure: test infra (Microsoft.CodeAnalysis.CSharp) not in test deps.
-2. [GREEN] Add `Microsoft.CodeAnalysis.CSharp` (4.x) to `src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj` as `PrivateAssets="all"`. Implement the test.
+2. [GREEN] Add `Microsoft.CodeAnalysis.CSharp` (4.x) to `src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj` as `PrivateAssets="all"`. Implement the test.
 
 **Dependencies:** Task 13, Task 20
 **Parallelizable:** Yes (independent of Task 21)
@@ -371,9 +371,9 @@ Run before opening PR-A:
 
 ```bash
 dotnet build strategos.sln  # 0 warnings, 0 errors
-dotnet test src/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj
-dotnet test src/Strategos.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-dotnet test src/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
+dotnet test src/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
+dotnet test src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
 ```
 
 Existing test counts hold (666 + 75 + 121 from PR #59). New test count delta: ~50 (synthetic merge matrix + each delta variant + invariant checks + AONT037).
@@ -389,7 +389,7 @@ PR-B begins after PR-A merges to main.
 **Implements:** DR-7
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/Diagnostics/AONT201Tests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/Diagnostics/AONT201Tests.cs`:
    - `Build_HandDeclaresPropertyMissingFromIngested_AONT201Error` — `OntologyCompositionException` thrown; `Diagnostics[0].Id == "AONT201"`; message names the property.
    - `Build_HandDeclaresPropertyPresentInIngested_NoAONT201`.
 2. [GREEN] In `OntologyGraphBuilder` graph-freeze phase (after merge, before return), iterate descriptors with mixed provenance (`hand.Properties ∩ ingested.Properties`); for each hand-side property not present in ingested by name, emit AONT201 error.
@@ -499,7 +499,7 @@ PR-B begins after PR-A merges to main.
 **Implements:** DR-8
 **Phase:** RED → GREEN → REFACTOR
 
-1. [RED] Add tests to `src/Strategos.Ontology.Tests/OntologyGraphBuilderAONT041LinkTargetTests.cs` (existing file — append):
+1. [RED] Add tests to `src/Bifrost.Ontology.Tests/OntologyGraphBuilderAONT041LinkTargetTests.cs` (existing file — append):
    - `AONT041_SymbolKeyKeyedMultiRegistration_InLinkParticipant_Fires` — ingested descriptor with `SymbolKey != null` registered twice as link participant trips AONT041.
    - `AONT041_ClrTypeMultiRegistrationInLink_StillFires` — existing behavior preserved.
 2. [GREEN] In `OntologyGraphBuilder.cs`, find the AONT041 check; change the multi-registration lookup from `descriptor.ClrType`-keyed to `(descriptor.DomainName, descriptor.Name)`-keyed. Update the link-participant scan accordingly.
@@ -514,10 +514,10 @@ PR-B begins after PR-A merges to main.
 **Implements:** DR-8
 **Phase:** RED → GREEN
 
-1. [RED] Add tests to `src/Strategos.Ontology.MCP.Tests/Tools/OntologyValidateToolFindObjectTypeTests.cs`:
+1. [RED] Add tests to `src/Bifrost.Ontology.MCP.Tests/Tools/OntologyValidateToolFindObjectTypeTests.cs`:
    - `FindObjectType_CrossDomainSameName_ResolvesByDomain` — two domains with a same-named type; lookup specifies domain + name; correct descriptor returned.
    - `FindObjectType_AmbiguousByNameOnly_Throws` — bare-name lookup against ambiguous catalog throws with diagnostic naming both candidates.
-2. [GREEN] Update `FindObjectType` in `src/Strategos.Ontology.MCP/Tools/OntologyValidateTool.cs` to require `(domain, name)` or throw on ambiguity.
+2. [GREEN] Update `FindObjectType` in `src/Bifrost.Ontology.MCP/Tools/OntologyValidateTool.cs` to require `(domain, name)` or throw on ambiguity.
 
 **Dependencies:** PR-A merged
 **Parallelizable:** Yes

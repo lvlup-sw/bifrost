@@ -3,7 +3,7 @@
 - **Design:** [`docs/designs/2026-06-03-ontology-edge-foundation.md`](../designs/2026-06-03-ontology-edge-foundation.md)
 - **Iron law:** no production code without a failing test first.
 - **Test framework:** TUnit. Conventions from existing suites: `[Test]`, `await Assert.That(x).IsEqualTo(...)` / `.IsNotNull()` / `.IsTypeOf<T>()` / `.Throws<T>()`; names `Type_Scenario_Outcome`.
-- **Run a single test:** `dotnet test src/Strategos.Ontology.Tests -- --treenode-filter "/*/*/*/<TestName>"` (the `--filter` form does not work in this repo).
+- **Run a single test:** `dotnet test src/Bifrost.Ontology.Tests -- --treenode-filter "/*/*/*/<TestName>"` (the `--filter` form does not work in this repo).
 - **Dependency order:** DR-1 → DR-2 → {DR-3, DR-4}. DR-8 criteria fold into DR-2 and DR-3.
 
 ## Grounding facts (from code map)
@@ -24,36 +24,36 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. [RED] Write test: `Key_Selector_RetainsCompiledIdAccessor`
-   - File: `src/Strategos.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
    - Expected failure: `ObjectTypeDescriptor` has no id-accessor member; only `KeyProperty` (name) is retained.
 2. [GREEN] Add `Func<object, object?>? IdAccessor { get; init; }` to `ObjectTypeDescriptor`; in `ObjectTypeBuilder.Key`, store `keySelector.Compile()` (boxed to `Func<object, object?>`) alongside `_keyProperty`; assign at `ObjectTypeBuilder.cs:169`.
-   - Files: `src/Strategos.Ontology/Descriptors/ObjectTypeDescriptor.cs`, `src/Strategos.Ontology/Builder/ObjectTypeBuilder.cs`
+   - Files: `src/Bifrost.Ontology/Descriptors/ObjectTypeDescriptor.cs`, `src/Bifrost.Ontology/Builder/ObjectTypeBuilder.cs`
 3. [REFACTOR] Accessor cached on the descriptor instance (not a static) — avoids the TUnit static-state/parallelism hazard.
 
 **Dependencies:** None · **Parallelizable:** No (root)
 
 ### Task 2: `IObjectIdentityProjector.ProjectId` — CLR path
 1. [RED] `ProjectId_ClrDescriptorWithKey_ReturnsDeterministicId` and `ProjectId_SameKeyValue_ReturnsSameId`
-   - File: `src/Strategos.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs` (new dir)
+   - File: `src/Bifrost.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs` (new dir)
    - Expected failure: type does not exist.
-2. [GREEN] `IObjectIdentityProjector` + `ObjectIdentityProjector` in `src/Strategos.Ontology/Identity/`; `string ProjectId(ObjectTypeDescriptor descriptor, object instance)` invokes `descriptor.IdAccessor` and `ToString()`s the result.
+2. [GREEN] `IObjectIdentityProjector` + `ObjectIdentityProjector` in `src/Bifrost.Ontology/Identity/`; `string ProjectId(ObjectTypeDescriptor descriptor, object instance)` invokes `descriptor.IdAccessor` and `ToString()`s the result.
 3. [REFACTOR] Null-key → typed `InvalidOperationException` with descriptor name in the message (DIM-2 context).
 
 **Dependencies:** Task 1 · **Parallelizable:** No
 
 ### Task 3: Polyglot path — `SymbolKey`-only accessor with no reflection
 1. [RED] `ProjectId_SymbolKeyOnlyDescriptor_ResolvesWithoutReflection`
-   - File: `src/Strategos.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs`
    - Build a descriptor with `ClrType = null, SymbolKey = "py::Foo"` and a source-supplied accessor over a dictionary-shaped instance; assert no reflection (accessor invoked, deterministic id).
 2. [GREEN] Allow the id accessor to be supplied by `IOntologySource` for `SymbolKey`-only descriptors; projector resolves CLR accessor or source accessor, never `GetType().GetProperty(...)`.
-   - Files: `src/Strategos.Ontology/Identity/ObjectIdentityProjector.cs`, `src/Strategos.Ontology/Sources/IOntologySource.cs`
+   - Files: `src/Bifrost.Ontology/Identity/ObjectIdentityProjector.cs`, `src/Bifrost.Ontology/Sources/IOntologySource.cs`
 3. [REFACTOR] Neither-accessor case → typed error ("descriptor has no id accessor"), never silent.
 
 **Dependencies:** Task 2 · **Parallelizable:** No
 
 ### Task 4: Composite-key formatting + no `Type`-typed identity API
 1. [RED] `ProjectId_CompositeKey_FormatsDeterministicallyWithSeparator`
-   - File: `src/Strategos.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Identity/ObjectIdentityProjectorTests.cs`
 2. [GREEN] Deterministic composite formatting (reserved separator); single-key path unchanged.
 3. [REFACTOR] Assert (compile-time review) no public member in `Identity/` accepts/returns `System.Type` (INV-8).
 
@@ -67,10 +67,10 @@
 
 ### Task 5: `RelateAsync` / `UnrelateAsync` create and remove a row
 1. [RED] `RelateAsync_TwoInstances_CreatesRow`, `UnrelateAsync_ExistingRow_RemovesIt`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryRelateStoreTests.cs` (new)
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryRelateStoreTests.cs` (new)
    - Expected failure: methods do not exist on `IObjectSetWriter`.
 2. [GREEN] Add `RelateAsync(string srcDescriptor, string srcId, string linkName, string tgtDescriptor, string tgtId, CancellationToken ct = default)` and `UnrelateAsync(...)` to `IObjectSetWriter`; implement in `InMemoryObjectSetProvider` with `_relations: ConcurrentDictionary<(string,string,string), List<(string tgtDescriptor,string tgtId,string? assocId)>>`.
-   - Files: `src/Strategos.Ontology/ObjectSets/IObjectSetWriter.cs`, `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - Files: `src/Bifrost.Ontology/ObjectSets/IObjectSetWriter.cs`, `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
 3. [REFACTOR] Row tuple → a small `sealed record RelationRow` for readability.
 
 **Dependencies:** Task 2 · **Parallelizable:** No
@@ -103,7 +103,7 @@
 1. [RED] `RelateAsync_SelfLoop_WhenDisallowed_ThrowsTypedError`, `RelateAsync_SelfLoop_WhenAllowed_CreatesRow`
    - File: `InMemoryRelateStoreTests.cs`
 2. [GREEN] Link-level `AllowsSelfLoop` flag (default false); self-loop `(x, link, x)` throws typed error unless opted in. (Analyzer promotion is DR-6, deferred.)
-   - Files: `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs`, `InMemoryObjectSetProvider.cs`
+   - Files: `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs`, `InMemoryObjectSetProvider.cs`
 3. [REFACTOR] —
 
 **Dependencies:** Task 8 · **Parallelizable:** No
@@ -116,10 +116,10 @@
 
 ### Task 10: Traverse resolves by source instance, not target type
 1. [RED] `TraverseLink_FromInstance_ReturnsOnlyRelatedTargets`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/ObjectSetTraversalTests.cs`
    - Relate `x→{a,b}`, store unrelated `c`; assert traverse from `x` yields `{a,b}` only.
 2. [GREEN] Rewrite `EvaluateTraverseLink`: materialize upstream instances, project ids (DR-1 projector), look up `_relations` by `(srcId, linkName)`, resolve targets by id. Remove the `itemResolver(link.TargetTypeName)` call at line 139.
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
 3. [REFACTOR] Extract target-by-id resolution helper.
 
 **Dependencies:** Task 5, Task 2 · **Parallelizable:** No
@@ -157,34 +157,34 @@
 
 ### Task 14: `ObjectKind.Association`
 1. [RED] `ObjectKind_DefinesAssociationMember`
-   - File: `src/Strategos.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/ObjectTypeBuilderTests.cs`
 2. [GREEN] Add `Association` to `ObjectKind` (additive enum — backward compatible, DIM-3).
-   - File: `src/Strategos.Ontology/Descriptors/ObjectKind.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/ObjectKind.cs`
 3. [REFACTOR] —
 
 **Dependencies:** None · **Parallelizable:** with Group 1
 
 ### Task 15: `ontology.Association<TRel>(name, cfg)` authoring with typed endpoints
 1. [RED] `Association_DeclaresRelationWithTwoTypedEndpoints`, `Association_WithProperty_CapturesEdgeAttribute`
-   - File: `src/Strategos.Ontology.Tests/Builder/AssociationBuilderTests.cs` (new)
+   - File: `src/Bifrost.Ontology.Tests/Builder/AssociationBuilderTests.cs` (new)
 2. [GREEN] `IAssociationBuilder` / `sealed AssociationBuilder` with `Between<L>(sel).And<R>(sel)`, `Property(...)`; `Association<TRel>(string name, Action<IAssociationBuilder> cfg)` on `IOntologyBuilder` / `OntologyBuilder` producing an `ObjectTypeDescriptor` with `Kind = Association` + two endpoint refs.
-   - Files: `src/Strategos.Ontology/Builder/IAssociationBuilder.cs`, `AssociationBuilder.cs`, `IOntologyBuilder.cs`, `OntologyBuilder.cs`; descriptor endpoint fields in `ObjectTypeDescriptor.cs`
+   - Files: `src/Bifrost.Ontology/Builder/IAssociationBuilder.cs`, `AssociationBuilder.cs`, `IOntologyBuilder.cs`, `OntologyBuilder.cs`; descriptor endpoint fields in `ObjectTypeDescriptor.cs`
 3. [REFACTOR] All new builder/descriptor types `sealed` (INV-6); association object immutable record (INV-7); endpoints typed via descriptors, not `typeof` (INV-8).
 
 **Dependencies:** Task 14 · **Parallelizable:** with Group 2/3 authoring
 
 ### Task 16: Graph builder recognizes associations and exposes endpoints as edges
 1. [RED] `OntologyGraph_AssociationObject_ExposesEndpointsAsEdge`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs` (exists — extend)
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs` (exists — extend)
 2. [GREEN] `OntologyGraphBuilder` treats `Kind == Association` objects as edges whose source/destination are the two endpoints.
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs`
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs`
 3. [REFACTOR] —
 
 **Dependencies:** Task 15 · **Parallelizable:** No
 
 ### Task 17: Attributed-relate seam (store association object + row with `assocId`)
 1. [RED] `RelateWithAssociation_StoresObjectAndRowReferencingIt`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryRelateStoreTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryRelateStoreTests.cs`
 2. [GREEN] Overload/path that `StoreAsync`-es the association object then writes a row whose `assocId` is the association object's projected id.
    - Files: `IObjectSetWriter.cs`, `InMemoryObjectSetProvider.cs`
 3. [REFACTOR] —
@@ -201,7 +201,7 @@
 
 ### Task 18 (INV-2): assembly-reference self-containment guard
 1. [RED] `Ontology_Assembly_ReferencesNoWolverineOrMarten`
-   - File: `src/Strategos.Ontology.Tests/InvariantGuardTests.cs` (new)
+   - File: `src/Bifrost.Ontology.Tests/InvariantGuardTests.cs` (new)
    - Assert `typeof(ObjectTypeDescriptor).Assembly.GetReferencedAssemblies()` contains no name starting with `Wolverine` or `Marten`. Fails the moment the relate-store or projector pulls in an event-store dependency.
 2. [GREEN] Passes at baseline; the test is the standing regression guard for the DR-2 relate-store work.
 3. [REFACTOR] —
@@ -210,7 +210,7 @@
 
 ### Task 19 (INV-6 + INV-8): sealed + no `Type`-typed identity, as tests
 1. [RED] `NewEdgeTypes_AreSealed`, `IdentityApi_ExposesNoSystemTypeMembers`
-   - File: `src/Strategos.Ontology.Tests/InvariantGuardTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/InvariantGuardTests.cs`
    - Reflect over the new `Identity/` + association types: assert each is `sealed`; assert no public member in the `Identity` namespace has a `System.Type` parameter or return (INV-8 "typed on identity, not `Type`").
 2. [GREEN] Covered by the DR-1 / DR-4 type shapes; this pins the structural invariants so a later edit can't silently unseal or reintroduce a `Type`-typed identity API.
 3. [REFACTOR] —

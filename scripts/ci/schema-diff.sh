@@ -4,9 +4,9 @@
 # and an entry in the breaking-changes allowlist.
 source "$(dirname "$0")/lib.sh"
 
-PROJECT=src/Strategos.Contracts/Strategos.Contracts.csproj
-SCHEMAS=src/Strategos.Contracts/schemas
-ALLOWLIST=src/Strategos.Contracts/schemas/breaking-changes.allowlist.json
+PROJECT=src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj
+SCHEMAS=src/Bifrost.Platform.Contracts/schemas
+ALLOWLIST=src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json
 PACKAGE=levelup.strategos.contracts
 FEED=https://api.nuget.org/v3-flatcontainer/$PACKAGE
 STABLE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'

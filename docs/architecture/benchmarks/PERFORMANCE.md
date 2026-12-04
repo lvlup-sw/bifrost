@@ -200,6 +200,6 @@ AddExporter(JsonExporter.Full);
 ## References
 
 - [Baseline Details](./BASELINE.md)
-- [Benchmark README](../../src/Strategos.Benchmarks/README.md)
+- [Benchmark README](../../src/Bifrost.Benchmarks/README.md)
 - [Design Document](../designs/2026-01-17-performance-benchmarks-and-optimizations.md)
 - [BenchmarkDotNet Documentation](https://benchmarkdotnet.org/)

@@ -155,7 +155,7 @@ the basileus `StrategosHeaderMiddleware` once per handler invocation,
 not at saga construction. See
 `docs/designs/2026-05-16-g1-agent-identity-seam.md` §10.
 
-The DR-7 negation tests in `Strategos.Generators.Tests/SagaIdentityNegationTests.cs`
+The DR-7 negation tests in `Bifrost.Generators.Tests/SagaIdentityNegationTests.cs`
 mechanically guard against any future drift toward this descoped
 shape.
 
@@ -170,7 +170,7 @@ compile-test-with-stubs work this issue tracked is replaced by:
 
 - `Strategos.Identity.Abstractions.Tests` — full T2/T3/T4/T5/T6/T7
   contract tests for every port + every value record.
-- `Strategos.Generators.Tests/EndToEndStubIntegrationTests.cs` —
+- `Bifrost.Generators.Tests/EndToEndStubIntegrationTests.cs` —
   T11 end-to-end stub seam verification (generator emit + fake
   middleware stamp + fake accessor read-back).
 

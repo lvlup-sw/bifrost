@@ -57,10 +57,10 @@ FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CONTRACTS_CSPROJ="$REPO_ROOT/src/Strategos.Contracts/Strategos.Contracts.csproj"
-IDENTITY_CSPROJ="$REPO_ROOT/src/Strategos.Identity.Abstractions/Strategos.Identity.Abstractions.csproj"
-CORE_CSPROJ="$REPO_ROOT/src/Strategos/Strategos.csproj"
-AGENTS_CSPROJ="$REPO_ROOT/src/Strategos.Agents/Strategos.Agents.csproj"
+CONTRACTS_CSPROJ="$REPO_ROOT/src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj"
+IDENTITY_CSPROJ="$REPO_ROOT/src/Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj"
+CORE_CSPROJ="$REPO_ROOT/src/Bifrost/Strategos.csproj"
+AGENTS_CSPROJ="$REPO_ROOT/src/Bifrost.Agents/Strategos.Agents.csproj"
 
 for project_path in "$CONTRACTS_CSPROJ" "$IDENTITY_CSPROJ" "$CORE_CSPROJ" "$AGENTS_CSPROJ"; do
   if [[ ! -f "$project_path" ]]; then

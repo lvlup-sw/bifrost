@@ -51,11 +51,11 @@ The 7 `Strategos.Builders` interfaces — `IWorkflowBuilder<TState>`,
 change here is invisible until exarchos CI fails downstream.
 
 These interfaces are baselined in
-`src/Strategos/PublicAPI/PublicAPI.Shipped.txt` and enforced by
+`src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
 `Microsoft.CodeAnalysis.PublicApiAnalyzers`. The baseline is scoped to **only**
-those 7 interfaces (INV-1) via `src/Strategos/PublicApi.globalconfig` (silences
+those 7 interfaces (INV-1) via `src/Bifrost/PublicApi.globalconfig` (silences
 the analyzer assembly-wide, covering in-memory source-generator output) and
-`src/Strategos/.editorconfig` (re-enables RS0016/RS0017 as build-breaking
+`src/Bifrost/.editorconfig` (re-enables RS0016/RS0017 as build-breaking
 errors for just the 7 interface files).
 
 **When you change a builder signature**, the build fails (RS0016/RS0017) with:
@@ -64,9 +64,9 @@ errors for just the 7 interface files).
 
 To satisfy the gate:
 
-1. Run `dotnet format analyzers src/Strategos/Strategos.csproj --diagnostics
+1. Run `dotnet format analyzers src/Bifrost/Strategos.csproj --diagnostics
    RS0016` (or apply the IDE code-fix) to add the new/changed lines to
-   `src/Strategos/PublicAPI/PublicAPI.Unshipped.txt`.
+   `src/Bifrost/PublicAPI/PublicAPI.Unshipped.txt`.
 2. Add an entry under the `### Cross-product breaking changes` section of
    `CHANGELOG.md` describing the change.
 3. Adding a member is a **minor** bump; renaming or removing one is a **major**
@@ -116,7 +116,7 @@ We use TUnit with Microsoft.Testing.Platform.
 ### Running Tests
 
 ```bash
-dotnet test --solution strategos.slnx
+dotnet test --solution bifrost.slnx
 ```
 
 ### Test Coverage
@@ -203,13 +203,13 @@ Fixes #87
 ### Building
 
 ```bash
-dotnet build strategos.slnx
+dotnet build bifrost.slnx
 ```
 
 ### Running Locally
 
 ```bash
-dotnet test --solution strategos.slnx
+dotnet test --solution bifrost.slnx
 ```
 
 ## Documentation Contributions

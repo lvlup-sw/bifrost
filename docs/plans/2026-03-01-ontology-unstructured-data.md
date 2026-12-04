@@ -12,14 +12,14 @@
 **DR:** DR-1 | **Dependencies:** None | **Parallelizable:** Yes
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Embeddings/IEmbeddingProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Embeddings/IEmbeddingProviderTests.cs`
    - `EmbedAsync_ReturnsFloatArray_ImplementationCanBeCalled` — verify stub implementing interface compiles and returns `float[]`
    - `EmbedBatchAsync_ReturnsReadOnlyList_ImplementationCanBeCalled` — verify batch returns `IReadOnlyList<float[]>`
    - `Dimensions_ReturnsConfiguredValue` — verify `Dimensions` property returns expected int
    - Expected failure: `IEmbeddingProvider` does not exist
 
 2. **[GREEN]** Create interface:
-   - File: `src/Strategos.Ontology/Embeddings/IEmbeddingProvider.cs`
+   - File: `src/Bifrost.Ontology/Embeddings/IEmbeddingProvider.cs`
    - `IEmbeddingProvider` with `Dimensions`, `EmbedAsync`, `EmbedBatchAsync`
 
 ---
@@ -28,7 +28,7 @@
 **DR:** DR-3 | **Dependencies:** None | **Parallelizable:** Yes
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Chunking/ChunkingTypesTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Chunking/ChunkingTypesTests.cs`
    - `TextChunk_Constructor_SetsAllProperties` — verify record struct fields
    - `ChunkOptions_Defaults_MaxTokens512OverlapTokens64` — verify default values
    - `ChunkOptions_CustomValues_OverridesDefaults` — verify `init` setters
@@ -36,9 +36,9 @@
    - Expected failure: types/interface do not exist
 
 2. **[GREEN]** Create types:
-   - File: `src/Strategos.Ontology/Chunking/TextChunk.cs`
-   - File: `src/Strategos.Ontology/Chunking/ChunkOptions.cs`
-   - File: `src/Strategos.Ontology/Chunking/ITextChunker.cs`
+   - File: `src/Bifrost.Ontology/Chunking/TextChunk.cs`
+   - File: `src/Bifrost.Ontology/Chunking/ChunkOptions.cs`
+   - File: `src/Bifrost.Ontology/Chunking/ITextChunker.cs`
 
 ---
 
@@ -46,13 +46,13 @@
 **DR:** DR-4 | **Dependencies:** None | **Parallelizable:** Yes
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/IObjectSetWriterTests.cs`
    - `StoreAsync_ImplementationCanBeCalled` — verify stub compiles and can be invoked
    - `StoreBatchAsync_ImplementationCanBeCalled` — verify batch method with `IReadOnlyList<T>`
    - Expected failure: `IObjectSetWriter` does not exist
 
 2. **[GREEN]** Create interface:
-   - File: `src/Strategos.Ontology/ObjectSets/IObjectSetWriter.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/IObjectSetWriter.cs`
 
 ---
 
@@ -60,15 +60,15 @@
 **DR:** DR-7 | **Dependencies:** 001, 003 | **Parallelizable:** No
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Configuration/EmbeddingProviderRegistrationTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Configuration/EmbeddingProviderRegistrationTests.cs`
    - `UseEmbeddingProvider_RegistersSingleton` — resolve `IEmbeddingProvider` from DI after registration
    - `UseObjectSetWriter_RegistersSingleton` — resolve `IObjectSetWriter` from DI after registration
    - `UseObjectSetProvider_WhenAlsoWriter_RegistersBothInterfaces` — auto-detect dual-interface
    - Expected failure: methods do not exist on `OntologyOptions`
 
 2. **[GREEN]** Edit:
-   - File: `src/Strategos.Ontology/Configuration/OntologyOptions.cs` — add `UseEmbeddingProvider<T>()`, `UseObjectSetWriter<T>()`
-   - File: `src/Strategos.Ontology/Configuration/OntologyServiceCollectionExtensions.cs` — add auto-detection logic
+   - File: `src/Bifrost.Ontology/Configuration/OntologyOptions.cs` — add `UseEmbeddingProvider<T>()`, `UseObjectSetWriter<T>()`
+   - File: `src/Bifrost.Ontology/Configuration/OntologyServiceCollectionExtensions.cs` — add auto-detection logic
 
 ---
 
@@ -76,7 +76,7 @@
 **DR:** DR-3 | **Dependencies:** 002 | **Parallelizable:** Yes (with 006)
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Chunking/FixedSizeChunkerTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Chunking/FixedSizeChunkerTests.cs`
    - `Chunk_EmptyText_ReturnsEmptyList`
    - `Chunk_ShortText_ReturnsSingleChunk` — text below MaxTokens → 1 chunk
    - `Chunk_LongText_ReturnsMultipleChunks` — verify count and content
@@ -87,7 +87,7 @@
    - Expected failure: `FixedSizeChunker` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology/Chunking/FixedSizeChunker.cs`
+   - File: `src/Bifrost.Ontology/Chunking/FixedSizeChunker.cs`
    - Token estimation: 1 token ≈ 0.75 words (word count × 0.75)
    - Split at word boundaries, apply overlap
 
@@ -97,7 +97,7 @@
 **DR:** DR-3 | **Dependencies:** 002 | **Parallelizable:** Yes (with 005)
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Chunking/SentenceBoundaryChunkerTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Chunking/SentenceBoundaryChunkerTests.cs`
    - `Chunk_SingleSentence_ReturnsSingleChunk`
    - `Chunk_MultipleSentences_SplitsAtBoundaries` — `.` `!` `?` followed by whitespace
    - `Chunk_LongSentence_FallsBackToWordSplit` — single sentence exceeding MaxTokens
@@ -107,7 +107,7 @@
    - Expected failure: `SentenceBoundaryChunker` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology/Chunking/SentenceBoundaryChunker.cs`
+   - File: `src/Bifrost.Ontology/Chunking/SentenceBoundaryChunker.cs`
    - Sentence detection regex, accumulate sentences until MaxTokens, fallback to word-split
 
 ---
@@ -116,7 +116,7 @@
 **DR:** DR-3 | **Dependencies:** 006 | **Parallelizable:** No (depends on SentenceBoundaryChunker)
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Chunking/ParagraphChunkerTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Chunking/ParagraphChunkerTests.cs`
    - `Chunk_SingleParagraph_ReturnsSingleChunk`
    - `Chunk_MultipleParagraphs_SplitsAtDoubleNewline`
    - `Chunk_LargeParagraph_FallsBackToSentenceSplitting` — delegates to `SentenceBoundaryChunker`
@@ -125,7 +125,7 @@
    - Expected failure: `ParagraphChunker` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology/Chunking/ParagraphChunker.cs`
+   - File: `src/Bifrost.Ontology/Chunking/ParagraphChunker.cs`
    - Split on `\n\n` (and `\r\n\r\n`), fallback to `SentenceBoundaryChunker` for large paragraphs
 
 ---
@@ -134,12 +134,12 @@
 **DR:** DR-5 | **Dependencies:** 001, 002, 003 | **Parallelizable:** No
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/Ingestion/IngestionPipelineBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Ingestion/IngestionPipelineBuilderTests.cs`
    - `Build_MissingEmbed_ThrowsInvalidOperationException`
    - `Build_MissingMap_ThrowsInvalidOperationException`
    - `Build_MissingWriteTo_ThrowsInvalidOperationException`
    - `Build_AllComponentsProvided_ReturnsInstance`
-   - File: `src/Strategos.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Ingestion/IngestionPipelineTests.cs`
    - `ExecuteAsync_SingleText_ChunksEmbedsMapAndStores` — verify full pipeline with in-memory stubs
    - `ExecuteAsync_MultipleTexts_ProcessesAll`
    - `ExecuteAsync_EmptyInput_ReturnsZeroCounts`
@@ -151,10 +151,10 @@
    - Expected failure: `IngestionPipeline<T>` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology/Ingestion/IngestionPipeline.cs`
-   - File: `src/Strategos.Ontology/Ingestion/IngestionPipelineBuilder.cs`
-   - File: `src/Strategos.Ontology/Ingestion/IngestionResult.cs`
-   - File: `src/Strategos.Ontology/Ingestion/IngestionProgress.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionPipeline.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionPipelineBuilder.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionResult.cs`
+   - File: `src/Bifrost.Ontology/Ingestion/IngestionProgress.cs`
 
 ---
 
@@ -162,7 +162,7 @@
 **DR:** DR-9 | **Dependencies:** 001, 003 | **Parallelizable:** Yes (with 008)
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetWriterTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetWriterTests.cs`
    - `StoreAsync_Item_CanBeQueriedBack` — store via writer, retrieve via ExecuteAsync
    - `StoreAsync_ISearchableItem_UsesEmbedding` — item with `ISearchable.Embedding` is stored with vector
    - `StoreBatchAsync_MultipleItems_AllQueryable`
@@ -172,7 +172,7 @@
    - Expected failure: `InMemoryObjectSetProvider` does not implement `IObjectSetWriter`
 
 2. **[GREEN]** Edit:
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
    - Add `: IObjectSetWriter`, implement `StoreAsync`/`StoreBatchAsync`, add optional `IEmbeddingProvider` ctor param
 
 3. **[REFACTOR]** Ensure all existing tests pass unchanged.
@@ -185,11 +185,11 @@
 **DR:** DR-2 | **Dependencies:** 001 | **Parallelizable:** Yes
 
 1. Create project:
-   - File: `src/Strategos.Ontology.Embeddings/Strategos.Ontology.Embeddings.csproj`
+   - File: `src/Bifrost.Ontology.Embeddings/Strategos.Ontology.Embeddings.csproj`
    - References: `Strategos.Ontology`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options`
    - `<IsAotCompatible>true</IsAotCompatible>`
 2. Create test project:
-   - File: `src/Strategos.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj`
+   - File: `src/Bifrost.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj`
    - References: main project, TUnit, NSubstitute
 3. Add both to `src/strategos.sln`
 4. Add packages to `src/Directory.Packages.props`
@@ -202,7 +202,7 @@ No TDD phase — scaffold only.
 **DR:** DR-2 | **Dependencies:** 010 | **Parallelizable:** No
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Embeddings.Tests/OpenAiCompatibleEmbeddingProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Embeddings.Tests/OpenAiCompatibleEmbeddingProviderTests.cs`
    - `EmbedAsync_SingleText_ReturnsFloatArray` — mock HTTP returns valid embedding response
    - `EmbedAsync_SendsCorrectRequestBody` — verify model, input fields in POST body
    - `EmbedBatchAsync_UnderBatchSize_SingleApiCall` — texts.Count < BatchSize → 1 HTTP call
@@ -214,8 +214,8 @@ No TDD phase — scaffold only.
    - Expected failure: `OpenAiCompatibleEmbeddingProvider` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Embeddings/OpenAiEmbeddingOptions.cs`
-   - File: `src/Strategos.Ontology.Embeddings/OpenAiCompatibleEmbeddingProvider.cs`
+   - File: `src/Bifrost.Ontology.Embeddings/OpenAiEmbeddingOptions.cs`
+   - File: `src/Bifrost.Ontology.Embeddings/OpenAiCompatibleEmbeddingProvider.cs`
    - Internal DTOs for request/response, `System.Net.Http.Json` serialization
 
 ---
@@ -224,14 +224,14 @@ No TDD phase — scaffold only.
 **DR:** DR-7 | **Dependencies:** 011 | **Parallelizable:** No
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Embeddings.Tests/EmbeddingServiceCollectionExtensionsTests.cs`
+   - File: `src/Bifrost.Ontology.Embeddings.Tests/EmbeddingServiceCollectionExtensionsTests.cs`
    - `AddOpenAiEmbeddings_RegistersIEmbeddingProvider` — resolve from DI
    - `AddOpenAiEmbeddings_ConfiguresOptions` — `OpenAiEmbeddingOptions` bound correctly
    - `AddOpenAiEmbeddings_RegistersHttpClient` — `HttpClient` available for provider
    - Expected failure: extension method does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Embeddings/EmbeddingServiceCollectionExtensions.cs`
+   - File: `src/Bifrost.Ontology.Embeddings/EmbeddingServiceCollectionExtensions.cs`
 
 ---
 
@@ -241,10 +241,10 @@ No TDD phase — scaffold only.
 **DR:** DR-6 | **Dependencies:** 001, 003 | **Parallelizable:** Yes
 
 1. Create project:
-   - File: `src/Strategos.Ontology.Npgsql/Strategos.Ontology.Npgsql.csproj`
+   - File: `src/Bifrost.Ontology.Npgsql/Strategos.Ontology.Npgsql.csproj`
    - References: `Strategos.Ontology`, `Npgsql`, `Pgvector`, `Microsoft.Extensions.Options`
 2. Create test project:
-   - File: `src/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj`
    - References: main project, TUnit, NSubstitute, `Testcontainers.PostgreSql`
 3. Add both to `src/strategos.sln`
 4. Add packages to `src/Directory.Packages.props`
@@ -257,7 +257,7 @@ No TDD phase — scaffold only.
 **DR:** DR-6 | **Dependencies:** 013 | **Parallelizable:** No
 
 1. **[RED]** Write tests (Testcontainers):
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorSimilarityTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorSimilarityTests.cs`
    - `ExecuteSimilarityAsync_CosineDistance_ReturnsRankedResults` — seed vectors, query, verify ordering
    - `ExecuteSimilarityAsync_L2Distance_UsesCorrectOperator`
    - `ExecuteSimilarityAsync_InnerProduct_UsesCorrectOperator`
@@ -268,9 +268,9 @@ No TDD phase — scaffold only.
    - Expected failure: `PgVectorObjectSetProvider` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorOptions.cs`
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
-   - File: `src/Strategos.Ontology.Npgsql/Internal/TypeMapper.cs` — PascalCase → snake_case
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorOptions.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/Internal/TypeMapper.cs` — PascalCase → snake_case
 
 ---
 
@@ -278,7 +278,7 @@ No TDD phase — scaffold only.
 **DR:** DR-6 | **Dependencies:** 014 | **Parallelizable:** No
 
 1. **[RED]** Write tests (Testcontainers):
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorQueryTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorQueryTests.cs`
    - `ExecuteAsync_RootExpression_ReturnsAllItems`
    - `ExecuteAsync_FilterExpression_AppliesWhere` — filter by property value
    - `StreamAsync_RootExpression_YieldsAllItems`
@@ -287,8 +287,8 @@ No TDD phase — scaffold only.
    - Expected failure: `ExecuteAsync`/`StreamAsync` not implemented
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
-   - File: `src/Strategos.Ontology.Npgsql/Internal/ExpressionTranslator.cs` — `FilterExpression` → SQL WHERE
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
+   - File: `src/Bifrost.Ontology.Npgsql/Internal/ExpressionTranslator.cs` — `FilterExpression` → SQL WHERE
 
 ---
 
@@ -296,7 +296,7 @@ No TDD phase — scaffold only.
 **DR:** DR-6 | **Dependencies:** 014 | **Parallelizable:** Yes (with 015)
 
 1. **[RED]** Write tests (Testcontainers):
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorWriteTests.cs`
    - `StoreAsync_SingleItem_CanBeRetrieved` — store + ExecuteAsync roundtrip
    - `StoreAsync_ISearchableItem_UsesProvidedEmbedding` — `ISearchable.Embedding` passthrough
    - `StoreAsync_NonSearchableItem_CallsEmbeddingProvider` — auto-embed via `EmbedAsync`
@@ -305,7 +305,7 @@ No TDD phase — scaffold only.
    - Expected failure: `IObjectSetWriter` methods not implemented
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
    - `StoreAsync` with parameterized INSERT, `StoreBatchAsync` with Npgsql binary COPY
 
 ---
@@ -314,7 +314,7 @@ No TDD phase — scaffold only.
 **DR:** DR-6 | **Dependencies:** 014 | **Parallelizable:** Yes (with 015, 016)
 
 1. **[RED]** Write tests (Testcontainers):
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorSchemaTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorSchemaTests.cs`
    - `EnsureSchemaAsync_CreatesTable_WithExpectedColumns` — verify id, data, embedding, created_at
    - `EnsureSchemaAsync_CreatesVectorExtension`
    - `EnsureSchemaAsync_CreatesIvfFlatIndex_ByDefault`
@@ -324,7 +324,7 @@ No TDD phase — scaffold only.
    - Expected failure: `EnsureSchemaAsync` does not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs` (edit)
    - CREATE EXTENSION, CREATE TABLE, CREATE INDEX with correct vector dimensions
 
 ---
@@ -333,14 +333,14 @@ No TDD phase — scaffold only.
 **DR:** DR-7 | **Dependencies:** 014 | **Parallelizable:** Yes (with 015-017)
 
 1. **[RED]** Write tests:
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorServiceCollectionExtensionsTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorServiceCollectionExtensionsTests.cs`
    - `AddPgVectorObjectSets_RegistersIObjectSetProvider`
    - `AddPgVectorObjectSets_RegistersIObjectSetWriter`
    - `UsePgVector_OnOntologyOptions_RegistersBothInterfaces`
    - Expected failure: extension methods do not exist
 
 2. **[GREEN]** Implement:
-   - File: `src/Strategos.Ontology.Npgsql/PgVectorServiceCollectionExtensions.cs`
+   - File: `src/Bifrost.Ontology.Npgsql/PgVectorServiceCollectionExtensions.cs`
 
 ---
 
@@ -350,7 +350,7 @@ No TDD phase — scaffold only.
 **DR:** DR-5, DR-6 | **Dependencies:** 008, 012, 018 | **Parallelizable:** No
 
 1. **[RED]** Write test (Testcontainers):
-   - File: `src/Strategos.Ontology.Npgsql.Tests/Integration/IngestionPipelineIntegrationTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/Integration/IngestionPipelineIntegrationTests.cs`
    - `FullPipeline_IngestAndQuery_ReturnsRelevantResults` — raw text → SentenceBoundaryChunker → mock HTTP embedder → PgVector store → ObjectSet.SimilarTo() → verify ranked results
    - `FullPipeline_WithDI_ResolvesAllComponents` — wire up via `AddOntology` + `AddOpenAiEmbeddings` + `AddPgVectorObjectSets`
 
@@ -375,7 +375,7 @@ No TDD — documentation only.
 ### Task 021: Update package descriptions
 **DR:** DR-8 | **Dependencies:** 020 | **Parallelizable:** No
 
-1. Edit `src/Strategos.Ontology/Strategos.Ontology.csproj` — update description to mention embedding/chunking/ingestion
+1. Edit `src/Bifrost.Ontology/Strategos.Ontology.csproj` — update description to mention embedding/chunking/ingestion
 2. Verify README references if any exist
 
 No TDD — metadata only.

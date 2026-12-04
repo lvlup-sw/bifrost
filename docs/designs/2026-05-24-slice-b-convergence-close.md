@@ -14,7 +14,7 @@ Builder convergence that unblocks exarchos #1256, has two children still open. B
 cross-product contracts.
 
 - **#52 — AGWF diagnostic codes are not single-sourced.** The codes live only in
-  `src/Strategos.Generators/Diagnostics/WorkflowDiagnostics.cs` as hand-authored
+  `src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs` as hand-authored
   `DiagnosticDescriptor` literals, mirrored informally in tests and docs. exarchos #1256 (T6)
   needs a 1:1 mapping target it can consume to generate a TypeScript enum.
 - **#51 — the seven builder interfaces are an unguarded public surface.** exarchos's
@@ -51,7 +51,7 @@ The design is seeded from the repo, not the issue prose:
 - **Roslyn analyzer stays the single reporting path (INV-5).** The catalog is a *data source*
   for descriptors, not a fourth validation tier. `WorkflowDiagnostics.cs` keeps reporting.
 - **netstandard2.0 generator boundary.** AGWF descriptors are consumed by the generator
-  assembly (`src/Strategos.Generators`, netstandard2.0). Generated C# must compile there.
+  assembly (`src/Bifrost.Generators`, netstandard2.0). Generated C# must compile there.
 - **#51 PAT dependency.** The cross-repo auto-issue Action needs `EXARCHOS_ISSUES_PAT` (a
   fine-grained PAT, `issues:write` on `lvlup-sw/exarchos`) — provisioned out-of-band. Decision:
   **build the Action now, gate activation on the secret**, ship a mocked-`gh` local dry-run in
@@ -112,7 +112,7 @@ package (same as existing JSON Schema content).
 takes its `id` from `nameof`/the generated `AgwfCode` enum (e.g. `AgwfCode.EmptyWorkflowName`
 → `"AGWF001"`). The descriptors (severity/message) stay where they are — the *enum* is the
 single source for the **code identity + metadata**, the descriptor stays the runtime object.
-Grep gate (INV-5 / the issue's AC): `grep -rn 'AGWF0[0-9]\{2\}' src/Strategos* --include='*.cs'
+Grep gate (INV-5 / the issue's AC): `grep -rn 'AGWF0[0-9]\{2\}' src/Bifrost* --include='*.cs'
 | grep -v Generated/` returns zero hits.
 
 > Open sub-decision for the plan: whether the *full* `DiagnosticDescriptor` (message/severity)
@@ -126,7 +126,7 @@ Grep gate (INV-5 / the issue's AC): `grep -rn 'AGWF0[0-9]\{2\}' src/Strategos* -
 ### 6.1 Analyzer baseline
 
 - Add `Microsoft.DotNet.PublicApiAnalyzers` to `Directory.Packages.props`; reference it from the
-  project owning the 7 interfaces (`src/Strategos`, scoped via `<AdditionalFiles>` so only the
+  project owning the 7 interfaces (`src/Bifrost`, scoped via `<AdditionalFiles>` so only the
   builder surface is baselined — keeping the gate signal-rich per the issue).
 - Generate `PublicAPI.Shipped.txt` covering exactly the 7 interfaces +
   `IWorkflowBuilder<TState>`, `IBranchBuilder`, `ILoopBuilder`, `IForkJoinBuilder`,

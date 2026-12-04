@@ -17,10 +17,10 @@ The schema requires at least one of the two to be non-null (enforced by `ObjectT
 
 ## Repo-grounded checks
 
-- `src/Strategos.Ontology/Descriptors/ObjectTypeDescriptor.cs:10-14, 69-80` — "DR-1 (polyglot descriptor schema): identity is no longer CLR-only"; enforces at least one of `ClrType` or `SymbolKey` (both may be set; `SymbolKey` wins at merge)
-- `src/Strategos.Ontology/Sources/IOntologySource.cs:1-40` — extension point for non-CLR sources contributing `OntologyDelta`
-- `src/Strategos.Ontology/Builder/IOntologyBuilder.cs:41,54` — `ObjectTypeFromDescriptor`, `ApplyDelta` are the polyglot entry points
-- `src/Strategos.Ontology.MCP/OntologyStubGenerator.cs:6-25` — runtime emits Python `.pyi` stubs from the same graph
+- `src/Bifrost.Ontology/Descriptors/ObjectTypeDescriptor.cs:10-14, 69-80` — "DR-1 (polyglot descriptor schema): identity is no longer CLR-only"; enforces at least one of `ClrType` or `SymbolKey` (both may be set; `SymbolKey` wins at merge)
+- `src/Bifrost.Ontology/Sources/IOntologySource.cs:1-40` — extension point for non-CLR sources contributing `OntologyDelta`
+- `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs:41,54` — `ObjectTypeFromDescriptor`, `ApplyDelta` are the polyglot entry points
+- `src/Bifrost.Ontology.MCP/OntologyStubGenerator.cs:6-25` — runtime emits Python `.pyi` stubs from the same graph
 
 ## Cross-cutting overlap
 

@@ -10,7 +10,7 @@ namespace Bifrost.PackageConsumers;
 internal static class Program
 {
     private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents"];
-    private static readonly string[] Pilots = ["OrderExport", "Strategos.PrAssurance"];
+    private static readonly string[] Pilots = ["OrderExport", "Bifrost.PrAssurance"];
     private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts", "LevelUp.Strategos.Generators"];
     private static readonly string[] Forbidden =
     [
@@ -79,7 +79,7 @@ internal static class Program
 
             foreach (var pilot in Pilots)
             {
-                var path = Path.Combine(probe, "samples", pilot, pilot + ".csproj");
+                var path = Directory.EnumerateFiles(Path.Combine(probe, "samples", pilot), "*.csproj").Single();
                 var project = XElement.Load(path);
                 project.Add(new XElement("PropertyGroup", new XElement("TargetFramework", "net10.0"), new XElement("ImplicitUsings", "enable"),
                     new XElement("Nullable", "enable"), new XElement("TreatWarningsAsErrors", true)));

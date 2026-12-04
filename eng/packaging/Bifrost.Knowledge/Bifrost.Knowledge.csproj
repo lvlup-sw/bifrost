@@ -10,6 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <None Update="README.md" Pack="true" PackagePath="/" />
-    <ProjectReference Include="../../../src/Strategos.Ontology/Strategos.Ontology.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost.Ontology/Strategos.Ontology.csproj" PrivateAssets="none" />
   </ItemGroup>
 </Project>

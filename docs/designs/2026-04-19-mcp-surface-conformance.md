@@ -149,7 +149,7 @@ public sealed record ToolAnnotations(
     bool OpenWorldHint);
 ```
 
-Pure data record. Lives alongside `OntologyToolDescriptor` in `Strategos.Ontology.MCP/`. No runtime behavior — the values are consumed by whoever serializes the descriptor for MCP transport.
+Pure data record. Lives alongside `OntologyToolDescriptor` in `Bifrost.Ontology.MCP/`. No runtime behavior — the values are consumed by whoever serializes the descriptor for MCP transport.
 
 ### 4.3 `OntologyToolDescriptor` upgrade
 
@@ -327,7 +327,7 @@ The v1 design uses a record so additive properties are non-breaking. We do not p
 
 Net new tests (TUnit, in `Strategos.Ontology.Tests` and `Strategos.Ontology.MCP.Tests`):
 
-**`OntologyGraph.Version` tests (Strategos.Ontology.Tests/OntologyGraphVersionTests.cs):**
+**`OntologyGraph.Version` tests (Bifrost.Ontology.Tests/OntologyGraphVersionTests.cs):**
 - Stable: same DSL → same Version across process invocations
 - Sensitive: adding a property changes Version
 - Sensitive: renaming an action changes Version
@@ -336,18 +336,18 @@ Net new tests (TUnit, in `Strategos.Ontology.Tests` and `Strategos.Ontology.MCP.
 - Format: starts with no prefix in property; the `"sha256:"` prefix is added at emission time
 - Hex: 64 lowercase hex chars
 
-**`ToolAnnotations` + `OntologyToolDescriptor` upgrade tests (Strategos.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs):**
+**`ToolAnnotations` + `OntologyToolDescriptor` upgrade tests (Bifrost.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs):**
 - Default annotations are all-false on the two-arg constructor
 - Init-only `Title`, `OutputSchema`, `Annotations` round-trip via record `with`
 - Backward compat: old `(Name, Description)` construction still compiles and matches existing tests
 
-**`OntologyToolDiscovery` annotation matrix tests (Strategos.Ontology.MCP.Tests/OntologyToolDiscoveryAnnotationTests.cs):**
+**`OntologyToolDiscovery` annotation matrix tests (Bifrost.Ontology.MCP.Tests/OntologyToolDiscoveryAnnotationTests.cs):**
 - `ontology_explore` discovered with `ReadOnlyHint=true, IdempotentHint=true`
 - `ontology_query` discovered with `ReadOnlyHint=true, IdempotentHint=true`
 - `ontology_action` discovered with `DestructiveHint=true`
 - All three carry non-null `Title` and non-null `OutputSchema`
 
-**Response `Meta` envelope tests (Strategos.Ontology.MCP.Tests/OntologyExploreToolMetaTests.cs + sibling files for query/action):**
+**Response `Meta` envelope tests (Bifrost.Ontology.MCP.Tests/OntologyExploreToolMetaTests.cs + sibling files for query/action):**
 - Every result type carries `Meta.OntologyVersion` populated from the graph
 - Meta.OntologyVersion equals `graph.Version` (no formatting drift)
 
@@ -371,17 +371,17 @@ Net new tests (TUnit, in `Strategos.Ontology.Tests` and `Strategos.Ontology.MCP.
 
 | Issue | Component | Files |
 |---|---|---|
-| #44 | `OntologyGraph.Version` + hasher | `src/Strategos.Ontology/OntologyGraph.cs`, `src/Strategos.Ontology/Internal/OntologyGraphHasher.cs` (new) |
-| #44 | Version tests | `src/Strategos.Ontology.Tests/OntologyGraphVersionTests.cs` (new) |
-| #40 | `ToolAnnotations` record | `src/Strategos.Ontology.MCP/ToolAnnotations.cs` (new) |
-| #40 | `OntologyToolDescriptor` upgrade | `src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs` |
-| #40 | Annotation matrix wiring | `src/Strategos.Ontology.MCP/OntologyToolDiscovery.cs` |
-| #40 | `JsonSchemaFor<T>` helper | `src/Strategos.Ontology.MCP/Internal/JsonSchemaHelper.cs` (new) |
-| both | `ResponseMeta` record | `src/Strategos.Ontology.MCP/ResponseMeta.cs` (new) |
+| #44 | `OntologyGraph.Version` + hasher | `src/Bifrost.Ontology/OntologyGraph.cs`, `src/Bifrost.Ontology/Internal/OntologyGraphHasher.cs` (new) |
+| #44 | Version tests | `src/Bifrost.Ontology.Tests/OntologyGraphVersionTests.cs` (new) |
+| #40 | `ToolAnnotations` record | `src/Bifrost.Ontology.MCP/ToolAnnotations.cs` (new) |
+| #40 | `OntologyToolDescriptor` upgrade | `src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs` |
+| #40 | Annotation matrix wiring | `src/Bifrost.Ontology.MCP/OntologyToolDiscovery.cs` |
+| #40 | `JsonSchemaFor<T>` helper | `src/Bifrost.Ontology.MCP/Internal/JsonSchemaHelper.cs` (new) |
+| both | `ResponseMeta` record | `src/Bifrost.Ontology.MCP/ResponseMeta.cs` (new) |
 | both | Result records gain `Meta` | `ExploreResult.cs`, `QueryResult.cs`, `SemanticQueryResult.cs`, `ActionToolResult.cs` |
 | both | Tool stamping calls | `OntologyExploreTool.cs`, `OntologyQueryTool.cs`, `OntologyActionTool.cs` |
-| #44 | `OntologyServerCapabilitiesProvider` | `src/Strategos.Ontology.MCP/OntologyServerCapabilitiesProvider.cs` (new) |
-| both | Descriptor + annotation tests | `src/Strategos.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs` (new), `OntologyToolDiscoveryAnnotationTests.cs` (new) |
+| #44 | `OntologyServerCapabilitiesProvider` | `src/Bifrost.Ontology.MCP/OntologyServerCapabilitiesProvider.cs` (new) |
+| both | Descriptor + annotation tests | `src/Bifrost.Ontology.MCP.Tests/OntologyToolDescriptorTests.cs` (new), `OntologyToolDiscoveryAnnotationTests.cs` (new) |
 | both | Meta envelope tests | `OntologyExploreToolMetaTests.cs`, `OntologyQueryToolMetaTests.cs`, `OntologyActionToolMetaTests.cs` (all new) |
 
 No changes to Strategos.Contracts in this slice — `ResponseMeta` is a Strategos-internal envelope; cross-repo TypeSpec ingestion lands with #41/#47 when the contract surface grows.

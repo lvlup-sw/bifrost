@@ -2,7 +2,7 @@
 # -----------------------------------------------------------------------
 # check-catch-discipline.sh
 #
-# DR-10 grep gate. Production code in src/Strategos.Agents/ must not
+# DR-10 grep gate. Production code in src/Bifrost.Agents/ must not
 # silently swallow exceptions:
 #
 #   - Parameterless catches (`catch {`) are banned outright.
@@ -22,7 +22,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET_DIR="$REPO_ROOT/src/Strategos.Agents"
+TARGET_DIR="$REPO_ROOT/src/Bifrost.Agents"
 
 if [[ ! -d "$TARGET_DIR" ]]; then
   echo "check-catch-discipline: target not found: $TARGET_DIR" >&2

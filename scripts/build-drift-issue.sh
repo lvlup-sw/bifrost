@@ -5,7 +5,7 @@
 # #51 builder API-stability gate (PR-B), task T13/T14 — cross-repo auto-issue
 # payload builder.
 #
-# When src/Strategos/PublicAPI/PublicAPI.Shipped.txt diverges from the previous
+# When src/Bifrost/PublicAPI/PublicAPI.Shipped.txt diverges from the previous
 # release tag, this script files a tracking issue on lvlup-sw/exarchos so the
 # downstream strategos-api-mirror.test.ts mirror can re-baseline deliberately.
 #

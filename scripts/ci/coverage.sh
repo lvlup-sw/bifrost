@@ -23,7 +23,7 @@ dotnet build eng/Bifrost.Coverage --configuration Release
 coverage_gate=(dotnet eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll)
 
 THRESHOLD=80
-SOLUTION=strategos.slnx
+SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
 
@@ -31,27 +31,27 @@ PG_PORT=55432
 # shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
-  tests/Strategos.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
-  tests/Strategos.Agents.Tests/Strategos.Agents.Tests.csproj
-  tests/Strategos.Architecture.Tests/Strategos.Architecture.Tests.csproj
-  tests/Strategos.Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj
-  tests/Strategos.Durable.Tests/Strategos.Durable.Tests.csproj
-  tests/Strategos.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
-  tests/Strategos.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
-  tests/Strategos.Generators.Tests/Strategos.Generators.Tests.csproj
-  tests/Strategos.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj
-  tests/Strategos.Infrastructure.Tests/Strategos.Infrastructure.Tests.csproj
-  tests/Strategos.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj
-  tests/Strategos.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-  tests/Strategos.Ontology.MCP.Hosting.Tests/Strategos.Ontology.MCP.Hosting.Tests.csproj
-  tests/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
-  tests/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
-  tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj
-  tests/Strategos.Quartz.Tests/Strategos.Quartz.Tests.csproj
-  tests/Strategos.Rag.Tests/Strategos.Rag.Tests.csproj
-  tests/Strategos.Services.Tests/Strategos.Services.Tests.csproj
-  tests/Strategos.Testing.Tests/Strategos.Testing.Tests.csproj
-  tests/Strategos.Tests/Strategos.Tests.csproj
+  tests/Bifrost.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
+  tests/Bifrost.Agents.Tests/Strategos.Agents.Tests.csproj
+  tests/Bifrost.Architecture.Tests/Strategos.Architecture.Tests.csproj
+  tests/Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj
+  tests/Bifrost.Durable.Tests/Strategos.Durable.Tests.csproj
+  tests/Bifrost.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
+  tests/Bifrost.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
+  tests/Bifrost.Generators.Tests/Strategos.Generators.Tests.csproj
+  tests/Bifrost.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj
+  tests/Bifrost.Infrastructure.Tests/Strategos.Infrastructure.Tests.csproj
+  tests/Bifrost.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj
+  tests/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Hosting.Tests/Strategos.Ontology.MCP.Hosting.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+  tests/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
+  tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
+  tests/Bifrost.Quartz.Tests/Strategos.Quartz.Tests.csproj
+  tests/Bifrost.Rag.Tests/Strategos.Rag.Tests.csproj
+  tests/Bifrost.Services.Tests/Strategos.Services.Tests.csproj
+  tests/Bifrost.Testing.Tests/Strategos.Testing.Tests.csproj
+  tests/Bifrost.Tests/Strategos.Tests.csproj
 )
 
 check_roster() {
@@ -71,7 +71,7 @@ complete_solution() {
   local path
   while IFS= read -r path; do
     case "$path" in
-      samples/* | src/Strategos.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
+      samples/* | src/Bifrost.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
         return 0
         ;;
     esac

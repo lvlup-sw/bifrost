@@ -89,7 +89,7 @@ export function validateWorkflow(document: unknown) {
 
 The schema validates the workflow document. The .NET generator checks
 workflow and action bindings during compilation. See the
-[Contracts reference](src/Strategos.Contracts/README.md) for schema coverage,
+[Contracts reference](src/Bifrost.Platform.Contracts/README.md) for schema coverage,
 compatibility rules, and release details.
 
 ## Release highlights

@@ -1,0 +1,236 @@
+using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+using Marten;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>The supervisor's original authenticated execution claim and pinned result reader.</summary>
+public sealed record WorkerInferenceAdmission(
+    DispatchAddress Address, Guid WorkId, Guid LeaseId, string ActivationId, ActivatedJobExecutable Executable, string ResultSchema)
+{
+    internal Guid? IsolatedLaunchId { get; init; }
+}
+
+/// <summary>Resolves the admitted actor from trusted host state.</summary>
+/// <remarks>The implementation reads local transactional admission state. It must not trust the candidate or perform external I/O.</remarks>
+public interface IDurableInferenceAuthority
+{
+    /// <summary>Returns the original authenticated actor or null if authority cannot be established.</summary>
+    ValueTask<string?> FindAdmittedActorAsync(
+        WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken);
+}
+
+/// <summary>Publishes a verified final inference candidate using the ordinary leased outcome writer.</summary>
+public sealed class DurableInferenceCompletion(
+    DurableOutcomeWriter writer, WorkflowActivationCatalog activations, IDurableInferenceAuthority authority)
+{
+    /// <summary>Commits exact admitted identity, validated inference provenance and the typed result in one transaction.</summary>
+    /// <remarks>Only trusted hosts should call this method after authenticating the publisher or verifying its immutable artifact.</remarks>
+    public async ValueTask<WorkerInferenceCommitStatus> CommitAsync(
+        WorkerInferenceAdmission admission, WorkerInferenceCandidate candidate, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(admission);
+        ArgumentNullException.ThrowIfNull(admission.Address);
+        ArgumentNullException.ThrowIfNull(candidate);
+
+        if (candidate.Tenant != admission.Address.Tenant || candidate.InvocationId != admission.Address.InvocationId ||
+            candidate.Generation != admission.Address.Generation || candidate.AttemptId != (admission.IsolatedLaunchId ?? admission.LeaseId) ||
+            candidate.Output.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null)
+        {
+            return WorkerInferenceCommitStatus.Stale;
+        }
+
+        var committed = await writer.CompleteInferenceAsync(
+            new InferenceCompletion(admission, candidate, activations, authority), cancellationToken).ConfigureAwait(false);
+        return committed.Status switch
+        {
+            OutcomeStatus.Applied => WorkerInferenceCommitStatus.Committed,
+            OutcomeStatus.Duplicate => WorkerInferenceCommitStatus.Duplicate,
+            _ => WorkerInferenceCommitStatus.Stale,
+        };
+    }
+
+    internal Task<OutcomeResult> CommitIsolatedAsync(
+        SupervisedClaim claim, IsolatedWorkerRequest request, WorkerInferenceCandidate candidate, WorkerResultArtifact artifact,
+        WorkflowEffectIntent? effect, CancellationToken cancellationToken)
+    {
+        var admission = new WorkerInferenceAdmission(claim.Address, claim.WorkId, claim.LeaseId,
+            request.ActivationId, request.Executable, request.ResultSchema)
+        {
+            IsolatedLaunchId = request.LaunchId,
+        };
+        return writer.CompleteInferenceAsync(
+            new InferenceCompletion(admission, candidate, activations, authority, artifact), cancellationToken, effect);
+    }
+}
+
+/// <summary>Registers inference completion only for a host with trusted admission actor storage.</summary>
+public static class DurableInferenceRegistration
+{
+    /// <summary>Registers isolated inference with the durable ingress actor and the runner's versioned artifact store.</summary>
+    public static IServiceCollection AddStrategosIsolatedInference<TStore>(this IServiceCollection services)
+        where TStore : class, IIsolatedInferenceArtifactStore
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<IIsolatedInferenceArtifactStore, TStore>();
+        return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
+    }
+
+    /// <summary>Registers isolated inference using the worker's authorized artifact namespace and exact-version reader.</summary>
+    /// <remarks>Use provider credentials scoped to the worker result namespace. Protected operation separately
+    /// registers and verifies independent retention before accepting the result.</remarks>
+    public static IServiceCollection AddStrategosIsolatedInference(this IServiceCollection services,
+        IWorkerRecoveryArtifactSource source, IRecoveryArtifactReader reader)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(reader);
+        if (services.Any(service => service.ServiceType == typeof(IIsolatedInferenceArtifactStore)))
+        {
+            throw new InvalidOperationException("An isolated inference host can have only one artifact store.");
+        }
+
+        services.AddSingleton<IIsolatedInferenceArtifactStore>(new VersionedInferenceArtifactStore(source, reader));
+        return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
+    }
+
+    /// <summary>Registers the normal leased outcome adapter and the local admission-actor resolver.</summary>
+    public static IServiceCollection AddStrategosDurableInference<TAuthority>(this IServiceCollection services)
+        where TAuthority : class, IDurableInferenceAuthority
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddScoped<IDurableInferenceAuthority, TAuthority>();
+        services.TryAddScoped<DurableOutcomeWriter>();
+        services.TryAddScoped<DurableInferenceCompletion>();
+        return services;
+    }
+}
+
+internal sealed record InferenceCompletion(
+    WorkerInferenceAdmission Admission, WorkerInferenceCandidate Candidate, WorkflowActivationCatalog Activations, IDurableInferenceAuthority Authority,
+    WorkerResultArtifact? Artifact = null)
+{
+    internal async ValueTask<WorkerInferenceProvenance?> VerifyAsync(
+        WorkflowTransactionContext context, DispatchIntent intent, CancellationToken cancellationToken)
+    {
+        if (this.Candidate.Tenant != intent.Run.Tenant || this.Candidate.InvocationId != intent.InvocationId ||
+            this.Candidate.Generation != intent.Run.Generation || this.Candidate.AttemptId != (this.Admission.IsolatedLaunchId ?? this.Admission.LeaseId) ||
+            this.Candidate.Output.ValueKind is JsonValueKind.Undefined or JsonValueKind.Null ||
+            intent.Run.ActivationId != this.Admission.ActivationId ||
+            intent.Executable != this.Admission.Executable || intent.ResultSchema != this.Admission.ResultSchema ||
+            this.Activations.Find(this.Admission.ActivationId) is not { } activation ||
+            activation.Manifest.Workers.SingleOrDefault(worker => worker.Job == intent.Job) != intent.Executable ||
+            this.Candidate.Job != new CompiledJobIdentity(activation.Manifest.Service, intent.Job.Name, intent.Job.Version) ||
+            !Fits(this.Candidate.Actor, 256) ||
+            !this.MatchesPinnedSettings(activation.Manifest.EffectiveSettings, intent, out var retrieval) ||
+            await this.Authority.FindAdmittedActorAsync(context, intent, this.Admission.WorkId, cancellationToken).ConfigureAwait(false)
+                != this.Candidate.Actor)
+        {
+            return null;
+        }
+
+        var proof = new WorkerInferenceProvenance(
+            this.Candidate.Actor, this.Candidate.ModelId, retrieval, this.Candidate.Evidence);
+        var json = JsonSerializer.Serialize(proof);
+        return Encoding.UTF8.GetByteCount(json) <= 65_536 ? proof : null;
+    }
+
+    private bool MatchesPinnedSettings(
+        JsonElement settings, DispatchIntent intent, out WorkerInferenceRetrievalPin? retrieval)
+    {
+        retrieval = null;
+        if (!TryGetPin(settings, intent.Job, out var pin) ||
+            !Fits(this.Candidate.ModelId, 256) || ReadString(pin, "model") != this.Candidate.ModelId ||
+            this.Candidate.Evidence.IsDefault || this.Candidate.Evidence.Length > 128)
+        {
+            return false;
+        }
+
+        var profile = ReadString(pin, "retrievalProfile");
+        var index = ReadString(pin, "indexVersion");
+        var model = ReadString(pin, "retrievalModel");
+        if (TryGet(pin, "retrievalProfile", out _) || TryGet(pin, "indexVersion", out _) || TryGet(pin, "retrievalModel", out _))
+        {
+            bool validModel = !TryGet(pin, "retrievalModel", out var modelValue) || modelValue.ValueKind == JsonValueKind.Null
+                || Fits(model, 256);
+            if (!(Fits(profile, 256) && Fits(index, 256) && validModel))
+            {
+                return false;
+            }
+
+            retrieval = new(index!, profile!, model);
+        }
+
+        return this.Candidate.Evidence.All(item => item is not null && Fits(item.Source, 512) && Fits(item.Revision, 512) &&
+            item.Sha256 is { Length: 64 } && item.Sha256.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&
+            item.RetrievalProfile == profile && item.IndexVersion == index && item.RetrievalModel == model);
+    }
+
+    internal static bool RequiresEvidence(JsonElement settings, VersionedKey job) =>
+        TryGetPin(settings, job, out _);
+
+    internal static bool RequiresEvidence(WorkflowRunDocument run, VersionedKey job) => RequiresEvidence(run.ActivationManifest, job);
+
+    internal static bool RequiresEvidence(string manifestJson, VersionedKey job)
+    {
+        using var manifest = JsonDocument.Parse(manifestJson);
+        return TryGet(manifest.RootElement, "settings", out var settings) && RequiresEvidence(settings, job);
+    }
+
+    private static bool TryGetPin(JsonElement settings, VersionedKey job, out JsonElement pin)
+    {
+        pin = default;
+        string key = FormattableString.Invariant($"{job.Name}@{job.Version}");
+        return TryGet(settings, "workerInference", out var configured) && TryGet(configured, key, out pin);
+    }
+
+    private static bool Fits(string? value, int maximum) =>
+        !string.IsNullOrWhiteSpace(value) && value.Length <= maximum;
+
+    private static string? ReadString(JsonElement item, string name) =>
+        TryGet(item, name, out var found) && found.ValueKind == JsonValueKind.String ? found.GetString() : null;
+
+    private static bool TryGet(JsonElement item, string name, out JsonElement result)
+    {
+        result = default;
+        return item.ValueKind == JsonValueKind.Object && item.TryGetProperty(name, out result);
+    }
+}
+
+/// <summary>The immutable retrieval profile bound to one activated inference job.</summary>
+public sealed record WorkerInferenceRetrievalPin(string IndexVersion, string RetrievalProfile, string? RetrievalModel);
+
+/// <summary>Authoritative evidence and provider selected for one successful inference outcome.</summary>
+public sealed record WorkerInferenceProvenance(
+    string Actor, string ModelId, WorkerInferenceRetrievalPin? Retrieval, ImmutableArray<WorkerInferenceEvidence> Evidence);
+
+internal sealed class PersistedInferenceAuthority : IDurableInferenceAuthority
+{
+    public async ValueTask<string?> FindAdmittedActorAsync(
+        WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken)
+    {
+        var stored = await context.Documents.LoadAsync<WorkflowRunDocument>(
+            WorkflowRunDocument.Key(intent.Run), cancellationToken).ConfigureAwait(false);
+        if (stored?.Run == intent.Run)
+        {
+            return stored.IngressActor;
+        }
+
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken).ConfigureAwait(false);
+        return visit?.Visit.Intent.Run == intent.Run && visit.Visit.WorkId == workId ? visit.Origin?.Actor : null;
+    }
+}

@@ -20,11 +20,11 @@ Validation prefers the earliest tier that can catch the error: analyzer over emi
 
 ## Repo-grounded checks
 
-- `src/Strategos/Builders/WorkflowBuilder.cs:59,91,140,245,310,388` — fluent throws on misuse
-- `src/Strategos.Contracts/Generated/AgwfCodes.g.cs` — AGWF identities through AGWF049 as of 3.0 (TypeSpec-canonical; descriptors in `WorkflowDiagnostics.cs` consume these constants)
-- `src/Strategos.Generators/Diagnostics/WorkflowDiagnostics.cs` — AGWF descriptors with severity; IDs are not hand-authored literals
-- `src/Strategos.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs:5-49` — AONT001..037 plus AONT200..222 (action calculus) covering core, preconditions, lifecycle, derivation, interface actions, extension points
-- `src/Strategos.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs` — single analyzer driving all AONT reporting
+- `src/Bifrost/Builders/WorkflowBuilder.cs:59,91,140,245,310,388` — fluent throws on misuse
+- `src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs` — AGWF identities through AGWF049 as of 3.0 (TypeSpec-canonical; descriptors in `WorkflowDiagnostics.cs` consume these constants)
+- `src/Bifrost.Generators/Diagnostics/WorkflowDiagnostics.cs` — AGWF descriptors with severity; IDs are not hand-authored literals
+- `src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs:5-49` — AONT001..037 plus AONT200..222 (action calculus) covering core, preconditions, lifecycle, derivation, interface actions, extension points
+- `src/Bifrost.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs` — single analyzer driving all AONT reporting
 
 ## Cross-cutting overlap
 
@@ -46,7 +46,7 @@ Validation prefers the earliest tier that can catch the error: analyzer over emi
 **Violation:**
 
 ```csharp
-// src/Strategos/Builders/WorkflowBuilder.cs
+// src/Bifrost/Builders/WorkflowBuilder.cs
 public IWorkflowBuilder<TState> Then(string name, Func<TState, Task<TState>> step)
 {
     if (string.IsNullOrWhiteSpace(name))

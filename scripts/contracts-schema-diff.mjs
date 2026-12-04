@@ -27,7 +27,7 @@ const usage =
   "[--allowlist <path>] [--allow-equal-versions]";
 
 const DEFAULT_ALLOWLIST_PATH =
-  "src/Strategos.Contracts/schemas/breaking-changes.allowlist.json";
+  "src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json";
 
 function parseArguments(argv) {
   const positional = [];

@@ -17,10 +17,10 @@ This is load-bearing for event-sourcing correctness:
 
 ## Repo-grounded checks
 
-- `src/Strategos/Abstractions/IWorkflowState.cs:17-27` — docstring mandates `{ get; init; }` records
-- `src/Strategos/Abstractions/IWorkflowStep.cs:44` — explicit "Not mutate the input state - return new state via StepResult"
-- `src/Strategos/Steps/StepResult.cs:26-30` — `sealed record StepResult<TState>(TState UpdatedState, ...)`
-- `src/Strategos.Generators/StateReducerIncrementalGenerator.cs` + `Emitters/StateReducerEmitter.cs` — SG emits a reducer that applies events to produce new state (event-sourcing compatibility)
+- `src/Bifrost/Abstractions/IWorkflowState.cs:17-27` — docstring mandates `{ get; init; }` records
+- `src/Bifrost/Abstractions/IWorkflowStep.cs:44` — explicit "Not mutate the input state - return new state via StepResult"
+- `src/Bifrost/Steps/StepResult.cs:26-30` — `sealed record StepResult<TState>(TState UpdatedState, ...)`
+- `src/Bifrost.Generators/StateReducerIncrementalGenerator.cs` + `Emitters/StateReducerEmitter.cs` — SG emits a reducer that applies events to produce new state (event-sourcing compatibility)
 
 ## Cross-cutting overlap
 

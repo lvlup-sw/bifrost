@@ -7,16 +7,16 @@ Any hand-rolled durability primitive — a custom saga store, a bespoke event lo
 ## Acceptance questions
 
 - Does the proposal introduce runtime state that lives outside Marten document storage or the Marten event store?
-- Does it add a `: Saga`-implementing class anywhere except `Strategos.Generators/Emitters/SagaEmitter.cs`'s emitted output?
-- Does a non-generator project under `src/Strategos*/` take a direct `PackageReference` on `Wolverine.*` or `Marten.*`?
+- Does it add a `: Saga`-implementing class anywhere except `Bifrost.Generators/Emitters/SagaEmitter.cs`'s emitted output?
+- Does a non-generator project under `src/Bifrost*/` take a direct `PackageReference` on `Wolverine.*` or `Marten.*`?
 - If a new `PersistenceMode` is added (in addition to `SagaDocument` / `EventSourced`), does it still target Wolverine + Marten primitives via the existing emitter, or does it spin up a parallel runtime?
 
 ## Repo-grounded checks
 
-- `src/Strategos.Generators/Emitters/SagaEmitter.cs:76-85` — emitted usings include `Marten`, `Marten.Schema`, `Wolverine`, `Wolverine.Persistence.Sagas`
-- `src/Strategos.Generators/Emitters/SagaEmitter.cs:153-156` — emits `public partial class {sagaClassName} : Saga`
-- `src/Strategos.Generators/Emitters/ExtensionsEmitter.cs:45-50, 197-202` — emitted DI extensions wire `services.ConfigureMarten(...)` and `SnapshottedAggregation`
-- `tests/Strategos.Generators.Tests/SagaEmitterIntegrationTests.cs:40-78` — golden tests assert `: Saga`, `[SagaIdentity]`, `[Identity]`, `[Version]` shape
+- `src/Bifrost.Generators/Emitters/SagaEmitter.cs:76-85` — emitted usings include `Marten`, `Marten.Schema`, `Wolverine`, `Wolverine.Persistence.Sagas`
+- `src/Bifrost.Generators/Emitters/SagaEmitter.cs:153-156` — emits `public partial class {sagaClassName} : Saga`
+- `src/Bifrost.Generators/Emitters/ExtensionsEmitter.cs:45-50, 197-202` — emitted DI extensions wire `services.ConfigureMarten(...)` and `SnapshottedAggregation`
+- `tests/Bifrost.Generators.Tests/SagaEmitterIntegrationTests.cs:40-78` — golden tests assert `: Saga`, `[SagaIdentity]`, `[Identity]`, `[Version]` shape
 
 ## Cross-cutting overlap
 
@@ -41,7 +41,7 @@ This invariant specializes the named axiom dimensions. When `axiom:design` runs 
 **Violation:**
 
 ```csharp
-// src/Strategos.Infrastructure/WorkflowSagaStore.cs — parallel to the generator
+// src/Bifrost.Infrastructure/WorkflowSagaStore.cs — parallel to the generator
 public sealed class WorkflowSagaStore : ISagaStore
 {
     private readonly Dictionary<Guid, object> _store = new();

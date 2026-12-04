@@ -326,6 +326,20 @@ export interface JobScopeSearchV1 {
   readonly cursor?: WorkSearchCursor;
 }
 
+export interface JobStartKeyV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly deliveryKey: Identifier;
+}
+
+export interface JobStartV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly deliveryKey: Identifier;
+  readonly inputSchema: Identifier;
+  readonly input: JsonValue;
+}
+
 export type JobStateV1 = "pending" | "running" | "succeeded" | "failed" | "cancelled" | "superseded" | "reviewRequired" | "waiting" | "retryScheduled" | "retryDue" | "unclassified";
 
 export interface JobStatusV1 {
@@ -501,6 +515,8 @@ export interface WireTypes {
   readonly JobResultV1: JobResultV1;
   readonly JobScopeSearchPageV1: JobScopeSearchPageV1;
   readonly JobScopeSearchV1: JobScopeSearchV1;
+  readonly JobStartKeyV1: JobStartKeyV1;
+  readonly JobStartV1: JobStartV1;
   readonly JobStateV1: JobStateV1;
   readonly JobStatusV1: JobStatusV1;
   readonly JobTenantCountsV1: JobTenantCountsV1;
@@ -560,6 +576,8 @@ export const schemaIds = {
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
   JobScopeSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchPageV1.json",
   JobScopeSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
+  JobStartKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobStartKeyV1.json",
+  JobStartV1: "https://schemas.lvlup.software/bifrost/v1/JobStartV1.json",
   JobStateV1: "https://schemas.lvlup.software/bifrost/v1/JobStateV1.json",
   JobStatusV1: "https://schemas.lvlup.software/bifrost/v1/JobStatusV1.json",
   JobTenantCountsV1: "https://schemas.lvlup.software/bifrost/v1/JobTenantCountsV1.json",
@@ -1896,6 +1914,60 @@ export const schemaDocuments = {
       "limit"
     ],
     "description": "Find retained work for a single exact workflow scope and generation.",
+    "additionalProperties": false
+  },
+  "JobStartKeyV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobStartKeyV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "deliveryKey": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "deliveryKey"
+    ],
+    "description": "Recover an accepted standalone start within the authenticated caller's tenant.",
+    "additionalProperties": false
+  },
+  "JobStartV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobStartV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "deliveryKey": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "inputSchema": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/Identifier.json"
+      },
+      "input": {}
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "deliveryKey",
+      "inputSchema",
+      "input"
+    ],
+    "description": "An application request for new work. The authenticated scope supplies the tenant and actor.",
     "additionalProperties": false
   },
   "JobStateV1": {

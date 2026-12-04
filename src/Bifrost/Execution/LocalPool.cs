@@ -1,0 +1,827 @@
+using System.Text;
+
+using Strategos.Services;
+
+namespace Strategos.Execution;
+
+internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, bool fifo)
+{
+    private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
+    private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
+    private readonly Lock gate = new();
+    private readonly Dictionary<string, TenantQueue> tenants = new(StringComparer.Ordinal);
+    private readonly LinkedList<TenantQueue> turns = new();
+    private readonly TaskCompletionSource drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly long clockOrigin = clock.GetTimestamp();
+
+    private TaskCompletionSource? idle;
+    private TaskCompletionSource? capacityChanged;
+    private int waitingProducers;
+    private long admissionSequence;
+    private int pending;
+    private int blocked;
+    private int active;
+    private int concurrencyTarget = limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency;
+    private long? lastTargetChange;
+    private bool stopped;
+
+    internal LocalPoolObserver? Observer { get; } = limits.Observation is { } options ? new(options) : null;
+
+    internal bool HasHistory => this.history is not null;
+
+    internal RelaxedDispatchTopology? Topology => topology;
+
+    internal async ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
+        string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
+    {
+        bool waiting = false;
+        try
+        {
+            while (true)
+            {
+                Task capacity;
+                TimeSpan remaining;
+                lock (this.gate)
+                {
+                    bool canWait = waiting || this.waitingProducers < limits.Pending;
+                    var admission = this.Admit(job, request, fairnessKey, handler, cancellationToken, null, null, canWait);
+                    if (!canWait || !IsFull(admission.Outcome))
+                    {
+                        return admission;
+                    }
+
+                    if (!waiting)
+                    {
+                        ++this.waitingProducers;
+                        waiting = true;
+                    }
+
+                    this.capacityChanged ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    capacity = this.capacityChanged.Task;
+                    remaining = request.Deadline - clock.GetUtcNow();
+                }
+
+                if (remaining > TimeSpan.Zero)
+                {
+                    // Long deadlines may exceed a single platform timer's range.
+                    var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
+                    var delay = TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, maximum.TotalMilliseconds));
+                    using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var signal = capacity.WaitAsync(delay, clock, wake.Token);
+                    // The host clock can advance between reading the deadline and arming the timer.
+                    if (clock.GetUtcNow() >= request.Deadline)
+                    {
+                        await wake.CancelAsync().ConfigureAwait(false);
+                    }
+
+                    try
+                    {
+                        await signal.ConfigureAwait(false);
+                    }
+                    catch (TimeoutException)
+                    {
+                        // Admission uses this pool's clock to resolve the exclusive deadline.
+                    }
+                    catch (OperationCanceledException) when (wake.IsCancellationRequested)
+                    {
+                        // Re-enter admission to record the terminal disposition once.
+                    }
+                }
+            }
+        }
+        finally
+        {
+            if (waiting)
+            {
+                lock (this.gate)
+                {
+                    --this.waitingProducers;
+                }
+            }
+        }
+    }
+
+    private static bool IsFull(LocalAdmissionOutcome outcome) =>
+        outcome is LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull;
+
+    internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
+        Func<LocalDispatchRequest<TRequest>>? restore, LocalWorkLineage? lineage, bool waitOnFull = false)
+    {
+        if (restore is not null)
+        {
+            this.RequireHistory();
+        }
+
+        lock (this.gate)
+        {
+            if (this.stopped)
+            {
+                return Reject(LocalAdmissionOutcome.Stopped);
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return Reject(LocalAdmissionOutcome.Cancelled);
+            }
+
+            var now = clock.GetUtcNow();
+            if (now >= request.Deadline)
+            {
+                return Reject(LocalAdmissionOutcome.DeadlineElapsed);
+            }
+
+            if (this.pending >= limits.Pending)
+            {
+                return Reject(LocalAdmissionOutcome.PoolFull);
+            }
+
+            int ceiling = request.Class == PoolWorkClass.Batch ? limits.BatchPendingPerTenant ?? limits.PendingPerTenant : limits.PendingPerTenant;
+            if (!this.tenants.TryGetValue(request.Tenant, out var tenant))
+            {
+                tenant = new(request.Tenant);
+                this.tenants.Add(request.Tenant, tenant);
+            }
+            else if (tenant.Pending >= ceiling)
+            {
+                return Reject(LocalAdmissionOutcome.TenantFull);
+            }
+
+            if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
+            {
+                key = new(fairnessKey, topology);
+                tenant.Keys.Add(fairnessKey, key);
+            }
+            else if (limits.FairnessKey is { } keyLimit && key.Pending.Count >= keyLimit.Pending)
+            {
+                return Reject(LocalAdmissionOutcome.FairnessKeyFull);
+            }
+
+            var timestamp = clock.GetTimestamp();
+            var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
+            long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
+            long sequence = checked(++this.admissionSequence);
+            var rank = fifo ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost);
+            var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
+            if (restore is not null)
+            {
+                this.RequireHistory().KeepCommand(attempt.WorkId, () =>
+                {
+                    var replacement = restore();
+                    return ancestry =>
+                    {
+                        var admitted = this.Admit(job, replacement, fairnessKey, handler, CancellationToken.None, restore, ancestry);
+                        return (admitted.Outcome, admitted.Ticket?.WorkId);
+                    };
+                });
+            }
+
+            if (this.Observer is { } observer)
+            {
+                attempt.Notice = new(now, request.Tenant, job, request.InvocationId, attempt.WorkId,
+                    LocalAdmissionOutcome.Accepted, LocalWorkState.Pending, observer.IncludePayload ? request.Input : null);
+                observer.Record(attempt.Notice);
+            }
+
+            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
+            key.Pending.Add(attempt);
+            ++tenant.Pending;
+            ++this.pending;
+            ExecutionTelemetry.ChangePending(1);
+            this.UpdateTurn(tenant, key);
+            Action cancel = () => this.CancelQueued(tenant, key, attempt);
+            this.queuedStops?.Add(attempt.WorkId, cancel);
+            attempt.Watch(cancel, cancellationToken);
+            this.SelectWork();
+            return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
+        }
+
+        LocalAdmission<TResult> Reject(LocalAdmissionOutcome outcome)
+        {
+            if ((!waitOnFull || !IsFull(outcome)) && this.Observer is { } observer)
+            {
+                observer.Record(new LocalWorkNotification(clock.GetUtcNow(), request.Tenant, job, request.InvocationId,
+                    null, outcome, null, observer.IncludePayload ? request.Input : null));
+            }
+
+            return new(outcome);
+        }
+    }
+
+    internal LocalWorkSnapshot? FindWork(string tenant, Guid id)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Find(tenant, id);
+        }
+    }
+
+    internal LocalWorkSnapshot? StopQueuedWork(string tenant, Guid workId, LocalWorkDecision decision)
+    {
+        ValidateDecision(decision);
+        lock (this.gate)
+        {
+            var journal = this.RequireHistory();
+            var item = journal.Find(tenant, workId);
+            if (item is null || item.Decision == decision)
+            {
+                return item;
+            }
+
+            if (item.Current.Revision != decision.ExpectedRevision || this.queuedStops is null || !this.queuedStops.TryGetValue(workId, out var stop))
+            {
+                return null;
+            }
+
+            journal.RecordDecision(workId, decision);
+            stop();
+            return journal.Find(tenant, workId);
+        }
+    }
+
+    internal LocalWorkRerunResult RerunStoppedWork(string tenant, Guid id, LocalWorkDecision decision)
+    {
+        ValidateDecision(decision);
+        var journal = this.RequireHistory();
+        Func<Func<LocalWorkLineage, (LocalAdmissionOutcome Outcome, Guid? WorkId)>> prepare;
+        lock (this.gate)
+        {
+            var item = journal.Find(tenant, id);
+            if (item is null || item.Replacement is not null)
+            {
+                return Existing(item);
+            }
+
+            if (item.Current.Revision != decision.ExpectedRevision || item.Decision?.ActionId == decision.ActionId)
+            {
+                return new(LocalWorkRerunStatus.Conflict);
+            }
+
+            if (item.Current.State != LocalWorkState.Cancelled || item.History.Any(change => change.State == LocalWorkState.Running) ||
+                journal.Command(id) is not { } command)
+            {
+                return new(LocalWorkRerunStatus.Ineligible);
+            }
+
+            prepare = command;
+        }
+
+        var issue = prepare();
+        lock (this.gate)
+        {
+            var item = journal.Find(tenant, id);
+            if (item is null || item.Replacement is not null)
+            {
+                return Existing(item);
+            }
+
+            var admission = issue(new(id, item.Lineage?.Root ?? id));
+            if (admission.WorkId is not { } child)
+            {
+                return new(admission.Outcome switch
+                {
+                    LocalAdmissionOutcome.PoolFull or LocalAdmissionOutcome.TenantFull or LocalAdmissionOutcome.FairnessKeyFull => LocalWorkRerunStatus.Full,
+                    LocalAdmissionOutcome.DeadlineElapsed => LocalWorkRerunStatus.DeadlineElapsed,
+                    _ => LocalWorkRerunStatus.Ineligible,
+                });
+            }
+
+            journal.RecordReplacement(item, decision, child, clock.GetUtcNow());
+            return new(LocalWorkRerunStatus.Issued, new(decision, child));
+        }
+
+        LocalWorkRerunResult Existing(LocalWorkSnapshot? item) =>
+            item is null ? new(LocalWorkRerunStatus.NotFound) :
+            item.Replacement?.Decision == decision ? new(LocalWorkRerunStatus.Issued, item.Replacement) : new(LocalWorkRerunStatus.Conflict);
+    }
+
+    private static void ValidateDecision(LocalWorkDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Actor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
+        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Contains('\0') || decision.Reason.Contains('\0') ||
+            Encoding.UTF8.GetByteCount(decision.Actor) > 512 || Encoding.UTF8.GetByteCount(decision.Reason) > 1024)
+        {
+            throw new ArgumentException("A work decision needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
+        }
+    }
+
+    internal LocalWorkPage SearchWork(string tenant, LocalWorkQuery query, int limit, LocalWorkCursor? cursor)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Search(tenant, query, limit, cursor);
+        }
+    }
+
+    internal LocalWorkCounts TenantCounts(string tenant)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Count(tenant);
+        }
+    }
+
+    internal IReadOnlyList<LocalWorkSnapshot>? SearchAdmissions(string tenant, LocalWorkQuery query, string? scope, long generation,
+        Guid? after, int limit, bool descending)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().SearchAdmissions(tenant, query, scope, generation, after, limit, descending);
+        }
+    }
+
+    private LocalWorkHistory RequireHistory() => this.history ?? throw new InvalidOperationException("Enable terminal history on this pool.");
+
+    internal LocalWorkerSnapshot? ReadWorkers()
+    {
+        lock (this.gate)
+        {
+            return this.Observer?.Snapshot(clock.GetUtcNow(), this.concurrencyTarget, !this.stopped);
+        }
+    }
+
+    internal LocalPoolConcurrency ReadConcurrency()
+    {
+        lock (this.gate)
+        {
+            return new(this.concurrencyTarget, this.active, limits.Concurrency);
+        }
+    }
+
+    internal int ReadTenantPending(string tenant)
+    {
+        lock (this.gate)
+        {
+            return this.tenants.TryGetValue(tenant, out var queue) ? queue.Pending : 0;
+        }
+    }
+
+    internal LocalPoolHealthSnapshot ReadHealth()
+    {
+        lock (this.gate)
+        {
+            return new(!this.stopped, this.pending, limits.Pending, new(this.concurrencyTarget, this.active, limits.Concurrency));
+        }
+    }
+
+    internal void SetConcurrencyTarget(int target)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(target);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(target, limits.Concurrency);
+        lock (this.gate)
+        {
+            if (this.stopped)
+            {
+                throw new InvalidOperationException("The local pool has stopped accepting concurrency changes.");
+            }
+
+            this.ChangeTarget(target, clock.GetTimestamp(), automatic: false);
+        }
+    }
+
+    internal void EvaluateAutoscaling()
+    {
+        lock (this.gate)
+        {
+            if (this.stopped || this.concurrencyTarget == 0 || limits.Autoscaling is not { } policy)
+            {
+                return;
+            }
+
+            long now = clock.GetTimestamp();
+            if (this.lastTargetChange is { } last && clock.GetElapsedTime(last, now) < policy.Cooldown)
+            {
+                return;
+            }
+
+            int target = this.concurrencyTarget;
+            double total = (double)this.pending / limits.Pending;
+            double eligible = (double)(this.pending - this.blocked) / limits.Pending;
+            if (eligible > policy.HighWatermark)
+            {
+                target += Math.Min(policy.ScaleUpStep, limits.Concurrency - target);
+            }
+            else if (total < policy.LowWatermark && target > policy.MinimumConcurrency)
+            {
+                target -= Math.Min(policy.ScaleDownStep, target - policy.MinimumConcurrency);
+            }
+
+            this.ChangeTarget(target, now, automatic: true);
+        }
+    }
+
+    private void ChangeTarget(int target, long now, bool automatic)
+    {
+        if (target != this.concurrencyTarget)
+        {
+            this.Observer?.Record(new LocalScalingNotification(clock.GetUtcNow(), this.concurrencyTarget, target, this.active, automatic));
+            this.concurrencyTarget = target;
+            this.lastTargetChange = now;
+            this.SelectWork();
+        }
+    }
+
+    internal Task WaitForIdleAsync(CancellationToken cancellationToken)
+    {
+        lock (this.gate)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (this.pending == 0 && this.active == 0)
+            {
+                return Task.CompletedTask;
+            }
+
+            this.idle ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+            return this.idle.Task.WaitAsync(cancellationToken);
+        }
+    }
+
+    internal ValueTask Stop()
+    {
+        lock (this.gate)
+        {
+            this.stopped = true;
+            this.SignalCapacity();
+            this.SelectWork();
+            this.SignalDrained();
+            return new(this.drained.Task);
+        }
+    }
+
+    private void CancelQueued(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
+    {
+        lock (this.gate)
+        {
+            if (!key.Pending.Remove(attempt))
+            {
+                return;
+            }
+
+            --this.pending;
+            this.SignalCapacity();
+            --tenant.Pending;
+            ExecutionTelemetry.ChangePending(-1);
+            this.queuedStops?.Remove(attempt.WorkId);
+            attempt.LeaveQueue();
+            this.UpdateTurn(tenant, key);
+            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled);
+            this.Transition(attempt, LocalWorkState.Cancelled);
+            attempt.Cancel();
+            this.SignalDrained();
+        }
+    }
+
+    // The typed handler can execute arbitrary service code. Run it outside the admission lock.
+    private void SelectWork()
+    {
+        int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
+        while (this.active < available && this.turns.First is { } first)
+        {
+            var tenant = first.Value;
+            var key = tenant.ReadyKeys.First!.Value;
+            if (fifo)
+            {
+                // Only ready keys of tenants below their concurrency cap may compete.
+                long earliest = key.Pending.Select().Rank.AdmissionSequence;
+                foreach (var candidateTenant in this.turns)
+                {
+                    foreach (var candidateKey in candidateTenant.ReadyKeys)
+                    {
+                        long sequence = candidateKey.Pending.Select().Rank.AdmissionSequence;
+                        if (sequence < earliest)
+                        {
+                            tenant = candidateTenant;
+                            key = candidateKey;
+                            earliest = sequence;
+                        }
+                    }
+                }
+            }
+
+            this.turns.Remove(tenant.Turn!);
+            tenant.Turn = null;
+            tenant.ReadyKeys.Remove(key.Turn!);
+            key.Turn = null;
+            var attempt = key.Pending.Select();
+            key.Pending.Remove(attempt);
+            --tenant.Pending;
+            --this.pending;
+            this.SignalCapacity();
+            ++this.active;
+            ++tenant.Active;
+            ++key.Active;
+            ExecutionTelemetry.ChangePending(-1);
+            ExecutionTelemetry.ChangeActive(1);
+            this.queuedStops?.Remove(attempt.WorkId);
+            attempt.LeaveQueue();
+            this.UpdateTurn(tenant, key);
+
+            this.Transition(attempt, LocalWorkState.Running);
+            _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
+        }
+    }
+
+    private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
+    {
+        try
+        {
+            await attempt.RunAsync(this.history is null && this.Observer is null ? null : state =>
+            {
+                lock (this.gate)
+                {
+                    this.Transition(attempt, state);
+                }
+            }).ConfigureAwait(false);
+        }
+        finally
+        {
+            lock (this.gate)
+            {
+                --tenant.Active;
+                --key.Active;
+                --this.active;
+                ExecutionTelemetry.ChangeActive(-1);
+                this.UpdateTurn(tenant, key);
+                this.SelectWork();
+                this.SignalDrained();
+            }
+        }
+    }
+
+    // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
+    private void UpdateTurn(TenantQueue tenant, KeyQueue key)
+    {
+        bool keyEligible = key.Pending.Count > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency);
+        key.Turn = UpdateQueue(tenant.ReadyKeys, key, key.Turn, keyEligible);
+        bool tenantHasSlot = tenant.Active < perTenantConcurrency;
+        tenant.Turn = UpdateQueue(this.turns, tenant, tenant.Turn, tenant.ReadyKeys.Count != 0 && tenantHasSlot);
+
+        var keyReady = keyEligible ? key.Pending.Count : 0;
+        tenant.ReadyPending += keyReady - key.ReadyPending;
+        key.ReadyPending = keyReady;
+        var blocked = tenantHasSlot ? tenant.Pending - tenant.ReadyPending : tenant.Pending;
+        if (blocked != tenant.Blocked)
+        {
+            int difference = blocked - tenant.Blocked;
+            this.blocked += difference;
+            ExecutionTelemetry.ChangeBlocked(difference);
+            tenant.Blocked = blocked;
+        }
+
+        if (key.Active == 0 && key.Pending.Count == 0)
+        {
+            tenant.Keys.Remove(key.Name);
+        }
+
+        if (tenant.Active == 0 && tenant.Pending == 0)
+        {
+            this.tenants.Remove(tenant.Name);
+        }
+    }
+
+    private static LinkedListNode<T>? UpdateQueue<T>(LinkedList<T> turns, T item, LinkedListNode<T>? turn, bool eligible)
+    {
+        if (eligible)
+        {
+            return turn ?? turns.AddLast(item);
+        }
+
+        if (turn is not null)
+        {
+            turns.Remove(turn);
+        }
+
+        return null;
+    }
+
+    private void Transition(QueuedAttempt attempt, LocalWorkState state)
+    {
+        if (this.history is null && attempt.Notice is null)
+        {
+            return;
+        }
+
+        var now = clock.GetUtcNow();
+        this.history?.Transition(attempt.WorkId, state, now);
+        if (attempt.Notice is { } notice)
+        {
+            this.Observer!.Record(notice with { At = now, State = state, AttemptCount = attempt.HandlerStarted ? 1 : 0 });
+        }
+    }
+
+    private void SignalCapacity()
+    {
+        this.capacityChanged?.TrySetResult();
+        this.capacityChanged = null;
+    }
+
+    private void SignalDrained()
+    {
+        if (this.active == 0 && this.pending == 0)
+        {
+            this.idle?.TrySetResult();
+            this.idle = null;
+            if (this.stopped)
+            {
+                this.Observer?.Complete();
+                this.drained.TrySetResult();
+            }
+        }
+    }
+
+    private sealed class TenantQueue(string name)
+    {
+        internal string Name { get; } = name;
+
+        internal int Active { get; set; }
+
+        internal int Pending { get; set; }
+
+        internal int ReadyPending { get; set; }
+
+        internal int Blocked { get; set; }
+
+        internal LinkedListNode<TenantQueue>? Turn { get; set; }
+
+        internal Dictionary<string, KeyQueue> Keys { get; } = new(StringComparer.Ordinal);
+
+        internal LinkedList<KeyQueue> ReadyKeys { get; } = new();
+    }
+
+    private sealed class KeyQueue(string name, RelaxedDispatchTopology? topology)
+    {
+        internal string Name { get; } = name;
+
+        internal int Active { get; set; }
+
+        internal int ReadyPending { get; set; }
+
+        internal LinkedListNode<KeyQueue>? Turn { get; set; }
+
+        internal PendingAttempts Pending { get; } = new(topology);
+    }
+
+    private sealed class PendingAttempts(RelaxedDispatchTopology? topology)
+    {
+        private static readonly IComparer<QueuedAttempt> Order =
+            Comparer<QueuedAttempt>.Create(static (left, right) => left.Rank.CompareTo(right.Rank));
+
+        private readonly SortedSet<QueuedAttempt>? exact = topology is null ? new(Order) : null;
+        private readonly Dictionary<int, SortedSet<QueuedAttempt>>? stripes = topology is null ? null : [];
+
+        internal int Count { get; private set; }
+
+        internal void Add(QueuedAttempt attempt)
+        {
+            if (this.exact is { } queue)
+            {
+                queue.Add(attempt);
+            }
+            else
+            {
+                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                if (!this.stripes!.TryGetValue(stripe, out var bucket))
+                {
+                    bucket = new(Order);
+                    this.stripes.Add(stripe, bucket);
+                }
+
+                bucket.Add(attempt);
+            }
+
+            ++this.Count;
+        }
+
+        internal bool Remove(QueuedAttempt attempt)
+        {
+            if (this.exact is { } queue)
+            {
+                if (!queue.Remove(attempt))
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                int stripe = topology!.GetStripe(attempt.Rank.AdmissionSequence);
+                if (!this.stripes!.TryGetValue(stripe, out var bucket) || !bucket.Remove(attempt))
+                {
+                    return false;
+                }
+
+                if (bucket.Count == 0)
+                {
+                    this.stripes.Remove(stripe);
+                }
+            }
+
+            --this.Count;
+            return true;
+        }
+
+        // Pool and tenant authority have already selected an eligible queue.
+        internal QueuedAttempt Select() =>
+            (this.exact is { } queue ? queue.Min : topology!.SelectEligible(this.Head, static attempt => attempt.Rank, Random.Shared))
+            ?? throw new InvalidOperationException("An eligible local queue was empty.");
+
+        private QueuedAttempt? Head(int stripe) => this.stripes!.GetValueOrDefault(stripe)?.Min;
+    }
+
+    private abstract class QueuedAttempt(DispatchRank rank)
+    {
+        private CancellationTokenRegistration cancellation;
+        private bool queued = true;
+
+        internal LocalWorkNotification? Notice { get; set; }
+
+        internal Guid WorkId { get; } = Guid.NewGuid();
+
+        internal DispatchRank Rank { get; } = rank;
+
+        internal void Watch(Action cancel, CancellationToken cancellationToken)
+        {
+            if (cancellationToken.CanBeCanceled)
+            {
+                this.cancellation = cancellationToken.UnsafeRegister(static state => ((Action)state!)(), cancel);
+                if (!this.queued)
+                {
+                    this.cancellation.Unregister();
+                }
+            }
+        }
+
+        internal void LeaveQueue()
+        {
+            this.queued = false;
+            this.cancellation.Unregister();
+        }
+
+        internal bool HandlerStarted { get; private protected set; }
+
+        internal abstract void Cancel();
+
+        internal abstract ValueTask RunAsync(Action<LocalWorkState>? finish);
+    }
+
+    private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, TimeProvider clock, long queuedAt,
+        CancellationToken cancellationToken)
+        : QueuedAttempt(rank)
+    {
+        private readonly TaskCompletionSource<TResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal LocalDispatchTicket<TResult> Ticket => new(this.WorkId, this.completion.Task);
+
+        internal override void Cancel() => this.completion.TrySetCanceled(cancellationToken);
+
+        internal override async ValueTask RunAsync(Action<LocalWorkState>? finish)
+        {
+            long? started = null;
+            CancellationTokenSource? timeout = null;
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var context = new JobAttemptContext(
+                    request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
+                {
+                    WorkId = this.WorkId,
+                    ActivationId = request.ActivationId,
+                    Executable = request.Executable,
+                };
+                started = clock.GetTimestamp();
+                ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
+                timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
+                using var signal = timeout is not null
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token) : null;
+                this.HandlerStarted = true;
+                var result = await handler(context, request.Input, signal?.Token ?? cancellationToken).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                timeout?.Token.ThrowIfCancellationRequested();
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started.Value));
+                finish?.Invoke(LocalWorkState.Succeeded);
+                this.completion.TrySetResult(result);
+            }
+            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            {
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled,
+                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                finish?.Invoke(LocalWorkState.Cancelled);
+                this.Cancel();
+            }
+            catch (Exception failure)
+            {
+                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed,
+                    started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                finish?.Invoke(LocalWorkState.Failed);
+                this.completion.TrySetException(timeout?.IsCancellationRequested == true
+                    ? new TimeoutException("The local handler reached its attempt timeout.", failure) : failure);
+            }
+            finally
+            {
+                timeout?.Dispose();
+            }
+        }
+    }
+}
