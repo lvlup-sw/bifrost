@@ -51,9 +51,23 @@ and carry a line here.
   the same on every arm.
 - **Design unit lifecycle table:** `DesignUnitLifecycleV1` holds the lifecycle as data,
   with the names of the ontology lifecycle descriptors. `states` lists each
-  `DesignUnitLifecycleStateV1` value with `initial` and `terminal`. `transitions` lists
-  each transition with `from` (absent into the initial state), `to` and
-  `trigger.eventType`, one transition per trigger event type. The table itself ships in
+  `DesignUnitLifecycleStateV1` value with `initial` and `terminal`. `facts` lists each
+  fact of a unit at one ledger row that a guard reads (`DesignUnitLifecycleFactV1`:
+  `name` and `scalarKind`, an `ActionPredicateScalarKindV1`). `transitions` lists each
+  transition with `from` (absent into the initial state), `to`, `trigger.eventType` and
+  `guard`, one transition per trigger event type. The guard is an `ActionPredicateV1`
+  over the facts, by the design rule "The lifecycle table picks each state"
+  (2026-12-04): a transition occurs when the unit is in `from`, a row of the trigger event
+  type commits and the guard holds over the facts of the unit at that row. The table
+  declares the seven facts of the design (`unit.pinned`, `unit.textChanged`,
+  `unit.namedInSupersedes`, `batch.reachedTasks`, `tasks.count`, `tasks.unresolved`,
+  `tasks.notSettled`) and the guard of each transition, using only `all` and
+  `property-comparison` of one fact with a boolean or an integer literal. A guard with
+  one comparison is the bare comparison. The README states each fact and each guard, and
+  `DesignUnitLifecycleGuardTests` checks the guards against the design table and proves
+  that for one state, one trigger and one combination of the facts at most one guard
+  holds. `scripts/design-unit-lifecycle.mjs` states the guard rules that the schema does
+  not, and `npm run check:design-units` applies them. The table itself ships in
   the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the package root and from
   `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
   `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
@@ -68,7 +82,9 @@ and carry a line here.
   `DesignUnitCorpusTests` and `npm run check:design-units` read. The npm package now ships
   the corpus under `@lvlup-sw/strategos-contracts/design-units/`: the examples, the
   lifecycle table, each case as a whole document, and `index.json`, which lists each
-  example with the root model it satisfies and each case with its verdict. The package
+  example with the root model it satisfies and each case with its verdict. A case can
+  derive from the lifecycle table: the corpus rejects a transition without a guard, a
+  guard of an unknown kind, a table without facts and a malformed fact. The package
   build generates the published copy and the index from the repository corpus.
   `npm run check:design-units:package` reads them from an installed tarball, and
   `DesignUnitCorpusTests` runs it. The NuGet package ships the schemas and not the corpus.
