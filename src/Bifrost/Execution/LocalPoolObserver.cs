@@ -6,7 +6,31 @@ namespace Strategos.Execution;
 
 /// <summary>Bounds process-local observation. Payloads stay out of events unless the host opts in.</summary>
 public sealed record LocalPoolObservationOptions(int SubscriberLimit, int BufferPerSubscriber,
-    int DeadLetterCapacity, bool IncludePayload = false);
+    int DeadLetterCapacity, bool IncludePayload = false)
+{
+    /// <summary>An optional redaction or snapshot function. The host calls it once before admission, outside the pool lock.</summary>
+    public Func<object?, object?>? SnapshotPayload { get; init; }
+}
+
+/// <summary>The outcome of capturing terminal or rejected work in this process.</summary>
+public enum LocalCaptureDisposition
+{
+    None,
+    Captured,
+    PayloadCaptureFailed,
+}
+
+/// <summary>The boundary that produced a terminal work notification.</summary>
+public enum LocalTerminalStage
+{
+    None,
+    Admission,
+    Queue,
+    Handler,
+    Shutdown,
+}
+
+internal readonly record struct LocalObservedPayload(object? Value, bool Failed);
 
 /// <summary>A notification from one process-local pool in transition order.</summary>
 public abstract record LocalPoolNotification(DateTimeOffset At);
@@ -17,6 +41,23 @@ public sealed record LocalWorkNotification(DateTimeOffset At, string Tenant, Ver
 {
     /// <summary>Whether the bounded local dead-letter buffer retained this failure when it occurred.</summary>
     public bool Captured { get; init; }
+
+    /// <summary>Whether capture succeeded, was disabled, or retained only metadata after a snapshot failure.</summary>
+    public LocalCaptureDisposition Capture { get; init; }
+
+    internal bool PayloadCaptureFailed { get; init; }
+
+    /// <summary>The stage that produced this terminal event.</summary>
+    public LocalTerminalStage Stage => Admission == LocalAdmissionOutcome.Stopped ? LocalTerminalStage.Shutdown :
+        Admission != LocalAdmissionOutcome.Accepted ? LocalTerminalStage.Admission :
+        State is LocalWorkState.Succeeded or LocalWorkState.Failed or LocalWorkState.Cancelled
+            ? AttemptCount == 0 ? LocalTerminalStage.Queue : LocalTerminalStage.Handler : LocalTerminalStage.None;
+
+    /// <summary>The elapsed duration across all handler attempts and delays.</summary>
+    public TimeSpan? Duration { get; init; }
+
+    /// <summary>The final exception type for a failed handler. Exception objects and messages are not retained.</summary>
+    public string? FailureType { get; init; }
 
     /// <summary>The number of local handler invocations represented by this notification.</summary>
     public int AttemptCount { get; init; }
@@ -38,7 +79,20 @@ public sealed record LocalWorkerSnapshot(DateTimeOffset At, int Target, bool Acc
 
 /// <summary>Reports a target change. Active attempts above the new target drain normally.</summary>
 public sealed record LocalScalingNotification(DateTimeOffset At, int PreviousTarget, int Target,
-    int Active, bool Automatic) : LocalPoolNotification(At);
+    int Active, bool Automatic) : LocalPoolNotification(At)
+{
+    /// <summary>The policy condition responsible for the change.</summary>
+    public LocalScalingReason Reason => !Automatic ? LocalScalingReason.Manual :
+        Target > PreviousTarget ? LocalScalingReason.HighRunnableBacklog : LocalScalingReason.LowTotalBacklog;
+}
+
+/// <summary>The cause of an observable local concurrency change.</summary>
+public enum LocalScalingReason
+{
+    Manual,
+    HighRunnableBacklog,
+    LowTotalBacklog,
+}
 
 /// <summary>A bounded, best-effort subscription. Dispose to stop delivery and detach from the pool.</summary>
 public sealed class LocalPoolSubscription : IDisposable
@@ -125,7 +179,22 @@ public sealed class LocalPoolObserver
     /// <summary>Gets the count evicted from the pool's dead-letter buffer since startup.</summary>
     public long EvictedDeadLetters => Interlocked.Read(ref this.evicted);
 
-    internal bool IncludePayload => this.options.IncludePayload;
+    internal LocalObservedPayload CapturePayload<T>(T value)
+    {
+        if (!this.options.IncludePayload)
+        {
+            return default;
+        }
+
+        try
+        {
+            return new(this.options.SnapshotPayload is { } project ? project(value) : value, false);
+        }
+        catch (Exception)
+        {
+            return new(null, true);
+        }
+    }
 
     /// <summary>Subscribes to future events for a trusted tenant and optional invocation ID.</summary>
     public LocalPoolSubscription SubscribeWork(string tenant, Guid? invocationId = null)
@@ -190,7 +259,8 @@ public sealed class LocalPoolObserver
                     ExecutionTelemetry.EvictDeadLetter();
                 }
 
-                var retained = work with { Captured = true };
+                var retained = work with { Captured = true, Capture = work.PayloadCaptureFailed
+                    ? LocalCaptureDisposition.PayloadCaptureFailed : LocalCaptureDisposition.Captured };
                 buffer.Enqueue((++this.captureSequence, retained));
                 ExecutionTelemetry.CaptureDeadLetter();
                 entry = retained;

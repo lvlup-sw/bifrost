@@ -98,6 +98,10 @@ public sealed class WorkerBindings
         TypedJob<TRequest, TResult> job,
         string handlerBinding,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler)
+        => this.BindLocal(job, handlerBinding, handler, null);
+
+    internal WorkerBindings BindLocal<TRequest, TResult>(TypedJob<TRequest, TResult> job, string handlerBinding,
+        Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, LocalHandlerRetry? retry)
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(handler);
@@ -112,7 +116,7 @@ public sealed class WorkerBindings
             throw new InvalidOperationException("The named handler does not match the job contract in the worker manifest.");
         }
 
-        if (!handlers.TryAdd(job.Key, new HandlerBinding<TRequest, TResult>(job, handler)))
+        if (!handlers.TryAdd(job.Key, new HandlerBinding<TRequest, TResult>(job, handler) { Retry = retry }))
         {
             throw new InvalidOperationException("The worker already has a handler for this job version.");
         }
@@ -213,6 +217,20 @@ public sealed class BoundWorker
         }
     }
 
+    internal LocalDispatchRequest<T> ApplyBudget<T>(VersionedKey job, LocalDispatchRequest<T> request)
+    {
+        if (handlers[job].Retry is not { } retry)
+        {
+            return request;
+        }
+
+        return request with
+        {
+            HandlerRetry = retry,
+            AttemptTimeout = request.AttemptTimeout is { } shorter && shorter < retry.Budget ? shorter : retry.Budget,
+        };
+    }
+
     internal Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> Resolve<TRequest, TResult>(
         TypedJob<TRequest, TResult> job)
     {
@@ -229,7 +247,10 @@ public sealed class BoundWorker
     }
 }
 
-internal abstract record HandlerBinding;
+internal abstract record HandlerBinding
+{
+    internal LocalHandlerRetry? Retry { get; init; }
+}
 
 internal sealed record HandlerBinding<TRequest, TResult>(
     TypedJob<TRequest, TResult> Job,

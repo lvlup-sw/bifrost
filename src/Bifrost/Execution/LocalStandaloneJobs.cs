@@ -23,7 +23,7 @@ internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid Wor
 
 internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TResult> job, string pool, string handlerId,
     JsonTypeInfo<TRequest> metadata, JsonTypeInfo<TResult> resultMetadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
-    Func<TRequest, bool>? validate) : LocalStartBinding(pool, job.Input.Id)
+    Func<TRequest, bool>? validate, LocalHandlerRetry? retry) : LocalStartBinding(pool, job.Input.Id)
 {
     internal override async ValueTask<JobResultV1?> ResultAsync(ReceiptV1 receipt, Task completion)
     {
@@ -40,11 +40,11 @@ internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TR
     }
 
     internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
-        worker.Bind(job, handlerId, async (context, request, token) =>
+        worker.BindLocal(job, handlerId, async (context, request, token) =>
         {
             await using var scope = scopes.CreateAsyncScope();
             return await handler(scope.ServiceProvider, request, context, token).ConfigureAwait(false);
-        });
+        }, retry);
 
     internal override LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
         string operation, DateTimeOffset deadline)

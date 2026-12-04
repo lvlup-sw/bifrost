@@ -8,6 +8,9 @@ public enum PoolWorkClass
 
     /// <summary>Work whose virtual admission time is advanced by a bounded credit.</summary>
     Interactive,
+
+    /// <summary>Work with no interactive credit or batch penalty.</summary>
+    Default,
 }
 
 /// <summary>Orders eligible work within a tenant turn.</summary>
@@ -28,21 +31,31 @@ public readonly record struct DispatchRank(long VirtualTime, long AdmissionSeque
     /// <returns>The virtual time and stable tie breaker.</returns>
     public static DispatchRank Create(long admittedAtMicroseconds, long admissionSequence, PoolWorkClass workClass,
         TimeSpan interactiveCredit)
+        => Create(admittedAtMicroseconds, admissionSequence, workClass, interactiveCredit, TimeSpan.Zero);
+
+    /// <summary>Applies the configured class offset, saturating at the signed rank limits.</summary>
+    public static DispatchRank Create(long admittedAtMicroseconds, long admissionSequence, PoolWorkClass workClass,
+        TimeSpan interactiveCredit, TimeSpan batchPenalty)
     {
+        if (batchPenalty < TimeSpan.Zero || batchPenalty > TimeSpan.FromDays(365))
+        {
+            throw new ArgumentOutOfRangeException(nameof(batchPenalty));
+        }
+
         if (interactiveCredit < TimeSpan.Zero || interactiveCredit > TimeSpan.FromDays(365))
         {
             throw new ArgumentOutOfRangeException(nameof(interactiveCredit));
         }
 
-        long credit = workClass switch
+        long offset = workClass switch
         {
-            PoolWorkClass.Batch => 0,
-            PoolWorkClass.Interactive => interactiveCredit.Ticks / TimeSpan.TicksPerMicrosecond,
+            PoolWorkClass.Batch => batchPenalty.Ticks / TimeSpan.TicksPerMicrosecond,
+            PoolWorkClass.Default => 0,
+            PoolWorkClass.Interactive => -interactiveCredit.Ticks / TimeSpan.TicksPerMicrosecond,
             _ => throw new ArgumentOutOfRangeException(nameof(workClass)),
         };
 
-        long virtualTime = admittedAtMicroseconds < long.MinValue + credit
-            ? long.MinValue : admittedAtMicroseconds - credit;
+        long virtualTime = (long)Int128.Clamp((Int128)admittedAtMicroseconds + offset, long.MinValue, long.MaxValue);
         return new(virtualTime, admissionSequence);
     }
 
