@@ -28,7 +28,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         ValidateSource(identity, settings);
         ArgumentNullException.ThrowIfNull(target);
         var result = new PortableScheduleHandoverCheck(identity, settings, target, null,
-            PortableScheduleCompatibility.Unresolved, "The authorized portable runtime or exact schedule revision was not observed.");
+            PortableScheduleCompatibility.Unresolved, "A unique observation of the authorized portable runtime and exact schedule revision was unavailable.");
         PortableScheduleObservation? observation;
         try
         {
@@ -280,11 +280,14 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             FROM "{schema}".runtime_namespace AS runtime
             JOIN "{schema}".schedule_namespace AS scheduler ON scheduler.singleton AND scheduler.runtime_generation = runtime.generation
             JOIN "{schema}".schedule AS s ON s.tenant COLLATE pg_catalog."C" = $3 AND s.schedule_id COLLATE pg_catalog."C" = $4
-            LEFT JOIN "{schema}".schedule_revision AS r ON (r.tenant, r.schedule_id, r.generation, r.version) =
-                (s.tenant, s.schedule_id, s.generation, s.definition_version)
+            LEFT JOIN "{schema}".schedule_revision AS r ON r.tenant COLLATE pg_catalog."C" = s.tenant
+                AND r.schedule_id COLLATE pg_catalog."C" = s.schedule_id
+                AND r.generation = s.generation AND r.version = s.definition_version
             WHERE runtime.singleton AND runtime.schema_version = 4 AND runtime.namespace_name COLLATE pg_catalog."C" = $1
                 AND scheduler.scheduler_name COLLATE pg_catalog."C" = $1 AND runtime.generation = $2
-                AND runtime.provider = 'postgresql' AND scheduler.provider = 'postgresql' AND s.generation = $5 AND s.version = $6
+                AND runtime.provider COLLATE pg_catalog."C" = 'postgresql' AND scheduler.provider COLLATE pg_catalog."C" = 'postgresql'
+                AND s.generation = $5 AND s.version = $6
+            LIMIT 2
             """);
         command.Parameters.AddWithValue(identity.RuntimeNamespace);
         command.Parameters.AddWithValue(identity.RuntimeGeneration);
@@ -298,7 +301,8 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             return null;
         }
 
-        return ReadObservation(identity, reader);
+        var observation = ReadObservation(identity, reader);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? null : observation;
     }
 
     private static PortableScheduleObservation ReadObservation(PortableScheduleSource identity, NpgsqlDataReader reader)

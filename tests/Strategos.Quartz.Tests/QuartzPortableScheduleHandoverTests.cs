@@ -83,6 +83,11 @@ public sealed partial class QuartzWakeTests
             await Assert.That(oneShot.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
             await Assert.That(oneShot.EquivalentNextDueAt).IsEqualTo(first);
 
+            var atAnchorTarget = target with { Definition = target.Definition with { Cadence = CadenceDefinition.Once(anchor) } };
+            var atAnchor = await reader.CheckAsync(source with { ScheduleId = "at-anchor" }, originalSettings, atAnchorTarget, ct);
+            await Assert.That(atAnchor.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(atAnchor.EquivalentNextDueAt).IsNull();
+
             var retired = await reader.CheckAsync(source with { ScheduleId = "retired" }, originalSettings, target, ct);
             await Assert.That(retired.Compatibility).IsEqualTo(PortableScheduleCompatibility.NoSourceWake);
             await Assert.That(retired.Source!.Lifecycle).IsEqualTo(PortableScheduleLifecycle.Removed);
@@ -90,18 +95,83 @@ public sealed partial class QuartzWakeTests
         }
         finally
         {
-            NpgsqlConnection.ClearAllPools();
             await RunFixtureSqlAsync(admin, $"""DROP DATABASE "{database}" """, CancellationToken.None);
         }
     }
 
-    private static async Task SeedPortableScheduleFixtureAsync(NpgsqlDataSource fixture, CancellationToken ct)
+    [Test]
+    [QuartzPostgresRequired]
+    public async Task PortableHandoverRequiresOrdinalRevisionKeysAndUniqueSourceBindings()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var ct = timeout.Token;
+        var database = "portable_collation_" + Guid.NewGuid().ToString("N");
+        var settings = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable(ConnectionVariable)!);
+        await using var admin = NpgsqlDataSource.Create(settings.ConnectionString);
+        await RunFixtureSqlAsync(admin, $"""CREATE DATABASE "{database}" """, ct);
+        try
+        {
+            settings.Database = database;
+            await using var fixture = NpgsqlDataSource.Create(settings.ConnectionString);
+            await SeedPortableScheduleFixtureAsync(fixture, ct, caseInsensitive: true);
+            await RunFixtureSqlAsync(fixture, """
+                UPDATE bifrost_v3_handover_fixture.schedule_revision SET schedule_id = 'PLAIN', tenant = 'TENANT-A'
+                WHERE schedule_id = 'plain' AND tenant = 'tenant-a';
+                """, ct);
+
+            settings.Options = "-c default_transaction_read_only=on";
+            await using var readOnly = NpgsqlDataSource.Create(settings.ConnectionString);
+            var reader = new PortableScheduleHandoverReader(readOnly);
+            var source = new PortableScheduleSource("bifrost_v3_handover_fixture",
+                Guid.Parse("a499a276-fc1c-4358-a6f4-e0559275898b"), "tenant-a", "plain",
+                Guid.Parse("6a3cad54-a4e9-48de-9620-4cd4012e0659"), 7);
+            var originalSettings = new PortableScheduleSourceSettings(
+                TimeSpan.FromSeconds(10), TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5));
+            var target = new WorkflowSchedule(new("fixture", "tenant-a", "report"),
+                new("report", 1, new("report", 1), CadenceDefinition.Every(TimeSpan.FromMinutes(1)),
+                    "UTC", MissedOccurrencePolicy.Coalesce, null, new("report.request", [PlatformSchemas.Occurrence], "report.input")),
+                new('a', 64), new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+                TimeSpan.FromMinutes(1) - TimeSpan.FromMicroseconds(1), TimeSpan.FromMinutes(5));
+
+            var aliased = await reader.CheckAsync(source, originalSettings, target, ct);
+            await Assert.That(aliased.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(aliased.Source!.SourceDefinition).IsNull();
+            await Assert.That(aliased.EquivalentNextDueAt).IsNull();
+            var exact = await reader.CheckAsync(source with { ScheduleId = "late" }, originalSettings, target, ct);
+            await Assert.That(exact.Source!.SourceDefinition).IsNotNull();
+
+            await RunFixtureSqlAsync(fixture, """
+                ALTER TABLE bifrost_v3_handover_fixture.schedule_namespace DROP CONSTRAINT schedule_namespace_pkey;
+                INSERT INTO bifrost_v3_handover_fixture.schedule_namespace
+                SELECT * FROM bifrost_v3_handover_fixture.schedule_namespace;
+                """, ct);
+
+            var duplicate = await reader.CheckAsync(source with { ScheduleId = "late" }, originalSettings, target, ct);
+            await Assert.That(duplicate.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(duplicate.Source).IsNull();
+        }
+        finally
+        {
+            await RunFixtureSqlAsync(admin, $"""DROP DATABASE "{database}" """, CancellationToken.None);
+        }
+    }
+
+    private static async Task SeedPortableScheduleFixtureAsync(NpgsqlDataSource fixture, CancellationToken ct, bool caseInsensitive = false)
     {
         var assembly = typeof(QuartzWakeTests).Assembly;
         await using var ddl = assembly.GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostPortableSchedule.sql")
             ?? throw new InvalidOperationException("The portable Bifrost schedule fixture is missing.");
         using var script = new StreamReader(ddl);
-        await RunFixtureSqlAsync(fixture, await script.ReadToEndAsync(ct), ct);
+        string fixtureSql = await script.ReadToEndAsync(ct);
+        if (caseInsensitive)
+        {
+            await RunFixtureSqlAsync(fixture, """
+                CREATE COLLATION case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+                """, ct);
+            fixtureSql = fixtureSql.Replace("COLLATE \"C\"", "COLLATE case_insensitive", StringComparison.Ordinal);
+        }
+
+        await RunFixtureSqlAsync(fixture, fixtureSql, ct);
         await RunFixtureSqlAsync(fixture, """
             INSERT INTO bifrost_v3_handover_fixture.runtime_namespace
             VALUES (TRUE, 'bifrost_v3_handover_fixture', 4, 'postgresql', 'a499a276-fc1c-4358-a6f4-e0559275898b');
@@ -113,9 +183,10 @@ public sealed partial class QuartzWakeTests
                 jsonb_build_object('Pool', 'legacy-pool', 'Handler', '{"Id":"report","Version":1}'::jsonb, 'Payload', '{}'::jsonb,
                     'Cadence', CASE WHEN schedule_id = 'one-shot'
                         THEN '{"cadence":"at","Instant":"2026-01-01T00:01:00+00:00"}'::jsonb
+                        WHEN schedule_id = 'at-anchor' THEN '{"cadence":"at","Instant":"2026-01-01T00:00:00+00:00"}'::jsonb
                         ELSE jsonb_build_object('cadence', 'interval', 'Period', '00:01:00', 'Jitter', jitter) END,
                     'Class', 0, 'MissedFire', 1, 'Delivery', 0, 'AdmissionWindow', NULL)
-            FROM (VALUES ('report', 0.25), ('mismatched-seed', 0.25), ('plain', 0.0), ('late', 0.0), ('one-shot', 0.0))
+            FROM (VALUES ('report', 0.25), ('mismatched-seed', 0.25), ('plain', 0.0), ('late', 0.0), ('one-shot', 0.0), ('at-anchor', 0.0))
                 AS definitions(schedule_id, jitter);
 
             INSERT INTO bifrost_v3_handover_fixture.schedule
@@ -128,6 +199,7 @@ public sealed partial class QuartzWakeTests
             FROM (VALUES
                 ('report', 0, '2026-01-01 00:01:00Z', '2026-01-01 00:00:59.090024Z', 1, NULL),
                 ('mismatched-seed', 0, '2026-01-01 00:01:00Z', '2026-01-01 00:00:59.090024Z', 1, NULL),
+                ('at-anchor', 0, '2026-01-01 00:00:00Z', '2026-01-01 00:00:00Z', 1, NULL),
                 ('one-shot', 0, '2026-01-01 00:01:00Z', '2026-01-01 00:01:00Z', 1, NULL),
                 ('plain', 1, '2026-01-01 00:03:00Z', '2026-01-01 00:03:00Z', 3, NULL),
                 ('late', 0, '2026-01-01 00:03:00Z', '2026-01-01 00:03:00Z', 3,
