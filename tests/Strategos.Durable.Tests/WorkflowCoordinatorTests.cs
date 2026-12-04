@@ -625,7 +625,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
-            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null)
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -703,7 +703,7 @@ public sealed partial class WorkflowCoordinatorTests
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
                     [compiled.Dispatcher],
-                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16) }],
+                    [new(compiled.Digest, worker.Key, pool, allocationLimits ?? (fork ? new(2, 2) : new(1, 1))) { Pending = pending ?? new(64, 16), WorkClass = workClass }],
                     fairnessKey is null ? [] :
                         [DurableFairnessBinding.Create(compiled.Digest, "logical", "durable.conversation",
                             new Schema<int>(Schema), FixtureFairnessJson.Default.Int32, fairnessKey)]));

@@ -6,6 +6,7 @@ using Bifrost.Client;
 using Bifrost.Contracts;
 
 using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
 
 namespace Strategos.Durable.Tests;
 
@@ -20,7 +21,7 @@ public sealed partial class WorkflowCoordinatorTests
         var poolAccess = new FixturePoolSearchAccess { Discovery = true };
         var scopeAccess = new FixtureWorkAccess();
         await using var fixture = await Fixture.StartAsync(service: compiled, remoteAccess: poolAccess, poolSearchAccess: poolAccess,
-            searchAccess: scopeAccess, allocationLimits: new AllocationLimits(6, 6));
+            searchAccess: scopeAccess, allocationLimits: new AllocationLimits(6, 6), workClass: WorkflowWorkClass.Interactive);
         var firstRun = fixture.NewRun();
         var recentRun = fixture.NewRun();
         var now = DateTimeOffset.UtcNow;
@@ -55,6 +56,16 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(firstPage.Items.Single().Receipt.WorkId).IsEqualTo(recentReceipt.WorkId.ToString("N"));
         await Assert.That(firstPage.Cursor).IsNotNull();
         await Assert.That(firstPage.Cursor!.Contains(recentReceipt.WorkId.ToString("N"), StringComparison.Ordinal)).IsFalse();
+
+        var interactive = (await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Interactive))!;
+        await Assert.That(interactive.Items.Single()).IsEqualTo(firstPage.Items.Single());
+        await Assert.That((await client.SearchPoolByClassAsync(query, WorkflowWorkClass.Batch))!.Items).IsEmpty();
+        var interactiveContinuation = query with { Cursor = interactive.Cursor };
+        await Assert.That((await client.SearchPoolByClassAsync(interactiveContinuation, WorkflowWorkClass.Interactive))!.Items.Single().Receipt.WorkId)
+            .IsEqualTo(firstReceipt.WorkId.ToString("N"));
+        await RefusedAsync(producer, poolPath + "/batch", interactiveContinuation, HttpStatusCode.BadRequest);
+        await RefusedAsync(producer, poolPath, interactiveContinuation, HttpStatusCode.BadRequest);
+        await RefusedAsync(foreign, poolPath + "/interactive", query, HttpStatusCode.NotFound);
 
         var continuation = query with { Cursor = firstPage.Cursor };
         var nextPage = (await client.SearchPoolAsync(continuation))!;

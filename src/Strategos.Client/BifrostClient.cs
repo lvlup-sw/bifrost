@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Transport;
+using Strategos.Durable.Workflow;
 
 namespace Bifrost.Client;
 
@@ -219,7 +220,15 @@ public sealed class BifrostClient
 
     /// <summary>Finds authorized retained work from one native physical allocation pool.</summary>
     /// <remarks>Use the returned cursor with the same query and credentials to read the next page.</remarks>
-    public async Task<JobPoolSearchPageV1?> SearchPoolAsync(JobPoolSearchV1 query, CancellationToken cancellationToken = default)
+    public Task<JobPoolSearchPageV1?> SearchPoolAsync(JobPoolSearchV1 query, CancellationToken cancellationToken = default) =>
+        this.ReadPoolPageAsync(query, JobHttpProtocol.PoolSearch, cancellationToken);
+
+    /// <summary>Finds visible retained work whose original route recorded the requested class.</summary>
+    public Task<JobPoolSearchPageV1?> SearchPoolByClassAsync(JobPoolSearchV1 query, WorkflowWorkClass workClass,
+        CancellationToken cancellationToken = default) =>
+        this.ReadPoolPageAsync(query, JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(workClass), cancellationToken);
+
+    private async Task<JobPoolSearchPageV1?> ReadPoolPageAsync(JobPoolSearchV1 query, string path, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(query);
         if (!JobHttpProtocol.IsValid(query))
@@ -227,7 +236,7 @@ public sealed class BifrostClient
             throw new ArgumentException("Pool search requires a bounded admission window of at most one day.", nameof(query));
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.PoolSearch)
+        using var request = new HttpRequestMessage(HttpMethod.Post, JobHttpProtocol.Prefix.TrimStart('/') + path)
         {
             Content = new ByteArrayContent(WireJson.Serialize(query)),
         };

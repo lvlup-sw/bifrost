@@ -15,7 +15,7 @@ namespace Bifrost.AspNetCore;
 
 public static partial class JobHttpEndpoints
 {
-    private static async Task SearchPoolAsync(HttpContext context, int maxBodyBytes)
+    private static async Task SearchPoolAsync(HttpContext context, int maxBodyBytes, WorkflowWorkClass? workClass = null)
     {
         var response = context.Response;
         response.Headers.CacheControl = "no-store";
@@ -67,9 +67,14 @@ public static partial class JobHttpEndpoints
         string filterDigest = Convert.ToHexStringLower(SHA256.HashData(WireJson.Serialize(search with { Cursor = null })));
         var protector = services.GetRequiredService<IDataProtectionProvider>().CreateProtector(
             "Bifrost.NativePoolSearch.v1", principal.TenantId, principal.ActorId, filterDigest);
+        if (workClass is { } selectedClass)
+        {
+            protector = protector.CreateProtector(JobHttpProtocol.ClassSearchSegment(selectedClass));
+        }
+
         var caller = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
         var filters = new WorkflowPoolWorkSearchQuery(search.Job, search.PhysicalPool, search.AdmittedFrom,
-            search.AdmittedBefore, checked((int)search.Limit)) { State = search.State };
+            search.AdmittedBefore, checked((int)search.Limit)) { State = search.State, WorkClass = workClass };
         WorkflowPoolWorkSearchCursor? after = null;
         if (search.Cursor is { } token)
         {

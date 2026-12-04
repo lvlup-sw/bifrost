@@ -3,6 +3,16 @@ using Strategos.Execution;
 
 namespace Strategos.Durable.Workflow;
 
+/// <summary>The workload class explicitly bound to a durable job route at admission.</summary>
+public enum WorkflowWorkClass
+{
+    /// <summary>Background batch work.</summary>
+    Batch,
+
+    /// <summary>Interactive work.</summary>
+    Interactive,
+}
+
 /// <summary>An authorized in-process read of current retained workflow work across scopes in one native pool.</summary>
 public interface IRemoteWorkflowPoolWorkSearch
 {
@@ -17,6 +27,9 @@ public sealed record WorkflowPoolWorkSearchQuery(JobKeyV1 Job, string PhysicalPo
 {
     /// <summary>Filters by current visible work state when supplied.</summary>
     public JobStateV1? State { get; init; }
+
+    /// <summary>Filters by the class recorded with the original visit when supplied.</summary>
+    public WorkflowWorkClass? WorkClass { get; init; }
 }
 
 /// <summary>An in-process continuation bound to the authenticated actor, tenant and complete pool query.</summary>

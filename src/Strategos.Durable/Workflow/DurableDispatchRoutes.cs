@@ -15,6 +15,8 @@ public sealed record DurableJobRoute(string GraphDigest, VersionedKey Job, strin
     /// <summary>The separately bounded pending backlog in this physical pool.</summary>
     public WorkflowPendingLimits Pending { get; init; } = new(64, 16);
 
+    /// <summary>Optional operator class retained with visits on this route. Older visits may have no recorded class.</summary>
+    public WorkflowWorkClass? WorkClass { get; init; }
     /// <summary>Priority within a tenant when the tenant's turn arrives.</summary>
     public int Priority { get; init; }
 }
@@ -67,6 +69,11 @@ public sealed class DurableDispatchRoutes
                 !graph.Pools.TryGetValue(job.Pool, out var pool))
             {
                 throw new ArgumentException("A route must identify a versioned job from a registered dispatcher manifest.", nameof(routes));
+            }
+
+            if (route.WorkClass is { } workClass && !Enum.IsDefined(workClass))
+            {
+                throw new ArgumentOutOfRangeException(nameof(routes), "A route has an unknown work class.");
             }
 
             bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;

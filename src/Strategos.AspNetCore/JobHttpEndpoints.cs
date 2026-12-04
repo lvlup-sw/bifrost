@@ -82,6 +82,11 @@ public static partial class JobHttpEndpoints
         {
             group.MapPost(JobHttpProtocol.PoolSearch,
                 (HttpContext context) => SearchPoolAsync(context, Math.Min(maxBodyBytes, 4096)));
+            foreach (var workClass in Enum.GetValues<WorkflowWorkClass>())
+            {
+                group.MapPost(JobHttpProtocol.PoolSearch + JobHttpProtocol.ClassSearchSegment(workClass),
+                    (HttpContext context) => SearchPoolAsync(context, Math.Min(maxBodyBytes, 4096), workClass));
+            }
         }
 
         return group;

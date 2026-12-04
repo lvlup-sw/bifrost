@@ -14,6 +14,10 @@ Use `SearchScopeAsync(query)` to discover retained work in one exact workflow sc
 
 Use `SearchPoolAsync(query)` on a host that opted into physical pool discovery. Supply the exact job, authenticated tenant, native physical pool, UTC admission window and optional state. Keep the original query and actor when passing the returned cursor. The client verifies the pool and newest-first visible results. Narrow the admission window if the server returns 422.
 
+Use `SearchPoolByClassAsync(query, workClass)` to select visits whose original durable route
+declared that class. The caller must retain the same class across pages. Older unclassified
+visits are available through the ordinary pool search.
+
 Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.
 
 Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply the job key, allocated work ID and original decision ID. Hosts must opt in to the audit route.

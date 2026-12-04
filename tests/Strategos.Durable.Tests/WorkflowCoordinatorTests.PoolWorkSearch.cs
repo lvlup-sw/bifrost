@@ -38,6 +38,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(AllocationOutcomeKind.Succeeded), new(Schema, Json(7)));
         await Assert.That(settled.Status).IsEqualTo(OutcomeStatus.Applied);
 
+        await Assert.That((await search.SearchAsync(principal, query with { WorkClass = WorkflowWorkClass.Batch }))!.Items).IsEmpty();
         var firstPage = (await search.SearchAsync(principal, query))!;
         await Assert.That(firstPage.Items.Single().Receipt.WorkId).IsEqualTo(recent.Receipt.WorkId.ToString("N"));
         await Assert.That(firstPage.Items.Single().State).IsEqualTo(JobStateV1.Succeeded);

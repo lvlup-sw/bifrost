@@ -41,7 +41,7 @@ internal sealed partial class DurableRemoteJobAdmission
         ArgumentNullException.ThrowIfNull(query.Job);
         _ = new OperationKey(query.PhysicalPool);
         if (query.Job.Version <= 0 || string.IsNullOrWhiteSpace(query.Job.Job) || query.Limit is < 1 or > 100 ||
-            (query.State is { } state && !Enum.IsDefined(state)) ||
+            (query.State is { } state && !Enum.IsDefined(state)) || (query.WorkClass is { } workClass && !Enum.IsDefined(workClass)) ||
             query.AdmittedFrom.Offset != TimeSpan.Zero || query.AdmittedBefore.Offset != TimeSpan.Zero ||
             query.AdmittedBefore <= query.AdmittedFrom || query.AdmittedBefore - query.AdmittedFrom > TimeSpan.FromDays(1))
         {
@@ -57,7 +57,7 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         var selection = new RetainedWorkSelection(query.Job, query.PhysicalPool, null, query.AdmittedFrom,
-            query.AdmittedBefore, query.Limit, query.State);
+            query.AdmittedBefore, query.Limit, query.State, query.WorkClass);
         var page = await this.SearchVisibleWorkAsync(principal, selection, query.Cursor?.WorkId, cancellationToken).ConfigureAwait(false);
         return page is null ? null : new(page.Items,
             page.NextAfterWorkId is { } workId ? new(principal, filters, workId) : null, page.WindowTooBroad);

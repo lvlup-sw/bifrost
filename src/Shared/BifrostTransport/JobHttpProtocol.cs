@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 
 using Bifrost.Contracts;
+using Strategos.Durable.Workflow;
 
 namespace Bifrost.Transport;
 
@@ -24,6 +25,13 @@ internal static class JobHttpProtocol
     internal const string OperationHeader = "Idempotency-Key";
 
     private const string CollisionKind = "operationKeyCollision";
+
+    internal static string ClassSearchSegment(WorkflowWorkClass workClass) => workClass switch
+    {
+        WorkflowWorkClass.Batch => "/batch",
+        WorkflowWorkClass.Interactive => "/interactive",
+        _ => throw new ArgumentOutOfRangeException(nameof(workClass)),
+    };
 
     internal static DispatchConflictV2 OperationKeyCollision(JobRequestV1 request) =>
         new(2, CollisionKind, request.Job, request.TenantId, request.InvocationId, request.OperationKey, request.Generation);

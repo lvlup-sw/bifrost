@@ -131,10 +131,10 @@ internal sealed partial class DurableRemoteJobAdmission
     }
 
     private sealed record RetainedWorkSelection(JobKeyV1 Job, string Key, long? Generation, DateTimeOffset AdmittedFrom,
-        DateTimeOffset AdmittedBefore, int Limit, JobStateV1? State)
+        DateTimeOffset AdmittedBefore, int Limit, JobStateV1? State, WorkflowWorkClass? WorkClass = null)
     {
         internal bool Contains(WorkflowVisitDocument visit) => this.Generation is { } generation
             ? visit.Visit.Intent.Run.Scope == this.Key && visit.Visit.Intent.Run.Generation == generation
-            : visit.Route.Pool == this.Key;
+            : visit.Route.Pool == this.Key && (this.WorkClass is null || visit.Route.WorkClass == this.WorkClass);
     }
 }
