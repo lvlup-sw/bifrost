@@ -28,8 +28,9 @@ public static partial class DependencyJobs
         service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
         service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
         var plain = service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
-        foreach (var name in new[] { "scheduled-retry", "scheduled-reject" })
-            service.Schedule(name, 1, plain, CadenceDefinition.Once(DateTimeOffset.FromUnixTimeSeconds(2208988800))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-retry", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-old", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-reject", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
         service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
         service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
     }
@@ -127,7 +128,7 @@ internal static class NamedDependencies
                 if (effects is not null) options.Services.AddSingleton(effects);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
-                    TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
+                    TimeSpan.FromSeconds(schedule is not null ? 5 : scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);

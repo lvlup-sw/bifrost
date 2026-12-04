@@ -47,7 +47,7 @@ internal static class ScheduledVisitProof
         await using var scope = first.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
         var blocker = ((JobStartResult.Accepted)await client.StartJobAsync(job, 9199, "schedule-blocker", ct)).Receipt;
-        var delay = TimeSpan.FromMilliseconds(200);
+        var delay = TimeSpan.FromSeconds(3);
         var live = TimeSpan.FromSeconds(30);
         var epoch = DateTimeOffset.UtcNow;
         async Task<ScheduleDeliveryClaim> Trigger(string key, bool finalize)
@@ -88,6 +88,16 @@ internal static class ScheduledVisitProof
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");
         if ((await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
             throw new InvalidOperationException("Expected reversible schedule capacity rejection.");
+        // Public legacy storage-only caller stages a deferred allocation with original JSON and no execution document.
+        var older = await Trigger("scheduled-old", false);
+        await using (var legacySource = NpgsqlDataSource.Create(database))
+        {
+            var legacyJournal = new PostgresWorkflowScheduleJournal(legacySource);
+            var legacyRoute = routes.Single(route => route.Job.Name == job.Key.Job);
+            if ((await legacyJournal.AdmitAsync(older,legacyRoute,System.Text.Json.JsonSerializer.SerializeToElement(9102),
+                DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
+                throw new InvalidOperationException("Legacy occurrence did not retain a pending raw intent.");
+        }
         var recovery = PostgresWorkflowScheduleJournal.GetRecoveryScope(pending.Occurrence.Scope);
         var address = new DispatchAddress(recovery.Tenant,recovery.Scope,pending.Occurrence.Generation,invocation);
         if ((await scope.ServiceProvider.GetRequiredService<DurableDispatcher>().AdmitAsync(new(address),cancellationToken:ct)).Status != AdmissionStatus.UnknownInvocation)
@@ -112,9 +122,16 @@ internal static class ScheduledVisitProof
             invoked[9100] is not { ScheduleKey: "scheduled-retry", FinalizeOnFull: false, HandlerId: "plain.execute", Tenant: "tenant" } meta ||
             meta.DeliveryKey != pending.Occurrence.Id || meta.AdmissionDeadline != pending.Occurrence.AdmissionDeadline || invoked.ContainsKey(9101))
             throw new InvalidOperationException("Hosted scheduled receipt, result or actual handler authority differed from recorded occurrence.");
+        WorkflowOccurrenceReceipt? oldReceipt;
+        while ((oldReceipt = await recovered.ReadOccurrenceAsync(older.Occurrence.Scope,older.Occurrence.Id,ct))?.WorkId is null)
+            await Task.Delay(80,ct);
+        var oldWork = oldReceipt.WorkId.Value;
+        while ((await newClient.GetStatusAsync(job,oldWork,ct))?.State != JobStateV1.Succeeded) await Task.Delay(80,ct);
+        if ((await newClient.GetResultAsync(job,oldWork,ct))?.Value != 9102 || invoked[9102].ScheduleKey != "scheduled-old")
+            throw new InvalidOperationException("Historical pending work lost the originally recorded projection.");
         if (await installed.DeliverAsync(recovered,pending,DateTimeOffset.UtcNow,delay,ct) is not null)
             throw new InvalidOperationException("A stale delivery created a second receipt.");
         await second.StopAsync(ct);
-        Console.WriteLine("PASS registered schedule and fenced occurrence issued one visit, rollback after visit write removed intent and document, terminal Full prevented execution, pending Full resumed under original projection after restart, stale and unregistered claims refused, typed worker and authenticated result used the original scheduled receipt.");
+        Console.WriteLine("PASS registered schedule and fenced occurrence issued one visit, rollback after visit write removed intent and document, terminal Full prevented execution, pending Full resumed under original projection after restart, pre-issuance raw pending work retained its original JSON, stale and unregistered claims refused, typed worker and authenticated result used the original scheduled receipt.");
     }
 }
