@@ -133,6 +133,22 @@ public class DesignUnitCorpusTests
     }
 
     /// <summary>
+    /// The npm package ships the corpus and the lifecycle table. The probe packs
+    /// and installs the tarball outside the repository, reads the index and each
+    /// listed document by package specifier, parses each with the Zod schema the
+    /// index names, and imports the lifecycle constant from the package root and
+    /// from its own module.
+    /// </summary>
+    [Test]
+    public async Task Installed_Npm_Package_Ships_The_Corpus_And_The_Lifecycle_Table()
+    {
+        await TspToolchain.EnsureRestoredAsync();
+        var result = await Cli.RunAsync("npm", "run check:design-units:package", RepoLayout.ContractsProjectDir);
+        await Assert.That(result.ExitCode).IsEqualTo(0).Because(result.Output);
+        await Assert.That(result.Output).Contains("read from the installed package; the lifecycle table matches");
+    }
+
+    /// <summary>
     /// The two divergent unit shapes read into their own C# arms with the values
     /// of the example: a task with its files, and an answered decision with its
     /// testgen check, whose open domain survives as JSON.
