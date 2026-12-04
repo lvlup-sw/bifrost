@@ -444,6 +444,43 @@ public sealed class ScheduleExecutionTests
         await Assert.That(await end.WaitAsync(ct)).IsFalse();
     }
 
+    [Test]
+    public async Task LocalRelayRecoversACanceledLeaseAndIgnoresLostOfferResponses()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var spec = Spec(now, CadenceDefinition.Once(now));
+        var journal = new InMemoryWorkflowScheduleJournal();
+        await journal.RegisterAsync(spec);
+        var wake = (await journal.ReadDueAsync(spec.Scope.Service, now, 1)).Single();
+        await journal.ReconcileAsync(wake, now);
+        var lease = TimeSpan.FromSeconds(1);
+        var first = (await journal.ClaimAsync(spec.Scope.Service, now, lease))!;
+        var offers = new List<string>();
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+        await Assert.ThrowsAsync<OperationCanceledException>(() =>
+            Task.FromResult(journal.OfferLocal(first, now, lease, Admit, cancelled.Token)));
+        await Assert.That(offers).IsEmpty();
+
+        var again = (await journal.ClaimAsync(spec.Scope.Service, now + lease, lease))!;
+        await Assert.That(again.Occurrence.Id).IsEqualTo(first.Occurrence.Id);
+        await Assert.That(again.Token).IsNotEqualTo(first.Token);
+        await Assert.That(journal.OfferLocal(first, now + lease, lease, Admit)).IsFalse();
+        // Drop the successful return value to simulate a caller losing the acknowledgement.
+        _ = journal.OfferLocal(again, now + lease, lease, Admit);
+        await Assert.That(journal.OfferLocal(again, now + lease, lease, Admit)).IsFalse();
+        await Assert.That(await journal.ClaimAsync(spec.Scope.Service, now + lease + lease, lease)).IsNull();
+        await Assert.That(offers.Single()).IsEqualTo(first.Occurrence.Id);
+        var record = await journal.ReadOccurrenceAsync(spec.Scope, first.Occurrence.Id);
+        await Assert.That(record!.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+
+        ScheduleSettlement Admit(WorkflowOccurrence occurrence)
+        {
+            offers.Add(occurrence.Id);
+            return ScheduleSettlement.Delivered;
+        }
+    }
+
     private static string Project(ScheduleOccurrence occurrence) => occurrence.Schedule;
 
     private static WorkflowSchedule Spec(DateTimeOffset anchor, CadenceDefinition cadence,
