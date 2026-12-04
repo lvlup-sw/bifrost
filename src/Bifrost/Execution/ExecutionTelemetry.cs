@@ -40,7 +40,7 @@ internal static class ExecutionTelemetry
         Meter.CreateObservableCounter("bifrost.orchestrator.outcomes", ReadOutcomes, "{item}");
         Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.captured", () => Interlocked.Read(ref captured), "{item}");
         Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.evictions", () => Interlocked.Read(ref evictions), "{item}");
-        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.notifications_dropped", () => Interlocked.Read(ref droppedNotifications), "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.notifications_dropped", () => Interlocked.Read(ref droppedNotifications), "{notification}");
     }
 
     internal static void CaptureDeadLetter() => Interlocked.Increment(ref captured);
