@@ -5,10 +5,14 @@ engine=${CONTAINER_ENGINE:-docker}
 run=$(mktemp -d)
 trap 'rm -rf -- "$run"' EXIT
 version="3.0.0-r3.g$(git rev-parse --short=12 HEAD)"
-dotnet pack eng/Bifrost.Recovery -c Release -p:MinVerVersionOverride="$version" -o "$run/feed"
+for project in eng/Bifrost.Recovery src/Bifrost.Schema src/Bifrost.Schema.Tool; do
+    dotnet pack "$project" -c Release -p:MinVerVersionOverride="$version" -o "$run/feed"
+done
 git rev-parse HEAD
 sha256sum "$run/feed/"*.nupkg
-NUGET_PACKAGES="$run/packages" dotnet tool install LevelUp.Bifrost.Recovery.Tool --version "$version" --source "$run/feed" --tool-path "$run/tool"
+for tool in LevelUp.Bifrost.Recovery.Tool LevelUp.Bifrost.Schema.Tool; do
+    NUGET_PACKAGES="$run/packages" dotnet tool install "$tool" --version "$version" --source "$run/feed" --tool-path "$run/tool"
+done
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
 dotnet build tests/Bifrost.Durable.Tests -m:1 -c Release
 cp -a tests/Bifrost.Durable.Tests/bin/Release/net10.0 "$run/inventory"
