@@ -40,7 +40,25 @@ if (poolNext?.Items is not [] || poolNext.Cursor is not null || handler.PoolCall
     throw new InvalidOperationException("The archived client did not preserve the opaque pool continuation.");
 }
 
+using var outbound = new HttpClient(new RetryAfterHandler(TimeSpan.FromSeconds(1)) { InnerHandler = new ThrottledUpstream() });
+using var throttled = await outbound.GetAsync(new Uri("https://fixture.invalid/external-job"));
+if (throttled.StatusCode != HttpStatusCode.TooManyRequests || throttled.Headers.RetryAfter?.Delta != TimeSpan.FromMinutes(2))
+{
+    throw new InvalidOperationException("The archived client lost the upstream retry schedule.");
+}
+
 Console.WriteLine("Installed Bifrost scope and pool search passed.");
+Console.WriteLine("Installed outbound Retry-After handoff passed.");
+
+internal sealed class ThrottledUpstream : HttpMessageHandler
+{
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter = new RetryConditionHeaderValue(TimeSpan.FromMinutes(2));
+        return Task.FromResult(response);
+    }
+}
 
 internal sealed class SearchTransport : HttpMessageHandler
 {

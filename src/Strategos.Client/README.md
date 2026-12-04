@@ -17,3 +17,13 @@ Use `SearchPoolAsync(query)` on a host that opted into physical pool discovery. 
 Use `FindAttemptHistoryV2ByWorkIdAsync` to include completion correlations for authorized retained work. The `outcomeRevision` on a finished entry identifies the matching committed revision from `FindOutcomeHistoryByWorkIdAsync`. Attempt history pagination uses the event sequence.
 
 Use `BifrostWorkActionAuditClient.GetActionAuditAsync` with the application's operator credentials to read one exact committed decision on a retained work item. Supply the job key, allocated work ID and original decision ID. Hosts must opt in to the audit route.
+
+For a worker that polls an external service, compose its outbound client with
+`new RetryAfterHandler(TimeSpan.FromSeconds(30)) { InnerHandler = transport }`.
+Set `HttpClient.Timeout = Timeout.InfiniteTimeSpan` so the handler owns the
+total budget. Caller cancellation still applies. A bodyless GET, HEAD, OPTIONS
+or TRACE receiving 429 or 503 may retry a valid Retry-After once by default.
+The budget includes earlier attempts and delays. If the requested delay
+reaches the remaining budget, the caller receives the original response and
+can use its Retry-After to schedule a durable retry. Keep the original
+operation identity and external deadline when rescheduling.
