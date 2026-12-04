@@ -79,7 +79,7 @@ internal sealed class ScopedQueryCursorKey
 }
 
 internal sealed record ScopedQueryShape(
-    string ObjectType, string? Domain, string? Filter, string? TraverseLink, string? InterfaceName, string? Include, string? TargetFilter);
+    string ObjectType, string? Domain, string? Filter, string? TraverseLink, string? InterfaceName, string? Include, string? TargetFilter, string? ThenTraverseLink);
 
 internal sealed class ScopedQueryCursorBinding(
     ScopedQueryCursorKey key, KnowledgeScope scope, string graphVersion, string grant)
@@ -94,9 +94,15 @@ internal sealed class ScopedQueryCursorBinding(
     internal int UnprotectTraversal(TraversalRequest request, string cursor) =>
         key.Unprotect(cursor, this.WriteTraversalScope(request).WrittenSpan);
 
-    private ArrayBufferWriter<byte> WriteQueryScope(ScopedQueryShape query) =>
-        this.WriteScope(query.TargetFilter is null ? "Strategos.Ontology.MCP.structural-cursor.v1"
-            : "Strategos.Ontology.MCP.structural-target-filter-cursor.v1", writer =>
+    private ArrayBufferWriter<byte> WriteQueryScope(ScopedQueryShape query)
+    {
+        string purpose = (query.ThenTraverseLink, query.TargetFilter) switch
+        {
+            (not null, _) => "Strategos.Ontology.MCP.structural-two-link-cursor.v1",
+            (_, not null) => "Strategos.Ontology.MCP.structural-target-filter-cursor.v1",
+            _ => "Strategos.Ontology.MCP.structural-cursor.v1",
+        };
+        return this.WriteScope(purpose, writer =>
         {
             writer.WriteStringValue(query.ObjectType);
             writer.WriteStringValue(query.Domain);
@@ -104,11 +110,17 @@ internal sealed class ScopedQueryCursorBinding(
             writer.WriteStringValue(query.TraverseLink);
             writer.WriteStringValue(query.InterfaceName);
             writer.WriteStringValue(query.Include);
-            if (query.TargetFilter is not null)
+            if (query.ThenTraverseLink is not null)
+            {
+                writer.WriteStringValue(query.ThenTraverseLink);
+                writer.WriteStringValue(query.TargetFilter);
+            }
+            else if (query.TargetFilter is not null)
             {
                 writer.WriteStringValue(query.TargetFilter);
             }
         });
+    }
 
     private ArrayBufferWriter<byte> WriteTraversalScope(TraversalRequest request) =>
         this.WriteScope("Strategos.Ontology.MCP.association-cursor.v1", writer =>

@@ -135,6 +135,8 @@ public sealed class TraverseLinkExpression : ObjectSetExpression
     /// </summary>
     public string? TargetDescriptorName { get; }
 
+    internal bool RequireDirectJunction { get; init; }
+
     /// <summary>
     /// Traversal breaks the walk-to-root chain: once we've traversed a link, the
     /// query targets the linked type's descriptor, not the source root's. When the

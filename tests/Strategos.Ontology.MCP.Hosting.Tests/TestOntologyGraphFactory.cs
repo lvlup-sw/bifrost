@@ -117,6 +117,7 @@ public sealed class TestTradingDomainOntology : DomainOntology
             obj.Property(o => o.Amount).Required();
             obj.Property(o => o.SearchText);
             obj.HasOne<TestPosition>("Position");
+            obj.HasMany<PageDocument>("Documents");
             obj.HasMany<TestPositionOrder>("PositionOrderEdges");
             obj.Implements<IOrderDetails>(map =>
             {

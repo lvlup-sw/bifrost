@@ -166,7 +166,10 @@ public sealed class ObjectSet<T> where T : class
     /// descriptors routes to the named registration rather than a CLR-first match
     /// (the #128 keystone). This is the disambiguator for multi-registered targets.
     /// </summary>
-    public ObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string descriptorName) where TLinked : class
+    public ObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string descriptorName) where TLinked : class =>
+        TraverseLink<TLinked>(linkName, descriptorName, requireDirectJunction: false);
+
+    internal ObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string descriptorName, bool requireDirectJunction) where TLinked : class
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(linkName);
         ArgumentException.ThrowIfNullOrWhiteSpace(descriptorName);
@@ -175,7 +178,10 @@ public sealed class ObjectSet<T> where T : class
             Expression,
             linkName,
             typeof(TLinked),
-            target?.Name ?? descriptorName);
+            target?.Name ?? descriptorName)
+        {
+            RequireDirectJunction = requireDirectJunction,
+        };
         return new ObjectSet<TLinked>(
             traverseExpr,
             _provider,

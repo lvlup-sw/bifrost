@@ -15,10 +15,10 @@ namespace Strategos.Ontology.MCP.Hosting;
 // services translate only the approved shape into the typed Knowledge path.
 internal sealed class ScopedInboundObjectSets(
     OntologyGraph graph, KnowledgeQuery knowledge, KnowledgeScope scope, IServiceProvider services,
-    string? interfaceName = null, string? targetFilter = null) : IObjectSetProvider
+    string? interfaceName = null, string? targetFilter = null, string? thenLink = null) : IObjectSetProvider
 {
-    internal ScopedInboundObjectSets WithQueryOptions(string? requiredInterface, string? linkTargetFilter) =>
-        new(graph, knowledge, scope, services, requiredInterface, linkTargetFilter);
+    internal ScopedInboundObjectSets WithQueryOptions(string? requiredInterface, string? linkTargetFilter, string? secondLink) =>
+        new(graph, knowledge, scope, services, requiredInterface, linkTargetFilter, secondLink);
 
     internal bool SupportsAssociationReads => knowledge.SupportsAssociationReads;
 
@@ -74,15 +74,18 @@ internal sealed class ScopedInboundObjectSets(
         {
             var bounded = await knowledge.ReadByDescriptorAsync(
                 scope, descriptor, link, null, predicate, interfaceName, page.Limit, page.Offset, ct,
-                targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter));
+                targetFilter is null ? null : target => ScopedOntologyFilter.Bind(target, targetFilter), thenLink);
             return new(bounded.Items.Cast<T>().ToArray(), bounded.TotalCount, bounded.Inclusion);
         }
-        catch (Exception error) when ((interfaceName is not null || targetFilter is not null)
+        catch (Exception error) when ((interfaceName is not null || targetFilter is not null || thenLink is not null)
             && error is (UnauthorizedAccessException or NotSupportedException))
         {
-            var message = targetFilter is null
-                ? "Scoped interface narrowing is unavailable for this query."
-                : "Scoped target filtering is unavailable for this query.";
+            var message = (thenLink, targetFilter) switch
+            {
+                (not null, _) => "The scoped two-link path is unavailable for this query.",
+                (_, not null) => "Scoped target filtering is unavailable for this query.",
+                _ => "Scoped interface narrowing is unavailable for this query.",
+            };
             throw new McpProtocolException(message, McpErrorCode.InvalidParams);
         }
     }

@@ -40,15 +40,16 @@ public sealed partial class KnowledgeQuery
     }
 
     private static ObjectTypeDescriptor RequireDirectTarget<T>(
-        KnowledgeObjectSet<T> root, ObjectTypeDescriptor source, string link) where T : class
+        KnowledgeObjectSet<T> root, ObjectTypeDescriptor source, string link, bool requireExact = false) where T : class
     {
-        if (source.Kind == ObjectKind.Association || !source.Links.Any(candidate => candidate.Name == link))
+        var declared = source.Links.FirstOrDefault(candidate => candidate.Name == link);
+        if (source.Kind == ObjectKind.Association || declared is null)
         {
             throw new NotSupportedException("This operation requires one declared direct link.");
         }
 
         var target = root.ResolveTraversalTarget(link);
-        if (target.Kind == ObjectKind.Association)
+        if (target.Kind == ObjectKind.Association || (requireExact && declared.TargetTypeName != target.Name))
         {
             throw new NotSupportedException("This operation requires a direct object target.");
         }

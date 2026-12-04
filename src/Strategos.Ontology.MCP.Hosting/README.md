@@ -121,7 +121,12 @@ with one direct `traverseLink`, use `targetFilter` with the same syntax
 to filter the visible linked objects before paging. For example, `filter: "Symbol == 'AAPL'"`,
 `traverseLink: "Orders"`, and `targetFilter: "Amount > 0"` select visible
 positive orders linked to that visible position. Repeat both filters on
-continuation requests. Use `include: "Properties"` to request the default
+continuation requests. A structural query can follow a second declared direct
+link with `thenTraverseLink`. The second link belongs to the descriptor reached
+by `traverseLink`, and the response lists the final visible objects. The source
+filter applies before the first hop. An optional target filter applies after the
+second hop and before paging. Repeat both link names and filters on continuation
+requests. Use `include: "Properties"` to request the default
 property shape explicitly. Use `interfaceName` with the exact published
 interface name to narrow the requested object type. The scoped query returns
 the same object shape for an implementor, or an empty result when the type

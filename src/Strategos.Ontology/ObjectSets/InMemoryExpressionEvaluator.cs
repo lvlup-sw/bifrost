@@ -307,6 +307,13 @@ public sealed class InMemoryExpressionEvaluator
             return ResolveAssociationObjects(rows, associationDescriptorName, itemResolver);
         }
 
+        if (traverse.RequireDirectJunction)
+        {
+            rows = rows
+                .Where(row => row.TargetDescriptor == traverse.TargetDescriptorName && row.AssociationObjectId is null)
+                .ToList();
+        }
+
         return ResolveTargetEndpoints(rows, itemResolver);
     }
 

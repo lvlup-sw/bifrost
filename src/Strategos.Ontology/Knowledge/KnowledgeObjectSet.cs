@@ -35,8 +35,9 @@ public sealed class KnowledgeObjectSet<T> where T : class
     public KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string name) where TLinked : class
         => _query.Scope(_scope, _source.TraverseLink<TLinked>(name));
 
-    internal KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string target) where TLinked : class
-        => _query.Scope(_scope, _source.TraverseLink<TLinked>(linkName, target));
+    internal KnowledgeObjectSet<TLinked> TraverseLink<TLinked>(string linkName, string target, bool requireDirectJunction = false)
+        where TLinked : class =>
+        _query.Scope(_scope, _source.TraverseLink<TLinked>(linkName, target, requireDirectJunction));
 
     internal ObjectTypeDescriptor ResolveTraversalTarget(string linkName) =>
         _source.ResolveTraversalTarget<object>(linkName, explicitDescriptorName: null)

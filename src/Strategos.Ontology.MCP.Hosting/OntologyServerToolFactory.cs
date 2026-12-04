@@ -98,6 +98,7 @@ public static class OntologyServerToolFactory
                     Description = "Query visible objects by type and domain. The optional filter compares declared stored properties. "
                         + "Use Symbol == 'AAPL' or Symbol != 'AAPL' for strings, or a decimal comparison such as Amount > 0. "
                         + "Join comparisons with && or || and group with parentheses. For a structural direct link, targetFilter filters the linked objects. "
+                        + "Use thenTraverseLink for one further declared direct link in a structural result. "
                         + "Use Properties for ordinary results. Use LinkedObjects with one "
                         + "direct traverseLink and a source string-key filter to include bounded targets. "
                         + "Use interfaceName to narrow the requested type to a declared interface without traversing links. "
@@ -188,7 +189,7 @@ public static class OntologyServerToolFactory
             string? semanticQuery = null,
             string? cursor = null,
             CancellationToken ct = default) =>
-            ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, ct);
+            ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, null, ct);
 
     private static Delegate ScopedQueryHandler(OntologyGraph graph) =>
         (RequestContext<CallToolRequestParams> context,
@@ -202,22 +203,23 @@ public static class OntologyServerToolFactory
             string? cursor = null,
             int? topK = null,
             string? targetFilter = null,
+            string? thenTraverseLink = null,
             CancellationToken ct = default) =>
             context.Services?.GetService<ScopedQueryCursorBinding>() is not null
-                ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, targetFilter, ct)
+                ? ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, topK, targetFilter, thenTraverseLink, ct)
                 : throw new McpProtocolException("Scoped queries require an authorized scope.", McpErrorCode.InvalidParams);
 
     private static async Task<QueryResultUnion> ExecuteQueryAsync(
         OntologyGraph graph, RequestContext<CallToolRequestParams> context, string objectType, string? domain,
         string? filter, string? traverseLink, string? interfaceName, string? include,
-        string? semanticQuery, string? cursor, int? topK, string? targetFilter, CancellationToken ct)
+        string? semanticQuery, string? cursor, int? topK, string? targetFilter, string? thenTraverseLink, CancellationToken ct)
     {
         ScopedInboundObjectSets? constrainedRead = null;
         if (context.Services?.GetService<KnowledgeScope>() is not null)
         {
             if (string.Equals(include, nameof(ObjectSetInclusion.LinkedObjects), StringComparison.OrdinalIgnoreCase))
             {
-                if (semanticQuery is not null || cursor is not null || interfaceName is not null || topK is not null || targetFilter is not null ||
+                if (semanticQuery is not null || cursor is not null || interfaceName is not null || topK is not null || targetFilter is not null || thenTraverseLink is not null ||
                     string.IsNullOrWhiteSpace(traverseLink) ||
                     context.Services.GetService<IObjectSetProvider>() is not ScopedInboundObjectSets scopedLink)
                 {
@@ -231,7 +233,9 @@ public static class OntologyServerToolFactory
                 (include is not null && !string.Equals(include, nameof(ObjectSetInclusion.Properties), StringComparison.OrdinalIgnoreCase)) ||
                 (semanticQuery is not null && cursor is not null) ||
                 (semanticQuery is null && topK is not null) ||
-                (targetFilter is not null && (string.IsNullOrWhiteSpace(traverseLink) || semanticQuery is not null)))
+                ((targetFilter is not null || thenTraverseLink is not null)
+                    && (string.IsNullOrWhiteSpace(traverseLink) || semanticQuery is not null)) ||
+                (thenTraverseLink is not null && string.IsNullOrWhiteSpace(thenTraverseLink)))
             {
                 throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
             }
@@ -246,10 +250,10 @@ public static class OntologyServerToolFactory
                 return await scoped.SearchAsync(objectType, domain, semanticQuery, filter, traverseLink, interfaceName, include, topK, ct);
             }
 
-            if (interfaceName is not null || targetFilter is not null)
+            if (interfaceName is not null || targetFilter is not null || thenTraverseLink is not null)
             {
                 constrainedRead = (context.Services.GetService<IObjectSetProvider>() as ScopedInboundObjectSets)
-                    ?.WithQueryOptions(interfaceName, targetFilter)
+                    ?.WithQueryOptions(interfaceName, targetFilter, thenTraverseLink)
                     ?? throw new McpProtocolException("The requested scoped query options are unavailable.", McpErrorCode.InvalidParams);
             }
         }
@@ -281,12 +285,13 @@ public static class OntologyServerToolFactory
         {
             InterfaceName = interfaceName,
             TargetFilter = targetFilter,
+            ThenTraverseLink = thenTraverseLink,
             NextCursor = cursorBinding is not null && structural.NextCursor is { } next
                 ? cursorBinding.Protect(queryShape ?? CreateQueryShape(), OntologyQueryTool.DecodeCursorOffset(next))
                 : structural.NextCursor,
         };
 
-        ScopedQueryShape CreateQueryShape() => new(objectType, domain, filter, traverseLink, interfaceName, include, targetFilter);
+        ScopedQueryShape CreateQueryShape() => new(objectType, domain, filter, traverseLink, interfaceName, include, targetFilter, thenTraverseLink);
     }
 
     private static Delegate ActionHandler(OntologyGraph graph) =>

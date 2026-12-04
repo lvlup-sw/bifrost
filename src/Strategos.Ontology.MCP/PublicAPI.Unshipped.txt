@@ -20,3 +20,5 @@ Strategos.Ontology.MCP.QueryResult.LinkedObjects.get -> Strategos.Ontology.MCP.L
 Strategos.Ontology.MCP.QueryResult.LinkedObjects.init -> void
 Strategos.Ontology.MCP.QueryResult.TargetFilter.get -> string?
 Strategos.Ontology.MCP.QueryResult.TargetFilter.init -> void
+Strategos.Ontology.MCP.QueryResult.ThenTraverseLink.get -> string?
+Strategos.Ontology.MCP.QueryResult.ThenTraverseLink.init -> void
