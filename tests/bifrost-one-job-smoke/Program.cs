@@ -43,6 +43,11 @@ while ((await jobs.GetStatusAsync(exact, Guid.Parse(first.WorkId), timeout.Token
     await Task.Delay(10, timeout.Token);
 }
 
+if (await jobs.GetResultAsync(exact, Guid.Parse(first.WorkId), timeout.Token) is not { Outcome: OutcomeKindV1.Succeeded, Value: "hello" })
+{
+    throw new InvalidOperationException("The scoped producer did not return the typed output of the registered handler.");
+}
+
 await host.StopAsync();
 Console.WriteLine("Standalone start, concurrent replay, recovery, conflict, input schema and status passed.");
 

@@ -37,3 +37,9 @@ public interface IStandaloneJobStore
     /// <summary>Authorizes a read of the retained original admission.</summary>
     ValueTask<JobStartResult> RecoverAsync(RemoteJobPrincipal principal, JobStartKeyV1 key, CancellationToken cancellationToken);
 }
+
+/// <summary>Authorizes and reads a standalone result or immutable result reference within its retention horizon.</summary>
+public interface IStandaloneJobResults
+{
+    ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
+}

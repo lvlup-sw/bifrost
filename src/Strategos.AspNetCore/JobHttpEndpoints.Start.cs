@@ -68,7 +68,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The standalone store returned an inconsistent receipt.");
         }
 
-        context.Response.Headers.Location = context.Request.PathBase + JobHttpProtocol.Prefix + JobHttpProtocol.StandaloneStatusPath(key.Job, workId);
+        context.Response.Headers.Location = context.Request.PathBase + JobHttpProtocol.Prefix + JobHttpProtocol.StandaloneWorkPath(key.Job, workId) + "/status";
         await WriteJsonAsync(context.Response, accepted.Replayed ? 200 : 202, WireJson.Serialize(receipt), ct).ConfigureAwait(false);
     }
 
@@ -95,6 +95,31 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, 200, WireJson.Serialize(status), ct).ConfigureAwait(false);
+    }
+
+    private static async Task ReadStandaloneResultAsync(HttpContext context, JobKeyV1 job, Guid workId)
+    {
+        if (ResolvePrincipal(context) is not { } identity)
+        {
+            await RejectStartAsync(context, JobStartFailure.Forbidden).ConfigureAwait(false);
+            return;
+        }
+
+        var ct = context.RequestAborted;
+        var results = context.RequestServices.GetRequiredService<IStandaloneJobResults>();
+        var result = await results.GetResultAsync(new(identity.TenantId, identity.ActorId), job, workId, ct).ConfigureAwait(false);
+        if (result is null)
+        {
+            await RejectStartAsync(context, JobStartFailure.NotFound).ConfigureAwait(false);
+            return;
+        }
+
+        if (result.Job != job || result.TenantId != identity.TenantId || result.WorkId != workId.ToString("N"))
+        {
+            throw new InvalidOperationException("The standalone result is outside the requested scope.");
+        }
+
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(result), ct).ConfigureAwait(false);
     }
 
     private static Task RejectStartAsync(HttpContext context, JobStartFailure reason)

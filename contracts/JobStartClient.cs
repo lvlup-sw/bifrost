@@ -59,6 +59,15 @@ public interface IJobStartTransport
     ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
 }
 
+/// <summary>A terminal observation with a typed inline value or an immutable artifact.</summary>
+public sealed record JobObservation<TResult>(OutcomeKindV1 Outcome, TResult? Value, ArtifactRefV1? Artifact, long Revision);
+
+/// <summary>Reads the terminal result available to the scoped caller.</summary>
+public interface IJobResultTransport
+{
+    ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken);
+}
+
 /// <summary>The application-facing standalone producer bound to an authenticated scope.</summary>
 public interface IJobClient
 {
@@ -68,6 +77,10 @@ public interface IJobClient
 
     /// <summary>Looks up an authorized receipt after a lost response.</summary>
     ValueTask<JobStartResult> RecoverAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, string deliveryKey,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>Reads the typed terminal output when it is available to the caller.</summary>
+    ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
         CancellationToken cancellationToken = default);
 
     /// <summary>Observes an admission by its work ID.</summary>
@@ -116,6 +129,32 @@ public sealed class JobClient(IJobStartTransport transport, JsonSerializerOption
         }
 
         return transport.RecoverAsync(key, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<JobObservation<TResult>?> GetResultAsync<TRequest, TResult>(JobHandle<TRequest, TResult> job, Guid workId,
+        CancellationToken cancellationToken = default)
+    {
+        if (transport is not IJobResultTransport results)
+        {
+            throw new NotSupportedException("The carrier does not expose standalone results.");
+        }
+
+        var wire = await results.GetResultAsync(job.Key, workId, cancellationToken).ConfigureAwait(false);
+        if (wire is null)
+        {
+            return null;
+        }
+
+        if (wire.Job != job.Key || wire.WorkId != workId.ToString("N") ||
+            (wire.Result.ValueKind != JsonValueKind.Undefined && wire.ResultSchema != job.ResultSchema))
+        {
+            throw new InvalidDataException("The stored result does not match the declared job, work ID and result schema.");
+        }
+
+        var value = wire.Result.ValueKind == JsonValueKind.Undefined ? default :
+            wire.Result.Deserialize((JsonTypeInfo<TResult>)serializers.GetTypeInfo(typeof(TResult)));
+        return new(wire.Outcome, value, wire.Artifact, wire.OutcomeRevision);
     }
 
     /// <inheritdoc/>

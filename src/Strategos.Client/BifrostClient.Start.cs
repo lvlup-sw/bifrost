@@ -6,7 +6,7 @@ using Bifrost.Transport;
 namespace Bifrost.Client;
 
 /// <inheritdoc/>
-public sealed partial class BifrostClient : IJobStartTransport
+public sealed partial class BifrostClient : IJobStartTransport, IJobResultTransport
 {
     /// <inheritdoc/>
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken cancellationToken = default) =>
@@ -21,11 +21,23 @@ public sealed partial class BifrostClient : IJobStartTransport
     {
         ValidateWorkId(job, workId);
         using var request = new HttpRequestMessage(HttpMethod.Get,
-            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneStatusPath(job, workId));
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneWorkPath(job, workId) + "/status");
         using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
         return status is null || JobHttpProtocol.Matches(job, workId, status) ? status :
             throw new HttpRequestException("The server returned another standalone admission.");
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ValidateWorkId(job, workId);
+        using var request = new HttpRequestMessage(HttpMethod.Get,
+            JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.StandaloneWorkPath(job, workId) + "/result");
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        var result = await ReadJobResponseAsync<JobResultV1>(response, 1_048_576, cancellationToken).ConfigureAwait(false);
+        return result is null || (result.Job == job && result.WorkId == workId.ToString("N")) ? result :
+            throw new HttpRequestException("The server returned another standalone job's result.");
     }
 
     private async ValueTask<JobStartResult> SendStartAsync(JobKeyV1 job, string deliveryKey, byte[] body, bool lookup,

@@ -11,6 +11,8 @@ internal abstract class LocalStartBinding(string pool, string schema)
 
     internal string Schema { get; } = schema;
 
+    internal abstract ValueTask<JobResultV1?> ResultAsync(ReceiptV1 receipt, Task completion);
+
     internal abstract void Bind(WorkerBindings worker, IServiceScopeFactory scopes);
 
     internal abstract LocalStartTicket Submit(LocalDispatcher dispatcher, JsonElement input, string tenant, Guid invocation,
@@ -20,9 +22,23 @@ internal abstract class LocalStartBinding(string pool, string schema)
 internal sealed record LocalStartTicket(LocalAdmissionOutcome? Outcome, Guid WorkId, Task? Completion);
 
 internal sealed class LocalStartBinding<TRequest, TResult>(TypedJob<TRequest, TResult> job, string pool, string handlerId,
-    JsonTypeInfo<TRequest> metadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
+    JsonTypeInfo<TRequest> metadata, JsonTypeInfo<TResult> resultMetadata, Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler,
     Func<TRequest, bool>? validate) : LocalStartBinding(pool, job.Input.Id)
 {
+    internal override async ValueTask<JobResultV1?> ResultAsync(ReceiptV1 receipt, Task completion)
+    {
+        var task = (Task<TResult>)completion;
+        if (!task.IsCompleted)
+        {
+            return null;
+        }
+
+        var outcome = task.IsCompletedSuccessfully ? OutcomeKindV1.Succeeded : task.IsCanceled ? OutcomeKindV1.Cancelled : OutcomeKindV1.Failed;
+        return new(1, receipt.Job, receipt.TenantId, receipt.InvocationId, receipt.WorkId, receipt.Generation, 1, outcome,
+            task.IsCompletedSuccessfully ? job.Result.Id : null,
+            task.IsCompletedSuccessfully ? JsonSerializer.SerializeToElement(await task.ConfigureAwait(false), resultMetadata) : default);
+    }
+
     internal override void Bind(WorkerBindings worker, IServiceScopeFactory scopes) =>
         worker.Bind(job, handlerId, async (context, request, token) =>
         {
@@ -141,6 +157,21 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
         }
     }
 
+    internal ValueTask<JobResultV1?> ResultAsync(string tenant, JobKeyV1 job, Guid workId)
+    {
+        Entry? entry;
+        lock (this.gate)
+        {
+            this.Expire(clock.GetUtcNow());
+            if (!this.byWork.TryGetValue(workId, out entry) || entry.Receipt.Job != job || entry.Receipt.TenantId != tenant)
+            {
+                return ValueTask.FromResult<JobResultV1?>(null);
+            }
+        }
+
+        return bindings[job].ResultAsync(entry.Receipt, entry.Completion);
+    }
+
     internal JobStatusV1? Status(string tenant, JobKeyV1 job, Guid workId)
     {
         lock (this.gate)
@@ -182,7 +213,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
     private sealed record Entry(ReceiptV1 Receipt, string Schema, JsonElement Input, string Pool, Task Completion);
 }
 
-internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy) : IStandaloneJobStore
+internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPolicy policy) : IStandaloneJobStore, IStandaloneJobResults
 {
     internal async ValueTask<JobCarrierCapabilities?> CapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken ct) =>
         await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) == JobStartAccess.Allowed && ledger.HasJob(job)
@@ -221,6 +252,9 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
     public async ValueTask<JobStatusV1?> GetStatusAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken ct) =>
         await this.DeniedAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) is null ? ledger.Status(caller.TenantId, job, id) : null;
 
+    public async ValueTask<JobResultV1?> GetResultAsync(RemoteJobPrincipal caller, JobKeyV1 job, Guid id, CancellationToken ct) =>
+        await this.DeniedAsync(caller, job, JobStartOperation.Read, ct).ConfigureAwait(false) is null ? await ledger.ResultAsync(caller.TenantId, job, id).ConfigureAwait(false) : null;
+
     private async ValueTask<JobStartResult?> DeniedAsync(RemoteJobPrincipal caller, JobKeyV1 job, JobStartOperation operation, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
@@ -233,13 +267,15 @@ internal sealed class LocalStandaloneJobs(LocalStartLedger ledger, IJobStartPoli
     }
 }
 
-internal sealed class ScopedLocalProducer(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobStartTransport, IJobCapabilities
+internal sealed class ScopedLocalProducer(RemoteJobPrincipal caller, LocalStandaloneJobs jobs) : IJobStartTransport, IJobResultTransport, IJobCapabilities
 {
     public ValueTask<JobStartResult> StartAsync(JobStartV1 start, CancellationToken ct) => jobs.StartAsync(caller, start, ct);
 
     public ValueTask<JobStartResult> RecoverAsync(JobStartKeyV1 key, CancellationToken ct) => jobs.RecoverAsync(caller, key, ct);
 
     public ValueTask<JobStatusV1?> GetStatusAsync(JobKeyV1 job, Guid id, CancellationToken ct) => jobs.GetStatusAsync(caller, job, id, ct);
+
+    public ValueTask<JobResultV1?> GetResultAsync(JobKeyV1 job, Guid id, CancellationToken ct) => jobs.GetResultAsync(caller, job, id, ct);
 
     public ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(JobKeyV1 job, CancellationToken ct) => jobs.CapabilitiesAsync(caller, job, ct);
 }

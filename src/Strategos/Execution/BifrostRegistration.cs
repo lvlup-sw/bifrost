@@ -83,6 +83,7 @@ public sealed class BifrostServiceBuilder
         this.Services.AddSingleton(provider => new LocalStartLedger(this.Freeze(), receipts, provider.GetRequiredService<LocalDispatcher>(),
             provider.GetService<TimeProvider>() ?? TimeProvider.System));
         this.Services.AddScoped<LocalStandaloneJobs>();
+        this.Services.AddScoped<IStandaloneJobResults>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IStandaloneJobStore>(p => p.GetRequiredService<LocalStandaloneJobs>());
         this.Services.AddScoped<IJobStartTransport>(p => p.GetRequiredService<ScopedLocalProducer>());
         this.Services.AddScoped<IJobClient>(p => new JobClient(p.GetRequiredService<IJobStartTransport>(), this.serializers));
@@ -105,7 +106,8 @@ public sealed class BifrostServiceBuilder
 
         var route = this.Service.Dispatcher.Jobs.Single(item => item.Key == declaration.Key);
         var binding = new LocalStartBinding<TRequest, TResult>(new(declaration.Key, new(job.InputSchema), new(job.ResultSchema)),
-            route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest)), handler, validate);
+            route.Pool, declaration.Handler.Id, (JsonTypeInfo<TRequest>)this.serializers.GetTypeInfo(typeof(TRequest)),
+            (JsonTypeInfo<TResult>)this.serializers.GetTypeInfo(typeof(TResult)), handler, validate);
         lock (this.gate)
         {
             if (this.frozen is not null || !this.bindings.TryAdd(job.Key, binding))
