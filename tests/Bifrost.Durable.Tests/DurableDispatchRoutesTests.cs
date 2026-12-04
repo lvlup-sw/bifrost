@@ -115,6 +115,13 @@ public sealed class DurableDispatchRoutesTests
     [Test]
     public async Task GlobalVirtualPriorityMustBeExplicitInBothManifestAndAllocator()
     {
+        var fifo = Compile(TimeSpan.FromSeconds(1), PoolOrdering.FirstInFirstOut);
+        var fifoRoute = Route(fifo, TimeSpan.FromSeconds(1));
+        Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([fifo.Dispatcher], [fifoRoute]));
+        var ordered = fifoRoute with { Limits = fifoRoute.Limits with { FirstInFirstOut = true } };
+        await Assert.That(Scheduled(fifo, ordered).GraphDigest).IsEqualTo(fifo.Digest);
+        Assert.Throws<ArgumentException>(() => new DurableDispatchRoutes([fifo.Dispatcher], [ordered with { Priority = 2 }]));
+
         var global = Compile(TimeSpan.FromSeconds(1), PoolOrdering.PoolWidePriority);
         var fair = Compile(TimeSpan.FromSeconds(1));
         var globalRoute = Route(global, TimeSpan.FromSeconds(1));

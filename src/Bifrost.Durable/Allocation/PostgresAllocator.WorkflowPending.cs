@@ -77,7 +77,7 @@ public sealed partial class PostgresAllocator
                 OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
                     (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
             """, request.Pool, pending.Pool, pending.PerTenant, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
-            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, rank?.Identity ?? string.Empty))
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, limits.OrderingIdentity))
         {
             if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
             {
@@ -85,7 +85,7 @@ public sealed partial class PostgresAllocator
             }
         }
 
-        await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, rank, cancellationToken).ConfigureAwait(false);
+        await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, limits.OrderingIdentity, cancellationToken).ConfigureAwait(false);
         await using (var find = Command(transaction, """
             SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)
             """, request.Tenant, request.InvocationId))
@@ -125,7 +125,7 @@ public sealed partial class PostgresAllocator
     }
 
     private static async Task<long> CheckWorkflowTopologyAsync(
-        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, DurableVirtualPriority? rank, CancellationToken cancellationToken)
+        NpgsqlTransaction transaction, string pool, RelaxedDispatchTopology? topology, string orderingIdentity, CancellationToken cancellationToken)
     {
         await using var check = Command(transaction, """
             SELECT last_workflow_position
@@ -133,7 +133,7 @@ public sealed partial class PostgresAllocator
             WHERE pool = $1 AND COALESCE(virtual_policy, '') = $6 AND
                 (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($2, $3, $4, $5)
             """, pool, topology is null ? 0 : RelaxedDispatchTopology.AlgorithmVersion,
-            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, rank?.Identity ?? string.Empty);
+            topology?.SizingInput ?? 0, topology?.ExplicitSizing ?? false, topology?.StripeCount ?? 0, orderingIdentity);
         return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is long position
             ? position
             : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
@@ -145,10 +145,11 @@ public sealed partial class PostgresAllocator
         RelaxedDispatchTopology? topology, long lastPosition, CancellationToken cancellationToken)
     {
         const string tenantTurn = "CASE WHEN pool.last_workflow_tenant IS NULL OR p.tenant > pool.last_workflow_tenant THEN 0 ELSE 1 END, p.tenant, ";
-        string orderBy = limits.VirtualPriority switch
+        string orderBy = limits switch
         {
-            null => tenantTurn + "p.priority DESC, p.position",
-            { PoolWide: true } => "p.virtual_time, p.position",
+            { FirstInFirstOut: true } => "p.position",
+            { VirtualPriority: null } => tenantTurn + "p.priority DESC, p.position",
+            { VirtualPriority.PoolWide: true } => "p.virtual_time, p.position",
             _ => tenantTurn + "p.virtual_time, p.position",
         };
         await using var select = Command(transaction, $"""

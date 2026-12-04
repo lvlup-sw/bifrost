@@ -86,9 +86,10 @@ public sealed class DurableDispatchRoutes
                 throw new ArgumentOutOfRangeException(nameof(routes), "A route has an unknown work class.");
             }
 
-            if (pool.Ordering == PoolOrdering.FirstInFirstOut)
+            if (route.Limits.FirstInFirstOut != (pool.Ordering == PoolOrdering.FirstInFirstOut) ||
+                (route.Limits.FirstInFirstOut && (route.Priority != 0 || route.Limits.VirtualPriority is not null)))
             {
-                throw new NotSupportedException("The durable PostgreSQL allocator requires tenant rotation. FIFO is unsupported.");
+                throw new ArgumentException("FIFO must match the compiled pool and use reservation order without a priority.", nameof(routes));
             }
 
             var rank = route.Limits.VirtualPriority;
@@ -150,7 +151,7 @@ public sealed class DurableDispatchRoutes
         foreach (var physical in this.routes.Values.GroupBy(route => route.Pool, StringComparer.Ordinal))
         {
             var policies = physical.Select(route =>
-                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
+                (route.Limits.FairnessKey, route.Limits.RelaxedPriority, route.Limits.VirtualPriority, route.Limits.FirstInFirstOut, resolved.GetValueOrDefault((route.GraphDigest, route.Job))?.BindingId)).Distinct();
             if (policies.Skip(1).Any())
             {
                 throw new ArgumentException("Routes in the same physical pool must agree on fairness policy.", nameof(routes));

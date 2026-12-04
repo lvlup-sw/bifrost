@@ -27,6 +27,11 @@ public sealed record AllocationRequest(
 /// <param name="PerTenant">Active allocations per tenant in the pool.</param>
 public readonly record struct AllocationLimits(int Pool, int PerTenant)
 {
+    /// <summary>Dispatch eligible reservations in database insertion order across the physical pool.</summary>
+    public bool FirstInFirstOut { get; init; }
+
+    internal string OrderingIdentity => FirstInFirstOut ? "fifo:1" : VirtualPriority?.Identity ?? string.Empty;
+
     /// <summary>Opt-in virtual time at reservation. Omit to retain the deployed absolute integer priorities.</summary>
     public DurableVirtualPriority? VirtualPriority { get; init; }
 
