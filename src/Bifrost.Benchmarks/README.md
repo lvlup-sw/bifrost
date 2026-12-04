@@ -375,3 +375,5 @@ dotnet run --project src/Bifrost.Benchmarks -c Release -- --render-concurrency-b
 ```
 
 The figures use the original June 2026 queue port throughput, interactive soak p95 and DR-7 measurements. Each chart cites its original benchmark report.
+
+The June soak and Xeon figures can also be regenerated from their original campaign directories. Pass the directory containing `soak-classes.csv` and `soak-runs.csv` to `--render-queue-soak`, or the June D64s_v6 directory containing `throughput.csv` and the `ab` experiments to `--render-queue-xeon`. Each command writes its SVGs alongside the CSV inputs.

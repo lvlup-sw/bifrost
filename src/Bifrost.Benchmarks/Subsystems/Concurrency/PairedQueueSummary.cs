@@ -2,7 +2,6 @@
 // Licensed under the Apache License, Version 2.0.
 
 using System.Globalization;
-using Microsoft.VisualBasic.FileIO;
 
 namespace Strategos.Benchmarks.Subsystems.Concurrency;
 
@@ -25,11 +24,11 @@ internal static class PairedQueueSummary
         }
 
         var groups = new Dictionary<Group, Measurements>();
-        foreach (var run in Rows(Path.Combine(directory, "order.csv")))
+        foreach (var run in BenchmarkCsv.Rows(Path.Combine(directory, "order.csv")))
         {
             // One process contributes one median even if its repetition count differs.
             var processes = new Dictionary<Group, List<double>>();
-            foreach (var row in Rows(Path.Combine(directory, run["file"])))
+            foreach (var row in BenchmarkCsv.Rows(Path.Combine(directory, run["file"])))
             {
                 var scenario = row["scenario"];
                 var elapsed = Number(row, "elapsed_ns");
@@ -72,23 +71,6 @@ internal static class PairedQueueSummary
             var rates = measurements.ProcessMedians;
             var bytes = measurements.MaxBytesPerPair?.ToString("F6", CultureInfo.InvariantCulture);
             output.Write(FormattableString.Invariant($"{Quote(key.Scenario)},{key.Workers},{key.Stripes},{key.Buffer},{key.Population},{key.Unit},{Quote(key.Variant)},{rates.Count},{Median(rates):F4},{rates.Min():F4},{rates.Max():F4},{bytes}\n"));
-        }
-    }
-
-    private static IEnumerable<Dictionary<string, string>> Rows(string path)
-    {
-        using var csv = new TextFieldParser(path) { TextFieldType = FieldType.Delimited, TrimWhiteSpace = false };
-        csv.SetDelimiters(",");
-        var names = csv.ReadFields() ?? throw new InvalidDataException($"Missing CSV header in {path}");
-        while (!csv.EndOfData)
-        {
-            var values = csv.ReadFields();
-            if (values?.Length != names.Length)
-            {
-                throw new InvalidDataException($"Unexpected column count in {path}");
-            }
-
-            yield return names.Zip(values).ToDictionary(StringComparer.Ordinal);
         }
     }
 

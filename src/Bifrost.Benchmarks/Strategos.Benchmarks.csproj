@@ -25,4 +25,7 @@
     <ProjectReference Include="..\Bifrost.Ontology\Strategos.Ontology.csproj" />
     <ProjectReference Include="..\Bifrost\Strategos.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures/XeonCharts/*.svg" LogicalName="XeonCharts.%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>

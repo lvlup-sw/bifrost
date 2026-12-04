@@ -26,6 +26,12 @@ public static class Program
         {
             switch (args)
             {
+                case ["--render-queue-xeon", var directory]:
+                    new XeonCharts(directory).Write(Console.Out);
+                    return;
+                case ["--render-queue-soak", var directory]:
+                    SoakCharts.Write(directory, Console.Out);
+                    return;
                 case ["--render-concurrency-background", var directory]:
                     BackgroundCharts.Write(directory, Console.Out);
                     return;

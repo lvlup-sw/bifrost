@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 460" font-family="ui-sans-serif, system-ui, sans-serif" role="img" aria-label="Speedup over the Naive single-lock baseline">
+<text x="380.0" y="26.0" font-size="16" text-anchor="middle" fill="#8b949e" font-weight="bold">Speedup over Naive single-lock — relaxed ÷ Naive (log y)</text>
+<text x="380.0" y="45.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">Above the dashed parity line the relaxed queue wins · all four workloads cross 1× by 4 threads</text>
+<line x1="76" y1="388.0" x2="700" y2="388.0" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="392.0" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">0.25×</text>
+<line x1="76" y1="344.9" x2="700" y2="344.9" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="348.9" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">0.5×</text>
+<line x1="76" y1="301.7" x2="700" y2="301.7" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="305.7" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">1×</text>
+<line x1="76" y1="258.6" x2="700" y2="258.6" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="262.6" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">2×</text>
+<line x1="76" y1="215.4" x2="700" y2="215.4" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="219.4" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">4×</text>
+<line x1="76" y1="172.3" x2="700" y2="172.3" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="176.3" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">8×</text>
+<line x1="76" y1="129.1" x2="700" y2="129.1" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="133.1" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">16×</text>
+<line x1="76" y1="86.0" x2="700" y2="86.0" stroke="#8b949e" stroke-opacity="0.2" stroke-width="1"/>
+<text x="68.0" y="90.0" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">32×</text>
+<line x1="76" y1="301.7" x2="700" y2="301.7" stroke="#8b949e" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="696.0" y="295.7" font-size="10" text-anchor="end" fill="#8b949e" font-weight="normal">parity (1×)</text>
+<text x="76.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">1</text>
+<text x="180.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">2</text>
+<text x="284.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">4</text>
+<text x="388.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">8</text>
+<text x="492.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">16</text>
+<text x="596.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">32</text>
+<text x="700.0" y="406.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">64</text>
+<text x="388.0" y="426.0" font-size="12" text-anchor="middle" fill="#8b949e" font-weight="normal">threads (log2)</text>
+<!-- measurements -->
+<rect x="90" y="91" width="12" height="12" rx="2" fill="#f0883e"/>
+<text x="108.0" y="101.0" font-size="12" text-anchor="start" fill="#8b949e" font-weight="normal">UniformMixed5050</text>
+<rect x="90" y="111" width="12" height="12" rx="2" fill="#39c5cf"/>
+<text x="108.0" y="121.0" font-size="12" text-anchor="start" fill="#8b949e" font-weight="normal">SplitProducerConsumer</text>
+<rect x="90" y="131" width="12" height="12" rx="2" fill="#bc8cff"/>
+<text x="108.0" y="141.0" font-size="12" text-anchor="start" fill="#8b949e" font-weight="normal">NarrowKeyRange</text>
+<rect x="90" y="151" width="12" height="12" rx="2" fill="#3fb950"/>
+<text x="108.0" y="161.0" font-size="12" text-anchor="start" fill="#8b949e" font-weight="normal">Drain (1M pre-loaded)</text>
+</svg>

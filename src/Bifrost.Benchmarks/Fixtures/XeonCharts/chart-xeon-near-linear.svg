@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 440" font-family="ui-sans-serif, system-ui, sans-serif" role="img" aria-label="Near-linearity — per-doubling multiplier">
+<text x="380.0" y="26.0" font-size="15" text-anchor="middle" fill="#8b949e" font-weight="bold">How near-linear? Per-doubling throughput multiplier — UniformMixed5050</text>
+<text x="380.0" y="45.0" font-size="11" text-anchor="middle" fill="#8b949e" font-weight="normal">A clean ~84% near-linear region at 4–16T, degrading gracefully to 1.44× by 64T</text>
+<text x="66.0" y="376.0" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">0.0×</text>
+<text x="66.0" y="307.8" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">0.5×</text>
+<text x="66.0" y="239.6" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">1.0×</text>
+<text x="66.0" y="171.5" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">1.5×</text>
+<text x="66.0" y="103.3" font-size="11" text-anchor="end" fill="#8b949e" font-weight="normal">2.0×</text>
+<line x1="74" y1="99.3" x2="730" y2="99.3" stroke="#3fb950" stroke-width="1.5" stroke-dasharray="6 4"/>
+<text x="726.0" y="93.3" font-size="10" text-anchor="end" fill="#3fb950" font-weight="normal">ideal linear (2×)</text>
+<line x1="74" y1="235.6" x2="730" y2="235.6" stroke="#8b949e" stroke-opacity="0.5" stroke-width="1" stroke-dasharray="2 3"/>
+<text x="726.0" y="229.6" font-size="10" text-anchor="end" fill="#8b949e" font-weight="normal">break-even (1×)</text>
+<!-- measurements -->
+<text x="402.0" y="410.0" font-size="12" text-anchor="middle" fill="#8b949e" font-weight="normal">thread-count doubling</text>
+</svg>
