@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
     case "$store" in
         allocator)
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==12' >/dev/null
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==13' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -102,6 +102,14 @@ for store in allocator effects scheduler control catalog runner; do
         fi
         if [[ "$file" == *012_ExternalRecheck.sql ]]; then
             sql "$template_db" -c 'UPDATE strategos_allocation.intent SET external_recheck_at=now()'
+        fi
+        if [[ "$file" == *014_LeaseProvenance.sql ]]; then
+            sql "$template_db" <<'SQL'
+INSERT INTO strategos_allocation.pool(pool,workflow_capacity,workflow_tenant_capacity) VALUES ('pool',64,16);
+INSERT INTO strategos_allocation.workflow_pending(tenant,invocation_id,pool,priority)
+SELECT tenant,invocation_id,pool,17 FROM strategos_allocation.intent;
+SQL
+            check="SELECT p.virtual_time IS NULL AND p.priority=17 AND pool.virtual_policy IS NULL AND i.payload='original' FROM strategos_allocation.workflow_pending p JOIN strategos_allocation.pool pool USING(pool) JOIN strategos_allocation.intent i USING(tenant,invocation_id)"
         fi
         create -T "$template_db" "$candidate_db"
         plan=$(run_tool plan "$store")

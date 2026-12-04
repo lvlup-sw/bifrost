@@ -160,7 +160,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         var id = OperationId(occurrence.Id);
         var scope = GetRecoveryScope(occurrence.Scope);
         var request = new AllocationRequest(scope.Tenant, scope.Scope, occurrence.Generation, id,
-            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline) { FairnessKey = fairnessKey };
+            route.Pool, occurrence.Id, payload.GetRawText(), occurrence.AdmissionDeadline) { FairnessKey = fairnessKey, WorkClass = route.AllocationClass };
 
         await using var permit = await this.EnterRecoveryAsync(scope, RecoveryMutation.Claim, id, cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);

@@ -9,6 +9,8 @@ internal partial class Pool
 {
     public string Pool1 { get; set; } = null!;
 
+    public string? VirtualPolicy { get; set; }
+
     public int? WorkflowCapacity { get; set; }
 
     public int? WorkflowTenantCapacity { get; set; }

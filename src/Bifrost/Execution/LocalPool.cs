@@ -4,7 +4,7 @@ using Strategos.Services;
 
 namespace Strategos.Execution;
 
-internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, bool fifo)
+internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering)
 {
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
     private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
@@ -162,7 +162,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var elapsed = ((Int128)timestamp - this.clockOrigin) * 1_000_000 / clock.TimestampFrequency;
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             long sequence = checked(++this.admissionSequence);
-            var rank = fifo ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
+            var rank = ordering == PoolOrdering.FirstInFirstOut ? new DispatchRank(0, sequence) : DispatchRank.Create(admittedAt, sequence, request.Class, limits.InteractiveBoost, limits.BatchPenalty);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
             if (restore is not null)
             {
@@ -488,20 +488,20 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         {
             var tenant = first.Value;
             var key = tenant.ReadyKeys.First!.Value;
-            if (fifo)
+            if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority)
             {
                 // Only ready keys of tenants below their concurrency cap may compete.
-                long earliest = key.Pending.Select().Rank.AdmissionSequence;
+                var earliest = key.Pending.Select().Rank;
                 foreach (var candidateTenant in this.turns)
                 {
                     foreach (var candidateKey in candidateTenant.ReadyKeys)
                     {
-                        long sequence = candidateKey.Pending.Select().Rank.AdmissionSequence;
-                        if (sequence < earliest)
+                        var rank = candidateKey.Pending.Select().Rank;
+                        if (rank < earliest)
                         {
                             tenant = candidateTenant;
                             key = candidateKey;
-                            earliest = sequence;
+                            earliest = rank;
                         }
                     }
                 }

@@ -80,6 +80,9 @@ public enum PoolOrdering
 
     /// <summary>Rotate eligible tenants and select from sampled priority stripes within the tenant's turn.</summary>
     TenantRotationRelaxedPriority,
+
+    /// <summary>Select the smallest virtual time across all eligible tenants and fairness keys.</summary>
+    PoolWidePriority,
 }
 
 /// <summary>A typed job projected into portable schema and runtime requirements.</summary>

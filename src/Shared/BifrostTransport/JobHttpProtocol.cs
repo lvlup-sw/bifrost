@@ -90,6 +90,7 @@ internal static class JobHttpProtocol
 
     internal static string ClassSearchSegment(WorkflowWorkClass workClass) => workClass switch
     {
+        WorkflowWorkClass.Default => "/default",
         WorkflowWorkClass.Batch => "/batch",
         WorkflowWorkClass.Interactive => "/interactive",
         _ => throw new ArgumentOutOfRangeException(nameof(workClass)),

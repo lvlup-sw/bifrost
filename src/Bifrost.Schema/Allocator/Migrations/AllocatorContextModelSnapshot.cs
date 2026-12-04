@@ -436,6 +436,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("integer")
                         .HasColumnName("relaxed_version");
 
+                    b.Property<string>("VirtualPolicy")
+                        .HasColumnType("text")
+                        .HasColumnName("virtual_policy");
+
                     b.Property<int?>("WorkflowCapacity")
                         .HasColumnType("integer")
                         .HasColumnName("workflow_capacity");
@@ -490,6 +494,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnName("position");
 
                     NpgsqlPropertyBuilderExtensions.UseIdentityAlwaysColumn(b.Property<long>("Position"));
+
+                    b.Property<long?>("VirtualTime")
+                        .HasColumnType("bigint")
+                        .HasColumnName("virtual_time");
 
                     b.Property<int>("Priority")
                         .HasColumnType("integer")

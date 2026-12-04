@@ -12,6 +12,7 @@
     <PackageReference Include="WolverineFx.Postgresql" />
     <PackageReference Include="WolverineFx.RuntimeCompilation" />
     <InternalsVisibleTo Include="Strategos.Quartz" />
+    <InternalsVisibleTo Include="Strategos.Durable.Tests" />
     <ProjectReference Include="..\..\contracts\Bifrost.Contracts.csproj" />
     <ProjectReference Include="..\Bifrost\Strategos.csproj" />
   </ItemGroup>
