@@ -36,9 +36,9 @@ public sealed record DesignUnitTriggerV1 : IJsonOnDeserialized, IJsonOnSerializi
     public int Sequence { get; init; }
 
     /// <summary>
-    /// The event type of the row, for example `workflow.prepared`,
-    /// `design.revised` or `execution.settled`. An open string: the ledger owns
-    /// its event vocabulary.
+    /// The event type of the row, for example `workflow.prepared` or
+    /// `execution.settled`. `DesignUnitLifecycleV1` lists the event type of each
+    /// transition. An open string: the ledger owns its event vocabulary.
     /// </summary>
     [JsonPropertyName("eventType")]
     [JsonRequired]

@@ -18,6 +18,25 @@ namespace Strategos.Contracts.Generated;
 /// package publishes the table itself as the `DESIGN_UNIT_LIFECYCLE` constant
 /// and as `design-units/lifecycle.json`. A transition that the table does not
 /// hold does not occur.
+/// 
+/// Where the design (&quot;Design units in Remit&quot;) allows two readings, the table
+/// holds one:
+/// 
+/// - Prepare sets `approved` when a unit first enters the ledger. A later
+/// capsule that holds a `settled` or `unresolved` unit again, such as a repair
+/// capsule, does not set it back to `approved`, because &quot;The state says what
+/// Remit verified at settle.&quot;
+/// - A state that prepare sets has the `workflow.prepared` row of the commit
+/// that pins the capsule as its trigger, also when that commit holds
+/// `capsule.recompiled`: &quot;In the commit that pins a capsule, prepare writes
+/// each unit of the design with its intent, its relations and the state
+/// `approved`.&quot; (DR-4), and the state table names prepare, not a recompile, as
+/// the step that sets `approved`, `revised` and `superseded`. The fold also
+/// reads `capsule.recompiled`, `design.revised` and `deviation.decided`, and
+/// none of them sets a state.
+/// - `revised` and `superseded` have no outgoing transition, because &quot;A live
+/// unit is `approved`, `settled` or `unresolved`.&quot; A `superseded` unit whose
+/// text a later design version of its own workflow changes stays `superseded`.
 /// </summary>
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 public sealed record DesignUnitLifecycleV1 : IJsonOnDeserialized, IJsonOnSerializing

@@ -81,6 +81,25 @@ model DesignUnitLifecycleTransitionV1 {
  * package publishes the table itself as the `DESIGN_UNIT_LIFECYCLE` constant
  * and as `design-units/lifecycle.json`. A transition that the table does not
  * hold does not occur.
+ *
+ * Where the design ("Design units in Remit") allows two readings, the table
+ * holds one:
+ *
+ * - Prepare sets `approved` when a unit first enters the ledger. A later
+ *   capsule that holds a `settled` or `unresolved` unit again, such as a repair
+ *   capsule, does not set it back to `approved`, because "The state says what
+ *   Remit verified at settle."
+ * - A state that prepare sets has the `workflow.prepared` row of the commit
+ *   that pins the capsule as its trigger, also when that commit holds
+ *   `capsule.recompiled`: "In the commit that pins a capsule, prepare writes
+ *   each unit of the design with its intent, its relations and the state
+ *   `approved`." (DR-4), and the state table names prepare, not a recompile, as
+ *   the step that sets `approved`, `revised` and `superseded`. The fold also
+ *   reads `capsule.recompiled`, `design.revised` and `deviation.decided`, and
+ *   none of them sets a state.
+ * - `revised` and `superseded` have no outgoing transition, because "A live
+ *   unit is `approved`, `settled` or `unresolved`." A `superseded` unit whose
+ *   text a later design version of its own workflow changes stays `superseded`.
  */
 @jsonSchema
 @extension("additionalProperties", false)
@@ -115,9 +134,9 @@ model DesignUnitTriggerV1 {
   sequence: int32;
 
   /**
-   * The event type of the row, for example `workflow.prepared`,
-   * `design.revised` or `execution.settled`. An open string: the ledger owns
-   * its event vocabulary.
+   * The event type of the row, for example `workflow.prepared` or
+   * `execution.settled`. `DesignUnitLifecycleV1` lists the event type of each
+   * transition. An open string: the ledger owns its event vocabulary.
    */
   @minLength(1)
   @pattern("\\S")

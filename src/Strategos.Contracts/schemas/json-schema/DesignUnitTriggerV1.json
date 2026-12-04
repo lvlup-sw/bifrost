@@ -19,7 +19,7 @@
             "type": "string",
             "minLength": 1,
             "pattern": "\\S",
-            "description": "The event type of the row, for example `workflow.prepared`,\n`design.revised` or `execution.settled`. An open string: the ledger owns\nits event vocabulary."
+            "description": "The event type of the row, for example `workflow.prepared` or\n`execution.settled`. `DesignUnitLifecycleV1` lists the event type of each\ntransition. An open string: the ledger owns its event vocabulary."
         }
     },
     "required": [
