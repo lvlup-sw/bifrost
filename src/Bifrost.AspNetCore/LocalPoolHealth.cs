@@ -95,6 +95,10 @@ public static class LocalPoolHealth
                 ["active"] = snapshot.Active.Count,
                 ["idle"] = snapshot.Idle,
                 ["draining"] = snapshot.Draining,
+                ["ActiveWorkers"] = snapshot.Active.Count + snapshot.Idle,
+                ["IdleWorkers"] = snapshot.Idle,
+                ["BusyWorkers"] = snapshot.Active.Count,
+                ["StoppingWorkers"] = snapshot.Draining,
             };
             var availability = !snapshot.Accepting || snapshot.Target == 0 ? HealthStatus.Unhealthy :
                 snapshot.Idle == 0 ? HealthStatus.Degraded : HealthStatus.Healthy;

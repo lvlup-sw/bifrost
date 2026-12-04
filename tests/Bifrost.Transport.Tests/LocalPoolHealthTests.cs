@@ -60,6 +60,7 @@ public sealed class LocalPoolHealthTests
         {
             await Assert.That((await ObserveAsync(unknown)).Status).IsEqualTo(HealthStatus.Unhealthy);
             await Assert.That((await ObserveAsync(readiness)).Status).IsEqualTo(HealthStatus.Healthy);
+            await WorkerCountsAsync(1, 1, 0, 0);
 
             var accepted = new List<LocalDispatchTicket<string>>();
             for (int index = 0; index < 20; ++index)
@@ -73,6 +74,7 @@ public sealed class LocalPoolHealthTests
             accepted.Add(await AdmitAsync());
 
             await Assert.That((await ObserveAsync("workers")).Status).IsEqualTo(HealthStatus.Degraded);
+            await WorkerCountsAsync(1, 0, 1, 0);
             await Assert.That((await ObserveAsync("failures")).Status).IsEqualTo(HealthStatus.Healthy);
             var saturated = await ObserveAsync(readiness);
             await Assert.That(saturated.Status).IsEqualTo(HealthStatus.Degraded);
@@ -80,6 +82,7 @@ public sealed class LocalPoolHealthTests
             await Assert.That((int)saturated.Data["active"]).IsEqualTo(1);
 
             dispatcher.SetPoolConcurrencyTarget(pool, 0);
+            await WorkerCountsAsync(1, 0, 1, 1);
             using (var paused = await http.GetAsync("/health/ready"))
             {
                 await Assert.That(paused.StatusCode).IsEqualTo(HttpStatusCode.ServiceUnavailable);
@@ -101,6 +104,15 @@ public sealed class LocalPoolHealthTests
         finally
         {
             release.TrySetResult();
+        }
+
+        async Task WorkerCountsAsync(int active, int idle, int busy, int stopping)
+        {
+            var data = (await ObserveAsync("workers")).Data;
+            await Assert.That((int)data["ActiveWorkers"]).IsEqualTo(active);
+            await Assert.That((int)data["IdleWorkers"]).IsEqualTo(idle);
+            await Assert.That((int)data["BusyWorkers"]).IsEqualTo(busy);
+            await Assert.That((int)data["StoppingWorkers"]).IsEqualTo(stopping);
         }
 
         async Task<HealthReportEntry> ObserveAsync(string name) =>
