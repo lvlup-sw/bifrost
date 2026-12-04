@@ -220,18 +220,34 @@ state has no `from`. A transition that the table does not hold does not occur.
 | `approved`, `settled`, `unresolved` | `revised` | `workflow.prepared` |
 | `approved`, `settled`, `unresolved` | `superseded` | `workflow.prepared` |
 
-`approved` is the initial state. `revised` and `superseded` are terminal. Prepare sets a
-state in the commit that pins a capsule, and its `workflow.prepared` row is the trigger.
-The row that sets `superseded` is in the stream of the later workflow. `design.revised`,
+`approved` is the initial state. `revised` and `superseded` are terminal. The row that
+sets `superseded` is in the stream of the later workflow. `design.revised`,
 `capsule.recompiled` and `deviation.decided` set no state.
 
+Where the design allows two readings, the table holds one, and the doc comment of
+`DesignUnitLifecycleV1` gives the design sentence for each:
+
+- Prepare sets `approved` when a unit first enters the ledger. A later capsule that holds
+  a `settled` or `unresolved` unit again, such as a repair capsule, does not set it back
+  to `approved`: "The state says what Remit verified at settle."
+- A state that prepare sets has the `workflow.prepared` row of the commit that pins the
+  capsule as its trigger, also when that commit holds `capsule.recompiled` (DR-4: "In
+  the commit that pins a capsule, prepare writes each unit of the design with its
+  intent, its relations and the state `approved`."). The fold reads the other three
+  event types, and none of them sets a state.
+- A `revised` or `superseded` unit is no longer live, so it has no outgoing transition.
+  A `superseded` unit whose text a later design version of its own workflow changes
+  stays `superseded`.
+
 The one source of the table is `Design/design-unit-lifecycle.json`. `emit-zod.mjs`
-emits it as the `DESIGN_UNIT_LIFECYCLE` constant, typed `DesignUnitLifecycleV1`, and stops
-if the file does not satisfy the schema. The codegen guard keeps the constant equal to
-the file. The package build copies the file to `design-units/lifecycle.json`.
-`DesignUnitLifecycleTests` reads it with the C# record and checks the table: each state
-once, one initial state, no transition out of a terminal state, and each state example
-of the corpus allowed by some transition.
+emits it as the `DESIGN_UNIT_LIFECYCLE` constant, a frozen value with a read-only
+`DesignUnitLifecycleV1` type, and stops if the file does not satisfy the schema. The
+codegen guard keeps the constant equal to the file. The package build copies the file to
+`design-units/lifecycle.json`. `DesignUnitLifecycleTests` reads it with the C# record and
+checks the table: each state once, one initial state, no transition out of a terminal
+state, and each state example of the corpus allowed by some transition. It also requires
+the table and the initial and terminal states above to restate the source, and each
+event type that this section says sets no state to trigger no transition.
 
 ```ts
 import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";
@@ -298,10 +314,12 @@ remains for pointing the harness at an arbitrary Zod barrel.
 per document into `Generated/zod/`, plus a barrel `index.ts` and the shared
 `_references.ts` runtime. It also writes one module per published data document
 of `scripts/published-data.mjs`: a constant typed by its root model, emitted from
-a JSON file that must satisfy that model's schema (today `DESIGN_UNIT_LIFECYCLE`). The output is committed and diffed by the same
-codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
-CI. Distribution for GA is the existing `contracts-v*` git-tag channel that
-Remit already reads the schemas from; an npm package is a follow-up.
+a JSON file that must satisfy that model's schema (today `DESIGN_UNIT_LIFECYCLE`).
+The constant is frozen and its type is read-only. The output is committed and diffed by
+the same codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
+CI. The modules ship as the npm package `@lvlup-sw/strategos-contracts`, which
+`npm run build:package` builds into `dist/`. The `contracts-v*` git tag also carries the
+schemas.
 
 **The emitter is total.** Every JSON Schema keyword it meets is either lowered
 or an error. This matters more than it looks: every fixture in the conformance

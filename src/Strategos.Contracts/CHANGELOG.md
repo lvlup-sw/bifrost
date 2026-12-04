@@ -57,9 +57,9 @@ and carry a line here.
   the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the package root and from
   `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
   `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
-  `Design/design-unit-lifecycle.json`. Prepare sets `approved` (the first state),
-  `revised` and `superseded` with `workflow.prepared`. Settle sets `settled` and
-  `unresolved` with `execution.settled`. `revised` and `superseded` are terminal.
+  `Design/design-unit-lifecycle.json`. The constant is frozen and its type is read-only.
+  The README lists the transitions and the readings of the design that the table holds,
+  and `DesignUnitLifecycleTests` checks that list against the source.
 - `emit-zod.mjs` emits each published data document of `scripts/published-data.mjs` as a
   module with one constant typed by its root model, and stops when the source file does
   not satisfy the JSON Schema of that model. The codegen guard diffs the module like

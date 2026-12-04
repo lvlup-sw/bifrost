@@ -6,6 +6,7 @@
 
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using Strategos.Contracts.Generated;
 
 namespace Strategos.Contracts.Tests.Design;
@@ -155,6 +156,83 @@ public class DesignUnitLifecycleTests
                 .IsTrue()
                 .Because($"{Path.GetFileName(path)}: no transition into {example.State} on {example.Trigger.EventType}");
         }
+    }
+
+    /// <summary>
+    /// The README restates the table for the authors of a consumer: its
+    /// From / To / Trigger table, the initial and terminal states, and the event
+    /// types that set no state. Each restatement must equal the source, so a
+    /// change to <c>Design/design-unit-lifecycle.json</c> that leaves the README
+    /// as it was fails here.
+    /// </summary>
+    [Test]
+    public async Task Readme_RestatesTheTable()
+    {
+        var source = JsonNode.Parse(await File.ReadAllTextAsync(SourcePath))!;
+        var readme = await File.ReadAllTextAsync(Path.Combine(RepoLayout.ContractsProjectDir, "README.md"));
+
+        var expected = source["transitions"]!.AsArray()
+            .Select(transition => Transition(
+                transition!["from"]?.GetValue<string>(),
+                transition["to"]!.GetValue<string>(),
+                transition["trigger"]!["eventType"]!.GetValue<string>()))
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+
+        var lines = readme.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
+        var header = Array.FindIndex(lines, line => line.Trim() == "| From | To | Trigger event type |");
+        await Assert.That(header).IsGreaterThanOrEqualTo(0).Because("the README has no From / To / Trigger table");
+        var restated = new List<string>();
+        foreach (var row in lines.Skip(header + 2).TakeWhile(line => line.StartsWith('|')))
+        {
+            var cells = row.Trim().Trim('|').Split('|').Select(cell => cell.Trim()).ToArray();
+            await Assert.That(cells.Length).IsEqualTo(3).Because(row);
+            var froms = cells[0] == "(none)"
+                ? [null]
+                : cells[0].Split(',').Select(name => (string?)Unquote(name)).ToArray();
+            restated.AddRange(froms.Select(from => Transition(from, Unquote(cells[1]), Unquote(cells[2]))));
+        }
+
+        await Assert.That(restated.Order(StringComparer.Ordinal).ToArray()).IsEquivalentTo(expected)
+            .Because($"the README table must hold the transitions of the source: {string.Join("; ", expected)}");
+
+        var text = Regex.Replace(readme, @"\s+", " ");
+        var states = source["states"]!.AsArray();
+        var initial = states.Where(state => state!["initial"]!.GetValue<bool>())
+            .Select(state => $"`{state!["state"]!.GetValue<string>()}`").ToArray();
+        var terminal = states.Where(state => state!["terminal"]!.GetValue<bool>())
+            .Select(state => $"`{state!["state"]!.GetValue<string>()}`").ToArray();
+        var initialSentence = $"{string.Join(" and ", initial)} is the initial state.";
+        var terminalSentence = terminal.Length == 1
+            ? $"{terminal[0]} is terminal."
+            : $"{string.Join(", ", terminal[..^1])} and {terminal[^1]} are terminal.";
+        await Assert.That(text).Contains(initialSentence);
+        await Assert.That(text).Contains(terminalSentence);
+
+        var triggers = source["transitions"]!.AsArray()
+            .Select(transition => transition!["trigger"]!["eventType"]!.GetValue<string>())
+            .ToHashSet(StringComparer.Ordinal);
+        var claims = Regex.Matches(text, " set no state").Select(match =>
+        {
+            var start = text.LastIndexOf(". ", match.Index, StringComparison.Ordinal);
+            return text[(start + 2)..match.Index];
+        }).ToArray();
+        await Assert.That(claims).IsNotEmpty().Because("the README names the event types that set no state");
+        foreach (var claim in claims)
+        {
+            var named = Regex.Matches(claim, @"`([a-z]+(?:\.[a-z]+)+)`").Select(match => match.Groups[1].Value).ToArray();
+            await Assert.That(named).IsNotEmpty().Because(claim);
+            foreach (var eventType in named)
+            {
+                await Assert.That(triggers).DoesNotContain(eventType)
+                    .Because($"the README says `{eventType}` sets no state, but a transition of the table names it");
+            }
+        }
+
+        static string Unquote(string name) => name.Trim().Trim('`');
+
+        static string Transition(string? from, string to, string eventType) =>
+            $"{from ?? "(none)"} -> {to} on {eventType}";
     }
 
     private static async Task<DesignUnitLifecycleV1> ReadTableAsync() =>
