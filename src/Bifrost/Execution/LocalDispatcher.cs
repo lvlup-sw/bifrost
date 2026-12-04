@@ -223,6 +223,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Reads current execution identities and retiring capacity for an observed pool in this trusted host.</summary>
     public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this.RequirePool(pool).ReadWorkers();
 
+    /// <summary>Retires the named observed slot after its current assignment and lowers the pool target once.</summary>
+    public bool TryRetirePoolWorker(string pool, Guid workerId) => this.RequirePool(pool).TryRetireWorker(workerId);
+
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
 

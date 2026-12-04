@@ -230,12 +230,14 @@ public sealed partial class LocalExecutionTests
         await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
         var metrics = new Dictionary<string, long>();
         var dimensions = new List<string>();
+        var units = new Dictionary<string, string?>();
         using var listener = new MeterListener
         {
             InstrumentPublished = (instrument, owner) =>
             {
                 if (instrument.Meter.Name == "Bifrost.Execution")
                 {
+                    units[instrument.Name] = instrument.Unit;
                     owner.EnableMeasurementEvents(instrument);
                 }
             },
@@ -250,6 +252,23 @@ public sealed partial class LocalExecutionTests
         });
         listener.Start();
         listener.RecordObservableInstruments();
+        foreach (string name in new[]
+        {
+            "orchestrator.items.enqueued", "orchestrator.items.processed", "orchestrator.items.failed",
+            "orchestrator.items.deadlettered", "bifrost.orchestrator.rejected", "orchestrator.queue.pending",
+            "bifrost.orchestrator.queue.ready", "bifrost.orchestrator.queue.blocked", "bifrost.orchestrator.outcomes",
+            "bifrost.orchestrator.deadletter.captured", "bifrost.orchestrator.deadletter.capture_errors",
+            "bifrost.orchestrator.deadletter.evictions", "bifrost.orchestrator.deadletter.notifications_dropped",
+            "orchestrator.dlq.depth",
+        })
+        {
+            await Assert.That(units[name]).IsEqualTo("{item}");
+        }
+
+        await Assert.That(units["bifrost.orchestrator.handler.attempts"]).IsEqualTo("{attempt}");
+        await Assert.That(units["orchestrator.workers.active"]).IsEqualTo("{worker}");
+        await Assert.That(units["orchestrator.processing.duration"]).IsEqualTo("ms");
+        await Assert.That(units["bifrost.orchestrator.queue_wait"]).IsEqualTo("ms");
         long depth = metrics["orchestrator.dlq.depth"];
         long errors = metrics["bifrost.orchestrator.deadletter.capture_errors"];
         long failed = metrics["orchestrator.items.failed"];
@@ -264,8 +283,12 @@ public sealed partial class LocalExecutionTests
             await Assert.ThrowsAsync<InvalidOperationException>(() => failure.Ticket!.Completion.WaitAsync(Timeout));
             var held = local.TryDispatch(fixture.First, Request("tenant", "held", clock));
             await entered.Task.WaitAsync(Timeout);
-            local.SetPoolConcurrencyTarget("shared", 0);
+            await Assert.That(local.TryRetirePoolWorker("shared", Guid.Empty)).IsFalse();
+            await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsTrue();
+            await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsFalse();
             var retiring = local.ReadPoolWorkers("shared")!.Workers.Single();
+            local.SetPoolConcurrencyTarget("shared", 1);
+            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Single().Retiring).IsTrue();
             await Assert.That(retiring.WorkerId).IsEqualTo(first.WorkerId);
             await Assert.That(retiring.WorkId).IsEqualTo(held.Ticket!.WorkId);
             await Assert.That(retiring.Retiring && retiring.Completed == 2 && retiring.Attempts == 2 && retiring.Failed == 1).IsTrue();

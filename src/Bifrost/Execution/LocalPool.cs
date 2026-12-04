@@ -388,6 +388,20 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    internal bool TryRetireWorker(Guid workerId)
+    {
+        lock (this.gate)
+        {
+            if (this.stopped || this.concurrencyTarget == 0 || this.Observer?.TryRetireWorker(workerId) != true)
+            {
+                return false;
+            }
+
+            this.ChangeTarget(this.concurrencyTarget - 1, clock.GetTimestamp(), automatic: false);
+            return true;
+        }
+    }
+
     internal void EvaluateAutoscaling()
     {
         lock (this.gate)
