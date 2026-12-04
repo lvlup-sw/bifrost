@@ -88,9 +88,19 @@ jobs:
             dotnet samples/Strategos.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
 
   native-runtime-test:
-    name: Installed dispatch and scheduling (NativeAOT)
+    name: Installed dispatch, scheduling and pilots
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    services:
+      workload:
+        image: docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 3s --health-retries 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -102,12 +112,18 @@ jobs:
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
-      - name: Pack and run the installed consumer
+      - name: Pack and verify installed consumers
         env:
           BIFROST_NATIVE_RID: linux-x64
+          BIFROST_PACKAGED_ORDER_EXPORT_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=order_export;Username=postgres
+          BIFROST_PACKAGED_PR_ASSURANCE_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=pr_assurance;Username=postgres
+          SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
         run: |
           set -euo pipefail
           commit=$(git rev-parse --short=12 HEAD)
           packages="$RUNNER_TEMP/bifrost-native-packages"
           dotnet pack strategos.slnx -c Release -m:1 -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
-          bash scripts/verify-bifrost-role-packages.sh "$packages"
+          for database in order_export pr_assurance; do
+            docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
+          done
+          bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
