@@ -23,6 +23,9 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     private int active;
     private int concurrencyTarget = limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency;
     private long? lastTargetChange;
+    private readonly CancellationTokenSource abortSignal = new();
+    private Task? abortCompletion;
+    private bool aborting;
     private bool stopped;
 
     internal LocalPoolObserver? Observer { get; } = limits.Observation is { } options ? new(options, limits.Autoscaling?.MinimumConcurrency ?? limits.Concurrency) : null;
@@ -466,11 +469,58 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         lock (this.gate)
         {
+            if (this.abortCompletion is not null)
+            {
+                return new(this.abortCompletion);
+            }
+
             this.stopped = true;
             this.SignalCapacity();
             this.SelectWork();
             this.SignalDrained();
             return new(this.drained.Task);
+        }
+    }
+
+    internal Task AbortAsync()
+    {
+        lock (this.gate)
+        {
+            if (this.abortCompletion is not null) return this.abortCompletion;
+            if (this.drained.Task.IsCompleted) return Task.CompletedTask;
+            this.aborting = true;
+            this.stopped = true;
+            this.SignalCapacity();
+            // CancelAsync dispatches handler callbacks asynchronously, outside the pool lock.
+            this.abortCompletion = this.FinishAbortAsync();
+            foreach (var tenant in this.tenants.Values.ToArray())
+            {
+                foreach (var key in tenant.Keys.Values.ToArray())
+                {
+                    while (key.Pending.Count != 0)
+                    {
+                        this.CancelQueued(tenant, key, key.Pending.Select());
+                    }
+                }
+            }
+
+            this.SignalDrained();
+            return this.abortCompletion;
+        }
+    }
+
+    private async Task FinishAbortAsync()
+    {
+        try
+        {
+            // SignalDrained completes this asynchronous TCS after the last handler exits; it never needs a caller context.
+#pragma warning disable VSTHRD003
+            await Task.WhenAll(this.abortSignal.CancelAsync(), this.drained.Task).ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+        }
+        finally
+        {
+            this.abortSignal.Dispose();
         }
     }
 
@@ -490,8 +540,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             this.queuedStops?.Remove(attempt.WorkId);
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
-            ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled);
-            this.Transition(attempt, LocalWorkState.Cancelled);
+            ExecutionTelemetry.Finish(this.aborting ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled);
+            this.Transition(attempt, this.aborting ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
             attempt.Cancel();
             this.SignalDrained();
         }
@@ -500,6 +550,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     // The typed handler can execute arbitrary service code. Run it outside the admission lock.
     private void SelectWork()
     {
+        if (this.aborting) return;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         while (this.active < available && this.turns.First is { } first)
         {
@@ -551,7 +602,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         try
         {
-            await attempt.RunAsync(this.history is null && this.Observer is null ? null : state =>
+            await attempt.RunAsync(this.abortSignal.Token, this.history is null && this.Observer is null ? null : state =>
             {
                 lock (this.gate)
                 {
@@ -651,6 +702,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             if (this.stopped)
             {
                 this.Observer?.Complete();
+                if (!this.aborting && !this.drained.Task.IsCompleted) this.abortSignal.Dispose();
                 this.drained.TrySetResult();
             }
         }
@@ -791,7 +843,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal abstract void Cancel();
 
-        internal abstract ValueTask RunAsync(Action<LocalWorkState>? finish);
+        internal abstract ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish);
     }
 
     private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
@@ -805,12 +857,13 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal override void Cancel() => this.completion.TrySetCanceled(cancellationToken);
 
-        internal override async ValueTask RunAsync(Action<LocalWorkState>? finish)
+        internal override async ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish)
         {
             long? started = null;
             CancellationTokenSource? timeout = null;
             try
             {
+                abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 var context = new JobAttemptContext(
                     request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
@@ -824,8 +877,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
                 using var signal = timeout is not null
-                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token) : null;
-                var result = await this.ExecuteAsync(context, signal?.Token ?? cancellationToken).ConfigureAwait(false);
+                    ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort, timeout.Token)
+                    : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, abort) : null;
+                var result = await this.ExecuteAsync(context, signal?.Token ?? abort).ConfigureAwait(false);
+                abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
                 this.Duration = clock.GetElapsedTime(started.Value);
@@ -833,11 +888,12 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 finish?.Invoke(LocalWorkState.Succeeded);
                 this.completion.TrySetResult(result);
             }
-            catch (Exception) when (cancellationToken.IsCancellationRequested)
+            catch (Exception) when (cancellationToken.IsCancellationRequested || abort.IsCancellationRequested)
             {
+                bool abandoned = abort.IsCancellationRequested && !started.HasValue;
                 this.Duration = started.HasValue ? clock.GetElapsedTime(started.Value) : null;
-                ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled, this.Duration);
-                finish?.Invoke(LocalWorkState.Cancelled);
+                ExecutionTelemetry.Finish(abandoned ? ExecutionTelemetry.Terminal.Abandoned : ExecutionTelemetry.Terminal.Canceled, this.Duration);
+                finish?.Invoke(abandoned ? LocalWorkState.Abandoned : LocalWorkState.Cancelled);
                 this.Cancel();
             }
             catch (Exception failure)
