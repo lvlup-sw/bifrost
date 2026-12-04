@@ -38,8 +38,11 @@ internal static class Program
         }
 
         Directory.SetCurrentDirectory("/tmp");
+        Require(Environment.GetEnvironmentVariable("BIFROST_DISPOSABLE_FIXTURE") == "1", "Use scripts/ci/recovery-hook.sh to start a fresh container.");
+        Require(!Directory.Exists(Archive) && !Directory.Exists("primary"), "Fixture paths already exist.");
         Directory.CreateDirectory(Archive);
         Require(Run("id", "-un") == "postgres", "Run inside a disposable PostgreSQL container as postgres.");
+        RestoreValidation.Verify();
         await TestHookAsync();
         CheckHealth();
         Run("initdb", "-D", "primary", "-A", "trust", "--no-locale");
@@ -70,11 +73,18 @@ internal static class Program
             var receipt = JsonNode.Parse(backup)!.AsObject();
             digest = receipt["manifestSha256"]!.GetValue<string>();
             Run(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", digest);
+            var baseManifest = "backups/fixture/base/backup_manifest";
+            var manifestBytes = File.ReadAllBytes(baseManifest);
+            File.WriteAllText(baseManifest, "corrupt");
+            Require(Fail(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", digest) == 1, "Corrupt physical base passed.");
+            File.WriteAllBytes(baseManifest, manifestBytes);
             Require(Fail(Hook, "verify-backup", "--base", "backups/fixture/base", "--backup-id", "fixture", "--system-identifier", system, "--manifest-sha256", new string('0', 64)) == 1, "Wrong manifest digest was accepted.");
             Run("cp", "-a", "backups/fixture/base", "base");
+            EffectRehearsal.BeforePoint();
             Sql("INSERT INTO markers VALUES ('committed')");
             target = Sql("SELECT pg_create_restore_point('before_second_marker')");
             segment = Sql("SELECT pg_walfile_name(pg_current_wal_lsn())");
+            EffectRehearsal.AfterPoint();
             Sql("INSERT INTO markers VALUES ('after target')");
             Sql("SELECT pg_switch_wal()");
             await WaitAsync(() => File.Exists(Path.Combine(Archive, segment)));
@@ -82,6 +92,28 @@ internal static class Program
         finally
         {
             Run("pg_ctl", "-D", "primary", "-m", "fast", "-w", "stop");
+        }
+
+        Directory.Delete("primary", recursive: true);
+        var originalSegment = Path.Combine(Archive, segment);
+        File.Move(originalSegment, originalSegment + ".withheld");
+        Run("cp", "-a", "backups/fixture/base", "missing-wal");
+        try
+        {
+            try
+            {
+                StartRestore("missing-wal", "1", "before_second_marker");
+            }
+            catch (InvalidOperationException) when (File.Exists("missing-wal.log"))
+            {
+                // Depending on startup timing pg_ctl may observe the recovery process exit directly.
+            }
+
+            await WaitAsync(() => File.ReadAllText("missing-wal.log").Contains("recovery ended before configured recovery target was reached", StringComparison.Ordinal));
+        }
+        finally
+        {
+            File.Move(originalSegment + ".withheld", originalSegment);
         }
 
         StartRestore("base", "1", "before_second_marker");
@@ -92,9 +124,13 @@ internal static class Program
             Require(Sql("SELECT pg_is_in_recovery()") == "t", "Restored server must stay in recovery.");
             Run(Hook, RestoreOptions("1", target, "before_second_marker", digest));
             Require(Fail(Hook, RestoreOptions("2", target, "before_second_marker", digest)) == 1, "Wrong target timeline passed.");
+            EffectRehearsal.CheckPaused();
             Console.WriteLine($"Recovered committed marker on timeline 1 from {segment}.");
             Sql("SELECT pg_promote(true, 30)");
-            Sql("INSERT INTO markers VALUES ('child')");
+            Require(Fail("psql", "-h", "/tmp", "-d", "postgres", "-Xqt", "-v", "ON_ERROR_STOP=1", "-c", "INSERT INTO markers VALUES ('unexpected')") != 0,
+                "Promoted recovery instance allowed a default write.");
+            EffectRehearsal.ContinueOnce();
+            Writable("INSERT INTO markers VALUES ('child')");
             childTarget = Sql("SELECT pg_create_restore_point('on_child')");
             var childSegment = Sql("SELECT pg_walfile_name(pg_current_wal_lsn())");
             Require(childSegment.StartsWith("00000002", StringComparison.Ordinal), "Promotion did not create timeline 2.");
@@ -124,7 +160,22 @@ internal static class Program
             Run("pg_ctl", "-D", "child", "-m", "fast", "-w", "stop");
         }
 
+        Run("cp", "-a", "backups/fixture/base", "ancestor");
+        StartRestore("ancestor", "2", "before_second_marker");
+        try
+        {
+            await WaitAsync(() => Sql("SELECT pg_is_wal_replay_paused()") == "t");
+            var history = Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(Path.Combine(Archive, "00000002.history"))));
+            Require(Fail(Hook, [.. RestoreOptions("2", target, "before_second_marker", digest), "--timeline-history-sha256", history]) == 1,
+                "Child timeline accepted an ancestor stop.");
+        }
+        finally
+        {
+            Run("pg_ctl", "-D", "ancestor", "-m", "fast", "-w", "stop");
+        }
+
         await WriterRehearsal.VerifyAsync();
+        await InventoryRehearsal.VerifyAsync();
     }
 
     private static string[] RestoreOptions(string timeline, string lsn, string point, string digest) =>
@@ -136,6 +187,7 @@ internal static class Program
     {
         File.AppendAllText(Path.Combine(path, "postgresql.conf"), $"""
             cluster_name = 'restored'
+            default_transaction_read_only = on
             restore_command = '{Hook} restore {Archive} "%f" "%p"'
             recovery_target_name = '{point}'
             recovery_target_timeline = '{timeline}'
@@ -200,7 +252,10 @@ internal static class Program
         Run("cmp", "large", Path.Combine(Archive, large));
     }
 
-    private static string Sql(string text) => Run("psql", "-h", "/tmp", "-d", "postgres", "-AXqt", "-v", "ON_ERROR_STOP=1", "-c", text);
+    internal static string Writable(string sql) =>
+        Run("psql", "-h", "/tmp", "-d", "postgres", "-AXqt", "-v", "ON_ERROR_STOP=1", "-c", "SET default_transaction_read_only=off", "-c", sql);
+
+    internal static string Sql(string text) => Run("psql", "-h", "/tmp", "-d", "postgres", "-AXqt", "-v", "ON_ERROR_STOP=1", "-c", text);
 
     internal static Process Start(string executable, params string[] args)
     {

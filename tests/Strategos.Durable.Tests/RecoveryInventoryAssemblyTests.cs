@@ -32,7 +32,7 @@ public sealed class RecoveryInventoryAssemblyTests
         await catalog.InitializeAsync(point);
         var assembly = new RecoveryInventoryAssembly(source, isolated, catalog, authority);
         var success = await assembly.SealAsync(target);
-        await Assert.That(success.Failures.Length).IsEqualTo(0);
+        await Assert.That(success.Failures.Length).IsEqualTo(0).Because(string.Join(", ", success.Failures.Select(failure => failure.Code)));
         var references = success.Point!.Inventory.References;
         await Assert.That(references.Select(item => item.Kind).Distinct().Count()).IsEqualTo(8);
         var registered = references.Single(item => item.Kind == RecoveryReferenceKind.Object);

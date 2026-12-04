@@ -4,7 +4,7 @@ Configure recovery against the exact candidate release. Assign an operator and a
 
 ## Configuration and preflight
 
-`eng/recovery/writer_control.py` reads an installation profile. Secrets stay in libpq service/password configuration and provider credential stores. Install trusted PostgreSQL tools matching the server major version on the recovery runner. Grant the observation roles the least privileges needed for `pg_stat_replication`, `pg_stat_wal_receiver`, `pg_catalog.pg_control_system()` and `pg_catalog.pg_control_checkpoint()` on their corresponding databases. Run both administrative and application-path probes from the networks that actually carry those sessions.
+`bifrost-recovery check` reads an installation profile. Secrets stay in libpq service/password configuration and provider credential stores. Install trusted PostgreSQL tools matching the server major version on the recovery runner. Grant the observation roles the least privileges needed for `pg_stat_replication`, `pg_stat_wal_receiver`, `pg_catalog.pg_control_system()` and `pg_catalog.pg_control_checkpoint()` on their corresponding databases. Run both administrative and application-path probes from the networks that actually carry those sessions.
 
 ```json
 {
@@ -84,7 +84,7 @@ Run the base backup using a dedicated replication service pointing to the same c
   --target-lsn "$RESTORE_LSN" --target-name "$RESTORE_POINT"
 ```
 
-Start a fresh PostgreSQL data directory copied from the selected verified base with read-only mounts for its base and WAL catalog copies. Block all access to the source, remove `standby.signal` and `primary_conninfo`, set the numeric `recovery_target_timeline`, and use `recovery.signal` plus `recovery_target_action=pause`. Set `recovery_target_name` for a recorded named point or configure `recovery_target_lsn` to match the catalog position and omit `--target-name`. Stop if required WAL is missing, the system or numeric timeline differs, or replay has not paused at the exact LSN. For a child timeline, also supply `--timeline-history-sha256` from its independently archived history. The restore role must be able to read that file from the isolated server's `pg_wal` using a trusted probe. The verifier compares the actual retained bytes and requires replay to have passed the requested timeline's fork. It also checks every verified base WAL range against the resulting ancestry. Configuring a child timeline can still let PostgreSQL pause at an ancestor point. Keep application credentials closed. `restore_point.py` only certifies the PostgreSQL portion and does not open ingress. [PostgreSQL timeline history](https://www.postgresql.org/docs/16/continuous-archiving.html#BACKUP-TIMELINES)
+Start a fresh PostgreSQL data directory copied from the selected verified base with read-only mounts for its base and WAL catalog copies. Block all access to the source, remove `standby.signal` and `primary_conninfo`, set the numeric `recovery_target_timeline`, and use `recovery.signal` plus `recovery_target_action=pause`. Set `recovery_target_name` for a recorded named point or configure `recovery_target_lsn` to match the catalog position and omit `--target-name`. Stop if required WAL is missing, the system or numeric timeline differs, or replay has not paused at the exact LSN. For a child timeline, also supply `--timeline-history-sha256` from its independently archived history. The restore role must be able to read that file from the isolated server's `pg_wal` using a trusted probe. The verifier compares the actual retained bytes and requires replay to have passed the requested timeline's fork. It also checks every verified base WAL range against the resulting ancestry. Configuring a child timeline can still let PostgreSQL pause at an ancestor point. Keep application credentials closed. `bifrost-recovery restore-point` only certifies the PostgreSQL portion and does not open ingress. [PostgreSQL timeline history](https://www.postgresql.org/docs/16/continuous-archiving.html#BACKUP-TIMELINES)
 
 Publish the joint point only after matching the restored backup manifest and verified archived WAL floor/ceiling to the independent catalog. Map the tool's `system_identifier`, `timeline`, `target_lsn` and `target_name` into catalog `target.systemIdentifier`, `target.timeline`, `target.logSequenceNumber` and `namedPoint`. Bind exact activation manifests, executables, schema readers, migrations, immutable object version/size/hash and recovery key version. Retain every dependency until at least the common point's effective retention expiry. Compare independently witnessed post-point ingress, receipts and effects, quarantine incomplete or ambiguous scopes, and verify eligible work and effects using original IDs and horizons before publishing new mutations. A paused claim is not settled work.
 
@@ -101,16 +101,13 @@ Connect the following check and the protected writer check to the installation's
 
 ## Local recovery controls
 
-The local tests use only owned disposable rootless Podman resources. The three simulated PostgreSQL nodes are in one pod and the fixture controller uses a process-local epoch and loopback route. Independent source deployment, externally protected sessions, sovereign storage and operator objectives belong to the candidate drill.
+The fixture packs and installs the candidate operator and runs it as the PostgreSQL operating-system user inside a disposable, network-isolated PostgreSQL 16 container. It exercises synchronous handover, physical restore on a child timeline, artifact and key failures, an independent effect ledger, and inventory assembly against an independently initialized catalog. The log records the candidate source commit and installed package digest.
 
 ```sh
-python3 -m unittest discover -s eng/tests -p test_recovery.py
-bash scripts/ci/recovery-hook.sh "$CACHED_POSTGRES_16_IMAGE" | tee "$FAILOVER_FIXTURE_LOG"
-python3 eng/recovery/pit_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" --output "$NEW_RESTORE_FIXTURE_DIRECTORY"
+CONTAINER_ENGINE=podman bash scripts/ci/recovery-hook.sh "$CACHED_POSTGRES_16_IMAGE" | tee "$RECOVERY_FIXTURE_LOG"
 ```
 
-The PITR fixture requires Python `cryptography` and stores disposable keys in the output directory. Keep that directory private. The fixture tests isolate source and restore containers, inject unavailable required WAL, corrupt a base manifest, remove an exact object version and key, and verify that state remains read-only. Record candidate replay timing, proof of protection, object and key integrity, scope outcomes and independent operator evidence separately from fixture measurements.
-
+Record the installation's independent routing, credentials, failure domains, provider witnesses, retention, and recovery objectives during the deployment-equivalent drill.
 
 ## Workflow rewind controls
 
@@ -157,11 +154,5 @@ Use `RecoveryInventoryAssembly.SealAsync` to observe the protected writer and is
 The assembly verifies each stored result against its exact dispatch address, activation, and schema in the visit. It hashes the result bytes and compares that digest with the committed success receipt for the same work revision. An absent or conflicting receipt prevents sealing the point.
 
 Use `FindLatestAsync` or the provider controller's `observe-catalog` operation to select a point at or before a requested timeline and LSN. Alarm on missing, stale or expiring points with `bifrost-recovery health` and protect the catalog independently.
-
-```sh
-dotnet build tests/Strategos.Durable.Tests -c Release
-python3 eng/recovery/inventory_assembly_rehearsal.py --image "$CACHED_POSTGRES_16_IMAGE" \
-  --output "$NEW_ASSEMBLY_FIXTURE_DIRECTORY"
-```
 
 The assembly fixture compares a protected database and physical restore against a separate PostgreSQL catalog. The deployment supplies its durable provider witnesses, real object and key storage, application reference readers and ingress reconciliation authority. Verify those adapters and the candidate worker credential fence before opening ingress. Record deployment-equivalent proof in [Bifrost #218](https://github.com/lvlup-sw/bifrost-legacy/issues/218).

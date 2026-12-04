@@ -12,7 +12,7 @@ internal static partial class Program
 {
     private static async Task<int> Main(string[] args)
     {
-        if (args is [("backup" or "verify-backup" or "health" or "restore-point" or "check" or "handover" or "reconnect"), ..])
+        if (args is [("backup" or "verify-backup" or "health" or "restore-point" or "check" or "handover" or "reconnect" or "verify-artifacts"), ..])
         {
             return await Operator.RunAsync(args);
         }
