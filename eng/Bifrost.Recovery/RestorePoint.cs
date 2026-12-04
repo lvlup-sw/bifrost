@@ -46,6 +46,16 @@ internal static partial class RestorePoint
         }
 
         var state = Parse(await ExecuteAsync("psql", ["-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", "service=" + service, "-c", sql], 12));
+        ValidateState(state, system, instance, timeline, lsn, name);
+        Lineage(timeline, Lsn(lsn), state["history"]?.GetValue<string>(), history, backup["walRanges"]!.AsArray());
+        target["base_verified"] = true;
+        target["paused_read_only"] = true;
+        target["isolation_evidence"] = Text(observation, "evidence");
+        return target;
+    }
+
+    internal static void ValidateState(JsonObject state, string system, string instance, uint timeline, string lsn, string? name)
+    {
         Require(Text(state, "system_identifier") == system && Text(state, "instance") == instance, "Recovered cluster or node differs.");
         Require(state["in_recovery"]?.GetValue<bool>() == true && state["paused"]?.GetValue<bool>() == true && state["read_only"]?.GetValue<bool>() == true
             && Text(state, "target_action") == "pause", "PostgreSQL is not paused and read-only in recovery.");
@@ -54,11 +64,6 @@ internal static partial class RestorePoint
             "Replay did not pause on the required timeline and LSN.");
         Require(name == null ? Text(state, "target_name") == "" && Lsn(Text(state, "target_lsn")) == Lsn(lsn) :
             Text(state, "target_name") == name && Text(state, "target_lsn") == "", "PostgreSQL requested a different target.");
-        Lineage(timeline, Lsn(lsn), state["history"]?.GetValue<string>(), history, backup["walRanges"]!.AsArray());
-        target["base_verified"] = true;
-        target["paused_read_only"] = true;
-        target["isolation_evidence"] = Text(observation, "evidence");
-        return target;
     }
 
     internal static void Lineage(uint timeline, ulong target, string? hex, string? witness, JsonArray ranges)

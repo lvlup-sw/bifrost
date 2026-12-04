@@ -46,6 +46,11 @@ internal static partial class Operator
                 case "check" or "handover" or "reconnect":
                     result = await WriterControl.ExecuteAsync(args[0], options);
                     break;
+                case "verify-artifacts":
+                    Fields(options.Keys, ["inventory", "objects", "keys"]);
+                    var inventory = JsonNode.Parse(await File.ReadAllTextAsync(options["inventory"]), documentOptions: new JsonDocumentOptions { AllowDuplicateProperties = false });
+                    result = Artifacts.Verify(inventory?.AsArray() ?? throw new InvalidDataException("Missing inventory."), options["objects"], options["keys"]);
+                    break;
                 case "restore-point":
                     result = await RestorePoint.VerifyAsync(options);
                     break;
@@ -58,7 +63,7 @@ internal static partial class Operator
             }
 
             Console.WriteLine(result.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
-            return 0;
+            return result["integrity_passed"]?.GetValue<bool>() == false ? 1 : 0;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException or ArgumentException
             or KeyNotFoundException or JsonException or Win32Exception or FormatException or OverflowException or OperationCanceledException)

@@ -6,8 +6,12 @@ run=$(mktemp -d)
 trap 'rm -rf -- "$run"' EXIT
 version="3.0.0-r3.g$(git rev-parse --short=12 HEAD)"
 dotnet pack eng/Bifrost.Recovery -c Release -p:MinVerVersionOverride="$version" -o "$run/feed"
+git rev-parse HEAD
+sha256sum "$run/feed/"*.nupkg
 NUGET_PACKAGES="$run/packages" dotnet tool install LevelUp.Bifrost.Recovery.Tool --version "$version" --source "$run/feed" --tool-path "$run/tool"
 dotnet build tests/Bifrost.Recovery.Rehearsal -c Release -o "$run/rehearsal"
+dotnet build tests/Strategos.Durable.Tests -m:1 -c Release
+cp -a tests/Strategos.Durable.Tests/bin/Release/net10.0 "$run/inventory"
 # Copy just the .NET host/runtime. Avoid exposing a home directory or an SDK to the container.
 runtime=$(dirname "$(readlink -f "$(command -v dotnet)")")
 mkdir -p "$run/runtime/shared"
@@ -15,8 +19,11 @@ cp -a "$runtime/dotnet" "$runtime/host" "$run/runtime/"
 mkdir -p "$run/runtime/shared/Microsoft.NETCore.App"
 framework=$(dotnet --list-runtimes | awk '$1 == "Microsoft.NETCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)
 cp -a "$runtime/shared/Microsoft.NETCore.App/$framework" "$run/runtime/shared/Microsoft.NETCore.App/"
-chmod -R a+rX "$run/tool" "$run/rehearsal" "$run/runtime"
+aspnet=$(dotnet --list-runtimes | awk '$1 == "Microsoft.AspNetCore.App" && $2 ~ /^10\./ {print $2}' | sort -V | tail -1)
+mkdir -p "$run/runtime/shared/Microsoft.AspNetCore.App"
+cp -a "$runtime/shared/Microsoft.AspNetCore.App/$aspnet" "$run/runtime/shared/Microsoft.AspNetCore.App/"
+chmod -R a+rX "$run/inventory" "$run/tool" "$run/rehearsal" "$run/runtime"
 "$engine" run --pull=never --rm --network=none --user postgres \
   -v "$run/runtime:/opt/dotnet:ro,Z" -v "$run/tool:/opt/bifrost:ro,Z" \
-  -v "$run/rehearsal:/opt/rehearsal:ro,Z" -e DOTNET_ROOT=/opt/dotnet \
-  --entrypoint /opt/dotnet/dotnet "$image" /opt/rehearsal/Bifrost.Recovery.Rehearsal.dll
+  -v "$run/inventory:/opt/inventory:ro,Z" -v "$run/rehearsal:/opt/rehearsal:ro,Z" -e DOTNET_ROOT=/opt/dotnet \
+  -e BIFROST_DISPOSABLE_FIXTURE=1 --entrypoint /opt/dotnet/dotnet "$image" /opt/rehearsal/Bifrost.Recovery.Rehearsal.dll
