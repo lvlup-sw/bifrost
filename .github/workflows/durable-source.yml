@@ -46,6 +46,26 @@ jobs:
           dotnet-quality: 'preview'
       - name: Build Strategos
         run: dotnet build strategos.slnx --configuration Release
+      - name: Verify installed PostgreSQL schema tool
+        env:
+          SCHEMA_TEST_CONTAINER: ${{ job.services.workload.id }}
+          SCHEMA_TEST_CONNECTION: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Username=postgres
+        run: |
+          set -euo pipefail
+          feed="$RUNNER_TEMP/schema-feed"
+          tools="$RUNNER_TEMP/schema-tools"
+          version="3.0.0-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
+          dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
+          dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
+          dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
+          for model in Allocator Effects Scheduler Catalog Control Runner; do
+            "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
+          done
+          if git grep -inE '(create (or replace )?(schema|table|index|trigger|function)|alter table|drop table)' -- 'src/Strategos.Durable/**/*.cs'; then
+            echo 'Bifrost durable schema changes belong in src/Bifrost.Schema.' >&2
+            exit 1
+          fi
+          SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
       - name: Verify local dispatch, schedules, search, and samples
         run: |
           set -euo pipefail

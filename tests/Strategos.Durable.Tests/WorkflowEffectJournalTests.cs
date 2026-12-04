@@ -82,7 +82,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await using var fixture = await Fixture.StartAsync(effects: true);
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            CREATE TABLE IF NOT EXISTS strategos_effects.fixture_write (effect_id uuid PRIMARY KEY)
+            CREATE TABLE IF NOT EXISTS public.bifrost_fixture_write (effect_id uuid PRIMARY KEY)
             """);
         var (_, claim) = await StartEffectVisitAsync(fixture);
         var effect = NewEffect("sql") with { ReplayWindow = TimeSpan.Zero };
@@ -92,7 +92,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             effectId = id;
             await using var insert = new NpgsqlCommand(
-                "INSERT INTO strategos_effects.fixture_write (effect_id) VALUES ($1)", transaction.Connection, transaction);
+                "INSERT INTO public.bifrost_fixture_write (effect_id) VALUES ($1)", transaction.Connection, transaction);
             insert.Parameters.AddWithValue(id);
             await insert.ExecuteNonQueryAsync(ct);
             return new("same-transaction:" + id.ToString("N"));
@@ -102,14 +102,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.ThrowsAsync<FixtureFault>(() => fixture.Effects.ExecuteTransactionalAsync(claim, effect, ApplyAsync));
         await Assert.That(await fixture.Effects.FindAsync(claim.Address, effectId)).IsNull();
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(*) FROM strategos_effects.fixture_write WHERE effect_id = $1", effectId)).IsEqualTo((object)0L);
+            "SELECT count(*) FROM public.bifrost_fixture_write WHERE effect_id = $1", effectId)).IsEqualTo((object)0L);
         var committed = await fixture.Effects.ExecuteTransactionalAsync(claim, effect, ApplyAsync);
         await Assert.That(committed.Disposition).IsEqualTo(WorkflowEffectDisposition.Recorded);
         await Assert.That(committed.Case!.Id).IsEqualTo(effectId);
         await Assert.That((await fixture.Effects.ExecuteTransactionalAsync(claim, effect, ApplyAsync)).Disposition)
             .IsEqualTo(WorkflowEffectDisposition.Existing);
         await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync(
-            "SELECT count(*) FROM strategos_effects.fixture_write WHERE effect_id = $1", effectId)).IsEqualTo((object)1L);
+            "SELECT count(*) FROM public.bifrost_fixture_write WHERE effect_id = $1", effectId)).IsEqualTo((object)1L);
     }
 
     [Test]

@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
             new(AllocationOutcomeKind.ReviewRequired, Reason: "lost provider reply"));
         await fixture.Coordinator.ResumeAsync(new(intent.Address, claim.WorkId, review.Receipt!.Revision));
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            CREATE TABLE IF NOT EXISTS strategos_effects.fixture_review_grant (
+            CREATE TABLE IF NOT EXISTS public.bifrost_fixture_review_grant (
                 tenant text, actor text, work_id uuid, case_id uuid, decide boolean, audit boolean,
                 PRIMARY KEY(tenant, actor, work_id, case_id))
             """);
@@ -39,7 +39,7 @@ public sealed partial class WorkflowCoordinatorTests
         var tenant = intent.Run.Tenant;
         await Assert.That(await client.DecideEffectAsync(tenant, target, command)).IsNull();
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            INSERT INTO strategos_effects.fixture_review_grant VALUES ($1, 'producer', $2, $3, true, false)
+            INSERT INTO public.bifrost_fixture_review_grant VALUES ($1, 'producer', $2, $3, true, false)
             """, tenant, claim.WorkId, effect.Id);
         async Task ConflictAsync(EffectReviewTarget request, EffectReviewCommandV1 proposed)
         {
@@ -66,7 +66,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await gate.GrantRead.Task.WaitAsync(TimeSpan.FromSeconds(15));
             var locked = await Assert.ThrowsAsync<PostgresException>(() => fixture.ExecuteEffectFixtureSqlAsync(
-                "SELECT decide FROM strategos_effects.fixture_review_grant WHERE work_id=$1 AND case_id=$2 FOR UPDATE NOWAIT",
+                "SELECT decide FROM public.bifrost_fixture_review_grant WHERE work_id=$1 AND case_id=$2 FOR UPDATE NOWAIT",
                 claim.WorkId, effect.Id));
             await Assert.That(locked!.SqlState).IsEqualTo(PostgresErrorCodes.LockNotAvailable);
         }
@@ -81,7 +81,7 @@ public sealed partial class WorkflowCoordinatorTests
         await ConflictAsync(target, command with { Reason = "changed metadata" });
         await Assert.That(await client.ReadEffectReviewAuditAsync(tenant, target)).IsNull();
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            UPDATE strategos_effects.fixture_review_grant SET decide=false, audit=true WHERE work_id=$1 AND case_id=$2
+            UPDATE public.bifrost_fixture_review_grant SET decide=false, audit=true WHERE work_id=$1 AND case_id=$2
             """, claim.WorkId, effect.Id);
         await Assert.That(await client.DecideEffectAsync(tenant, target, command)).IsNull();
         var audit = await client.ReadEffectReviewAuditAsync(tenant, target);
@@ -121,7 +121,7 @@ public sealed partial class WorkflowCoordinatorTests
             bool audit, CancellationToken ct)
         {
             var sql = "SELECT " + (audit ? "audit" : "decide") +
-                " FROM strategos_effects.fixture_review_grant WHERE tenant=$1 AND actor=$2 AND work_id=$3 AND case_id=$4" +
+                " FROM public.bifrost_fixture_review_grant WHERE tenant=$1 AND actor=$2 AND work_id=$3 AND case_id=$4" +
                 (audit ? string.Empty : " FOR SHARE");
             await using var grant = new NpgsqlCommand(sql, tx.Connection, tx);
             grant.Parameters.AddWithValue(principal.TenantId);

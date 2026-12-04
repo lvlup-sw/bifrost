@@ -47,7 +47,7 @@ public sealed partial class PostgresAllocatorTests
         await using var owner = await dataSource.OpenConnectionAsync();
         await using var reader = await dataSource.OpenConnectionAsync();
         await ExecuteAsync(owner, null, """
-            CREATE TABLE IF NOT EXISTS strategos_allocation.test_links (invocation_id uuid PRIMARY KEY, work_id uuid NOT NULL)
+            CREATE TABLE IF NOT EXISTS public.bifrost_test_links (invocation_id uuid PRIMARY KEY, work_id uuid NOT NULL)
             """);
         await using (var rolledBackRequest = await owner.BeginTransactionAsync())
         {
@@ -72,7 +72,7 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(duplicate.Receipt).IsEqualTo(committedReceipt);
 
         Task<object?> LinkAsync() => ExecuteAsync(
-            reader, null, "SELECT work_id FROM strategos_allocation.test_links WHERE invocation_id = $1", request.InvocationId);
+            reader, null, "SELECT work_id FROM public.bifrost_test_links WHERE invocation_id = $1", request.InvocationId);
 
         async Task<AllocationReceipt> StageLinkAsync(bool commit)
         {
@@ -81,7 +81,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(admitted.Status).IsEqualTo(AdmissionStatus.Accepted);
             var receipt = admitted.Receipt!;
             await ExecuteAsync(owner, transaction,
-                "INSERT INTO strategos_allocation.test_links (invocation_id, work_id) VALUES ($1, $2)", request.InvocationId, receipt.WorkId);
+                "INSERT INTO public.bifrost_test_links (invocation_id, work_id) VALUES ($1, $2)", request.InvocationId, receipt.WorkId);
             await Assert.That(await LinkAsync()).IsNull();
             if (commit)
             {

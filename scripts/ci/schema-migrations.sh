@@ -1,0 +1,150 @@
+#!/usr/bin/env bash
+# Requires a disposable local PostgreSQL service with createdb and psql, and an installed tool.
+set -euo pipefail
+: "${SCHEMA_TEST_CONTAINER:?Set the disposable PostgreSQL container id}"
+: "${SCHEMA_TEST_CONNECTION:?Set the PostgreSQL connection string without a Database key}"
+: "${SCHEMA_TEST_TOOL:?Set the path to the installed bifrost-schema executable}"
+engine=${SCHEMA_TEST_ENGINE:-docker}
+pg=("$engine" exec -i "$SCHEMA_TEST_CONTAINER")
+root=$(git rev-parse --show-toplevel)
+fixtures="$root/tests/Strategos.Durable.Tests/Fixtures/SchemaBeforeEf"
+suffix="${BASHPID}_$RANDOM"
+template_db="bifrost_schema_template_$suffix"
+candidate_db="bifrost_schema_candidate_$suffix"
+test_role="bifrost_schema_dml_$suffix"
+sql() { "${pg[@]}" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d "$1" "${@:2}"; }
+create() { "${pg[@]}" createdb -U postgres "$@"; }
+drop() { "${pg[@]}" dropdb -U postgres --if-exists "$1"; }
+cleanup() {
+    drop "$candidate_db"
+    drop "$template_db"
+    sql postgres -c "DROP ROLE IF EXISTS $test_role"
+}
+trap cleanup EXIT
+
+run_tool() {
+    BIFROST_SCHEMA_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" "$SCHEMA_TEST_TOOL" "$@"
+}
+reject() {
+    if "$@"; then
+        echo "Expected failure: $*" >&2
+        exit 1
+    fi
+}
+target_for() { run_tool plan "$1" | jq -er '.Plan.Target'; }
+assert_current() { run_tool status "$1" | jq -e '.Plan.State=="current"' >/dev/null; }
+seed_intent() {
+    sql "$1" <<'SQL'
+INSERT INTO strategos_allocation.generation VALUES ('tenant','scope',1);
+INSERT INTO strategos_allocation.intent
+(tenant,invocation_id,scope,generation,pool,operation_key,request_fingerprint,payload,deadline)
+VALUES ('tenant','00000000-0000-0000-0000-000000000001','scope',1,'pool','delivery',decode(repeat('ab',32),'hex'),'original',now()+interval '1 day');
+SQL
+}
+
+create "$candidate_db"
+for store in allocator effects scheduler control catalog runner; do
+    target=$(target_for "$store")
+    case "$store" in
+        runner)
+            run_tool apply "$store" "$target" & first=$!
+            run_tool apply "$store" "$target"
+            wait "$first"
+            ;;
+        *) run_tool apply "$store" "$target" ;;
+    esac
+    assert_current "$store"
+done
+drop "$candidate_db"
+
+for store in allocator effects scheduler control catalog runner; do
+    create "$template_db"
+    if [[ "$store" == effects ]]; then
+        for file in "$fixtures"/allocator/*.sql; do sql "$template_db" --single-transaction -f - <"$file"; done
+        seed_intent "$template_db"
+    fi
+    count=0
+    for file in "$fixtures/$store"/*.sql; do
+        sql "$template_db" --single-transaction -f - <"$file"
+        (( count += 1 ))
+        if [[ "$count" == 1 ]]; then
+            case "$store" in
+                allocator) seed_intent "$template_db"; check="SELECT payload='original' FROM strategos_allocation.intent" ;;
+                effects)
+                    sql "$template_db" -c "INSERT INTO strategos_effects.review_case(tenant,scope,generation,invocation_id,case_id,kind) VALUES('tenant','scope',1,'00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',0)"
+                    check="SELECT revision=1 FROM strategos_effects.review_case" ;;
+                scheduler)
+                    sql "$template_db" -c "INSERT INTO strategos_schedule.schedule VALUES('svc','tenant','schedule',1,'digest',NULL,'{}')"
+                    check="SELECT fingerprint='digest' FROM strategos_schedule.schedule" ;;
+                control)
+                    sql "$template_db" -c "INSERT INTO strategos_recovery_control.installation VALUES('installation','workload',7,2)"
+                    check="SELECT epoch=7 AND phase=2 FROM strategos_recovery_control.installation" ;;
+                catalog)
+                    sql "$template_db" -c "INSERT INTO strategos_recovery.point VALUES('source',1,'0/CAFE',decode('b0','hex'),repeat('a',64),now()+interval '1 day',now())"
+                    check="SELECT encode(payload,'hex')='b0' FROM strategos_recovery.point" ;;
+                runner)
+                    sql "$template_db" -c "INSERT INTO strategos_worker_runner.launch(launch_id,request,deployment) VALUES('00000000-0000-0000-0000-000000000001','{}','{}')"
+                    check="SELECT NOT stopping FROM strategos_worker_runner.launch" ;;
+            esac
+        fi
+        if [[ "$file" == *012_ExternalRecheck.sql ]]; then
+            sql "$template_db" -c 'UPDATE strategos_allocation.intent SET external_recheck_at=now()'
+        fi
+        create -T "$template_db" "$candidate_db"
+        plan=$(run_tool plan "$store")
+        jq -e --argjson count "$count" '.Plan.State=="legacy" and (.Plan.Adopt | length)==$count' <<<"$plan" >/dev/null
+        run_tool apply "$store" "$(jq -r '.Plan.Target' <<<"$plan")"
+        assert_current "$store"
+        [[ $(sql "$candidate_db" -c "$check") == t ]]
+        if [[ "$file" == *012_ExternalRecheck.sql ]]; then
+            [[ $(sql "$candidate_db" -c 'SELECT supervisor_waiting AND ever_leased IS NULL FROM strategos_allocation.intent') == t ]]
+            sql "$candidate_db" -c "UPDATE strategos_allocation.intent SET work_id=gen_random_uuid(),admitted_at=now(),lease_id=gen_random_uuid(),lease_expires_at=now()+interval '1 minute'"
+            [[ $(sql "$candidate_db" -c 'SELECT ever_leased FROM strategos_allocation.intent') == t ]]
+        fi
+        echo "Adopted $store $(basename "$file") and retained its data"
+        drop "$candidate_db"
+    done
+    drop "$template_db"
+done
+
+create "$candidate_db"
+sql "$candidate_db" < "$fixtures/runner/20261204000001_InitialRunner.sql"
+target=$(target_for runner)
+reject run_tool apply runner unrecognized-target
+sql "$candidate_db" -c 'ALTER TABLE strategos_worker_runner.launch DROP CONSTRAINT launch_check'
+reject run_tool apply runner "$target"
+[[ $(sql "$candidate_db" -c "SELECT to_regclass('bifrost_runner_history.history') IS NULL") == t ]]
+drop "$candidate_db"
+create "$candidate_db"
+
+# A failing transaction after legacy adoption must roll back both EF history and the forward DDL.
+sql "$candidate_db" < "$fixtures/allocator/20261204000002_AllocationAndRetention.sql"
+target=$(target_for allocator)
+sql "$candidate_db" <<'SQL'
+CREATE FUNCTION public.interrupt_upgrade() RETURNS event_trigger LANGUAGE plpgsql AS $$
+BEGIN IF EXISTS(SELECT 1 FROM pg_event_trigger_ddl_commands() WHERE object_identity = 'strategos_allocation.workflow_pending')
+    THEN RAISE EXCEPTION 'simulated migration interruption'; END IF; END $$;
+CREATE EVENT TRIGGER interrupt_upgrade ON ddl_command_end EXECUTE FUNCTION public.interrupt_upgrade();
+SQL
+reject run_tool apply allocator "$target"
+[[ $(sql "$candidate_db" -c "SELECT to_regclass('bifrost_allocator_history.history') IS NULL AND to_regclass('strategos_allocation.workflow_pending') IS NULL") == t ]]
+sql "$candidate_db" -c 'DROP EVENT TRIGGER interrupt_upgrade'
+run_tool apply allocator "$target"
+assert_current allocator
+sql "$candidate_db" -c 'DELETE FROM strategos_allocation.migration WHERE version=7'
+reject run_tool plan allocator
+sql "$candidate_db" -c 'INSERT INTO strategos_allocation.migration VALUES (7), (99)'
+reject run_tool plan allocator
+sql "$candidate_db" -c 'DELETE FROM strategos_allocation.migration WHERE version=99'
+sql "$candidate_db" -c "INSERT INTO bifrost_allocator_history.history VALUES('unknown','10.0.4')"
+reject run_tool status allocator
+sql "$candidate_db" -c "DELETE FROM bifrost_allocator_history.history WHERE \"MigrationId\"='unknown'"
+sql postgres -c "CREATE ROLE $test_role LOGIN PASSWORD '$suffix'"
+sql "$candidate_db" -c "GRANT USAGE ON SCHEMA strategos_allocation,bifrost_allocator_history TO $test_role; GRANT SELECT ON ALL TABLES IN SCHEMA strategos_allocation,bifrost_allocator_history TO $test_role; GRANT INSERT,UPDATE ON strategos_allocation.generation TO $test_role"
+# Later user/password keywords select the DML-only login regardless of the operator login above.
+BIFROST_SCHEMA_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" "$SCHEMA_TEST_TOOL" status allocator | jq -e '.Plan.State=="current"'
+sql "$candidate_db" -c "SET ROLE $test_role; INSERT INTO strategos_allocation.generation VALUES('tenant','scope',1)"
+echo "Verified concurrent apply, drift, invalid histories, atomic retry and DML-only access."
+SCHEMA_TEST_OWNER_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
+SCHEMA_TEST_RUNTIME_CONN="$SCHEMA_TEST_CONNECTION;Database=$candidate_db;Username=$test_role;Password=$suffix" \
+    dotnet "$root/tests/Strategos.Durable.Tests/bin/Release/net10.0/Strategos.Durable.Tests.dll" --treenode-filter '/*/*/DmlOnlySchemaHostTests/*'

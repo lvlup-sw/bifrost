@@ -1,0 +1,98 @@
+using System.Text.RegularExpressions;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+
+using TUnit.Core;
+
+using Wolverine;
+
+namespace Strategos.Durable.Tests;
+
+[InstalledSchemaFixture]
+public sealed class DmlOnlySchemaHostTests
+{
+    [Test]
+    public async Task ProvisionedHostStartsAdmitsAndRecoversWithNoDdlPrivileges()
+    {
+        var source = Environment.GetEnvironmentVariable("SCHEMA_TEST_OWNER_CONN")!;
+        var restricted = Environment.GetEnvironmentVariable("SCHEMA_TEST_RUNTIME_CONN")!;
+        var role = new NpgsqlConnectionStringBuilder(restricted).Username!;
+        if (!Regex.IsMatch(role, "^bifrost_schema_dml_[0-9_]+$", RegexOptions.CultureInvariant))
+        {
+            throw new InvalidOperationException("Expected the disposable schema test role.");
+        }
+
+        using var ct = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        using (var owner = Build(source))
+        {
+            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct.Token);
+        }
+
+        await using (var setup = new NpgsqlConnection(source))
+        {
+            await setup.OpenAsync(ct.Token);
+            // The operator provisions Marten and Wolverine before their DML identity starts.
+            foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "strategos_allocation" })
+            {
+                await using var grant = new NpgsqlCommand($"""
+                    GRANT USAGE ON SCHEMA {schema} TO {role};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
+                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+                    """, setup);
+                await grant.ExecuteNonQueryAsync(ct.Token);
+            }
+        }
+
+        using var runtime = Build(restricted);
+        await runtime.StartAsync(ct.Token);
+        try
+        {
+            await using var scope = runtime.Services.CreateAsyncScope();
+            var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
+            await using var conn = new NpgsqlConnection(restricted);
+            await conn.OpenAsync(ct.Token);
+            await using var deny = new NpgsqlCommand("CREATE TABLE strategos_allocation.must_reject(i integer)", conn);
+            var rejected = await Assert.ThrowsAsync<PostgresException>(() => deny.ExecuteNonQueryAsync(ct.Token));
+            await Assert.That(rejected!.SqlState).IsEqualTo(PostgresErrorCodes.InsufficientPrivilege);
+            var request = new AllocationRequest("app", "test", 1, Guid.NewGuid(), "work", "stable",
+                "{}", DateTimeOffset.UtcNow.AddHours(1));
+            await using (var first = await conn.BeginTransactionAsync(ct.Token))
+            {
+                await allocator.SetGenerationAsync(first, request.Tenant, request.Scope, request.Generation, ct.Token);
+                await allocator.RecordIntentAsync(first, request, ct.Token);
+                var accepted = await allocator.AdmitAsync(first, request, new(2, 1), ct.Token);
+                await Assert.That(accepted.Status).IsEqualTo(AdmissionStatus.Accepted);
+                await first.CommitAsync(ct.Token);
+            }
+
+            await using var retry = await conn.BeginTransactionAsync(ct.Token);
+            var duplicate = await allocator.AdmitAsync(retry, request, new(2, 1), ct.Token);
+            await Assert.That(duplicate.Status).IsEqualTo(AdmissionStatus.Duplicate);
+            await retry.CommitAsync(ct.Token);
+        }
+        finally
+        {
+            await runtime.StopAsync(ct.Token);
+        }
+    }
+
+    private static IHost Build(string connection) => new HostBuilder().UseWolverine(options =>
+    {
+        options.Discovery.DisableConventionalDiscovery();
+        options.Durability.Mode = DurabilityMode.Solo;
+        options.UseStrategosWorkflowPostgresql(connection, "schema_test_docs", "schema_test_messages", "schema_test_queues",
+            documents => documents.Schema.For<WorkflowTransactionVisit>());
+    }).Build();
+
+    private sealed class InstalledSchemaFixtureAttribute() : SkipAttribute("Run scripts/ci/schema-migrations.sh to provision the isolated schema fixture.")
+    {
+        public override Task<bool> ShouldSkip(TestRegisteredContext context) =>
+            Task.FromResult(string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SCHEMA_TEST_RUNTIME_CONN")));
+    }
+}
