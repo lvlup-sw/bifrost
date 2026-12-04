@@ -261,7 +261,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(audited.Action.ActionId).IsEqualTo(stopDecision.ToString("D"));
         }
 
-
         await Assert.That(await fixture.PruneReceiptAsync(original.Address.Tenant, original.WorkId)).IsTrue();
         await RefusedAsync(operatorHttp, job, workId);
         await RefuseLegacyAsync(operatorHttp, "invoice-v2", original.WorkId);
