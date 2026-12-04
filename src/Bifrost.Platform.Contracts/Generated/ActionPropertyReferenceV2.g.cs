@@ -45,6 +45,9 @@ public sealed record ActionPropertyReferenceV2 : IJsonOnDeserialized, IJsonOnSer
             throw new global::System.Text.Json.JsonException("ActionPropertyReferenceV2.name violates its declared constraint.");
         }
         global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespace(EnumTypeName, "ActionPropertyReferenceV2.enumTypeName", required: false);
-        global::Strategos.Contracts.ContractJsonValidation.RequireEnumTypeName(ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "ActionPropertyReferenceV2.enumTypeName");
+        if ((EnumTypeName is not null) != (ScalarKind == ActionPredicateScalarKindV1.Enum))
+        {
+            throw new global::System.Text.Json.JsonException("enumTypeName is required exactly for enum properties.");
+        }
     }
 }

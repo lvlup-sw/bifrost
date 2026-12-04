@@ -636,12 +636,20 @@ public static class RecordEmitter
                 }
             }
 
-            if (doc.TypeName is "ActionPropertyReferenceV1" or "ActionPropertyReferenceV2")
+            if (doc.TypeName == "ActionPropertyReferenceV1")
             {
                 sb.AppendLine(
                     "        global::Strategos.Contracts.ContractJsonValidation.RequireEnumTypeName("
                     + "ScalarKind == ActionPredicateScalarKindV1.Enum, EnumTypeName, "
-                    + $"\"{doc.TypeName}.enumTypeName\");");
+                    + "\"ActionPropertyReferenceV1.enumTypeName\");");
+            }
+
+            if (doc.TypeName == "ActionPropertyReferenceV2")
+            {
+                sb.AppendLine("        if ((EnumTypeName is not null) != (ScalarKind == ActionPredicateScalarKindV1.Enum))");
+                sb.AppendLine("        {");
+                sb.AppendLine("            throw new global::System.Text.Json.JsonException(\"enumTypeName is required exactly for enum properties.\");");
+                sb.AppendLine("        }");
             }
 
             sb.AppendLine("    }");

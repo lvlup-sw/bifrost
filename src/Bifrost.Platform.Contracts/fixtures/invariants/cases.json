@@ -942,5 +942,27 @@
       "enumTypeName": "OrderStatus"
     },
     "valid": true
+  },
+  {
+    "name": "property-reference-v2-nel",
+    "model": "ActionPropertyReferenceV2",
+    "valid": true,
+    "document": {
+      "name": "status",
+      "scalarKind": "enum",
+      "isNullable": false,
+      "enumTypeName": "\u0085"
+    }
+  },
+  {
+    "name": "property-reference-v2-bom",
+    "model": "ActionPropertyReferenceV2",
+    "valid": false,
+    "document": {
+      "name": "status",
+      "scalarKind": "enum",
+      "isNullable": false,
+      "enumTypeName": "\ufeff"
+    }
   }
 ]
