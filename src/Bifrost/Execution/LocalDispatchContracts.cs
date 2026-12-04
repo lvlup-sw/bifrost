@@ -58,6 +58,9 @@ public sealed record LocalAutoscalingPolicy(int MinimumConcurrency, double LowWa
             throw new ArgumentException("Local autoscaling requires ordered watermarks, a positive floor within the ceiling and valid step and timer limits.");
         }
     }
+
+    /// <summary>The lower bound configured for automatic concurrency management, when enabled.</summary>
+    public int? AutoscalingMinimum { get; init; }
 }
 
 /// <summary>A snapshot of one local pool's active worker slots.</summary>

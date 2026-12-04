@@ -115,4 +115,95 @@ public sealed class LocalPoolHealthTests
             return admission.Ticket!;
         }
     }
+
+    [Test]
+    public async Task TaggedHealthEndpointsPreserveAutoscalerAndDeadLetterThresholds()
+    {
+        const string pool = "tagged";
+        var definition = Service.Create("health-thresholds");
+        var schema = new Schema<string>("health.input");
+        var job = definition.Job("task", 1, schema, schema).In(definition.Pool(pool)).Handler("work");
+        var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
+        var typed = TypedJob<string, string>.From(job);
+        var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(typed, "work", async (_, input, ct) =>
+        {
+            if (input != "hold") throw new IOException("fixture");
+            held.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return input;
+        }).Build();
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddStrategosHostProfile(HostProfile.Development);
+        builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        {
+            [pool] = new(8, 8, 3, TimeSpan.Zero)
+            {
+                Observation = new(1, 4, 1000), Autoscaling = new(1) { CheckInterval = TimeSpan.FromHours(1) },
+            },
+        });
+        builder.Services.AddHealthChecks().AddBifrostLocalAutoscalingHealth(pool)
+            .AddBifrostLocalWorkerHealth(pool).AddBifrostLocalDeadLetterHealth(pool);
+        await using var app = builder.Build();
+        foreach (string tag in new[] { "autoscaling", "deadletter" })
+        {
+            app.MapHealthChecks("/" + tag, new HealthCheckOptions { Predicate = registration => registration.Tags.Contains(tag) });
+        }
+
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var checks = app.Services.GetRequiredService<HealthCheckService>();
+        var dispatcher = app.Services.GetRequiredService<LocalDispatcher>();
+        try
+        {
+            await CheckAsync("autoscaling", HealthStatus.Healthy);
+            var running = Submit("hold");
+            await held.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await CheckAsync("autoscaling", HealthStatus.Degraded);
+            dispatcher.SetPoolConcurrencyTarget(pool, 2);
+            await CheckAsync("autoscaling", HealthStatus.Healthy);
+            dispatcher.SetPoolConcurrencyTarget(pool, 3);
+            await CheckAsync("autoscaling", HealthStatus.Degraded);
+            dispatcher.SetPoolConcurrencyTarget(pool, 0);
+            await CheckAsync("autoscaling", HealthStatus.Unhealthy);
+            var snapshot = await checks.CheckHealthAsync(r => r.Name.Contains("autoscaling", StringComparison.Ordinal));
+            var data = snapshot.Entries.Values.Single().Data;
+            await Assert.That(data["MinWorkers"]).IsEqualTo(1);
+            await Assert.That(data["MaxWorkers"]).IsEqualTo(3);
+            release.TrySetResult();
+            await running.Completion;
+            dispatcher.SetPoolConcurrencyTarget(pool, 2);
+            foreach (int count in Enumerable.Range(1, 1000))
+            {
+                var ticket = Submit("fail");
+                await Assert.ThrowsAsync<IOException>(() => ticket.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+                if (count is 99 or 100 or 999 or 1000)
+                {
+                    await CheckAsync("deadletter", count < 100 ? HealthStatus.Healthy : count < 1000 ? HealthStatus.Degraded : HealthStatus.Unhealthy);
+                }
+            }
+        }
+        finally
+        {
+            release.TrySetResult();
+            await app.StopAsync();
+        }
+
+        LocalDispatchTicket<string> Submit(string value)
+        {
+            var id = Guid.NewGuid();
+            return dispatcher.TryDispatch(typed, new LocalDispatchRequest<string>("tenant", id, new(id.ToString("N")),
+                DateTimeOffset.UtcNow.AddMinutes(2), value)).Ticket!;
+        }
+
+        async Task CheckAsync(string tag, HealthStatus status)
+        {
+            using var response = await http.GetAsync("/" + tag);
+            await Assert.That(await response.Content.ReadAsStringAsync()).IsEqualTo(status.ToString());
+            await Assert.That(response.StatusCode).IsEqualTo(status == HealthStatus.Unhealthy ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK);
+        }
+    }
 }

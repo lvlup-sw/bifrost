@@ -369,7 +369,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         lock (this.gate)
         {
-            return new(!this.stopped, this.pending, limits.Pending, new(this.concurrencyTarget, this.active, limits.Concurrency));
+            return new(!this.stopped, this.pending, limits.Pending, new(this.concurrencyTarget, this.active, limits.Concurrency))
+            {
+                AutoscalingMinimum = limits.Autoscaling?.MinimumConcurrency,
+            };
         }
     }
 

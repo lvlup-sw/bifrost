@@ -27,12 +27,43 @@ public static class LocalPoolHealth
     public static IHealthChecksBuilder AddBifrostLocalDeadLetterHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
         => AddObservedHealth(checks, pool, name ?? $"bifrost.local.deadletters.{pool}", deadLetters: true);
 
+    /// <summary>Reports the local autoscaler’s configured bounds and worker availability.</summary>
+    public static IHealthChecksBuilder AddBifrostLocalAutoscalingHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
+    {
+        ArgumentNullException.ThrowIfNull(checks);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        return checks.Add(new HealthCheckRegistration(name ?? $"bifrost.local.autoscaling.{pool}",
+            provider => new AutoscalingHealthCheck(provider.GetService<LocalDispatcher>(), pool), HealthStatus.Unhealthy, ["autoscaling"]));
+    }
+
+    private sealed class AutoscalingHealthCheck(LocalDispatcher? dispatcher, string pool) : IHealthCheck
+    {
+        public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (dispatcher?.FindPoolHealth(pool) is not { AutoscalingMinimum: { } minimum } snapshot)
+            {
+                return Task.FromResult(HealthCheckResult.Unhealthy("No local autoscaling policy is configured."));
+            }
+
+            var slots = snapshot.Concurrency;
+            var data = new Dictionary<string, object>
+            {
+                ["ActiveWorkers"] = slots.Target, ["MinWorkers"] = minimum, ["MaxWorkers"] = slots.Ceiling,
+            };
+            var status = !snapshot.Accepting || slots.Target == 0 ? HealthStatus.Unhealthy :
+                slots.Target >= slots.Ceiling || (slots.Target <= minimum && slots.Active >= slots.Target)
+                    ? HealthStatus.Degraded : HealthStatus.Healthy;
+            return Task.FromResult(new HealthCheckResult(status, "Local autoscaling capacity.", data: data));
+        }
+    }
+
     private static IHealthChecksBuilder AddObservedHealth(IHealthChecksBuilder checks, string pool, string name, bool deadLetters)
     {
         ArgumentNullException.ThrowIfNull(checks);
         ArgumentException.ThrowIfNullOrWhiteSpace(pool);
         return checks.Add(new HealthCheckRegistration(name,
-            provider => new ObservedHealthCheck(provider.GetService<LocalDispatcher>(), pool, deadLetters), HealthStatus.Unhealthy, tags: null));
+            provider => new ObservedHealthCheck(provider.GetService<LocalDispatcher>(), pool, deadLetters), HealthStatus.Unhealthy, deadLetters ? ["deadletter"] : ["autoscaling"]));
     }
 
     private sealed class ObservedHealthCheck(LocalDispatcher? dispatcher, string pool, bool deadLetters) : IHealthCheck
