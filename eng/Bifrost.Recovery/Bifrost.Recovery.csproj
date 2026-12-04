@@ -9,4 +9,7 @@
     <Description>PostgreSQL WAL archive and restore commands for Bifrost operators.</Description>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="RestoreProbe.sql" LogicalName="restore-probe.sql" />
+  </ItemGroup>
 </Project>
