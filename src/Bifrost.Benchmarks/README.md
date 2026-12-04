@@ -328,3 +328,14 @@ the mean, median, range, observations and relative throughput to the correspondi
 dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-targeted /tmp/queue-targeted
 dotnet run -c Release --project src/Bifrost.Benchmarks -- --summarize-queue-residual /tmp/queue-residual
 ```
+
+To repeat an isolated variant comparison, build each original `Validation.dll` with the
+source fingerprints in its historical README. Use a fresh directory laid out as that
+README specifies. The runner overwrites measurements with matching names, runs each
+variant in a separate process and records stdout and stderr together. Select `latency`,
+`profile`, `profile-final`, `targeted`, `residual` or `residual-exploratory`. The residual
+campaign defaults to throughput and batch. Pass trailing mode names to select other blocks.
+
+```sh
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --run-queue-campaign residual /tmp/queue-residual batch-sparse buffered-single
+```

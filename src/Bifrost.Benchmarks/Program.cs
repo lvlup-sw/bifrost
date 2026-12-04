@@ -22,6 +22,21 @@ public static class Program
     /// <param name="args">Command-line arguments for benchmark configuration.</param>
     public static async Task Main(string[] args)
     {
+        if (args is ["--run-queue-campaign", var campaign, var root, .. var modes])
+        {
+            try
+            {
+                await QueueCampaignRunner.RunAsync(campaign, root, modes, Console.Out).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or System.ComponentModel.Win32Exception)
+            {
+                Console.Error.WriteLine(ex.Message);
+                Environment.ExitCode = 1;
+            }
+
+            return;
+        }
+
         if (args is [("--summarize-cpq-paired" or "--summarize-queue-confirmation" or "--summarize-queue-targeted" or "--summarize-queue-residual") and var summary, var directory])
         {
             try
