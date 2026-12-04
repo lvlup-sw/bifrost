@@ -32,6 +32,7 @@ for output in "$first" "$second"; do
     test "$(grep -c '^work_id=.' <<< "$output")" -eq 1
 done
 grep -q '^occurrence_state=Rejected$' <<< "$full"
+grep -q '^occurrence_reason=Full$' <<< "$full"
 if grep -q '^work_id=' <<< "$full"; then exit 1; fi
 
 identities() {

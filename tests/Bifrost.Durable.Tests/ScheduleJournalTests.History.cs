@@ -77,6 +77,7 @@ public sealed partial class ScheduleJournalTests
             var first = await history.ReadHistoryAsync(scope, limit: 1, cancellationToken: ct);
             var firstReceipt = first.Occurrences.Single();
             await Assert.That(firstReceipt.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+            await Assert.That(firstReceipt.Reason).IsNull();
             await Assert.That(first.NextCursor?.OccurrenceId).IsEqualTo(firstReceipt.Occurrence.Id);
             var rest = await history.ReadHistoryAsync(scope, after: first.NextCursor, cancellationToken: ct);
             await Assert.That(rest.NextCursor).IsNull();

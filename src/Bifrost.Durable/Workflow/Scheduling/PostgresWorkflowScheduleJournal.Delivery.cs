@@ -52,7 +52,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                     AND ($3 IS NULL OR body->>'GraphDigest' = ANY($3))
                 ORDER BY deadline, id LIMIT 100 FOR UPDATE SKIP LOCKED
             )
-            UPDATE strategos_schedule.occurrence AS o SET disposition = 2, lease_token = NULL, lease_expires_at = NULL
+            UPDATE strategos_schedule.occurrence AS o SET disposition = 2, reason = 'DeadlineElapsed', lease_token = NULL, lease_expires_at = NULL
             FROM expired WHERE o.id = expired.id
             RETURNING o.service, o.tenant, o.schedule_key, o.generation, o.id
             """, connection, transaction);
@@ -120,7 +120,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 .ConfigureAwait(false);
         }
 
-        var status = await SettleRowAsync(connection, transaction, claim, settlement, retry, null, cancellationToken)
+        var status = await SettleRowAsync(connection, transaction, claim, settlement, retry, null, null, cancellationToken)
             .ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
         ObserveSettlement(status, claim.Occurrence, now);
@@ -244,7 +244,14 @@ public sealed partial class PostgresWorkflowScheduleJournal
             return null;
         }
 
-        var status = await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, cancellationToken)
+        string? reason = admission.Status switch
+        {
+            AdmissionStatus.Accepted or AdmissionStatus.Duplicate => null,
+            AdmissionStatus.Full when disposition == ScheduleSettlement.Deferred => null,
+            AdmissionStatus.Expired => "DeadlineElapsed",
+            _ => admission.Status.ToString(),
+        };
+        var status = await SettleRowAsync(connection, transaction, claim, disposition, retry, admission.Receipt?.WorkId, reason, cancellationToken)
             .ConfigureAwait(false);
         await this.ObserveAsync(ExecutionTransaction.Admit, id.ToString("N"), "scheduled-settlement", cancellationToken).ConfigureAwait(false);
         await CommitProtectedAsync(transaction, permit, cancellationToken).ConfigureAwait(false);
@@ -343,13 +350,14 @@ public sealed partial class PostgresWorkflowScheduleJournal
             status == WorkflowOccurrenceStatus.Delivered ? now - occurrence.NominalAt : null);
 
     private static async Task<WorkflowOccurrenceStatus> SettleRowAsync(NpgsqlConnection connection, NpgsqlTransaction transaction,
-        ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset? retryAt, Guid? workId,
+        ScheduleDeliveryClaim claim, ScheduleSettlement settlement, DateTimeOffset? retryAt, Guid? workId, string? reason,
         CancellationToken cancellationToken)
     {
         await using var write = new NpgsqlCommand(
             """
             UPDATE strategos_schedule.occurrence
             SET disposition = CASE WHEN $8 < deadline THEN 0 WHEN $9 THEN 1 WHEN $11 THEN 4 ELSE 2 END,
+                reason = CASE WHEN $8 >= deadline THEN 'DeadlineElapsed' ELSE $12 END,
                 available_at = CASE WHEN $8 < deadline THEN $8 ELSE available_at END,
                 lease_token = NULL, lease_expires_at = NULL, work_id = $10,
                 delivered_at = CASE WHEN $9 AND $10 IS NOT NULL AND NOT COALESCE($8 < deadline, false)
@@ -363,6 +371,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
         write.Parameters.AddWithValue(settlement == ScheduleSettlement.Delivered);
         write.Parameters.AddWithValue(NpgsqlDbType.Uuid, workId is { } id ? id : DBNull.Value);
         write.Parameters.AddWithValue(settlement == ScheduleSettlement.Rejected);
+        write.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)reason ?? DBNull.Value);
         return await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is short status
             ? ReadDisposition(status)
             : throw new InvalidOperationException("The locked schedule delivery did not settle.");

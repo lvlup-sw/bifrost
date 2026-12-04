@@ -182,6 +182,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 FOR UPDATE OF o SKIP LOCKED
             )
             UPDATE strategos_schedule.occurrence o SET disposition = CASE WHEN $7 THEN 2 ELSE 0 END,
+                reason = CASE WHEN $7 THEN 'DeadlineElapsed' END,
                 lease_token = CASE WHEN $7 THEN NULL ELSE $8 END, lease_expires_at = CASE WHEN $7 THEN NULL ELSE $9 END
             FROM candidate WHERE o.id = candidate.id
             RETURNING CASE WHEN $7 THEN 'null'::jsonb ELSE o.body END

@@ -473,6 +473,7 @@ public sealed partial class ScheduleJournalTests
             .IsEqualTo(AdmissionStatus.Full);
         var refused = (await journal.ReadOccurrenceAsync(rejectOnFull.Scope, manual.OccurrenceId!))!;
         await Assert.That(refused.Status).IsEqualTo(WorkflowOccurrenceStatus.Rejected);
+        await Assert.That(refused.Reason).IsEqualTo("Full");
         await Assert.That(refused.WorkId).IsNull();
         await Assert.That(await journal.ClaimAsync(rejectOnFull.Scope.Service, now + Lease, Lease)).IsNull();
 

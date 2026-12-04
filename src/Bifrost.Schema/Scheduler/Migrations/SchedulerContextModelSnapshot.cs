@@ -168,6 +168,10 @@ namespace Bifrost.Schema.Scheduler.Migrations
                         .HasColumnName("tenant")
                         .UseCollation("C");
 
+                    b.Property<string>("Reason")
+                        .HasColumnType("text")
+                        .HasColumnName("reason");
+
                     b.Property<Guid?>("WorkId")
                         .HasColumnType("uuid")
                         .HasColumnName("work_id");

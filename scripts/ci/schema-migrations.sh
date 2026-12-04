@@ -132,6 +132,20 @@ SQL
     drop "$template_db"
 done
 
+# Pre-v10 rejections contain no recorded cause. A generic rejection must survive the scheduler upgrade as unknown.
+create "$candidate_db"
+run_tool apply scheduler 20261204000009_CleanupFence
+sql "$candidate_db" <<'SQL'
+INSERT INTO strategos_schedule.schedule VALUES('svc','tenant','scheduled',1,'digest',NULL,'{}');
+INSERT INTO strategos_schedule.occurrence(id,service,tenant,schedule_key,generation,nominal_at,deadline,available_at,body,disposition)
+VALUES ('old-rejection','svc','tenant','scheduled',1,now(),now()+interval '1 hour',now(),'{}',4);
+SQL
+run_tool apply scheduler 20261204000010_OccurrenceReason
+assert_current scheduler
+[[ $(sql "$candidate_db" -c "SELECT reason IS NULL AND disposition=4 FROM strategos_schedule.occurrence WHERE id='old-rejection'") == t ]]
+echo "Retained the prior rejection and its unknown cause across scheduler EF9 to EF10"
+drop "$candidate_db"
+
 # A database already owned by EF retains its populated queue, receipt and active lease across v15.
 create "$candidate_db"
 run_tool apply allocator 20261204000014_LeaseProvenance

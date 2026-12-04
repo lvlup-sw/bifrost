@@ -189,6 +189,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             foreach (var expired in this.deliveries.Values.Where(delivery => delivery.Pending &&
                          delivery.Occurrence.Scope.Service == service && delivery.Occurrence.AdmissionDeadline <= now))
             {
+                expired.Reason = "DeadlineElapsed";
                 expired.Status = WorkflowOccurrenceStatus.NeedsReview;
                 this.NotifyDelivery(expired, now);
                 expiredCount++;
@@ -246,11 +247,11 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         Func<WorkflowOccurrence, ScheduleSettlement> offer, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(offer);
-        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null), cancellationToken) is not null;
+        return this.OfferLocal(claim, now, retryDelay, occurrence => (offer(occurrence), null, null), cancellationToken) is not null;
     }
 
     internal ScheduleSettlement? OfferLocal(ScheduleDeliveryClaim claim, DateTimeOffset now, TimeSpan retryDelay,
-        Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId)> offer, CancellationToken cancellationToken)
+        Func<WorkflowOccurrence, (ScheduleSettlement Settlement, Guid? WorkId, string? Reason)> offer, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(claim);
         ArgumentNullException.ThrowIfNull(offer);
@@ -269,10 +270,10 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
 
             if (delivery.Occurrence.AdmissionDeadline > now)
             {
-                var (settlement, workId) = offer(delivery.Occurrence);
+                var (settlement, workId, reason) = offer(delivery.Occurrence);
                 result = settlement;
                 DateTimeOffset? retry = settlement == ScheduleSettlement.Deferred ? now + retryDelay : null;
-                Settle(delivery, settlement, ScheduleDeliveryRules.RetryAt(settlement, now, retry));
+                Settle(delivery, settlement, ScheduleDeliveryRules.RetryAt(settlement, now, retry), reason);
                 delivery.WorkId = workId;
                 if (settlement == ScheduleSettlement.Delivered && workId is not null)
                 {
@@ -281,6 +282,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             }
             else
             {
+                delivery.Reason = "DeadlineElapsed";
                 delivery.Status = WorkflowOccurrenceStatus.NeedsReview;
             }
 
@@ -500,7 +502,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
     }
 
     private static WorkflowOccurrenceReceipt Receipt(Delivery delivery) =>
-        new(delivery.Occurrence, delivery.Status, delivery.WorkId);
+        new(delivery.Occurrence, delivery.Status, delivery.WorkId) { Reason = delivery.Reason };
 
     internal void NotifyHostFault(string service, string errorType, DateTimeOffset now) =>
         this.events?.Record(new(LocalScheduleChange.Fault, now, service) { ErrorType = errorType });
@@ -530,7 +532,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
             ? delivery : null;
     }
 
-    private static void Settle(Delivery delivery, ScheduleSettlement settlement, DateTimeOffset? retry)
+    private static void Settle(Delivery delivery, ScheduleSettlement settlement, DateTimeOffset? retry, string? reason = null)
     {
         if (retry is { } next && next < delivery.Occurrence.AdmissionDeadline)
         {
@@ -540,6 +542,7 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         }
         else
         {
+            delivery.Reason = retry.HasValue ? "DeadlineElapsed" : reason;
             delivery.Status = settlement switch
             {
                 ScheduleSettlement.Delivered => WorkflowOccurrenceStatus.Delivered,
@@ -565,6 +568,8 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
         internal WorkflowOccurrenceStatus Status { get; set; }
 
         internal Guid? WorkId { get; set; }
+
+        internal string? Reason { get; set; }
 
         internal DateTimeOffset? DeliveredAt { get; set; }
 

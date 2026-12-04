@@ -15,7 +15,7 @@ namespace Strategos.Durable.Workflow.Scheduling;
 public sealed partial class PostgresWorkflowScheduleJournal
 {
     private const string ReceiptProjection = """
-        SELECT CASE WHEN live.archived THEN saved.body ELSE live.body END, live.disposition, live.work_id
+        SELECT CASE WHEN live.archived THEN saved.body ELSE live.body END, live.disposition, live.work_id, live.reason
         FROM strategos_schedule.occurrence live
         LEFT JOIN strategos_schedule.archived_occurrence saved ON saved.id = live.id
 
@@ -223,7 +223,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
     private static async ValueTask<WorkflowOccurrenceReceipt> ReadOccurrenceReceiptAsync(NpgsqlDataReader row, CancellationToken cancellationToken) =>
         new(JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowOccurrence)!,
-            ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2));
+            ReadDisposition(row.GetInt16(1)), await row.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false) ? null : row.GetGuid(2))
+        { Reason = await row.IsDBNullAsync(3, cancellationToken).ConfigureAwait(false) ? null : row.GetString(3) };
 
     private static WorkflowOccurrenceStatus ReadDisposition(short value) => value switch
     {
