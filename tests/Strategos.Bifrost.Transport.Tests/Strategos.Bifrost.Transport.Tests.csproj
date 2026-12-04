@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <PackageReference Include="TUnit" />
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <ProjectReference Include="../../src/Strategos.AspNetCore/Strategos.AspNetCore.csproj" />

@@ -160,6 +160,12 @@ public sealed partial class WorkflowCoordinatorTests
             builder.Services.AddSingleton(counts);
         }
 
+        if (fixture.WorkStop is { } stop && fixture.ActionAudit is { } audit)
+        {
+            builder.Services.AddSingleton(stop);
+            builder.Services.AddSingleton(audit);
+        }
+
         var scopeSearch = fixture.RemoteWorkSearch;
         var poolSearch = fixture.RemotePoolWorkSearch;
         if (scopeSearch is not null || (poolSearch is not null && enablePoolSearch))
@@ -201,6 +207,8 @@ public sealed partial class WorkflowCoordinatorTests
         app.UseAuthentication();
         app.UseAuthorization();
         app.MapBifrostJobHttp();
+        app.MapBifrostWorkStop();
+        app.MapBifrostWorkActionAudit();
         if (fixture.RemoteEffectReview is not null)
         {
             app.MapBifrostEffectReviews();

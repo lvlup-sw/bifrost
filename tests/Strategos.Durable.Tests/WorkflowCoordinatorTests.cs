@@ -473,6 +473,10 @@ public sealed partial class WorkflowCoordinatorTests
 
         public IRemoteJobAttemptHistoryV2 RemoteAttemptHistoryV2 => scope.ServiceProvider.GetRequiredService<IRemoteJobAttemptHistoryV2>();
 
+        public IRemoteJobWorkStop? WorkStop => scope.ServiceProvider.GetService<IRemoteJobWorkStop>();
+
+        public IRemoteJobActionAudit? ActionAudit => scope.ServiceProvider.GetService<IRemoteJobActionAudit>();
+
         public IRemoteTenantCounts? TenantCounts => scope.ServiceProvider.GetService<IRemoteTenantCounts>();
 
         public FixtureEffectReviewAccess EffectReviewAccess => (FixtureEffectReviewAccess)scope.ServiceProvider.GetRequiredService<IWorkflowEffectReviewAccess>();
@@ -637,7 +641,7 @@ public sealed partial class WorkflowCoordinatorTests
             Func<IServiceProvider, AttemptSupervisor>? supervisorOverride = null, Func<int, string>? fairnessKey = null,
             IRemoteWorkflowVisitAccess? remoteAccess = null, ITransactionObserver? transactionObserver = null,
             IRemoteWorkflowSearchAccess? searchAccess = null, IWorkflowWorkRerunAccess? rerunAccess = null,
-            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null)
+            IRemoteWorkflowPoolSearchAccess? poolSearchAccess = null, string? physicalPool = null, WorkflowWorkClass? workClass = null, IRemoteTenantCountAccess? countAccess = null, RemoteJobInput? typedInput = null, bool operatorParity = false)
         {
             string connection = Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = "p" + Guid.NewGuid().ToString("N");
@@ -692,6 +696,12 @@ public sealed partial class WorkflowCoordinatorTests
                 {
                     options.Services.AddSingleton(searchAccess);
                     options.Services.AddStrategosDurableWorkSearch<FixtureWorkAccess>();
+                }
+
+                if (operatorParity)
+                {
+                    options.Services.AddStrategosDurableWorkStop<ParityAuthority>();
+                    options.Services.AddStrategosDurableWorkActionAudit<ParityAuthority>();
                 }
 
                 if (typedInput is not null)

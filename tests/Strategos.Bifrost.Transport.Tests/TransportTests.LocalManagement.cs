@@ -3,6 +3,7 @@ using System.Net;
 using Bifrost.AspNetCore;
 using Bifrost.Client;
 using Bifrost.Contracts;
+using Bifrost.Testing;
 
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Builder;
@@ -29,7 +30,7 @@ public sealed partial class TransportTests
         var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
         var typed = TypedJob<ExportInput, ExportInput>.From(job);
         var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-            .Bind(typed, "local.copy", (_, value, _) => ValueTask.FromResult(value)).Build();
+            .Bind(typed, "local.copy", (_, value, _) => value.Count < 0 ? throw new InvalidOperationException("external outcome unknown") : ValueTask.FromResult(value)).Build();
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
@@ -74,15 +75,8 @@ public sealed partial class TransportTests
         var scoped = await client.SearchScopeAsync(new(1, jobKey, "tenant-a", "original", 3, start, start.AddMinutes(1), 10));
         await Assert.That(scoped!.Items.Length).IsEqualTo(2);
         var decision = Guid.NewGuid();
-        var stop = new BifrostWorkStopClient(http);
-        var stopped = await stop.RequestStopAsync(jobKey, first.WorkId, decision, "queued cancellation");
-        await Assert.That(stopped.Status).IsEqualTo(RemoteJobWorkStopStatus.Recorded);
-        await Assert.That(await stop.RequestStopAsync(jobKey, first.WorkId, decision, "queued cancellation")).IsEqualTo(stopped);
-        await Assert.That((await stop.RequestStopAsync(jobKey, first.WorkId, decision, "changed")).Status).IsEqualTo(RemoteJobWorkStopStatus.Conflict);
-        await Assert.That((await new BifrostWorkActionAuditClient(http).GetActionAuditAsync(jobKey, first.WorkId, decision))!.Actor).IsEqualTo("producer");
+        await BifrostOperatorParity.CheckAsync(http, viewer, jobKey, "tenant-a", "shared", start, first.WorkId, last.WorkId, decision, 2);
         await Assert.That(await new BifrostWorkActionAuditClient(viewer).GetActionAuditAsync(jobKey, first.WorkId, decision)).IsNull();
-        var history = await client.FindOutcomeHistoryByWorkIdAsync(jobKey, first.WorkId);
-        await Assert.That(history!.Entries.Single().Outcome).IsEqualTo(OutcomeKindV1.Cancelled);
         var issue = new BifrostEffectFreeRerunClient(http);
         var action = Guid.NewGuid();
         var reason = new JobEffectFreeRerunRequestV1(1, "never started");
@@ -103,6 +97,14 @@ public sealed partial class TransportTests
         await Assert.That(await client.FindStatusByWorkIdAsync(jobKey, childId)).IsNull();
         await Assert.That((await client.SearchPoolAsync(query))!.Items.Length).IsEqualTo(0);
         local.SetPoolConcurrencyTarget("shared", 1);
+
+        access.Read = true;
+        var uncertain = new LocalDispatchRequest<ExportInput>("tenant-a", Guid.NewGuid(), new("uncertain"), start.AddMinutes(5), new("unknown", -1));
+        var failed = local.TryDispatchRetained(typed, uncertain, TransportTestJsonContext.Default.ExportInput).Ticket!;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => failed.Completion.WaitAsync(TimeSpan.FromSeconds(5)));
+        await Assert.That((await client.FindStatusByWorkIdAsync(jobKey, failed.WorkId))!.State).IsEqualTo(JobStateV1.Failed);
+        var deniedRerun = await issue.IssueAsync(jobKey, failed.WorkId, Guid.NewGuid(), new(1, "absence unproven"));
+        await Assert.That(deniedRerun.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Ineligible);
 
         (Guid WorkId, Guid InvocationId) CreateWork(string tenant, string key)
         {

@@ -3,6 +3,7 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../Shared/BifrostOperatorParity.cs" Link="BifrostOperatorParity.cs" />
     <EmbeddedResource Include="../Strategos.Quartz.Tests/Fixtures/BifrostInboxRetention.sql" LogicalName="Archive.Legacy.sql" />
     <EmbeddedResource Include="Fixtures/ArchivedPortableJournal.sql" LogicalName="Archive.Portable.sql" />
     <PackageReference Include="TUnit" />
