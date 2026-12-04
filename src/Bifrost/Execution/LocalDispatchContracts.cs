@@ -74,7 +74,11 @@ public readonly record struct LocalPoolConcurrency(int Target, int Active, int C
 /// <param name="Pending">The number of queued attempts across tenants.</param>
 /// <param name="PendingCapacity">The configured limit for queued attempts.</param>
 /// <param name="Concurrency">The current active slot observation.</param>
-public readonly record struct LocalPoolHealthSnapshot(bool Accepting, int Pending, int PendingCapacity, LocalPoolConcurrency Concurrency);
+public readonly record struct LocalPoolHealthSnapshot(bool Accepting, int Pending, int PendingCapacity, LocalPoolConcurrency Concurrency)
+{
+    /// <summary>The lower bound configured for automatic concurrency management, when enabled.</summary>
+    public int? AutoscalingMinimum { get; init; }
+}
 
 /// <summary>Limits waiting and running work for one fairness key within a tenant.</summary>
 /// <param name="Pending">The maximum jobs waiting for one key.</param>
