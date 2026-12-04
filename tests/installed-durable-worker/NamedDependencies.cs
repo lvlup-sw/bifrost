@@ -96,7 +96,7 @@ internal static class NamedDependencies
                     .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
                 options.Services.AddSingleton<IDurableResultReader>(bindings);
                 options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
-                    TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30)));
+                    TimeSpan.FromSeconds(scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)));
                 options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
                 options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
                 options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
@@ -350,6 +350,15 @@ internal static class NamedDependencies
             await waiting.StopAsync(ct);
         }
         sharedResume.TrySetResult();
+        partition = "v" + Guid.NewGuid().ToString("N");
+        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new(2000, 1500) }).ToArray();
+        using (var backlog = Dispatcher(backlogRoutes, database, scalingPoller: false))
+        {
+            await backlog.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await backlog.StartAsync(ct);
+            await DurableScalingBacklog.VerifyAsync(backlog.Services, database, partition, plain, who => tenant.Value = who, ct);
+            await backlog.StopAsync(ct);
+        }
         await worker.StopAsync(ct);
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
