@@ -26,8 +26,10 @@ public class DesignUnitLifecycleTests
 
     /// <summary>
     /// The C# record reads the table and writes it back unchanged, and the
-    /// emitted Zod reads the same values. The Node verifier also requires the
-    /// exported TypeScript constant to equal the file.
+    /// emitted Zod reads the same values, the nested predicates and literals of
+    /// each guard included. The Node verifier also requires the exported
+    /// TypeScript constant to equal the file and the table to keep the guard
+    /// rules of <c>scripts/design-unit-lifecycle.mjs</c>.
     /// </summary>
     [Test]
     public async Task Table_ReadsTheSameValues_OnTheCSharpAndZodArms()
@@ -43,6 +45,7 @@ public class DesignUnitLifecycleTests
                 "node", $"scripts/verify-published-data.mjs --json-out \"{zodOutput}\"", RepoLayout.ContractsProjectDir);
             await Assert.That(verify.ExitCode).IsEqualTo(0).Because(verify.Output);
             await Assert.That(verify.Output).Contains("the exported constants agree");
+            await Assert.That(verify.Output).Contains("1 document(s) keep their table rules");
 
             var source = await File.ReadAllTextAsync(SourcePath);
             var table = JsonSerializer.Deserialize<DesignUnitLifecycleV1>(source, ContractsJson.Options);
@@ -55,6 +58,33 @@ public class DesignUnitLifecycleTests
             var zodTable = zod.RootElement.GetProperty("DesignUnitLifecycle").GetRawText();
             await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(zodTable), JsonNode.Parse(written))).IsTrue()
                 .Because($"the Zod and C# arms read different values. Zod {zodTable}; C# {written}");
+
+            // The guards and the facts, one by one: the C# record holds each
+            // guard as a typed predicate, and each nested predicate and literal
+            // reads the same on the three sides.
+            var sourceNode = JsonNode.Parse(source)!;
+            var zodNode = JsonNode.Parse(zodTable)!;
+            var sourceTransitions = sourceNode["transitions"]!.AsArray();
+            await Assert.That(table!.Transitions.Count).IsEqualTo(sourceTransitions.Count);
+            for (var i = 0; i < sourceTransitions.Count; i++)
+            {
+                var guard = table.Transitions[i].Guard;
+                await Assert.That(guard is ActionPropertyComparisonPredicateV1 or ActionAllPredicateV1).IsTrue()
+                    .Because($"transition {i}: the C# arm reads the guard as {guard?.GetType().Name ?? "null"}");
+                var csharpGuard = JsonNode.Parse(JsonSerializer.Serialize(guard, ContractsJson.Options));
+                var sourceGuard = sourceTransitions[i]!["guard"];
+                var zodGuard = zodNode["transitions"]![i]!["guard"];
+                await Assert.That(JsonNode.DeepEquals(sourceGuard, csharpGuard)).IsTrue()
+                    .Because($"transition {i}: C# read the guard {sourceGuard!.ToJsonString()} as {csharpGuard!.ToJsonString()}");
+                await Assert.That(JsonNode.DeepEquals(sourceGuard, zodGuard)).IsTrue()
+                    .Because($"transition {i}: Zod read the guard {sourceGuard!.ToJsonString()} as {zodGuard?.ToJsonString()}");
+            }
+
+            var sourceFacts = sourceNode["facts"]!.AsArray();
+            await Assert.That(table.Facts.Select(fact => fact.Name).ToArray())
+                .IsEquivalentTo(sourceFacts.Select(fact => fact!["name"]!.GetValue<string>()).ToArray(), TUnit.Assertions.Enums.CollectionOrdering.Matching);
+            await Assert.That(JsonNode.DeepEquals(sourceFacts, zodNode["facts"])).IsTrue()
+                .Because($"Zod read the facts {sourceFacts.ToJsonString()} as {zodNode["facts"]?.ToJsonString()}");
         }
         finally
         {

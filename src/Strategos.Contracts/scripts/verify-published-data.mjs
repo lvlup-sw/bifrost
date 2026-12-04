@@ -3,7 +3,9 @@
 // model must accept the source file, Zod must keep each value, and the constant
 // that the package exports, from its own module and from the package root, must
 // hold the same data as the file. The constant must be frozen to its leaves, so
-// no importer can change what the other importers read.
+// no importer can change what the other importers read. A document with rules
+// that its schema does not state (RULES) must keep them, in the file and in the
+// constant.
 //
 // Usage:  node scripts/verify-published-data.mjs [--json-out <file>]
 //
@@ -14,7 +16,14 @@ import { readFile, readdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import Ajv2020 from "ajv/dist/2020.js";
+import { lifecycleProblems } from "./design-unit-lifecycle.mjs";
 import { DATA_MODULES } from "./published-data.mjs";
+
+// The rules of each published document beyond its schema, by module.
+const RULES = { DesignUnitLifecycle: lifecycleProblems };
+for (const module of Object.keys(RULES)) {
+  assert.ok(DATA_MODULES.some(data => data.module === module), `RULES names ${module}, which is not published`);
+}
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const jsonOutIndex = process.argv.indexOf("--json-out");
@@ -51,6 +60,8 @@ for (const data of DATA_MODULES) {
   const parsed = schema.safeParse(source);
   assert.ok(parsed.success, `${data.source}: Zod ${parsed.error?.message}`);
   assert.deepEqual(parsed.data, source, `${data.source}: Zod changed a value`);
+  const rules = RULES[data.module];
+  if (rules !== undefined) assert.deepEqual(rules(source), [], `${data.source} breaks the rules of its table`);
 
   const constant = (await dist(`${data.module}.js`))[data.exportName];
   assert.deepEqual(constant, source, `${data.exportName} differs from ${data.source}; run scripts/contracts-codegen.sh`);
@@ -58,10 +69,12 @@ for (const data of DATA_MODULES) {
   assert.ok(schema.safeParse(constant).success, `${data.exportName} does not parse with ${data.model}Schema`);
   const open = unfrozen(constant, data.exportName);
   assert.equal(open, undefined, `${open} is not frozen; an importer can change it`);
+  if (rules !== undefined) assert.deepEqual(rules(constant), [], `${data.exportName} breaks the rules of its table`);
 
   output[data.module] = parsed.data;
 }
 
 if (jsonOut !== undefined) await writeFile(jsonOut, JSON.stringify(output));
 console.log(
-  `published-data: ${DATA_MODULES.length} document(s); JSON Schema, emitted Zod and the exported constants agree; each constant is frozen`);
+  `published-data: ${DATA_MODULES.length} document(s); JSON Schema, emitted Zod and the exported constants agree; ` +
+  `each constant is frozen; ${Object.keys(RULES).length} document(s) keep their table rules`);
