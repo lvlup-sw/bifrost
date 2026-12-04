@@ -44,8 +44,10 @@ public sealed class LocalPoolHealthTests
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
         builder.Services.AddStrategosLocalExecution(compiled, worker,
-            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { [pool] = new(20, 20, 1, TimeSpan.Zero) });
+            new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { [pool] = new(20, 20, 1, TimeSpan.Zero) { Observation = new(1, 1, 1000) } });
         builder.Services.AddHealthChecks()
+            .AddBifrostLocalWorkerHealth(pool, "workers")
+            .AddBifrostLocalDeadLetterHealth(pool, "failures")
             .AddStrategosLocalPoolHealth(pool, readiness)
             .AddStrategosLocalPoolHealth("missing", unknown);
         await using var app = builder.Build();
@@ -70,6 +72,8 @@ public sealed class LocalPoolHealthTests
             await Assert.That((int)onBoundary.Data["pending"]).IsEqualTo(19);
             accepted.Add(await AdmitAsync());
 
+            await Assert.That((await ObserveAsync("workers")).Status).IsEqualTo(HealthStatus.Degraded);
+            await Assert.That((await ObserveAsync("failures")).Status).IsEqualTo(HealthStatus.Healthy);
             var saturated = await ObserveAsync(readiness);
             await Assert.That(saturated.Status).IsEqualTo(HealthStatus.Degraded);
             await Assert.That((int)saturated.Data["pending"]).IsEqualTo(20);

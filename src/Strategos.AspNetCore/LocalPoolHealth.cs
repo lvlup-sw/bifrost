@@ -19,6 +19,58 @@ public static class LocalPoolHealth
             provider => new PoolHealthCheck(provider.GetService<LocalDispatcher>(), pool), HealthStatus.Unhealthy, tags: null));
     }
 
+    /// <summary>Checks the availability of local handler slots and reports the number that are draining.</summary>
+    public static IHealthChecksBuilder AddBifrostLocalWorkerHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
+        => AddObservedHealth(checks, pool, name ?? $"bifrost.local.workers.{pool}", deadLetters: false);
+
+    /// <summary>Checks retained handler failures, excluding admission rejections caused by producer load.</summary>
+    public static IHealthChecksBuilder AddBifrostLocalDeadLetterHealth(this IHealthChecksBuilder checks, string pool, string? name = null)
+        => AddObservedHealth(checks, pool, name ?? $"bifrost.local.deadletters.{pool}", deadLetters: true);
+
+    private static IHealthChecksBuilder AddObservedHealth(IHealthChecksBuilder checks, string pool, string name, bool deadLetters)
+    {
+        ArgumentNullException.ThrowIfNull(checks);
+        ArgumentException.ThrowIfNullOrWhiteSpace(pool);
+        return checks.Add(new HealthCheckRegistration(name,
+            provider => new ObservedHealthCheck(provider.GetService<LocalDispatcher>(), pool, deadLetters), HealthStatus.Unhealthy, tags: null));
+    }
+
+    private sealed class ObservedHealthCheck(LocalDispatcher? dispatcher, string pool, bool deadLetters) : IHealthCheck
+    {
+        public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (dispatcher?.FindPoolHealth(pool) is null || dispatcher.ReadPoolWorkers(pool) is not { } snapshot)
+            {
+                return Task.FromResult(HealthCheckResult.Unhealthy("Pool observation is unavailable."));
+            }
+
+            if (deadLetters)
+            {
+                var data = new Dictionary<string, object> { ["handlerFailures"] = snapshot.HandlerFailures, ["retained"] = snapshot.DeadLetters };
+                var status = snapshot.HandlerFailures switch
+                {
+                    >= 1000 => HealthStatus.Unhealthy,
+                    >= 100 => HealthStatus.Degraded,
+                    _ => HealthStatus.Healthy,
+                };
+                return Task.FromResult(snapshot.DeadLetterCapacity == 0
+                    ? HealthCheckResult.Unhealthy("Dead-letter capture is disabled.")
+                    : new HealthCheckResult(status, "Retained local handler failures.", data: data));
+            }
+
+            var workers = new Dictionary<string, object>
+            {
+                ["active"] = snapshot.Active.Count,
+                ["idle"] = snapshot.Idle,
+                ["draining"] = snapshot.Draining,
+            };
+            var availability = !snapshot.Accepting || snapshot.Target == 0 ? HealthStatus.Unhealthy :
+                snapshot.Idle == 0 ? HealthStatus.Degraded : HealthStatus.Healthy;
+            return Task.FromResult(new HealthCheckResult(availability, "Local handler slots.", data: workers));
+        }
+    }
+
     private sealed class PoolHealthCheck(LocalDispatcher? dispatcher, string pool) : IHealthCheck
     {
         public Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken cancellationToken = default)

@@ -190,6 +190,9 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <summary>Gets the trusted in-process observer when configured for this pool.</summary>
     public LocalPoolObserver? GetPoolObserver(string pool) => this.RequirePool(pool).Observer;
 
+    /// <summary>Reads current execution identities and retiring capacity for an observed pool in this trusted host.</summary>
+    public LocalWorkerSnapshot? ReadPoolWorkers(string pool) => this.RequirePool(pool).ReadWorkers();
+
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
 

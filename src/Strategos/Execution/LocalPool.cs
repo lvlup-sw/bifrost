@@ -258,6 +258,14 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     private LocalWorkHistory RequireHistory() => this.history ?? throw new InvalidOperationException("Enable terminal history on this pool.");
 
+    internal LocalWorkerSnapshot? ReadWorkers()
+    {
+        lock (this.gate)
+        {
+            return this.Observer?.Snapshot(clock.GetUtcNow(), this.concurrencyTarget, !this.stopped);
+        }
+    }
+
     internal LocalPoolConcurrency ReadConcurrency()
     {
         lock (this.gate)

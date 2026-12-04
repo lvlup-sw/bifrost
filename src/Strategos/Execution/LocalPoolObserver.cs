@@ -13,7 +13,25 @@ public abstract record LocalPoolNotification(DateTimeOffset At);
 
 /// <summary>Reports a rejection before allocation or a state change for an admitted work ID.</summary>
 public sealed record LocalWorkNotification(DateTimeOffset At, string Tenant, VersionedKey Job, Guid InvocationId,
-    Guid? WorkId, LocalAdmissionOutcome Admission, LocalWorkState? State, object? Payload) : LocalPoolNotification(At);
+    Guid? WorkId, LocalAdmissionOutcome Admission, LocalWorkState? State, object? Payload) : LocalPoolNotification(At)
+{
+    /// <summary>Whether the bounded local dead-letter buffer retained this failure when it occurred.</summary>
+    public bool Captured { get; init; }
+}
+
+/// <summary>Identifies an executing local handler without retaining its input or adding identifiers to metrics.</summary>
+public sealed record ActiveLocalWork(Guid WorkId, Guid InvocationId, VersionedKey Job, DateTimeOffset StartedAt);
+
+/// <summary>One consistent view of a pool's configured capacity, live handlers and dead-letter pressure.</summary>
+public sealed record LocalWorkerSnapshot(DateTimeOffset At, int Target, bool Accepting,
+    IReadOnlyList<ActiveLocalWork> Active, int DeadLetters, int HandlerFailures, int DeadLetterCapacity, long EvictedDeadLetters)
+{
+    /// <summary>Slots available for another eligible item.</summary>
+    public int Idle => Accepting ? Math.Max(0, Target - Active.Count) : 0;
+
+    /// <summary>Active slots that must drain before replacements can start.</summary>
+    public int Draining => Accepting ? Math.Max(0, Active.Count - Target) : Active.Count;
+}
 
 /// <summary>Reports a target change. Active attempts above the new target drain normally.</summary>
 public sealed record LocalScalingNotification(DateTimeOffset At, int PreviousTarget, int Target,
@@ -34,7 +52,14 @@ public sealed class LocalPoolSubscription : IDisposable
         this.Invocation = invocation;
         this.channel = Channel.CreateBounded<LocalPoolNotification>(
             new BoundedChannelOptions(capacity) { FullMode = BoundedChannelFullMode.DropOldest },
-            _ => Interlocked.Increment(ref this.dropped));
+            entry =>
+            {
+                Interlocked.Increment(ref this.dropped);
+                if (entry is LocalWorkNotification { Captured: true })
+                {
+                    ExecutionTelemetry.DropDeadLetterNotification();
+                }
+            });
     }
 
     /// <summary>Gets the number of older notifications evicted from this subscriber's buffer.</summary>
@@ -78,10 +103,12 @@ public sealed class LocalPoolObserver
 {
     private readonly Lock gate = new();
     private readonly LocalPoolObservationOptions options;
+    private readonly Dictionary<Guid, ActiveLocalWork> active = [];
     private readonly List<LocalPoolSubscription> subscriptions = [];
     private readonly Queue<LocalWorkNotification> deadLetters = [];
     private bool completed;
     private long evicted;
+    private int handlerFailures;
 
     internal LocalPoolObserver(LocalPoolObservationOptions options)
     {
@@ -116,6 +143,15 @@ public sealed class LocalPoolObserver
         }
     }
 
+    internal LocalWorkerSnapshot Snapshot(DateTimeOffset at, int target, bool accepting)
+    {
+        lock (this.gate)
+        {
+            return new(at, target, accepting, this.active.Values.ToArray(), this.deadLetters.Count, this.handlerFailures,
+                this.options.DeadLetterCapacity, this.evicted);
+        }
+    }
+
     internal void Record(LocalPoolNotification entry)
     {
         lock (this.gate)
@@ -125,16 +161,41 @@ public sealed class LocalPoolObserver
                 return;
             }
 
+            if (entry is LocalWorkNotification { WorkId: { } workId, State: { } state } transition)
+            {
+                if (state == LocalWorkState.Running)
+                {
+                    this.active[workId] = new(workId, transition.InvocationId, transition.Job, transition.At);
+                }
+                else if (state != LocalWorkState.Pending)
+                {
+                    this.active.Remove(workId);
+                }
+            }
+
             if (entry is LocalWorkNotification work && this.options.DeadLetterCapacity > 0 &&
                 (work.Admission != LocalAdmissionOutcome.Accepted || work.State == LocalWorkState.Failed))
             {
                 if (this.deadLetters.Count == this.options.DeadLetterCapacity)
                 {
-                    this.deadLetters.Dequeue();
+                    if (this.deadLetters.Dequeue().State == LocalWorkState.Failed)
+                    {
+                        --this.handlerFailures;
+                    }
+
                     Interlocked.Increment(ref this.evicted);
+                    ExecutionTelemetry.EvictDeadLetter();
                 }
 
-                this.deadLetters.Enqueue(work);
+                var retained = work with { Captured = true };
+                this.deadLetters.Enqueue(retained);
+                ExecutionTelemetry.CaptureDeadLetter();
+                if (retained.State == LocalWorkState.Failed)
+                {
+                    ++this.handlerFailures;
+                }
+
+                entry = retained;
             }
 
             foreach (var subscriber in this.subscriptions)

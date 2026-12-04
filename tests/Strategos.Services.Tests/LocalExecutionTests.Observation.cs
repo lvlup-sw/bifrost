@@ -46,6 +46,8 @@ public sealed partial class LocalExecutionTests
         var targetChanges = await scaling.ReadAllAsync(timeout.Token).OfType<LocalScalingNotification>().ToListAsync(timeout.Token);
         await Assert.That(targetChanges.Select(e => e.Target).ToArray()).IsEquivalentTo([0, 1]);
         var deadLetters = observer.ReadDeadLetters("a");
+        await Assert.That(deadLetters.All(item => item.Captured)).IsTrue();
+        await Assert.That(matching.Last().Captured).IsTrue();
         await Assert.That(deadLetters[0].WorkId).IsNull();
         await Assert.That(deadLetters[0].Payload).IsEqualTo("rejected-3");
         await Assert.That(deadLetters[1].Payload).IsEqualTo("fail");

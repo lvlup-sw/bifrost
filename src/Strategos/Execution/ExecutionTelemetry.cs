@@ -17,6 +17,9 @@ internal static class ExecutionTelemetry
     private static long succeeded;
     private static long failed;
     private static long cancelled;
+    private static long captured;
+    private static long evictions;
+    private static long droppedNotifications;
 
     static ExecutionTelemetry()
     {
@@ -27,7 +30,16 @@ internal static class ExecutionTelemetry
         Meter.CreateObservableGauge("orchestrator.workers.active", () => Interlocked.Read(ref active), "{worker}");
         Meter.CreateObservableCounter("bifrost.orchestrator.handler.attempts", () => Interlocked.Read(ref attempts), "{attempt}");
         Meter.CreateObservableCounter("bifrost.orchestrator.outcomes", ReadOutcomes, "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.captured", () => Interlocked.Read(ref captured), "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.evictions", () => Interlocked.Read(ref evictions), "{item}");
+        Meter.CreateObservableCounter("bifrost.orchestrator.deadletter.notifications_dropped", () => Interlocked.Read(ref droppedNotifications), "{item}");
     }
+
+    internal static void CaptureDeadLetter() => Interlocked.Increment(ref captured);
+
+    internal static void EvictDeadLetter() => Interlocked.Increment(ref evictions);
+
+    internal static void DropDeadLetterNotification() => Interlocked.Increment(ref droppedNotifications);
 
     internal enum Terminal
     {

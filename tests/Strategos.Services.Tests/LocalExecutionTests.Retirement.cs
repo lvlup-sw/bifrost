@@ -31,7 +31,9 @@ public sealed partial class LocalExecutionTests
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(fixture.Service, worker, Limits(1, 1, 2));
+        var limits = Limits(1, 1, 2);
+        limits[pool] = limits[pool] with { Observation = new(1, 1, 2) };
+        builder.Services.AddStrategosLocalExecution(fixture.Service, worker, limits);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         using var deadline = new CancellationTokenSource(Timeout);
@@ -65,6 +67,11 @@ public sealed partial class LocalExecutionTests
             var pending = local.TryDispatch(fixture.First, Request("c", "pending", clock), ct);
             await Assert.That(pending.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
             await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 2, 2));
+            var snapshot = local.ReadPoolWorkers(pool)!;
+            await Assert.That(snapshot.Idle).IsEqualTo(0);
+            await Assert.That(snapshot.Draining).IsEqualTo(2);
+            await Assert.That(snapshot.Active.Select(work => work.WorkId).ToHashSet()
+                .SetEquals([first.Ticket!.WorkId, second.Ticket!.WorkId])).IsTrue();
             release.TrySetResult();
             await Assert.That(await Completion(first)).IsEqualTo("first");
             await Assert.That(await Completion(second)).IsEqualTo("second");
@@ -77,6 +84,7 @@ public sealed partial class LocalExecutionTests
             await host.StopAsync(ct);
             await Assert.That(await Completion(pending)).IsEqualTo("pending");
             await Assert.That(local.ReadPoolConcurrency(pool)).IsEqualTo(new LocalPoolConcurrency(0, 0, 2));
+            await Assert.That(local.ReadPoolWorkers(pool)!.Active.Count).IsEqualTo(0);
             await Assert.That(local.TryDispatch(fixture.First, Request("d", "after-stop", clock), ct).Outcome)
                 .IsEqualTo(LocalAdmissionOutcome.Stopped);
             Assert.Throws<InvalidOperationException>(() => local.SetPoolConcurrencyTarget(pool, 1));
