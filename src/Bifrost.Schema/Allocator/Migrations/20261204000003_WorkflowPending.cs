@@ -9,28 +9,55 @@ internal sealed class WorkflowPending : Microsoft.EntityFrameworkCore.Migrations
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_allocation.pool
-                ADD COLUMN workflow_capacity integer CHECK (workflow_capacity > 0),
-                ADD COLUMN workflow_tenant_capacity integer CHECK (workflow_tenant_capacity > 0),
-                ADD COLUMN last_workflow_tenant text COLLATE "C",
-                ADD CHECK ((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL));
+        migrationBuilder.AddColumn<int>(
+            name: "workflow_capacity", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: true);
 
-            CREATE TABLE strategos_allocation.workflow_pending (
-                tenant text COLLATE "C" NOT NULL,
-                invocation_id uuid NOT NULL,
-                pool text COLLATE "C" NOT NULL REFERENCES strategos_allocation.pool (pool),
-                priority integer NOT NULL,
-                position bigint GENERATED ALWAYS AS IDENTITY,
-                PRIMARY KEY (tenant, invocation_id),
-                FOREIGN KEY (tenant, invocation_id) REFERENCES strategos_allocation.intent (tenant, invocation_id)
-            );
+        migrationBuilder.AddColumn<int>(
+            name: "workflow_tenant_capacity", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: true);
 
-            CREATE INDEX workflow_pending_pool_order
-                ON strategos_allocation.workflow_pending (pool, tenant, priority DESC, position);
+        migrationBuilder.AddColumn<string>(
+            name: "last_workflow_tenant", schema: "strategos_allocation", table: "pool",
+            type: "text", nullable: true, collation: "C");
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (3);
-            """);
+        migrationBuilder.AddCheckConstraint(name: "pool_workflow_capacity_check", schema: "strategos_allocation", table: "pool", sql: "(workflow_capacity > 0)");
+
+        migrationBuilder.AddCheckConstraint(name: "pool_workflow_tenant_capacity_check", schema: "strategos_allocation", table: "pool", sql: "(workflow_tenant_capacity > 0)");
+
+        migrationBuilder.AddCheckConstraint(name: "pool_check", schema: "strategos_allocation", table: "pool", sql: "((workflow_capacity IS NULL) = (workflow_tenant_capacity IS NULL))");
+
+        migrationBuilder.CreateTable(
+            name: "workflow_pending", schema: "strategos_allocation",
+            columns: table => new
+            {
+                tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                invocation_id = table.Column<Guid>(type: "uuid", nullable: false),
+                pool = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                priority = table.Column<int>(type: "integer", nullable: false),
+                position = table.Column<long>(type: "bigint", nullable: false).Annotation("Npgsql:ValueGenerationStrategy", Npgsql.EntityFrameworkCore.PostgreSQL.Metadata.NpgsqlValueGenerationStrategy.IdentityAlwaysColumn),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey(name: "workflow_pending_pkey", columns: x => new { x.tenant, x.invocation_id });
+                table.ForeignKey(
+                    name: "workflow_pending_pool_fkey",
+                    columns: x => x.pool,
+                    principalSchema: "strategos_allocation", principalTable: "pool",
+                    principalColumns: ["pool"]);
+                table.ForeignKey(
+                    name: "workflow_pending_tenant_invocation_id_fkey",
+                    columns: x => new { x.tenant, x.invocation_id },
+                    principalSchema: "strategos_allocation", principalTable: "intent",
+                    principalColumns: ["tenant", "invocation_id"]);
+            });
+
+        migrationBuilder.CreateIndex(
+            name: "workflow_pending_pool_order", schema: "strategos_allocation", table: "workflow_pending",
+            columns: ["pool", "tenant", "priority", "position"],
+            descending: [false, false, true, false]);
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

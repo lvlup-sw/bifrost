@@ -9,11 +9,11 @@ internal sealed class CleanupFence : Microsoft.EntityFrameworkCore.Migrations.Mi
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_schedule.portable_handover ADD COLUMN cleanup_fenced boolean NOT NULL DEFAULT false;
+        migrationBuilder.AddColumn<bool>(
+            name: "cleanup_fenced", schema: "strategos_schedule", table: "portable_handover",
+            type: "boolean", nullable: false, defaultValueSql: "false");
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (9);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 9, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

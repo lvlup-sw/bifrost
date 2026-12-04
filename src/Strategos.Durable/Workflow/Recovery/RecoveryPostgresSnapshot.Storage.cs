@@ -105,6 +105,32 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
+        // Older backups have only the integer histories. Include the EF adoption and
+        // forward-migration identities in the physical snapshot when they are present.
+        foreach (var (legacy, store) in new[] { ("strategos_allocation", "allocator"), ("strategos_effects", "effects"), ("strategos_schedule", "scheduler") })
+        {
+            if (!installed.Contains(legacy, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            string historyTable = $"bifrost_{store}_history.history";
+            await using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
+            exists.Parameters.AddWithValue(historyTable);
+            if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+            {
+                continue;
+            }
+
+            await using var history = Command(snapshot,
+                $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM {historyTable} ORDER BY \"MigrationId\" COLLATE \"C\"");
+            await using var items = await history.ExecuteReaderAsync(ct).ConfigureAwait(false);
+            while (await items.ReadAsync(ct).ConfigureAwait(false))
+            {
+                entries.Add(items.GetString(0));
+            }
+        }
+
         return $"[\"strategos-recovery-schema-v1\",{string.Join(',', entries)}]";
     }
 }

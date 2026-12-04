@@ -9,25 +9,23 @@ internal sealed class InitialRunner : Microsoft.EntityFrameworkCore.Migrations.M
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema(
-            name: "strategos_worker_runner");
+        migrationBuilder.EnsureSchema("strategos_worker_runner");
 
         migrationBuilder.CreateTable(
-            name: "launch",
-            schema: "strategos_worker_runner",
+            name: "launch", schema: "strategos_worker_runner",
             columns: table => new
             {
                 launch_id = table.Column<Guid>(type: "uuid", nullable: false),
                 request = table.Column<string>(type: "jsonb", nullable: false),
                 deployment = table.Column<string>(type: "jsonb", nullable: true),
-                stopping = table.Column<bool>(type: "boolean", nullable: false, defaultValue: false),
-                tombstone = table.Column<string>(type: "jsonb", nullable: true)
+                stopping = table.Column<bool>(type: "boolean", nullable: false, defaultValueSql: "false"),
+                tombstone = table.Column<string>(type: "jsonb", nullable: true),
             },
             constraints: table =>
             {
-                table.PrimaryKey("launch_pkey", x => x.launch_id);
-                table.CheckConstraint("launch_check", "(stopping OR (deployment IS NOT NULL))");
-                table.CheckConstraint("launch_check1", "((tombstone IS NULL) OR stopping)");
+                table.CheckConstraint(name: "launch_check", sql: "(stopping OR (deployment IS NOT NULL))");
+                table.CheckConstraint(name: "launch_check1", sql: "((tombstone IS NULL) OR stopping)");
+                table.PrimaryKey(name: "launch_pkey", columns: x => x.launch_id);
             });
     }
 

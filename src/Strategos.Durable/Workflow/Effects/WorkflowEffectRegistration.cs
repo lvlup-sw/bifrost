@@ -17,6 +17,7 @@ public static class WorkflowEffectRegistration
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(protections);
+        DurableSchemaPreflight.Register(services, "effects");
         services.AddSingleton(new WorkflowEffectProtections(protections));
         services.TryAddScoped(provider => new DurableOutcomeWriter(
             provider.GetRequiredService<WorkflowTransactions>(), provider.GetRequiredService<PostgresAllocator>(),

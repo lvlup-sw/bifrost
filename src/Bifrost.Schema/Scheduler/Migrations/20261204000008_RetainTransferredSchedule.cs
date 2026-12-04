@@ -16,9 +16,9 @@ internal sealed class RetainTransferredSchedule : Microsoft.EntityFrameworkCore.
                 RAISE EXCEPTION 'The transferred schedule is read-only' USING ERRCODE = '23514';
             END;
             $body$;
-
-            INSERT INTO strategos_schedule.migration(version) VALUES (8);
             """);
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 8, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

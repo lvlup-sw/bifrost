@@ -9,12 +9,11 @@ internal sealed class OccurrenceHistorySchema : Microsoft.EntityFrameworkCore.Mi
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE INDEX occurrence_history ON strategos_schedule.occurrence
-                (service, tenant, schedule_key, nominal_at, id);
+        migrationBuilder.CreateIndex(
+            name: "occurrence_history", schema: "strategos_schedule", table: "occurrence",
+            columns: ["service", "tenant", "schedule_key", "nominal_at", "id"]);
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (4);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

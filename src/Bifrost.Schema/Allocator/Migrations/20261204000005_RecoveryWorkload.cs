@@ -9,20 +9,27 @@ internal sealed class RecoveryWorkload : Microsoft.EntityFrameworkCore.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE TABLE strategos_allocation.workload_receipt (
-                permit_id uuid PRIMARY KEY,
-                installation text COLLATE "C" NOT NULL,
-                epoch bigint NOT NULL CHECK (epoch > 0),
-                tenant text COLLATE "C",
-                scope text COLLATE "C",
-                operation_id uuid NOT NULL,
-                mutation smallint NOT NULL CHECK (mutation IN (1,2)),
-                CHECK ((tenant IS NULL) = (scope IS NULL))
-            );
+        migrationBuilder.CreateTable(
+            name: "workload_receipt", schema: "strategos_allocation",
+            columns: table => new
+            {
+                permit_id = table.Column<Guid>(type: "uuid", nullable: false),
+                installation = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                epoch = table.Column<long>(type: "bigint", nullable: false),
+                tenant = table.Column<string>(type: "text", nullable: true, collation: "C"),
+                scope = table.Column<string>(type: "text", nullable: true, collation: "C"),
+                operation_id = table.Column<Guid>(type: "uuid", nullable: false),
+                mutation = table.Column<short>(type: "smallint", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.CheckConstraint(name: "workload_receipt_epoch_check", sql: "(epoch > 0)");
+                table.CheckConstraint(name: "workload_receipt_mutation_check", sql: "(mutation = ANY (ARRAY[1, 2]))");
+                table.CheckConstraint(name: "workload_receipt_check", sql: "((tenant IS NULL) = (scope IS NULL))");
+                table.PrimaryKey(name: "workload_receipt_pkey", columns: x => x.permit_id);
+            });
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (5);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

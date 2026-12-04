@@ -9,17 +9,30 @@ internal sealed class OccurrenceArchiveSchema : Microsoft.EntityFrameworkCore.Mi
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_schedule.occurrence ADD COLUMN archived boolean NOT NULL DEFAULT false;
-            ALTER TABLE strategos_schedule.occurrence ADD CONSTRAINT occurrence_archive_marker
-                CHECK (NOT archived OR (disposition = 1 AND work_id IS NOT NULL AND body = '{}'::jsonb));
-            CREATE TABLE strategos_schedule.archived_occurrence (
-                id text COLLATE "C" PRIMARY KEY REFERENCES strategos_schedule.occurrence (id),
-                body jsonb NOT NULL
-            );
+        migrationBuilder.AddColumn<bool>(
+            name: "archived", schema: "strategos_schedule", table: "occurrence",
+            type: "boolean", nullable: false, defaultValueSql: "false");
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (5);
-            """);
+        migrationBuilder.AddCheckConstraint(name: "occurrence_archive_marker", schema: "strategos_schedule", table: "occurrence", sql: "((NOT archived) OR ((disposition = 1) AND (work_id IS NOT NULL) AND (body = '{}'::jsonb)))");
+
+        migrationBuilder.CreateTable(
+            name: "archived_occurrence", schema: "strategos_schedule",
+            columns: table => new
+            {
+                id = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                body = table.Column<string>(type: "jsonb", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey(name: "archived_occurrence_pkey", columns: x => x.id);
+                table.ForeignKey(
+                    name: "archived_occurrence_id_fkey",
+                    columns: x => x.id,
+                    principalSchema: "strategos_schedule", principalTable: "occurrence",
+                    principalColumns: ["id"]);
+            });
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 5, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

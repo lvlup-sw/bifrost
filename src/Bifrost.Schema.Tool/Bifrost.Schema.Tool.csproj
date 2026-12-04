@@ -4,9 +4,11 @@
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>bifrost-schema</ToolCommandName>
     <PackageId>LevelUp.Bifrost.Schema.Tool</PackageId>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>Inspect, plan and apply Bifrost PostgreSQL migrations.</Description>
   </PropertyGroup>
   <ItemGroup>
+    <None Include="../Bifrost.Schema/README.md" Pack="true" PackagePath="\" />
     <ProjectReference Include="../Bifrost.Schema/Bifrost.Schema.csproj" />
   </ItemGroup>
 </Project>

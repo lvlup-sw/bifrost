@@ -9,15 +9,27 @@ internal sealed class QuartzEpoch : Microsoft.EntityFrameworkCore.Migrations.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE TABLE IF NOT EXISTS strategos_recovery_control.quartz_login (
-                schema_name name NOT NULL,
-                installation text NOT NULL REFERENCES strategos_recovery_control.installation,
-                epoch bigint NOT NULL,
-                login_oid oid NOT NULL UNIQUE,
-                PRIMARY KEY (schema_name, epoch)
-            );
+        migrationBuilder.CreateTable(
+            name: "quartz_login", schema: "strategos_recovery_control",
+            columns: table => new
+            {
+                schema_name = table.Column<string>(type: "name", nullable: false, collation: "C"),
+                installation = table.Column<string>(type: "text", nullable: false),
+                epoch = table.Column<long>(type: "bigint", nullable: false),
+                login_oid = table.Column<uint>(type: "oid", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey(name: "quartz_login_pkey", columns: x => new { x.schema_name, x.epoch });
+                table.UniqueConstraint(name: "quartz_login_login_oid_key", columns: x => x.login_oid);
+                table.ForeignKey(
+                    name: "quartz_login_installation_fkey",
+                    columns: x => x.installation,
+                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalColumns: ["installation"]);
+            });
 
+        migrationBuilder.Sql("""
             CREATE OR REPLACE FUNCTION strategos_recovery_control.quartz_issued_epoch(store name)
             RETURNS TABLE (installation text, epoch bigint)
             LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog

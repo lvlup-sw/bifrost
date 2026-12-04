@@ -65,9 +65,10 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"The migration catalog for {store.Name} is inconsistent.");
         }
 
-        var applied = await ReadHistoryAsync(tx, store, ct).ConfigureAwait(false);
+        var recorded = await ReadHistoryAsync(tx, store, ct).ConfigureAwait(false);
+        var applied = recorded ?? [];
         var known = await ReadShapeAsync(tx, store, ct).ConfigureAwait(false);
-        if (applied.Length != 0 && (applied.Length != known || !steps.Take(known).Select(step => step.Id).SequenceEqual(applied)))
+        if (recorded is not null && (applied.Length == 0 || applied.Length != known || !steps.Take(known).Select(step => step.Id).SequenceEqual(applied)))
         {
             throw new InvalidOperationException($"EF history contradicts the installed {store.Name} schema.");
         }
@@ -115,14 +116,21 @@ public static class SchemaMigrator
     private static Task RecordAsync(NpgsqlTransaction tx, IHistoryRepository history, string id, CancellationToken ct) =>
         ExecuteSqlAsync(tx, history.GetInsertScript(new HistoryRow(id, ProductInfo.GetVersion())), ct);
 
-    private static async Task<string[]> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken ct)
+    private static async Task<string[]?> ReadHistoryAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken ct)
     {
         var table = store.HistorySchema + ".history";
         await using var exists = new NpgsqlCommand("SELECT pg_catalog.to_regclass($1) IS NOT NULL", tx.Connection, tx);
         exists.Parameters.AddWithValue(table);
         if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
         {
-            return [];
+            await using var schema = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
+            schema.Parameters.AddWithValue(store.HistorySchema);
+            if (await schema.ExecuteScalarAsync(ct).ConfigureAwait(false) is true)
+            {
+                throw new InvalidOperationException($"The {store.Name} EF history schema is missing its history table.");
+            }
+
+            return null;
         }
 
         await using var read = new NpgsqlCommand($"SELECT \"MigrationId\" FROM {table} ORDER BY \"MigrationId\" COLLATE \"C\"", tx.Connection, tx);

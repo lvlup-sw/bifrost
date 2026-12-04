@@ -9,24 +9,31 @@ internal sealed class RelaxedPriority : Microsoft.EntityFrameworkCore.Migrations
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_allocation.pool
-                ADD COLUMN relaxed_version integer NOT NULL DEFAULT 0,
-                ADD COLUMN relaxed_sizing_input integer NOT NULL DEFAULT 0,
-                ADD COLUMN relaxed_explicit boolean NOT NULL DEFAULT false,
-                ADD COLUMN relaxed_stripes integer NOT NULL DEFAULT 0,
-                ADD COLUMN last_workflow_position bigint NOT NULL DEFAULT 0,
-                ADD CHECK (last_workflow_position >= 0),
-                ADD CHECK (
-                    (relaxed_version = 0 AND relaxed_sizing_input = 0 AND NOT relaxed_explicit AND relaxed_stripes = 0)
-                    OR
-                    (relaxed_version = 1 AND relaxed_sizing_input > 0 AND workflow_capacity IS NOT NULL
-                        AND fairness_pending IS NULL AND relaxed_stripes BETWEEN 1 AND 1024
-                        AND (relaxed_stripes & (relaxed_stripes - 1)) = 0)
-                );
+        migrationBuilder.AddColumn<int>(
+            name: "relaxed_version", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: false, defaultValueSql: "0");
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (7);
-            """);
+        migrationBuilder.AddColumn<int>(
+            name: "relaxed_sizing_input", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: false, defaultValueSql: "0");
+
+        migrationBuilder.AddColumn<bool>(
+            name: "relaxed_explicit", schema: "strategos_allocation", table: "pool",
+            type: "boolean", nullable: false, defaultValueSql: "false");
+
+        migrationBuilder.AddColumn<int>(
+            name: "relaxed_stripes", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: false, defaultValueSql: "0");
+
+        migrationBuilder.AddColumn<long>(
+            name: "last_workflow_position", schema: "strategos_allocation", table: "pool",
+            type: "bigint", nullable: false, defaultValueSql: "0");
+
+        migrationBuilder.AddCheckConstraint(name: "pool_last_workflow_position_check", schema: "strategos_allocation", table: "pool", sql: "(last_workflow_position >= 0)");
+
+        migrationBuilder.AddCheckConstraint(name: "pool_check2", schema: "strategos_allocation", table: "pool", sql: "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND (fairness_pending IS NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 7, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

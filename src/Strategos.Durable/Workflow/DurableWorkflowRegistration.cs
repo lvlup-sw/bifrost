@@ -127,6 +127,7 @@ public static class DurableWorkflowRegistration
             throw new InvalidOperationException("Configure durable workflow storage once per host.");
         }
 
+        DurableSchemaPreflight.Register(options.Services, "allocator");
         options.Services.AddKeyedSingleton<NpgsqlDataSource>(
             WorkflowDataSource, (_, _) => NpgsqlDataSource.Create(connectionString));
         options.Services.AddMarten(services =>

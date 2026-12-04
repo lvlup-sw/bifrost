@@ -9,13 +9,12 @@ internal sealed class WorkerOccurrence : Microsoft.EntityFrameworkCore.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE INDEX worker_effect_occurrence ON strategos_effects.review_case
-                (tenant, occurrence_id, item_key)
-                WHERE kind IN (1, 2);
+        migrationBuilder.CreateIndex(
+            name: "worker_effect_occurrence", schema: "strategos_effects", table: "review_case",
+            columns: ["tenant", "occurrence_id", "item_key"],
+            filter: "(kind = ANY (ARRAY[1, 2]))");
 
-            INSERT INTO strategos_effects.migration(version) VALUES (4);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_effects");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

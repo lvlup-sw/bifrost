@@ -9,11 +9,11 @@ internal sealed class ExternalRecheck : Microsoft.EntityFrameworkCore.Migrations
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_allocation.intent ADD COLUMN external_recheck_at timestamptz;
+        migrationBuilder.AddColumn<DateTime>(
+            name: "external_recheck_at", schema: "strategos_allocation", table: "intent",
+            type: "timestamp with time zone", nullable: true);
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (12);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 12, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -9,22 +9,45 @@ internal sealed class PortableHandover : Microsoft.EntityFrameworkCore.Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE TABLE strategos_schedule.portable_handover (
-                source_key text COLLATE "C" PRIMARY KEY, decision uuid UNIQUE NOT NULL,
-                request_digest text COLLATE "C" NOT NULL, service text COLLATE "C" NOT NULL,
-                tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
-                UNIQUE (service, tenant, schedule_key)
-            );
-            CREATE TABLE strategos_schedule.portable_manual_receipt (
-                service text COLLATE "C" NOT NULL, tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
-                request_id text COLLATE "C" NOT NULL, original_id text COLLATE "C" NOT NULL,
-                PRIMARY KEY (service, tenant, schedule_key, request_id),
-                FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.portable_handover (service, tenant, schedule_key)
-            );
+        migrationBuilder.CreateTable(
+            name: "portable_handover", schema: "strategos_schedule",
+            columns: table => new
+            {
+                source_key = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                decision = table.Column<Guid>(type: "uuid", nullable: false),
+                request_digest = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                service = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                schedule_key = table.Column<string>(type: "text", nullable: false, collation: "C"),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey(name: "portable_handover_pkey", columns: x => x.source_key);
+                table.UniqueConstraint(name: "portable_handover_decision_key", columns: x => x.decision);
+                table.UniqueConstraint(name: "portable_handover_service_tenant_schedule_key_key", columns: x => new { x.service, x.tenant, x.schedule_key });
+            });
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (7);
-            """);
+        migrationBuilder.CreateTable(
+            name: "portable_manual_receipt", schema: "strategos_schedule",
+            columns: table => new
+            {
+                service = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                schedule_key = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                request_id = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                original_id = table.Column<string>(type: "text", nullable: false, collation: "C"),
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey(name: "portable_manual_receipt_pkey", columns: x => new { x.service, x.tenant, x.schedule_key, x.request_id });
+                table.ForeignKey(
+                    name: "portable_manual_receipt_service_tenant_schedule_key_fkey",
+                    columns: x => new { x.service, x.tenant, x.schedule_key },
+                    principalSchema: "strategos_schedule", principalTable: "portable_handover",
+                    principalColumns: ["service", "tenant", "schedule_key"]);
+            });
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 7, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

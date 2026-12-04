@@ -9,19 +9,25 @@ internal sealed class RecoveryIngress : Microsoft.EntityFrameworkCore.Migrations
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE TABLE strategos_allocation.ingress_receipt (
-                permit_id uuid PRIMARY KEY,
-                installation text COLLATE "C" NOT NULL,
-                epoch bigint NOT NULL CHECK (epoch > 0),
-                tenant text COLLATE "C",
-                scope text COLLATE "C",
-                operation_id uuid NOT NULL,
-                CHECK ((tenant IS NULL) = (scope IS NULL))
-            );
+        migrationBuilder.CreateTable(
+            name: "ingress_receipt", schema: "strategos_allocation",
+            columns: table => new
+            {
+                permit_id = table.Column<Guid>(type: "uuid", nullable: false),
+                installation = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                epoch = table.Column<long>(type: "bigint", nullable: false),
+                tenant = table.Column<string>(type: "text", nullable: true, collation: "C"),
+                scope = table.Column<string>(type: "text", nullable: true, collation: "C"),
+                operation_id = table.Column<Guid>(type: "uuid", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.CheckConstraint(name: "ingress_receipt_epoch_check", sql: "(epoch > 0)");
+                table.CheckConstraint(name: "ingress_receipt_check", sql: "((tenant IS NULL) = (scope IS NULL))");
+                table.PrimaryKey(name: "ingress_receipt_pkey", columns: x => x.permit_id);
+            });
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (4);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

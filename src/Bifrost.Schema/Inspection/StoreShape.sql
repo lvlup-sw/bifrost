@@ -4,14 +4,14 @@ facts(fact) AS (
  SELECT jsonb_build_array('relation', relname, relkind, relpersistence, relrowsecurity, relforcerowsecurity)
  FROM tables
  UNION ALL
- SELECT jsonb_build_array('column', t.relname, a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull,
+ SELECT jsonb_build_array('column', t.relname, a.attnum, a.attname, format_type(a.atttypid,a.atttypmod), a.attnotnull,
      a.attidentity, a.attgenerated, a.attcollation::regcollation::text, pg_get_expr(d.adbin,d.adrelid))
  FROM tables t JOIN pg_attribute a ON a.attrelid=t.oid
  LEFT JOIN pg_attrdef d ON d.adrelid=t.oid AND d.adnum=a.attnum
  WHERE t.relkind IN ('r','p') AND a.attnum>0 AND NOT a.attisdropped
  UNION ALL
  SELECT jsonb_build_array('constraint', t.relname, c.conname, pg_get_constraintdef(c.oid), c.convalidated)
- FROM tables t JOIN pg_constraint c ON c.conrelid=t.oid
+ FROM tables t JOIN pg_constraint c ON c.conrelid=t.oid WHERE c.contype <> 'n'
  UNION ALL
  SELECT jsonb_build_array('index', pg_get_indexdef(i.indexrelid), i.indisvalid, i.indisready)
  FROM tables t JOIN pg_index i ON i.indexrelid=t.oid
@@ -19,7 +19,12 @@ facts(fact) AS (
  SELECT jsonb_build_array('trigger', t.relname, g.tgenabled, pg_get_triggerdef(g.oid))
  FROM tables t JOIN pg_trigger g ON g.tgrelid=t.oid WHERE NOT g.tgisinternal
  UNION ALL
- SELECT jsonb_build_array('routine', pg_get_functiondef(p.oid))
+ SELECT jsonb_build_array('sequence', t.relname, s.seqstart, s.seqincrement, s.seqmin, s.seqmax, s.seqcache, s.seqcycle)
+ FROM tables t JOIN pg_sequence s ON s.seqrelid=t.oid
+ UNION ALL
+ SELECT jsonb_build_array('routine', pg_get_functiondef(p.oid),
+     EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+            WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE'))
  FROM pg_proc p JOIN ns ON ns.oid=p.pronamespace
  UNION ALL
  SELECT jsonb_build_array('policy', t.relname, p.polname, p.polcmd, pg_get_expr(p.polqual,p.polrelid),

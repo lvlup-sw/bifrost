@@ -11,45 +11,42 @@ internal sealed class InitialCatalog : Microsoft.EntityFrameworkCore.Migrations.
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema(
-            name: "strategos_recovery");
+        migrationBuilder.EnsureSchema("strategos_recovery");
 
         migrationBuilder.CreateTable(
-            name: "artifact_registration",
-            schema: "strategos_recovery",
+            name: "point", schema: "strategos_recovery",
+            columns: table => new
+            {
+                system_identifier = table.Column<string>(type: "text", nullable: false),
+                timeline = table.Column<long>(type: "bigint", nullable: false),
+                position = table.Column<NpgsqlTypes.NpgsqlLogSequenceNumber>(type: "pg_lsn", nullable: false),
+                payload = table.Column<byte[]>(type: "bytea", nullable: false),
+                sha256 = table.Column<string>(type: "text", nullable: false),
+                retain_until = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                sealed_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.CheckConstraint(name: "point_timeline_check", sql: "(timeline > 0)");
+                table.CheckConstraint(name: "point_sha256_check", sql: "(length(sha256) = 64)");
+                table.CheckConstraint(name: "point_check", sql: "(retain_until > sealed_at)");
+                table.PrimaryKey(name: "point_pkey", columns: x => new { x.system_identifier, x.timeline, x.position });
+            });
+
+        migrationBuilder.CreateTable(
+            name: "artifact_registration", schema: "strategos_recovery",
             columns: table => new
             {
                 id = table.Column<string>(type: "text", nullable: false),
                 reference = table.Column<byte[]>(type: "bytea", nullable: false),
                 retain_until = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
-                registered_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
+                registered_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
             },
             constraints: table =>
             {
-                table.PrimaryKey("artifact_registration_pkey", x => x.id);
-                table.CheckConstraint("artifact_registration_check", "(retain_until > registered_at)");
-                table.CheckConstraint("artifact_registration_id_check", "(length(id) = 64)");
-            });
-
-        migrationBuilder.CreateTable(
-            name: "point",
-            schema: "strategos_recovery",
-            columns: table => new
-            {
-                system_identifier = table.Column<string>(type: "text", nullable: false),
-                timeline = table.Column<long>(type: "bigint", nullable: false),
-                position = table.Column<NpgsqlLogSequenceNumber>(type: "pg_lsn", nullable: false),
-                payload = table.Column<byte[]>(type: "bytea", nullable: false),
-                sha256 = table.Column<string>(type: "text", nullable: false),
-                retain_until = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
-                sealed_at = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("point_pkey", x => new { x.system_identifier, x.timeline, x.position });
-                table.CheckConstraint("point_check", "(retain_until > sealed_at)");
-                table.CheckConstraint("point_sha256_check", "(length(sha256) = 64)");
-                table.CheckConstraint("point_timeline_check", "(timeline > 0)");
+                table.CheckConstraint(name: "artifact_registration_id_check", sql: "(length(id) = 64)");
+                table.CheckConstraint(name: "artifact_registration_check", sql: "(retain_until > registered_at)");
+                table.PrimaryKey(name: "artifact_registration_pkey", columns: x => x.id);
             });
     }
 

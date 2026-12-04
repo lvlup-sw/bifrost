@@ -61,6 +61,10 @@
       "kind": "nuget"
     },
     {
+      "id": "LevelUp.Bifrost.Schema.Tool",
+      "kind": "symbols"
+    },
+    {
       "id": "LevelUp.Bifrost.Testing",
       "kind": "nuget"
     },

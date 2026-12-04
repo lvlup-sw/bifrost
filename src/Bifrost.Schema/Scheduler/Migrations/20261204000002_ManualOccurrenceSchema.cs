@@ -9,28 +9,28 @@ internal sealed class ManualOccurrenceSchema : Microsoft.EntityFrameworkCore.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_schedule.occurrence
-                ADD COLUMN is_manual boolean NOT NULL DEFAULT false,
-                DROP CONSTRAINT occurrence_disposition_check,
-                ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 4);
-            DO $migration$
-            DECLARE
-                old_constraint text;
-            BEGIN
-                SELECT conname INTO STRICT old_constraint FROM pg_constraint
-                WHERE conrelid = 'strategos_schedule.occurrence'::regclass AND contype = 'u'
-                  AND pg_get_constraintdef(oid) = 'UNIQUE (service, tenant, schedule_key, generation, nominal_at)';
-                EXECUTE format('ALTER TABLE strategos_schedule.occurrence DROP CONSTRAINT %I', old_constraint);
-            END;
-            $migration$;
-            CREATE UNIQUE INDEX occurrences_calendar_identity ON strategos_schedule.occurrence
-                (service, tenant, schedule_key, generation, nominal_at) WHERE NOT is_manual;
-            CREATE INDEX occurrences_manual_pending ON strategos_schedule.occurrence (service)
-                WHERE is_manual AND disposition = 0;
+        migrationBuilder.DropCheckConstraint(name: "occurrence_disposition_check", table: "occurrence", schema: "strategos_schedule");
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (2);
-            """);
+        migrationBuilder.DropUniqueConstraint(name: "occurrence_service_tenant_schedule_key_generation_nominal_a_key", table: "occurrence", schema: "strategos_schedule");
+
+        migrationBuilder.AddColumn<bool>(
+            name: "is_manual", schema: "strategos_schedule", table: "occurrence",
+            type: "boolean", nullable: false, defaultValueSql: "false");
+
+        migrationBuilder.AddCheckConstraint(name: "occurrence_disposition_check", schema: "strategos_schedule", table: "occurrence", sql: "((disposition >= 0) AND (disposition <= 4))");
+
+        migrationBuilder.CreateIndex(
+            name: "occurrences_calendar_identity", schema: "strategos_schedule", table: "occurrence",
+            columns: ["service", "tenant", "schedule_key", "generation", "nominal_at"],
+            unique: true,
+            filter: "(NOT is_manual)");
+
+        migrationBuilder.CreateIndex(
+            name: "occurrences_manual_pending", schema: "strategos_schedule", table: "occurrence",
+            columns: ["service"],
+            filter: "(is_manual AND (disposition = 0))");
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 2, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

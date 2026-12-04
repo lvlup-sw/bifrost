@@ -154,6 +154,7 @@ public static partial class PostgresScheduleRegistration
             throw new InvalidOperationException("Register exactly one Strategos schedule journal.");
         }
 
+        DurableSchemaPreflight.Register(services, "scheduler");
         services.TryAddSingleton<WorkflowScheduleCadences>();
         services.AddSingleton(provider => new PostgresWorkflowScheduleJournal(
             DurableWorkflowRegistration.DataSource(provider), allocator: null, observer: null,

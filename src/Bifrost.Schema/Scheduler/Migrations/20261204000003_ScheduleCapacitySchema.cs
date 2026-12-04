@@ -9,21 +9,32 @@ internal sealed class ScheduleCapacitySchema : Microsoft.EntityFrameworkCore.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_schedule.occurrence
-                DROP CONSTRAINT occurrence_disposition_check,
-                ADD CONSTRAINT occurrence_disposition_check CHECK (disposition BETWEEN 0 AND 5);
-            CREATE TABLE IF NOT EXISTS strategos_schedule.capacity (
-                service text COLLATE "C" PRIMARY KEY,
-                schedules_per_tenant integer NOT NULL CHECK (schedules_per_tenant > 0),
-                schedules_per_service integer NOT NULL CHECK (schedules_per_service > 0),
-                pending_per_tenant integer NOT NULL CHECK (pending_per_tenant > 0),
-                pending_per_service integer NOT NULL CHECK (pending_per_service > 0),
-                manual_slots_per_service integer NOT NULL CHECK (manual_slots_per_service > 0)
-            );
+        migrationBuilder.DropCheckConstraint(name: "occurrence_disposition_check", table: "occurrence", schema: "strategos_schedule");
 
-            INSERT INTO strategos_schedule.migration(version) VALUES (3);
-            """);
+        migrationBuilder.AddCheckConstraint(name: "occurrence_disposition_check", schema: "strategos_schedule", table: "occurrence", sql: "((disposition >= 0) AND (disposition <= 5))");
+
+        migrationBuilder.CreateTable(
+            name: "capacity", schema: "strategos_schedule",
+            columns: table => new
+            {
+                service = table.Column<string>(type: "text", nullable: false, collation: "C"),
+                schedules_per_tenant = table.Column<int>(type: "integer", nullable: false),
+                schedules_per_service = table.Column<int>(type: "integer", nullable: false),
+                pending_per_tenant = table.Column<int>(type: "integer", nullable: false),
+                pending_per_service = table.Column<int>(type: "integer", nullable: false),
+                manual_slots_per_service = table.Column<int>(type: "integer", nullable: false),
+            },
+            constraints: table =>
+            {
+                table.CheckConstraint(name: "capacity_schedules_per_tenant_check", sql: "(schedules_per_tenant > 0)");
+                table.CheckConstraint(name: "capacity_schedules_per_service_check", sql: "(schedules_per_service > 0)");
+                table.CheckConstraint(name: "capacity_pending_per_tenant_check", sql: "(pending_per_tenant > 0)");
+                table.CheckConstraint(name: "capacity_pending_per_service_check", sql: "(pending_per_service > 0)");
+                table.CheckConstraint(name: "capacity_manual_slots_per_service_check", sql: "(manual_slots_per_service > 0)");
+                table.PrimaryKey(name: "capacity_pkey", columns: x => x.service);
+            });
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "strategos_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

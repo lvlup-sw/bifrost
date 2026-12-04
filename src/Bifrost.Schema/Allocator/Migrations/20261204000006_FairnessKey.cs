@@ -9,20 +9,32 @@ internal sealed class FairnessKey : Microsoft.EntityFrameworkCore.Migrations.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            ALTER TABLE strategos_allocation.intent
-                ADD COLUMN fairness_key text COLLATE "C" CHECK (octet_length(fairness_key) <= 512);
+        migrationBuilder.AddColumn<int>(
+            name: "fairness_pending", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: true);
 
-            ALTER TABLE strategos_allocation.pool
-                ADD COLUMN fairness_pending integer CHECK (fairness_pending > 0),
-                ADD COLUMN fairness_concurrency integer CHECK (fairness_concurrency > 0),
-                ADD CHECK ((fairness_pending IS NULL) = (fairness_concurrency IS NULL));
+        migrationBuilder.AddColumn<int>(
+            name: "fairness_concurrency", schema: "strategos_allocation", table: "pool",
+            type: "integer", nullable: true);
 
-            CREATE INDEX intent_open_fairness ON strategos_allocation.intent (pool, tenant, fairness_key)
-                WHERE fairness_key IS NOT NULL AND work_id IS NOT NULL AND outcome_kind IS NULL;
+        migrationBuilder.AddCheckConstraint(name: "pool_fairness_pending_check", schema: "strategos_allocation", table: "pool", sql: "(fairness_pending > 0)");
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (6);
-            """);
+        migrationBuilder.AddCheckConstraint(name: "pool_fairness_concurrency_check", schema: "strategos_allocation", table: "pool", sql: "(fairness_concurrency > 0)");
+
+        migrationBuilder.AddCheckConstraint(name: "pool_check1", schema: "strategos_allocation", table: "pool", sql: "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
+
+        migrationBuilder.AddColumn<string>(
+            name: "fairness_key", schema: "strategos_allocation", table: "intent",
+            type: "text", nullable: true, collation: "C");
+
+        migrationBuilder.AddCheckConstraint(name: "intent_fairness_key_check", schema: "strategos_allocation", table: "intent", sql: "(octet_length(fairness_key) <= 512)");
+
+        migrationBuilder.CreateIndex(
+            name: "intent_open_fairness", schema: "strategos_allocation", table: "intent",
+            columns: ["pool", "tenant", "fairness_key"],
+            filter: "((fairness_key IS NOT NULL) AND (work_id IS NOT NULL) AND (outcome_kind IS NULL))");
+
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 6, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

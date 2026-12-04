@@ -9,13 +9,13 @@ internal sealed class WorkPoolSearch : Microsoft.EntityFrameworkCore.Migrations.
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""
-            CREATE INDEX intent_retained_pool_search ON strategos_allocation.intent
-                (tenant, pool, admitted_at DESC, work_id DESC)
-                WHERE work_id IS NOT NULL AND pruned_at IS NULL;
+        migrationBuilder.CreateIndex(
+            name: "intent_retained_pool_search", schema: "strategos_allocation", table: "intent",
+            columns: ["tenant", "pool", "admitted_at", "work_id"],
+            filter: "((work_id IS NOT NULL) AND (pruned_at IS NULL))",
+            descending: [false, false, true, true]);
 
-            INSERT INTO strategos_allocation.migration(version) VALUES (11);
-            """);
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 11, schema: "strategos_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>
