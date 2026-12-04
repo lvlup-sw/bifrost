@@ -106,3 +106,6 @@ Enable `SupervisorLimits.IncludeHandlerProgress` after every runner serving that
 The workflow storage migration owner provisions the dependency transition journal before supervisors start. The authenticated `dependency-history` route returns receipt-scoped current ownership and stored transitions in revision order. Old work reports whether recording covered its first launch.
 
 A job can declare a standalone retry limit with `RetryDurableStandaloneAttempts(maxAttempts, delay)`. The limit includes the first attempt. The dispatcher pins it with the invocation. The supervisor requires confirmed termination and application evidence that the previous effect can safely be retried. An unknown effect goes to review. Existing standalone declarations execute once, and workflow dispatch nodes keep their authored policies.
+
+
+Set `DurableJobRoute.SerializeRenewalWithDependency` on a named quota route to use the original work inbox lease-renewal rule. A live keyed supervisor lease waits for the selected physical resource before extending its expiration. Other work can renew while that resource is busy. If the lease expires first, the old owner loses authority. Admission pins this choice to the visit, including its later retries. Routes use independent lease renewal by default.

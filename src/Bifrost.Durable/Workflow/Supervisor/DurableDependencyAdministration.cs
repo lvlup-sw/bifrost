@@ -56,6 +56,33 @@ public static class DurableDependencyAdministration
         return await mutex.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
     }
 
+    // Probe outside the protected write transaction. Each auto-commit query releases its lock and connection
+    // before the delay. BeginOnce must acquire the same key again in the transaction that extends the lease.
+    internal static async Task WaitForRenewalAsync(NpgsqlDataSource source, string key, SupervisedClaim claim, CancellationToken ct)
+    {
+        int delay = 10;
+        while (true)
+        {
+            await using var check = source.CreateCommand("""
+                SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))
+                FROM strategos_allocation.intent i JOIN strategos_allocation.generation g USING (tenant, scope, generation)
+                WHERE i.tenant=$2 AND i.scope=$3 AND i.generation=$4 AND i.invocation_id=$5 AND i.work_id=$6
+                    AND i.lease_id=$7 AND i.lease_expires_at>clock_timestamp() AND i.outcome_kind IS NULL
+                """);
+            check.Parameters.AddWithValue(key);
+            check.Parameters.AddWithValue(claim.Address.Tenant);
+            check.Parameters.AddWithValue(claim.Address.Scope);
+            check.Parameters.AddWithValue(claim.Address.Generation);
+            check.Parameters.AddWithValue(claim.Address.InvocationId);
+            check.Parameters.AddWithValue(claim.WorkId);
+            check.Parameters.AddWithValue(claim.LeaseId);
+            if (await check.ExecuteScalarAsync(ct).ConfigureAwait(false) is not false) return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(delay), ct).ConfigureAwait(false);
+            delay = Math.Min(delay * 2, 100);
+        }
+    }
+
     private static NpgsqlCommand Mutex(NpgsqlTransaction transaction, string key, bool wait)
     {
         var command = new NpgsqlCommand(wait

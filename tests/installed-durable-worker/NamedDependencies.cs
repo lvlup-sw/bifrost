@@ -48,6 +48,9 @@ internal static class NamedDependencies
         var seen = new ConcurrentDictionary<int, long>();
         var heldByInput = new Dictionary<int, TaskCompletionSource>
         {
+            [7000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [7001] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [7002] = new(TaskCreationOptions.RunContinuationsAsynchronously),
             [6000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
             [5000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
             [5001] = new(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -382,6 +385,12 @@ internal static class NamedDependencies
         await PerItemResourceProof.VerifyAsync(database, partition, compiled.Digest, retained,
             (binding, run) => Dispatcher(dynamicRoutes, database, run ? null : false, resource: binding),
             StartedAsync, seen.ContainsKey, () => heldByInput[6000].TrySetResult(), ct);
+        partition = "n" + Guid.NewGuid().ToString("N");
+        provider = new TestProvider(worker.Services.GetRequiredService<DurableWorkerHandlers>());
+        await KeyedRenewal.VerifyAsync(database, retained, plain,
+            enabled => Dispatcher(routes.Select(route => route with { Pool = partition,
+                SerializeRenewalWithDependency = enabled && route.Job.Name == "retained" }).ToArray(), database, scalingPoller: false),
+            StartedAsync, input => heldByInput[input].TrySetResult(), ct);
         await worker.StopAsync(ct);
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
