@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="LevelUp.Bifrost" Version="[$(CandidateVersion)]" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="LevelUp.Bifrost.AspNetCore" Version="[$(CandidateVersion)]" />
     <PackageReference Include="LevelUp.Bifrost.Client" Version="[$(CandidateVersion)]" />
