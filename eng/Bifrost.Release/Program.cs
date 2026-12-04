@@ -1,0 +1,246 @@
+// Copyright (c) Levelup Software. All rights reserved.
+// Licensed under the Apache License, Version 2.0.
+using System.Formats.Tar;
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using System.Xml;
+using System.Xml.Linq;
+
+namespace Bifrost.Release;
+
+internal static partial class Program
+{
+    private const string Repository = "https://github.com/lvlup-sw/strategos";
+    private const int MetadataLimit = 1024 * 1024;
+    private const int ArchiveLimit = 64 * MetadataLimit;
+    private static readonly JsonSerializerOptions Canonical = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    internal static int Main(string[] args)
+    {
+        try
+        {
+            switch (args)
+            {
+                case ["version", var profile, var tag]:
+                    Console.WriteLine(Version(profile, tag));
+                    return 0;
+                case ["files", var profile, var version]:
+                    foreach (var name in Roster(profile, version).Keys)
+                    {
+                        Console.WriteLine(name);
+                    }
+
+                    return 0;
+                case [var action and ("record" or "verify"), ..] when args.Length == 9:
+                    var options = new Dictionary<string, string>(StringComparer.Ordinal);
+                    for (var i = 1; i < args.Length; i += 2)
+                    {
+                        options.Add(args[i], args[i + 1]);
+                    }
+
+                    var directory = options["--directory"];
+                    var snapshot = Snapshot(directory, options["--profile"], options["--tag"], options["--commit"]);
+                    var manifest = Path.Combine(directory, "strategos-packages.json");
+                    if (action == "record")
+                    {
+                        using var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write);
+                        stream.Write(snapshot);
+                    }
+                    else
+                    {
+                        Require(File.ReadAllBytes(manifest).AsSpan().SequenceEqual(snapshot), "The archive bytes differ from the certified manifest.");
+                    }
+
+                    Console.WriteLine(Digest(snapshot));
+                    return 0;
+                default:
+                    Console.Error.WriteLine("Usage: bifrost-release record|verify --profile PROFILE --tag TAG --commit SHA --directory DIR");
+                    return 2;
+            }
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException
+            or KeyNotFoundException or InvalidOperationException or JsonException or XmlException or FormatException)
+        {
+            Console.Error.WriteLine(error.Message);
+            return 1;
+        }
+    }
+
+    private static string Version(string profile, string tag)
+    {
+        var prefix = profile switch
+        {
+            "product" => "v",
+            "strategos-contracts" => "contracts-v",
+            "bifrost-contracts" => "bifrost-contracts-v",
+            _ => throw new InvalidDataException("Unknown release profile."),
+        };
+        Require(tag.StartsWith(prefix, StringComparison.Ordinal), "The tag does not match the release profile.");
+        var version = tag[prefix.Length..];
+        var match = NormalizedVersion().Match(version);
+        Require(version.Length <= 127 && match.Success, "Invalid release version.");
+        Require(!match.Groups[1].Value.Split('.').Any(s => s.Length > 1 && s[0] == '0' && s.All(char.IsAsciiDigit)), "Leading zero in prerelease.");
+        return version;
+    }
+
+    private static SortedDictionary<string, (string Id, string Kind)> Roster(string profile, string version)
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream("release-roster.json")!;
+        using var doc = JsonDocument.Parse(stream, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        var rows = new SortedDictionary<string, (string, string)>(StringComparer.Ordinal);
+        foreach (var item in doc.RootElement.GetProperty(profile).EnumerateArray())
+        {
+            var id = item.GetProperty("id").GetString()!;
+            var kind = item.GetProperty("kind").GetString()!;
+            var file = kind switch
+            {
+                "npm" => $"{id.TrimStart('@').Replace('/', '-')}-{version}.tgz",
+                "nuget" => $"{id}.{version}.nupkg",
+                "symbols" => $"{id}.{version}.snupkg",
+                _ => throw new InvalidDataException("Unknown archive kind."),
+            };
+            rows.Add(file, (id, kind));
+        }
+
+        return rows;
+    }
+
+    private static byte[] Snapshot(string directory, string profile, string tag, string commit)
+    {
+        Require(Revision().IsMatch(commit), "The release commit must be a full SHA.");
+        var version = Version(profile, tag);
+        var expected = Roster(profile, version);
+        var actual = Directory.EnumerateFileSystemEntries(directory)
+            .Where(p => Path.GetExtension(p) is ".nupkg" or ".snupkg" or ".tgz").Select(Path.GetFileName).ToHashSet(StringComparer.Ordinal);
+        Require(actual.SetEquals(expected.Keys), "Archive directory differs from the release roster.");
+        var packages = new List<object>();
+        var paired = profile == "bifrost-contracts";
+        var schemas = new Dictionary<string, Dictionary<string, string>>();
+        foreach (var (name, identity) in expected)
+        {
+            var path = Path.Combine(directory, name);
+            var info = new FileInfo(path);
+            Require(info.Exists && info.LinkTarget is null && info.Length is > 0 and <= ArchiveLimit, $"Invalid archive {name}.");
+            var bytes = File.ReadAllBytes(path);
+            Require(bytes.Length is > 0 and <= ArchiveLimit, $"Invalid archive size for {name}.");
+            using var input = new MemoryStream(bytes, writable: false);
+            var wire = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (identity.Kind == "npm")
+            {
+                CheckNpm(input, identity.Id, version, paired ? wire : null);
+            }
+            else
+            {
+                CheckNuget(input, identity.Id, identity.Kind, version, commit, paired && identity.Kind == "nuget" ? wire : null);
+            }
+
+            if (paired && identity.Kind != "symbols")
+            {
+                schemas.Add(identity.Kind, wire);
+            }
+
+            packages.Add(new { file = name, id = identity.Id, kind = identity.Kind, sha256 = Digest(bytes), size = bytes.Length, version });
+        }
+
+        if (paired)
+        {
+            var wire = schemas["nuget"];
+            var other = schemas["npm"];
+            Require(wire.Count > 0 && wire.Count == other.Count && wire.All(p => other.GetValueOrDefault(p.Key) == p.Value),
+                "Paired wire archives contain different schemas.");
+        }
+
+        var manifest = new { commit, packages, profile, schema = "lvlup-strategos-packages/v1", tag, version };
+        return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, Canonical) + "\n");
+    }
+
+    private static void CheckNuget(Stream input, string id, string kind, string version, string commit, Dictionary<string, string>? schemas)
+    {
+        using var archive = new ZipArchive(input);
+        Require(archive.Entries.Count <= 4096 && archive.Entries.Select(e => e.FullName).Distinct(StringComparer.Ordinal).Count() == archive.Entries.Count,
+            "Ambiguous ZIP entries.");
+        var spec = archive.Entries.Single(e => e.Name == e.FullName && e.FullName.EndsWith(".nuspec", StringComparison.Ordinal));
+        Require(spec.Length <= MetadataLimit, "Nuspec too large.");
+        using var content = spec.Open();
+        using var reader = XmlReader.Create(content, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, MaxCharactersInDocument = MetadataLimit });
+        var root = XDocument.Load(reader).Root!;
+        var ns = root.Name.Namespace;
+        var meta = root.Element(ns + "metadata") ?? throw new InvalidDataException("Missing NuGet metadata.");
+        var repository = meta.Element(ns + "repository");
+        var types = meta.Element(ns + "packageTypes")?.Elements(ns + "packageType").Select(t => (string?)t.Attribute("name")) ?? [];
+        Require(types.SequenceEqual(["SymbolsPackage"]) == (kind == "symbols"), "Wrong package type.");
+        Require((string?)meta.Element(ns + "id") == id && (string?)meta.Element(ns + "version") == version
+            && ((string?)meta.Element(ns + "license") == "Apache-2.0" || kind == "symbols")
+            && ValidRepository((string?)repository?.Attribute("url")) && (string?)repository?.Attribute("commit") == commit, "Wrong embedded NuGet identity.");
+        if (schemas is null)
+        {
+            return;
+        }
+
+        const string prefix = "contentFiles/any/any/schemas/";
+        foreach (var entry in archive.Entries.Where(e => IsSchema(e.FullName, prefix)))
+        {
+            Require(entry.Length <= MetadataLimit, "Schema too large.");
+            using var schema = entry.Open();
+            schemas.Add(entry.FullName[prefix.Length..], Convert.ToHexString(SHA256.HashData(schema)));
+        }
+    }
+
+    private static void CheckNpm(Stream input, string id, string version, Dictionary<string, string>? schemas)
+    {
+        using var decompressed = new GZipStream(input, CompressionMode.Decompress);
+        using var tar = new TarReader(decompressed);
+        var found = false;
+        const string prefix = "package/schemas/";
+        while (tar.GetNextEntry() is { } entry)
+        {
+            if (entry.Name != "package/package.json" && !(schemas != null && IsSchema(entry.Name, prefix)))
+            {
+                continue;
+            }
+
+            Require(entry.EntryType is TarEntryType.RegularFile or TarEntryType.V7RegularFile && entry.Length <= MetadataLimit, "Invalid TAR metadata.");
+            if (entry.Name == "package/package.json")
+            {
+                Require(!found, "Duplicate package.json.");
+                using var doc = JsonDocument.Parse(entry.DataStream!, new JsonDocumentOptions { AllowDuplicateProperties = false });
+                var pkg = doc.RootElement;
+                var repo = pkg.GetProperty("repository").GetProperty("url").GetString();
+                Require(pkg.GetProperty("name").GetString() == id && pkg.GetProperty("version").GetString() == version
+                    && pkg.GetProperty("license").GetString() == "Apache-2.0" && ValidRepository(repo?.StartsWith("git+", StringComparison.Ordinal) == true ? repo[4..] : repo),
+                    "Wrong embedded npm identity.");
+                found = true;
+            }
+            else
+            {
+                schemas!.Add(entry.Name[prefix.Length..], Convert.ToHexString(SHA256.HashData(entry.DataStream!)));
+            }
+        }
+
+        Require(found, "Missing package.json.");
+    }
+
+    private static bool ValidRepository(string? value) => value == Repository || value == Repository + ".git";
+
+    private static bool IsSchema(string name, string prefix) => name.StartsWith(prefix, StringComparison.Ordinal) && name.EndsWith(".json", StringComparison.Ordinal);
+
+    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new InvalidDataException(message);
+        }
+    }
+
+    [GeneratedRegex(@"\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-([0-9a-z-]+(?:\.[0-9a-z-]+)*))?\z")]
+    private static partial Regex NormalizedVersion();
+
+    [GeneratedRegex(@"\A[0-9a-f]{40}\z")]
+    private static partial Regex Revision();
+}

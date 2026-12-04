@@ -124,7 +124,7 @@ jobs:
         run: |
           set -euo pipefail
           bash eng/release/pack.sh strategos-contracts "$GITHUB_REF_NAME" ./packages
-          python3 eng/release/packages.py verify --profile strategos-contracts \
+          dotnet eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll verify --profile strategos-contracts \
             --tag "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)" --directory ./packages
           manifest=./packages/strategos-packages.json
           filename="$(jq -er '.packages[] | select(.kind == "npm") | .file' "$manifest")"

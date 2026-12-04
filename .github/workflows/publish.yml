@@ -87,7 +87,7 @@ jobs:
         run: |
           set -euo pipefail
           bash eng/release/pack.sh product "$GITHUB_REF_NAME" ./product-archives
-          python3 eng/release/packages.py verify --profile product \
+          dotnet eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll verify --profile product \
             --tag "$GITHUB_REF_NAME" --commit "$(git rev-parse HEAD)" --directory ./product-archives
 
       - name: Verify stable packed consumers

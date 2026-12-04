@@ -332,7 +332,7 @@ public sealed class CodegenGuardTests
         var tagBinding = yaml.IndexOf("git rev-list -n 1", StringComparison.Ordinal);
         var publishedBaseline = yaml.IndexOf("api.nuget.org/v3-flatcontainer", StringComparison.Ordinal);
         var pack = yaml.IndexOf("eng/release/pack.sh strategos-contracts", StringComparison.Ordinal);
-        var verifyManifest = yaml.IndexOf("eng/release/packages.py verify", StringComparison.Ordinal);
+        var verifyManifest = yaml.IndexOf("Bifrost.Release.dll verify", StringComparison.Ordinal);
         var npmIntegrity = yaml.IndexOf("openssl dgst -sha512 -binary", StringComparison.Ordinal);
         var npmPublish = yaml.IndexOf("--access public --registry", StringComparison.Ordinal);
         var transition = yaml.IndexOf("--access restricted --registry", StringComparison.Ordinal);

@@ -20,13 +20,9 @@ if [[ -n $(git status --porcelain --untracked-files=all) ]]; then
   echo "Release archives require a clean checkout of the tagged commit." >&2
   exit 1
 fi
-version=$(python3 - "$profile" "$tag" <<'PY'
-import sys
-sys.path.insert(0, 'eng/release')
-from packages import release_version
-print(release_version(*sys.argv[1:]))
-PY
-)
+dotnet build eng/Bifrost.Release -c Release
+verifier=(dotnet eng/Bifrost.Release/bin/Release/net10.0/Bifrost.Release.dll)
+version=$("${verifier[@]}" version "$profile" "$tag")
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 
@@ -65,20 +61,14 @@ case "$profile" in
       --allowlist src/Strategos.Contracts/schemas/breaking-changes.allowlist.json
     dotnet run -c Release --project tests/Strategos.Contracts.Tests
     dotnet run -c Release --project tests/Strategos.Tests -- --treenode-filter '/*/*/FixtureExportTests/*'
-    python3 -c 'import json; assert json.load(open("artifacts/builder-fixtures/index.json"))["count"] >= 100'
+    jq -e '.count | type == "number" and . >= 100' artifacts/builder-fixtures/index.json >/dev/null
     dotnet pack src/Strategos.Contracts/Strategos.Contracts.csproj -c Release -o "$scratch"
     (cd src/Strategos.Contracts && npm pack --pack-destination "$scratch")
     ;;
 esac
 
-python3 - "$profile" "$version" "$scratch" "$out" <<'PY'
-from pathlib import Path
-import shutil
-import sys
-sys.path.insert(0, 'eng/release')
-from packages import expected_files
-profile, version, source, target = sys.argv[1:]
-for filename in expected_files(profile, version):
-    shutil.copyfile(Path(source) / filename, Path(target) / filename)
-PY
-python3 eng/release/packages.py record --profile "$profile" --tag "$tag" --commit "$commit" --directory "$out"
+files=$("${verifier[@]}" files "$profile" "$version")
+while IFS= read -r filename; do
+    cp -- "$scratch/$filename" "$out/$filename"
+done <<< "$files"
+"${verifier[@]}" record --profile "$profile" --tag "$tag" --commit "$commit" --directory "$out"

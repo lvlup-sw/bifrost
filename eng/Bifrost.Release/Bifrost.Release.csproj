@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>bifrost-release</ToolCommandName>
+    <PackageId>LevelUp.Bifrost.Release.Tool</PackageId>
+    <Description>Verify certified package archives and record Bifrost release manifests.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bifrost.Release.Verification" />
+    <EmbeddedResource Include="../release/roster.json" LogicalName="release-roster.json" />
+  </ItemGroup>
+</Project>
