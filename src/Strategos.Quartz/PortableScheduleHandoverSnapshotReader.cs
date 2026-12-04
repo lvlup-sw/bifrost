@@ -47,6 +47,14 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
             await readOnly.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
         }
 
+        var snapshot = await this.CaptureAsync(identity, settings, target, limit, transaction, cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return snapshot;
+    }
+
+    internal async Task<PortableScheduleHandoverSnapshot> CaptureAsync(PortableScheduleSource identity, PortableScheduleSourceSettings settings,
+        WorkflowSchedule target, int limit, NpgsqlTransaction transaction, CancellationToken cancellationToken)
+    {
         var check = await this.timing.CheckAsync(identity, settings, target, transaction, cancellationToken).ConfigureAwait(false);
         if (check.Source is null)
         {
@@ -66,7 +74,6 @@ public sealed class PortableScheduleHandoverSnapshotReader(NpgsqlDataSource sour
             revisions.RemoveAt(limit);
         }
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
         return new(check, deliveries, revisions.AsReadOnly(),
             truncated ? PortableScheduleSnapshotCoverage.Truncated : PortableScheduleSnapshotCoverage.RetainedCurrentRevision);
     }

@@ -95,6 +95,18 @@ public sealed partial class PostgresWorkflowScheduleJournal
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        await using var legacyManual = new NpgsqlCommand("""
+            SELECT original_id FROM strategos_schedule.portable_manual_receipt
+            WHERE service = $1 AND tenant = $2 AND schedule_key = $3 AND request_id = $4
+            """, connection, transaction);
+        BindScope(legacyManual, scope);
+        legacyManual.Parameters.AddWithValue(requestId);
+        if (await legacyManual.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is string originalId)
+        {
+            await RecordNoMutationAsync(permit).ConfigureAwait(false);
+            return new(ManualScheduleOutcome.Duplicate, originalId);
+        }
+
         var prior = await ReadOccurrenceAsync(connection, transaction, scope, id, cancellationToken).ConfigureAwait(false);
         if (prior is not null || current is null || current.Lifecycle == ScheduleLifecycle.Removed ||
             current.Schedule.Definition.Generation != expected.Generation || current.Revision != expected.Revision)

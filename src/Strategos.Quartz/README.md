@@ -46,12 +46,11 @@ the original next due time.
 
 `EquivalentTiming` covers a verified zero-amplitude interval, one-shot, or supported UTC cron
 calendar and its checked timing policies. The result leaves handler and input mapping, existing delivery and manual receipts, external
-effects, and writer fencing with the source owner. Nonzero seed timing is incompatible with the
-native identity hash. The UTC cron check requires the same five-field expression and anchor,
+effects, and writer fencing with the source owner. For seeded intervals select the original seed with `PortableIntervalSeed`. For compatible non-UTC cron calendars select `PortableCronTransitions`. The UTC cron check requires the same five-field expression and anchor,
 a source minimum spacing of at most one minute, and a cursor within 4,096 occurrences of the
 anchor. Ongoing late scans, other cron zones, and registered cadence equivalence need additional
 evidence. `NoSourceWake` preserves the observed lack of a wake for a finished or removed source.
-The reader has no cutover or import operation.
+The snapshot reader supports planning before a guarded transfer.
 
 For delivery reconciliation, call `PortableScheduleDeliveryReader.ReadAsync` for each authorized
 immutable source revision. The reader pages retained automatic and manual occurrences together with
@@ -88,3 +87,18 @@ inclusive late cutoff to the native strict cutoff at the next microsecond. For r
 the original automatic occurrence IDs selected during the completed part of the scan. Those
 IDs are lookup keys for reconciliation across the original generation. They do not attest that
 the scheduler recorded or admitted the work. A valid partial scan remains unresolved for handover.
+
+
+For a co-located source and destination, use `PortableScheduleHandoverInstaller.ApplyAsync` with the
+destination PostgreSQL journal, the approved original revision and wake token, a decision ID and an
+immutable reconciliation evidence ID. The transfer authority verifies the exact job/input mapping,
+old ingress and destination fences, compacted deliveries, manual keys and outstanding effects for
+every original revision. Keep the legacy journal and inbox available for historical receipt lookup.
+A writer with the migration role needs permission to alter the four legacy schedule tables.
+
+The installer holds source writer locks while it checks the final cursor and pending deliveries.
+It installs the frozen cursor, original paused state and manual replay markers, retires the old
+calendar, and applies PostgreSQL constraints to stale writer attempts in the journal transaction.
+Repeated application of the same approved decision returns its original disposition as a duplicate.
+Unknown timing, incomplete evidence, active old deliveries or an occupied target leave the transfer
+unapplied. Cross-database handovers require independent durable fencing at each database.

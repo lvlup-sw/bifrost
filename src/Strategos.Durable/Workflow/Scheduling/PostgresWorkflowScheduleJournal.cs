@@ -146,6 +146,8 @@ public sealed partial class PostgresWorkflowScheduleJournal(
     {
     }
 
+    internal NpgsqlDataSource Database => this.dataSource;
+
     private bool RecoveryEnabled => recovery is not null;
 
     internal bool UsesRecoverySession(RecoveryRuntimeSession? session) => ReferenceEquals(recovery, session);
@@ -165,7 +167,7 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         if (await existing.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
         {
             await using var version = new NpgsqlCommand(
-                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 6)", connection, transaction);
+                "SELECT EXISTS (SELECT 1 FROM strategos_schedule.migration WHERE version = 7)", connection, transaction);
             if (await version.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
             {
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
@@ -184,6 +186,20 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         await ApplyMigrationAsync(connection, transaction, 4, OccurrenceHistorySchema, cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 5, OccurrenceArchiveSchema, cancellationToken).ConfigureAwait(false);
         await ApplyMigrationAsync(connection, transaction, 6, OccurrenceRetentionSchema, cancellationToken).ConfigureAwait(false);
+        await ApplyMigrationAsync(connection, transaction, 7, """
+            CREATE TABLE strategos_schedule.portable_handover (
+                source_key text COLLATE "C" PRIMARY KEY, decision uuid UNIQUE NOT NULL,
+                request_digest text COLLATE "C" NOT NULL, service text COLLATE "C" NOT NULL,
+                tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
+                UNIQUE (service, tenant, schedule_key)
+            );
+            CREATE TABLE strategos_schedule.portable_manual_receipt (
+                service text COLLATE "C" NOT NULL, tenant text COLLATE "C" NOT NULL, schedule_key text COLLATE "C" NOT NULL,
+                request_id text COLLATE "C" NOT NULL, original_id text COLLATE "C" NOT NULL,
+                PRIMARY KEY (service, tenant, schedule_key, request_id),
+                FOREIGN KEY (service, tenant, schedule_key) REFERENCES strategos_schedule.portable_handover (service, tenant, schedule_key)
+            )
+            """, cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -214,8 +230,14 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         return this.RegisterCoreAsync(replacement, expected, cancellationToken);
     }
 
+    internal sealed record ScheduleImport(string SourceKey, Guid Decision, string RequestDigest,
+        Func<NpgsqlTransaction, CancellationToken, Task<WorkflowScheduleState?>> FenceAndPrepare);
+
+    internal ValueTask<ScheduleRegistrationOutcome> ImportAsync(WorkflowSchedule schedule, ScheduleImport import, CancellationToken ct) =>
+        this.RegisterCoreAsync(schedule, null, ct, import);
+
     private async ValueTask<ScheduleRegistrationOutcome> RegisterCoreAsync(WorkflowSchedule schedule, ScheduleVersion? expected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ScheduleImport? import = null)
     {
         var proposed = cadences?.Initialize(schedule) ?? ScheduleOccurrenceCalculator.Initialize(schedule);
         var scope = proposed.Schedule.Scope;
@@ -223,11 +245,44 @@ public sealed partial class PostgresWorkflowScheduleJournal(
         var fingerprint = ScheduleOccurrenceCalculator.RegistrationFingerprint(proposed.Schedule);
         var recoveryScope = GetRecoveryScope(scope);
         await using var permit = await this.EnterRecoveryAsync(recoveryScope, RecoveryMutation.Ingress,
-            OperationId(fingerprint), cancellationToken).ConfigureAwait(false);
+            import?.Decision ?? OperationId(fingerprint), cancellationToken).ConfigureAwait(false);
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         await this.LockScheduleCapacityAsync(connection, transaction, scope.Service, permit, cancellationToken).ConfigureAwait(false);
         var current = await ReadScheduleAsync(connection, transaction, scope, cancellationToken).ConfigureAwait(false);
+        if (import is not null)
+        {
+            await using var reserve = new NpgsqlCommand("""
+                INSERT INTO strategos_schedule.portable_handover (service, tenant, schedule_key, source_key, decision, request_digest)
+                VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING
+                """, connection, transaction);
+            BindScope(reserve, scope);
+            reserve.Parameters.AddWithValue(import.SourceKey);
+            reserve.Parameters.AddWithValue(import.Decision);
+            reserve.Parameters.AddWithValue(import.RequestDigest);
+            if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 0)
+            {
+                await using var replay = new NpgsqlCommand("""
+                    SELECT EXISTS (SELECT 1 FROM strategos_schedule.portable_handover WHERE source_key = $1 AND decision = $2 AND request_digest = $3)
+                    """, connection, transaction);
+                replay.Parameters.AddWithValue(import.SourceKey);
+                replay.Parameters.AddWithValue(import.Decision);
+                replay.Parameters.AddWithValue(import.RequestDigest);
+                var same = await replay.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return same ? ScheduleRegistrationOutcome.Duplicate : ScheduleRegistrationOutcome.Conflict;
+            }
+
+            var frozen = current is null ? await import.FenceAndPrepare(transaction, cancellationToken).ConfigureAwait(false) : null;
+            if (frozen is null)
+            {
+                await RecordNoMutationAsync(permit).ConfigureAwait(false);
+                return ScheduleRegistrationOutcome.Conflict;
+            }
+
+            proposed = frozen;
+        }
+
         if (expected is { } version)
         {
             if (ScheduleOccurrenceCalculator.CheckReplacement(current, version) is { } rejection)
