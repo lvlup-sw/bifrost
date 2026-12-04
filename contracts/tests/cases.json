@@ -934,5 +934,41 @@
     "contract": "ImportedWorkStopReceiptV1",
     "valid": false,
     "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-1\",\"pool\":\"p\",\"workId\":\"22222222-2222-4222-8222-222222222222\",\"sourceRevision\":0,\"audit\":{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}}"
+  },
+  {
+    "name": "schedule interval cadence",
+    "contract": "ScheduleCadenceV1",
+    "valid": true,
+    "json": "{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"}"
+  },
+  {
+    "name": "schedule descriptor",
+    "contract": "ScheduleDescriptorV1",
+    "valid": true,
+    "json": "{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":0}"
+  },
+  {
+    "name": "schedule discovery lookup",
+    "contract": "ScheduleDiscoveryQueryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"name\":\"alpha\"}"
+  },
+  {
+    "name": "schedule discovery page",
+    "contract": "ScheduleDiscoveryPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"items\":[{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":0}]}"
+  },
+  {
+    "name": "schedule discovery invalid revision",
+    "contract": "ScheduleDescriptorV1",
+    "valid": false,
+    "json": "{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":-1}"
+  },
+  {
+    "name": "schedule discovery invalid items",
+    "contract": "ScheduleDiscoveryPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"items\":{}}"
   }
 ]

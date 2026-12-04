@@ -37,28 +37,6 @@ public sealed partial class WorkflowCoordinatorTests
             new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits(), null, TimeProvider.System, changes);
         if (journal is PostgresWorkflowScheduleJournal postgres) await postgres.InitializeAsync(ct);
 
-        async Task<WebApplication> Start(IWorkflowScheduleAdministration store)
-        {
-            var builder = WebApplication.CreateSlimBuilder();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-            builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
-            builder.Services.AddSingleton<IScheduleOperatorAccess>(access);
-            builder.Services.AddSingleton<IWorkflowScheduleOperations>(store);
-            builder.Services.AddBifrostScheduleOperator<CalendarOperatorAccess>();
-            var app = builder.Build();
-            app.MapBifrostScheduleOperator();
-            await app.StartAsync(ct);
-            return app;
-        }
-
-        static HttpClient Connect(WebApplication app, string token)
-        {
-            var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
-            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            return http;
-        }
-
         ScheduleOperatorRequestV1 Command(ScheduleOperatorActionV1 action, long? target = null, long? gen = null, long? rev = null,
             string? request = null) => new(1, scope.Service, scope.Tenant, scope.Key, action, target, gen, rev, request);
         var register = Command(ScheduleOperatorActionV1.Register, target: 1);
@@ -67,11 +45,11 @@ public sealed partial class WorkflowCoordinatorTests
         string original;
         long checkpoint;
         string? historyId;
-        await using (var first = await Start(journal))
+        await using (var first = await StartCalendar(journal, access, ct))
         {
-            using var permitted = Connect(first, "operator-fixture");
-            using var reader = Connect(first, "producer-fixture");
-            using var foreign = Connect(first, "other-tenant-fixture");
+            using var permitted = ConnectCalendar(first, "operator-fixture");
+            using var reader = ConnectCalendar(first, "producer-fixture");
+            using var foreign = ConnectCalendar(first, "other-tenant-fixture");
             using var anonymous = new HttpClient { BaseAddress = permitted.BaseAddress };
             var client = new BifrostClient(permitted);
             var readerClient = new BifrostClient(reader);
@@ -142,8 +120,8 @@ public sealed partial class WorkflowCoordinatorTests
         using var empty = new LocalScheduleEventLog(100);
         IWorkflowScheduleAdministration fresh = durable ? new PostgresWorkflowScheduleJournal(db) :
             new InMemoryWorkflowScheduleJournal(new WorkflowScheduleLimits(), null, TimeProvider.System, empty);
-        await using var restart = await Start(fresh);
-        using var authenticated = Connect(restart, "operator-fixture");
+        await using var restart = await StartCalendar(fresh, access, ct);
+        using var authenticated = ConnectCalendar(restart, "operator-fixture");
         var again = new BifrostClient(authenticated);
         var restored = (await again.OperateScheduleAsync(read, ct))!;
         await Assert.That(restored.Generation).IsEqualTo(durable ? 3L : (long?)null);
@@ -164,6 +142,28 @@ public sealed partial class WorkflowCoordinatorTests
             var retained = (await again.OperateScheduleAsync(Command(ScheduleOperatorActionV1.Occurrence) with { OccurrenceId = original }, ct))!;
             await Assert.That(retained.Disposition).IsEqualTo("Superseded");
         }
+    }
+
+    private static async Task<WebApplication> StartCalendar(IWorkflowScheduleAdministration store, IScheduleOperatorAccess access, CancellationToken ct)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
+        builder.Services.AddAuthentication("fixture").AddScheme<AuthenticationSchemeOptions, ProducerAuthentication>("fixture", _ => { });
+        builder.Services.AddSingleton<IScheduleOperatorAccess>(access);
+        builder.Services.AddSingleton<IWorkflowScheduleOperations>(store);
+        builder.Services.AddBifrostScheduleOperator<CalendarOperatorAccess>();
+        var app = builder.Build();
+        app.MapBifrostScheduleOperator();
+        await app.StartAsync(ct);
+        return app;
+    }
+
+    private static HttpClient ConnectCalendar(WebApplication app, string token)
+    {
+        var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return http;
     }
 
     private sealed class CalendarOperatorAccess(WorkflowSchedule definition) : IScheduleOperatorAccess

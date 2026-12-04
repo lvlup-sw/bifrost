@@ -762,3 +762,48 @@ model ScheduleOperatorReceiptV1 {
   partialHistory?: boolean;
   @maxItems(100) changes?: ScheduleChangeV1[];
 }
+
+@doc("The exact installed calendar cadence. Durations use the invariant .NET constant duration format.")
+model ScheduleCadenceV1 {
+  kind: string;
+  timeZone: string;
+  cron?: string;
+  interval?: string;
+  at?: UtcInstant;
+  jitterFraction?: string;
+  minimumSpacing?: string;
+  registrationId?: string;
+  registrationVersion?: SequenceNumber;
+  payloadJson?: string;
+}
+
+@doc("A snapshot of one discoverable calendar with its acknowledged occurrence checkpoint.")
+model ScheduleDescriptorV1 {
+  name: string;
+  state: string;
+  cadence: ScheduleCadenceV1;
+  isRunning: boolean;
+  generation: SequenceNumber;
+  revision: NonnegativeInteger;
+  lastFiredAt?: UtcInstant;
+  nextFireAt?: UtcInstant;
+}
+
+@doc("Select one named calendar or request a bounded ordinal page in the approved tenant and service.")
+model ScheduleDiscoveryQueryV1 {
+  schemaVersion: 1;
+  service: string;
+  tenant: string;
+  name?: string;
+  limit?: SequenceNumber;
+  cursor?: string;
+}
+
+@doc("A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.")
+model ScheduleDiscoveryPageV1 {
+  schemaVersion: 1;
+  service: string;
+  tenant: string;
+  @maxItems(100) items: ScheduleDescriptorV1[];
+  cursor?: string;
+}

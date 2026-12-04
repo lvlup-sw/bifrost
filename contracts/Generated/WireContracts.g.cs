@@ -682,6 +682,19 @@ public sealed record RoleBindingV1(
     string OutputSchema,
     JobKeyV1? Job = null);
 
+/// <summary>The exact installed calendar cadence. Durations use the invariant .NET constant duration format.</summary>
+public sealed record ScheduleCadenceV1(
+    string Kind,
+    string TimeZone,
+    string? Cron = null,
+    string? Interval = null,
+    DateTimeOffset? At = null,
+    string? JitterFraction = null,
+    string? MinimumSpacing = null,
+    string? RegistrationId = null,
+    long? RegistrationVersion = null,
+    string? PayloadJson = null);
+
 /// <summary>A committed schedule change in the exact calendar's revision sequence.</summary>
 public sealed record ScheduleChangeV1(
     long Sequence,
@@ -694,6 +707,34 @@ public sealed record ScheduleChangeV1(
     string? Disposition = null,
     long? MissedCount = null,
     string? MissedPolicy = null);
+
+/// <summary>A snapshot of one discoverable calendar with its acknowledged occurrence checkpoint.</summary>
+public sealed record ScheduleDescriptorV1(
+    string Name,
+    string State,
+    ScheduleCadenceV1 Cadence,
+    bool IsRunning,
+    long Generation,
+    long Revision,
+    DateTimeOffset? LastFiredAt = null,
+    DateTimeOffset? NextFireAt = null);
+
+/// <summary>A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.</summary>
+public sealed record ScheduleDiscoveryPageV1(
+    long SchemaVersion,
+    string Service,
+    string Tenant,
+    ScheduleDescriptorV1[] Items,
+    string? Cursor = null);
+
+/// <summary>Select one named calendar or request a bounded ordinal page in the approved tenant and service.</summary>
+public sealed record ScheduleDiscoveryQueryV1(
+    long SchemaVersion,
+    string Service,
+    string Tenant,
+    string? Name = null,
+    long? Limit = null,
+    string? Cursor = null);
 
 /// <summary>A schedule operation scoped to the service, authenticated tenant and calendar.</summary>
 /// <summary>Allowed ScheduleOperatorActionV1 wire values.</summary>
@@ -833,7 +874,11 @@ public sealed record ScheduleOperatorRequestV1(
 [JsonSerializable(typeof(OutcomeKindV1))]
 [JsonSerializable(typeof(ReceiptV1))]
 [JsonSerializable(typeof(RoleBindingV1))]
+[JsonSerializable(typeof(ScheduleCadenceV1))]
 [JsonSerializable(typeof(ScheduleChangeV1))]
+[JsonSerializable(typeof(ScheduleDescriptorV1))]
+[JsonSerializable(typeof(ScheduleDiscoveryPageV1))]
+[JsonSerializable(typeof(ScheduleDiscoveryQueryV1))]
 [JsonSerializable(typeof(ScheduleOperatorActionV1))]
 [JsonSerializable(typeof(ScheduleOperatorReceiptV1))]
 [JsonSerializable(typeof(ScheduleOperatorRequestV1))]

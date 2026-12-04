@@ -4,7 +4,7 @@ using Strategos.Services.Scheduling;
 namespace Strategos.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
-public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive
+public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive
 {
     private readonly Lock gate = new();
     private readonly WorkflowScheduleLimits limits;
@@ -98,7 +98,9 @@ public sealed class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, 
                     return ValueTask.FromResult(rejection);
                 }
 
-                proposed = proposed with { Lifecycle = current.State.Lifecycle };
+                var scope = schedule.Scope;
+                var prior = this.DiscoverLocked(scope.Service, scope.Tenant, scope.Key, null, 1).Single();
+                proposed = proposed with { Lifecycle = current.State.Lifecycle, PreviousGenerationCheckpoint = prior.LastFiredAt };
             }
 
             if (exists)

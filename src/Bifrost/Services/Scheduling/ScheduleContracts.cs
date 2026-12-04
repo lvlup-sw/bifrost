@@ -60,6 +60,10 @@ public sealed record ScheduleSweepWindow(
 /// <summary>The durable or in-memory state needed to resume the exact calendar.</summary>
 public sealed record WorkflowScheduleState(WorkflowSchedule Schedule, DateTimeOffset? NextAt, ScheduleSweepWindow? Window = null)
 {
+    /// <summary>The last acknowledged fire carried forward by an in-place cadence replacement.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? PreviousGenerationCheckpoint { get; init; }
+
     /// <summary>The current lifecycle of the calendar.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public ScheduleLifecycle Lifecycle { get; init; }

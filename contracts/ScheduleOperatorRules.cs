@@ -21,6 +21,12 @@ public static class ScheduleOperatorRules
                 command.After is null && command.Limit is null && command.HistoryId is null);
     }
 
+    /// <summary>Validates an exact lookup or a bounded directory seek.</summary>
+    public static bool IsValidDiscovery(ScheduleDiscoveryQueryV1 query) =>
+        query.SchemaVersion == 1 && Identifier(query.Service) && Identifier(query.Tenant) &&
+        (query.Name is not null ? Identifier(query.Name) && query.Cursor is null && query.Limit is null :
+            query.Limit is not (< 1 or > 100) && (query.Cursor is null or { Length: > 0 and <= 2048 }));
+
     private static bool Identifier(string? value) => value is { Length: > 0 and <= 128 } &&
         char.IsAsciiLetterOrDigit(value[0]) && value.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or ':' or '-');
 

@@ -16,6 +16,10 @@ public interface IScheduleOperatorAccess
     /// <summary>Returns the current grant for this actor and operation, including the requested version.</summary>
     ValueTask<bool> AllowsAsync(JobHttpPrincipal actor, ScheduleScope scope, ScheduleOperatorRequestV1 command, CancellationToken cancellationToken);
 
+    /// <summary>Permits enumeration of this exact directory. Each returned calendar also requires its current state-read grant.</summary>
+    ValueTask<bool> AllowsListingAsync(JobHttpPrincipal actor, string service, string tenant, CancellationToken cancellationToken) =>
+        ValueTask.FromResult(false);
+
     /// <summary>Resolves a host-approved, compiled calendar definition for the exact authorized address and generation.</summary>
     ValueTask<WorkflowSchedule?> FindDefinitionAsync(ScheduleScope scope, long generation, CancellationToken cancellationToken);
 }
@@ -28,6 +32,7 @@ public static partial class JobHttpEndpoints
         where TAccess : class, IScheduleOperatorAccess
     {
         services.AddAuthorization();
+        services.AddDataProtection();
         services.TryAddScoped<IScheduleOperatorAccess, TAccess>();
         services.TryAddSingleton<IJobHttpPrincipalResolver, JobHttpClaimsResolver>();
         services.TryAddSingleton(_ => new LocalScheduleEventLog(1024));
@@ -35,8 +40,13 @@ public static partial class JobHttpEndpoints
     }
 
     /// <summary>Maps schedule commands for an explicitly configured operator and schedule journal.</summary>
-    public static IEndpointConventionBuilder MapBifrostScheduleOperator(this IEndpointRouteBuilder endpoints) =>
-        endpoints.MapPost("/bifrost/v1/schedules/operate", RunScheduleOperatorAsync).RequireAuthorization();
+    public static IEndpointConventionBuilder MapBifrostScheduleOperator(this IEndpointRouteBuilder endpoints)
+    {
+        var group = endpoints.MapGroup("/bifrost/v1/schedules").RequireAuthorization();
+        group.MapPost("/operate", RunScheduleOperatorAsync);
+        group.MapPost("/discover", RunScheduleDiscoveryAsync);
+        return group;
+    }
 
     private static async Task RunScheduleOperatorAsync(HttpContext context)
     {

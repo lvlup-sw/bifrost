@@ -533,6 +533,19 @@ export interface RoleBindingV1 {
   readonly outputSchema: Identifier;
 }
 
+export interface ScheduleCadenceV1 {
+  readonly kind: string;
+  readonly timeZone: string;
+  readonly cron?: string;
+  readonly interval?: string;
+  readonly at?: UtcInstant;
+  readonly jitterFraction?: string;
+  readonly minimumSpacing?: string;
+  readonly registrationId?: string;
+  readonly registrationVersion?: SequenceNumber;
+  readonly payloadJson?: string;
+}
+
 export interface ScheduleChangeV1 {
   readonly sequence: SequenceNumber;
   readonly kind: string;
@@ -544,6 +557,34 @@ export interface ScheduleChangeV1 {
   readonly disposition?: string;
   readonly missedCount?: NonnegativeInteger;
   readonly missedPolicy?: string;
+}
+
+export interface ScheduleDescriptorV1 {
+  readonly name: string;
+  readonly state: string;
+  readonly cadence: ScheduleCadenceV1;
+  readonly isRunning: boolean;
+  readonly generation: SequenceNumber;
+  readonly revision: NonnegativeInteger;
+  readonly lastFiredAt?: UtcInstant;
+  readonly nextFireAt?: UtcInstant;
+}
+
+export interface ScheduleDiscoveryPageV1 {
+  readonly schemaVersion: 1;
+  readonly service: string;
+  readonly tenant: string;
+  readonly items: ReadonlyArray<ScheduleDescriptorV1>;
+  readonly cursor?: string;
+}
+
+export interface ScheduleDiscoveryQueryV1 {
+  readonly schemaVersion: 1;
+  readonly service: string;
+  readonly tenant: string;
+  readonly name?: string;
+  readonly limit?: SequenceNumber;
+  readonly cursor?: string;
 }
 
 export type ScheduleOperatorActionV1 = "register" | "replace" | "pause" | "resume" | "remove" | "trigger" | "state" | "occurrence" | "history";
@@ -657,7 +698,11 @@ export interface WireTypes {
   readonly OutcomeKindV1: OutcomeKindV1;
   readonly ReceiptV1: ReceiptV1;
   readonly RoleBindingV1: RoleBindingV1;
+  readonly ScheduleCadenceV1: ScheduleCadenceV1;
   readonly ScheduleChangeV1: ScheduleChangeV1;
+  readonly ScheduleDescriptorV1: ScheduleDescriptorV1;
+  readonly ScheduleDiscoveryPageV1: ScheduleDiscoveryPageV1;
+  readonly ScheduleDiscoveryQueryV1: ScheduleDiscoveryQueryV1;
   readonly ScheduleOperatorActionV1: ScheduleOperatorActionV1;
   readonly ScheduleOperatorReceiptV1: ScheduleOperatorReceiptV1;
   readonly ScheduleOperatorRequestV1: ScheduleOperatorRequestV1;
@@ -728,7 +773,11 @@ export const schemaIds = {
   OutcomeKindV1: "https://schemas.lvlup.software/bifrost/v1/OutcomeKindV1.json",
   ReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ReceiptV1.json",
   RoleBindingV1: "https://schemas.lvlup.software/bifrost/v1/RoleBindingV1.json",
+  ScheduleCadenceV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleCadenceV1.json",
   ScheduleChangeV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json",
+  ScheduleDescriptorV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDescriptorV1.json",
+  ScheduleDiscoveryPageV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryPageV1.json",
+  ScheduleDiscoveryQueryV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryQueryV1.json",
   ScheduleOperatorActionV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
   ScheduleOperatorReceiptV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorReceiptV1.json",
   ScheduleOperatorRequestV1: "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorRequestV1.json",
@@ -2897,6 +2946,49 @@ export const schemaDocuments = {
     "description": "Portable named binding. The selected role receives only bindings it needs.",
     "additionalProperties": false
   },
+  "ScheduleCadenceV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleCadenceV1.json",
+    "type": "object",
+    "properties": {
+      "kind": {
+        "type": "string"
+      },
+      "timeZone": {
+        "type": "string"
+      },
+      "cron": {
+        "type": "string"
+      },
+      "interval": {
+        "type": "string"
+      },
+      "at": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "jitterFraction": {
+        "type": "string"
+      },
+      "minimumSpacing": {
+        "type": "string"
+      },
+      "registrationId": {
+        "type": "string"
+      },
+      "registrationVersion": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "payloadJson": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "kind",
+      "timeZone"
+    ],
+    "description": "The exact installed calendar cadence. Durations use the invariant .NET constant duration format.",
+    "additionalProperties": false
+  },
   "ScheduleChangeV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleChangeV1.json",
@@ -2941,6 +3033,115 @@ export const schemaDocuments = {
       "revision"
     ],
     "description": "A committed schedule change in the exact calendar's revision sequence.",
+    "additionalProperties": false
+  },
+  "ScheduleDescriptorV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleDescriptorV1.json",
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string"
+      },
+      "state": {
+        "type": "string"
+      },
+      "cadence": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleCadenceV1.json"
+      },
+      "isRunning": {
+        "type": "boolean"
+      },
+      "generation": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "revision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/NonnegativeInteger.json"
+      },
+      "lastFiredAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      },
+      "nextFireAt": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/UtcInstant.json"
+      }
+    },
+    "required": [
+      "name",
+      "state",
+      "cadence",
+      "isRunning",
+      "generation",
+      "revision"
+    ],
+    "description": "A snapshot of one discoverable calendar with its acknowledged occurrence checkpoint.",
+    "additionalProperties": false
+  },
+  "ScheduleDiscoveryPageV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryPageV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "service": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "items": {
+        "type": "array",
+        "items": {
+          "$ref": "https://schemas.lvlup.software/bifrost/v1/ScheduleDescriptorV1.json"
+        },
+        "maxItems": 100
+      },
+      "cursor": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "service",
+      "tenant",
+      "items"
+    ],
+    "description": "A bounded page of authorized calendar descriptors. The opaque continuation is exclusive.",
+    "additionalProperties": false
+  },
+  "ScheduleDiscoveryQueryV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleDiscoveryQueryV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "service": {
+        "type": "string"
+      },
+      "tenant": {
+        "type": "string"
+      },
+      "name": {
+        "type": "string"
+      },
+      "limit": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      },
+      "cursor": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "service",
+      "tenant"
+    ],
+    "description": "Select one named calendar or request a bounded ordinal page in the approved tenant and service.",
     "additionalProperties": false
   },
   "ScheduleOperatorActionV1": {
