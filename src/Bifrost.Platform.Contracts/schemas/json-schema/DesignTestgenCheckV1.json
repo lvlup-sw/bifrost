@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTestgenCheckV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "testgen",
+            "description": "The check is a testgen table."
+        },
+        "domain": {
+            "$ref": "RecordUnknown.json",
+            "description": "The typed domain of the inputs, as an open JSON object. Remit's testgen\nowns the schema of a domain, so this contract does not restate it."
+        },
+        "cases": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignTestgenCaseV1.json"
+            },
+            "description": "The approved table of cases. The digest of the design covers it."
+        }
+    },
+    "required": [
+        "kind",
+        "domain",
+        "cases"
+    ],
+    "description": "A check that Remit's testgen emits from a typed domain and a table of\napproved cases. The `propertyRef` of the testgen request is the reference of\nthe decision.",
+    "additionalProperties": false
+}

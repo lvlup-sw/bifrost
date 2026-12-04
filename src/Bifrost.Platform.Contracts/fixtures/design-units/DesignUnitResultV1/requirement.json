@@ -1,0 +1,12 @@
+{
+  "kind": "requirement",
+  "reference": "ask-step#DR-4@2",
+  "batchId": "batch-7",
+  "evidence": [
+    {
+      "kind": "test",
+      "ref": "tests/verbs/prepare/bind-knowledge.test.ts"
+    }
+  ],
+  "integrationTip": "306a967f976ebd7de25d9e0aa1cf499e8b6d4928"
+}

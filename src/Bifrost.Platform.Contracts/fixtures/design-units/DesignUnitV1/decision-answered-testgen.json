@@ -1,0 +1,41 @@
+{
+  "kind": "decision",
+  "reference": "inbox-badge#D-2@1",
+  "feature": "inbox-badge",
+  "id": "D-2",
+  "designVersion": 1,
+  "title": "What does the badge show for a count of 100 or more?",
+  "text": "The badge shows a short label for a large count.",
+  "digest": "sha256:11653c6e221e5dd28f6ff8f3c50731b4f1fc3dd2ab80005349e8d895602c06d4",
+  "status": "answered",
+  "question": "What does the badge show for a count of 100 or more?",
+  "default": "The exact count",
+  "appliesTo": [
+    "inbox-badge#DR-1@1",
+    "inbox-badge#T-02@1"
+  ],
+  "round": 1,
+  "check": {
+    "kind": "testgen",
+    "domain": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "cases": [
+      {
+        "input": 0,
+        "expected": "0"
+      },
+      {
+        "input": 99,
+        "expected": "99"
+      },
+      {
+        "input": 100,
+        "expected": "99+"
+      }
+    ]
+  },
+  "answer": "99+"
+}

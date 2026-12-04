@@ -1,0 +1,12 @@
+{
+  "kind": "decision",
+  "reference": "ask-step#D-3@2",
+  "batchId": "batch-7",
+  "level": "chosen",
+  "choices": [
+    {
+      "decision": "ask-step#D-3@2",
+      "statement": "The receipt names each decision that did not fit in a list unboundDecisions."
+    }
+  ]
+}

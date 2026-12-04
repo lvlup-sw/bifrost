@@ -522,8 +522,17 @@ public static class RecordEmitter
             .Where(p => (doc.Closed && p.ConstValue is not null)
                 || (p.MinLength is not null && !(p.MinLength <= 1 && p.Pattern == ContainsNonWhitespacePattern)))
             .ToList();
+
+        // A list of strings lowers the same two item constraints that a single
+        // string member does: the non-blank pattern and minLength. The item
+        // schema is inline or a named constrained scalar.
+        var constrainedItemProperties = emitProps
+            .Select(property => (Property: property, Item: ItemStringConstraints(property, docs)))
+            .Where(item => item.Item.Pattern == ContainsNonWhitespacePattern || item.Item.MinLength is not null)
+            .ToList();
         var requiresValidation = validatedReferenceProperties.Count > 0
-            || nonWhitespaceProperties.Count > 0 || constrainedProperties.Count > 0;
+            || nonWhitespaceProperties.Count > 0 || constrainedProperties.Count > 0
+            || constrainedItemProperties.Count > 0;
 
         if (doc.Closed)
         {
@@ -566,6 +575,14 @@ public static class RecordEmitter
             {
                 sb.AppendLine("    public string? EnumTypeName { get; init => field = value ?? throw new global::System.Text.Json.JsonException(\"enumTypeName must be a string.\"); }");
                 continue;
+            }
+
+            // A required member whose schema is empty admits any JSON value,
+            // null included. It must be written even when null, or the
+            // null-omitting canonical options would drop a required key.
+            if (prop.Required && prop.IsAnyValue)
+            {
+                sb.AppendLine("    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]");
             }
 
             sb.Append("    public ").Append(clrType).Append(' ').Append(propName)
@@ -636,7 +653,25 @@ public static class RecordEmitter
                 }
             }
 
-            if (doc.TypeName == "ActionPropertyReferenceV1")
+            foreach (var (property, item) in constrainedItemProperties)
+            {
+                var name = ToPascalCase(property.WireName);
+                var wire = doc.TypeName + "." + property.WireName;
+                if (item.Pattern == ContainsNonWhitespacePattern)
+                {
+                    sb.Append("        global::Strategos.Contracts.ContractJsonValidation.RequireNonWhitespaceElements(")
+                        .Append(name).Append(", \"").Append(wire).AppendLine("\");");
+                }
+
+                if (item.MinLength is not null && !(item.MinLength <= 1 && item.Pattern == ContainsNonWhitespacePattern))
+                {
+                    sb.Append("        global::Strategos.Contracts.ContractJsonValidation.RequireElementMinLength(")
+                        .Append(name).Append(", ").Append(item.MinLength.Value.ToString(CultureInfo.InvariantCulture))
+                        .Append(", \"").Append(wire).AppendLine("\");");
+                }
+            }
+
+            if (string.Equals(doc.TypeName, "ActionPropertyReferenceV1", StringComparison.Ordinal))
             {
                 sb.AppendLine(
                     "        global::Strategos.Contracts.ContractJsonValidation.RequireEnumTypeName("
@@ -667,6 +702,14 @@ public static class RecordEmitter
     {
         isEnum = false;
         string clr;
+
+        // The empty schema `{}` admits every JSON value, null included, so the
+        // member is a nullable payload whether or not the key is required.
+        if (prop.IsAnyValue)
+        {
+            isReference = false;
+            return "object?";
+        }
 
         if (prop.IsArray)
         {
@@ -739,6 +782,34 @@ public static class RecordEmitter
 
         // Open object / scalar alias / unknown ref: an opaque payload.
         return "object";
+    }
+
+    /// <summary>
+    /// The <c>pattern</c> and <c>minLength</c> of the string items of a list
+    /// member, read from an inline item schema or from the named scalar that the
+    /// items reference. Both are null when the member is not a list of strings.
+    /// </summary>
+    private static (string? Pattern, int? MinLength) ItemStringConstraints(
+        PropertyInfo property,
+        IReadOnlyDictionary<string, SchemaDoc> docs)
+    {
+        if (!property.IsArray)
+        {
+            return (null, null);
+        }
+
+        if (property.ItemRef is not null)
+        {
+            return docs.TryGetValue(property.ItemRef, out var item)
+                && item.Kind == SchemaKind.OpenObjectOrScalar
+                && item.UnderlyingScalarType == "string"
+                    ? (item.ScalarPattern, item.ScalarMinLength)
+                    : (null, null);
+        }
+
+        return property.ItemScalarType == "string"
+            ? (property.ItemPattern, property.ItemMinLength)
+            : (null, null);
     }
 
     private static bool IsReferenceProperty(
@@ -848,10 +919,22 @@ public static class RecordEmitter
         /// <summary>JSON scalar type of the array items, if not a ref.</summary>
         public string? ItemScalarType { get; init; }
 
+        /// <summary>JSON Schema <c>pattern</c> of inline string items, if any.</summary>
+        public string? ItemPattern { get; init; }
+
+        /// <summary>JSON Schema <c>minLength</c> of inline string items, if any.</summary>
+        public int? ItemMinLength { get; init; }
+
         /// <summary>JSON Schema <c>pattern</c> for a string property.</summary>
         public string? Pattern { get; init; }
 
         public int? MinLength { get; init; }
+
+        /// <summary>
+        /// True when the property schema is empty (<c>{}</c>, a TypeSpec <c>unknown</c>):
+        /// it admits any JSON value, including null.
+        /// </summary>
+        public bool IsAnyValue { get; init; }
     }
 
     /// <summary>A classified JSON Schema document.</summary>
@@ -891,6 +974,12 @@ public static class RecordEmitter
         /// another schema references them.
         /// </summary>
         public string? UnderlyingScalarType { get; init; }
+
+        /// <summary>The <c>pattern</c> of a named string scalar, if any.</summary>
+        public string? ScalarPattern { get; init; }
+
+        /// <summary>The <c>minLength</c> of a named string scalar, if any.</summary>
+        public int? ScalarMinLength { get; init; }
 
         public static SchemaDoc Classify(string fileName, JsonElement root)
         {
@@ -992,6 +1081,11 @@ public static class RecordEmitter
                 MapValueScalar = mapValueScalar,
                 MapValueRef = ReadMapValueRef(root),
                 UnderlyingScalarType = underlyingScalarType,
+                ScalarPattern = underlyingScalarType is null ? null : ReadPattern(root),
+                ScalarMinLength = underlyingScalarType is not null
+                    && root.TryGetProperty("minLength", out var scalarLength)
+                        ? scalarLength.GetInt32()
+                        : null,
             };
         }
 
@@ -1042,6 +1136,8 @@ public static class RecordEmitter
             {
                 string? itemRef = null;
                 string? itemScalar = null;
+                string? itemPattern = null;
+                int? itemMinLength = null;
                 if (prop.TryGetProperty("items", out var items))
                 {
                     if (items.TryGetProperty("$ref", out var iref))
@@ -1051,6 +1147,8 @@ public static class RecordEmitter
                     else if (items.TryGetProperty("type", out var itype))
                     {
                         itemScalar = itype.GetString();
+                        itemPattern = ReadPattern(items);
+                        itemMinLength = items.TryGetProperty("minLength", out var itemLength) ? itemLength.GetInt32() : null;
                     }
                 }
 
@@ -1062,6 +1160,8 @@ public static class RecordEmitter
                     IsArray = true,
                     ItemRef = itemRef,
                     ItemScalarType = itemScalar,
+                    ItemPattern = itemPattern,
+                    ItemMinLength = itemMinLength,
                 };
             }
 
@@ -1093,12 +1193,20 @@ public static class RecordEmitter
                 WireName = wireName,
                 Description = description,
                 Required = required,
+                IsAnyValue = IsEmptySchema(prop),
                 ScalarType = scalar,
                 ConstValue = constValue,
                 Pattern = ReadPattern(prop),
                 MinLength = prop.TryGetProperty("minLength", out var length) ? length.GetInt32() : null,
             };
         }
+
+        /// <summary>
+        /// True when a property schema carries no assertion keyword: only
+        /// annotations such as <c>description</c>, so any JSON value validates.
+        /// </summary>
+        private static bool IsEmptySchema(JsonElement schema) =>
+            !schema.EnumerateObject().Any(member => member.Name is not ("description" or "title" or "default" or "format"));
 
         private static string? ReadPattern(JsonElement schema) =>
             schema.TryGetProperty("pattern", out var pattern)

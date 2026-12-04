@@ -1,0 +1,66 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTaskResultV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "task",
+            "description": "The result is of a task."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the settle batch that produced the result."
+        },
+        "status": {
+            "$ref": "DesignTaskClaimStatusV1.json",
+            "description": "The status of the claim of the task."
+        },
+        "evidence": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignEvidenceV1.json"
+            },
+            "description": "The evidence of the claim. Empty when the claim has none."
+        },
+        "verification": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignVerificationV1.json"
+            },
+            "description": "The verification results of the task. Empty when no verification ran."
+        },
+        "integrationTip": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
+            "description": "The integration tip that the settlement observed. Omitted when the\nsettlement observed none, for example when the compiler or the settlement\ncontract of the capsule has no integration, or when the batch accepted no\ntask."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "Each choice that the agent stated in the claim. Empty when it stated none."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "batchId",
+        "status",
+        "evidence",
+        "verification",
+        "choices"
+    ],
+    "description": "The result of a task: what settle holds for its claim.",
+    "additionalProperties": false
+}

@@ -1,0 +1,48 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignSettledUnderDecisionResultV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "decision",
+            "description": "The result is of a decision."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the settle batch that produced the result."
+        },
+        "level": {
+            "type": "string",
+            "const": "settled-under",
+            "description": "The tasks of the decision settled while the decision was bound."
+        },
+        "checkNote": {
+            "$ref": "DesignCheckNoteV1.json",
+            "description": "The note on the check of the decision. Omitted when the decision has no\ncheck. The result does not hold the decision, so the schema does not\ncheck that rule."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "The choices that the agent stated under a delegated decision. Omitted\nwhen the agent stated none or the decision was not delegated."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "batchId",
+        "level"
+    ],
+    "description": "The result of a decision whose tasks settled while the decision was bound.\nA decision with a check is `settled-under` only when the check passed on\nboth trees (DR-11), and then the result carries that note.",
+    "additionalProperties": false
+}

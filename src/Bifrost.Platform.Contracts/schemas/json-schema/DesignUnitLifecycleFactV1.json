@@ -1,0 +1,23 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleFactV1.json",
+    "type": "object",
+    "properties": {
+        "name": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The name of the fact, for example `unit.pinned` or `tasks.count`."
+        },
+        "scalarKind": {
+            "$ref": "ActionPredicateScalarKindV1.json",
+            "description": "The scalar kind of the fact. The table uses only `boolean` and `integer`:\na guard compares a fact with a boolean or an integer literal."
+        }
+    },
+    "required": [
+        "name",
+        "scalarKind"
+    ],
+    "description": "One fact of a design unit at one ledger row, as a guard of the lifecycle\ntable reads it. The guards compare facts by `name`, and `scalarKind` is the\nkind that each comparison of the fact declares.",
+    "additionalProperties": false
+}

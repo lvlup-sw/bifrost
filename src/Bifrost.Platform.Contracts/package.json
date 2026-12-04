@@ -14,6 +14,7 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./design-units/*.json": "./dist/design-units/*.json",
     "./*": {
       "types": "./dist/*.d.ts",
       "default": "./dist/*.js"
@@ -32,9 +33,11 @@
     "schema-diff": "node ../../scripts/contracts-schema-diff.mjs",
     "emit:zod": "node scripts/emit-zod.mjs",
     "check:zod": "tsc --project tsconfig.typecheck.json",
-    "build:package": "tsc --project tsconfig.build.json",
+    "build:package": "tsc --project tsconfig.build.json && node scripts/pack-design-units.mjs",
     "prepack": "npm run build:package && node -e \"require('node:fs').copyFileSync('../../LICENSE', 'dist/LICENSE')\"",
-    "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs"
+    "check:invariants": "npm run build:package && node scripts/verify-invariant-conformance.mjs",
+    "check:design-units": "npm run build:package && node scripts/verify-design-unit-conformance.mjs && node scripts/verify-published-data.mjs",
+    "check:design-units:package": "node scripts/verify-design-unit-package.mjs"
   },
   "peerDependencies": {
     "zod": "^4.4.3"

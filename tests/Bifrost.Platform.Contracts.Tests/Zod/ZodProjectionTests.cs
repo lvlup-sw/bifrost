@@ -24,9 +24,16 @@ public sealed class ZodProjectionTests
         RepoLayout.ContractsProjectDir, "schemas", "json-schema");
 
     /// <summary>
-    /// One module per emitted schema, plus the reference runtime and the barrel.
-    /// A missing module is a consumer that cannot import a shape the contract
-    /// declares; an extra one is an orphan the emitter failed to stale-clean.
+    /// The published data modules of <c>scripts/published-data.mjs</c>. Each one
+    /// exports a constant, not a schema.
+    /// </summary>
+    private static readonly string[] DataModules = ["DesignUnitLifecycle"];
+
+    /// <summary>
+    /// One module per emitted schema, plus the reference runtime, the barrel and
+    /// the published data modules. A missing module is a consumer that cannot
+    /// import a shape the contract declares; an extra one is an orphan the
+    /// emitter failed to stale-clean.
     /// </summary>
     [Test]
     [NotInParallel("tsp-compile")]
@@ -46,8 +53,14 @@ public sealed class ZodProjectionTests
         await Assert.That(modules).Contains("index")
             .Because("consumers import the barrel, not 185 module paths.");
 
+        foreach (var data in DataModules)
+        {
+            await Assert.That(modules).Contains(data)
+                .Because($"the published data module {data} is emitted beside the schemas.");
+        }
+
         var schemaModules = modules
-            .Where(name => name is not ("_references" or "index"))
+            .Where(name => name is not ("_references" or "index") && !DataModules.Contains(name))
             .ToArray();
         await Assert.That(schemaModules).IsEquivalentTo(schemas)
             .Because("every emitted JSON Schema has exactly one Zod module, and no module outlives its schema.");

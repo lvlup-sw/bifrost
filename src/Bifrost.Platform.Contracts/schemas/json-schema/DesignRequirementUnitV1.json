@@ -1,0 +1,71 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignRequirementUnitV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "requirement",
+            "description": "The unit is a requirement."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The identity of the unit: `<feature>#<id>@<design version>`, for example\n`ask-step#DR-3@2`. Always carries the version. A reference with no version\n(\"the newest one\") is a query form of Remit and never a stored value.\n\nIt must agree with `feature`, `id` and `designVersion`. The schema does\nnot check that agreement."
+        },
+        "feature": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The feature (workflow) the design belongs to, for example `ask-step`."
+        },
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the unit inside its design, for example `DR-3` or `T-04`."
+        },
+        "designVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "The design version that holds this text: the revision counter of the feature, from 1."
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The heading of a requirement or a section, the title of a task, the\nquestion of a decision. Nobody writes a summary."
+        },
+        "text": {
+            "type": "string",
+            "description": "The text of the unit that the person approved. Can be empty, for a section with only a heading."
+        },
+        "digest": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Digest of the unit as Remit stores it: `sha256:` and 64 lowercase hex digits."
+        },
+        "supersedes": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitReferenceV1.json"
+            },
+            "description": "The units of an earlier workflow that this unit replaces, as unit\nreferences. Omitted when it replaces none. The same links are also\n`supersedes` links in `DesignUnitLinkV1`."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "feature",
+        "id",
+        "designVersion",
+        "title",
+        "text",
+        "digest"
+    ],
+    "description": "A requirement of the design.",
+    "additionalProperties": false
+}

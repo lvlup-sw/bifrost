@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTouchesLinkV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "touches",
+            "description": "The name of the link."
+        },
+        "from": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the task that touches the file."
+        },
+        "to": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The repository path, relative to the repository root."
+        }
+    },
+    "required": [
+        "kind",
+        "from",
+        "to"
+    ],
+    "description": "A task touches a file: `from` is the task, `to` is a repository path.",
+    "additionalProperties": false
+}

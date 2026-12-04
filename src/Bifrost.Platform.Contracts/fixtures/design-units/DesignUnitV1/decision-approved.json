@@ -1,0 +1,17 @@
+{
+  "kind": "decision",
+  "reference": "ask-step#D-1@2",
+  "feature": "ask-step",
+  "id": "D-1",
+  "designVersion": 2,
+  "title": "How many points can one ask hold?",
+  "text": "The ask lists at most this many points before the digest.",
+  "digest": "sha256:4b192e3e37d2dff3c8822f68e23fe7c4bdf806777b059439fdd59407c550319b",
+  "status": "approved",
+  "question": "How many points can one ask hold?",
+  "default": "12",
+  "appliesTo": [
+    "ask-step#DR-1@2"
+  ],
+  "round": 1
+}

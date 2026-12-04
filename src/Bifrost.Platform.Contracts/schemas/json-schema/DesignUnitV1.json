@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitV1.json",
+    "oneOf": [
+        {
+            "$ref": "DesignRequirementUnitV1.json"
+        },
+        {
+            "$ref": "DesignTaskUnitV1.json"
+        },
+        {
+            "$ref": "DesignSectionUnitV1.json"
+        },
+        {
+            "$ref": "DesignApprovedDecisionUnitV1.json"
+        },
+        {
+            "$ref": "DesignAnsweredDecisionUnitV1.json"
+        },
+        {
+            "$ref": "DesignDelegatedDecisionUnitV1.json"
+        }
+    ],
+    "description": "One design unit (DR-3): a requirement, a task, a section, or a decision in\none of its three statuses.\n\nThe arms are closed and disjoint on `kind` and, for a decision, `status`.\nSo only a task has `touches`, only a decision has the decision fields, and\nonly an `answered` decision has `answer`, which it must have."
+}

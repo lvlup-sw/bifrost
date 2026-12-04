@@ -1,0 +1,10 @@
+{
+  "kind": "decision",
+  "reference": "inbox-badge#D-2@1",
+  "batchId": "batch-3",
+  "level": "verified",
+  "baseCommit": "1405df66cbe219b0bf6355bc3d60361a8376b6b4",
+  "baseOutcome": "failed",
+  "finalCommit": "306a967f976ebd7de25d9e0aa1cf499e8b6d4928",
+  "finalOutcome": "passed"
+}

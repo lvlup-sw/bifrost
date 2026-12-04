@@ -1,0 +1,45 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignChosenDecisionResultV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "decision",
+            "description": "The result is of a decision."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the settle batch that produced the result."
+        },
+        "level": {
+            "type": "string",
+            "const": "chosen",
+            "description": "The point was delegated, and the result holds what the agent chose."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "The choices that the agent stated under the decision."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "batchId",
+        "level",
+        "choices"
+    ],
+    "description": "The result of a delegated decision: what the agent chose.",
+    "additionalProperties": false
+}

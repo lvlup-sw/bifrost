@@ -1,0 +1,10 @@
+{
+  "reference": "ask-step#DR-4@2",
+  "state": "settled",
+  "trigger": {
+    "streamId": "ask-step",
+    "sequence": 418,
+    "eventType": "execution.settled"
+  },
+  "timestamp": "2026-12-03T14:22:05Z"
+}

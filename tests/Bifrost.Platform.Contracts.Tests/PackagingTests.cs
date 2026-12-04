@@ -93,6 +93,7 @@ public class PackagingTests
         using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
+        await Assert.That(expectedVersion).IsEqualTo("0.19.0");
 
         await EnsureFixturesExportedAsync();
 
@@ -195,6 +196,19 @@ public class PackagingTests
                 && e.EndsWith("/ProofCatalogV1.json", StringComparison.Ordinal))
                 .Because("the #204 portable proof manifest root must be embedded.");
 
+            // 0.19.0 — the four design unit roots (DR-3) and the lifecycle table
+            // root ship with the other schemas. The corpus and the table itself
+            // ship in the npm package only (NpmPackageParityTests).
+            foreach (var root in new[]
+            {
+                "DesignUnitV1", "DesignUnitLinkV1", "DesignUnitStateV1", "DesignUnitResultV1", "DesignUnitLifecycleV1",
+            })
+            {
+                await Assert.That(entries).Contains(schemaPath + "json-schema/" + root + ".json")
+                    .Because($"the design unit root {root} must be embedded.");
+            }
+
+            // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
             var fixtureEntries = entries
                 .Where(e => e.StartsWith("contentFiles/any/any/fixtures/", StringComparison.Ordinal)
                     && e.EndsWith(".json", StringComparison.Ordinal))

@@ -164,6 +164,184 @@ separate from the workflow builder fixtures. Source revisions and the three-key 
 migration are recorded in `fixtures/invariants/manifest.json`. Remit implementation
 is tracked in consumer issue #1902.
 
+## Design units (0.19.0)
+
+Remit writes these four roots at prepare and settle (DR-3 of "Design units in Remit"). The
+field names follow the ontology descriptors: a unit has a `kind`, its references to other
+units are links, and its state is a lifecycle state set by a trigger event.
+
+| Root | Arms |
+|---|---|
+| `DesignUnitV1` | requirement, task, section, and a decision that is `approved`, `answered` or `delegated` |
+| `DesignUnitLinkV1` | `implements`, `appliesTo`, `supersedes`, `touches` |
+| `DesignUnitStateV1` | one record: reference, lifecycle state, trigger row, timestamp |
+| `DesignUnitResultV1` | task, requirement, and a decision at the `chosen`, `settled-under` or `verified` level |
+
+Each arm is closed, and the arms are disjoint on their `kind`, `status` and `level`
+constants. So only a task has `touches`, only an `answered` decision has an `answer` and
+must have one, and a `verified` result must hold both commits and both outcomes. JSON
+Schema, the C# structural converters and the Zod unions all enforce this. A state's
+trigger names its ledger row by `streamId` and `sequence`, because the ledger numbers rows
+per stream. A choice names a decision unit by reference in `decision`, or keeps the
+capsule id of a delegated decision in `delegatedDecision`.
+
+The C# arm accepts some documents that JSON Schema and Zod reject. Each one is a
+`csharp: "accepts"` case in the corpus:
+
+- The C# emitter lowers the non-blank pattern and `minLength` on a string member and on
+  the items of a string list. It lowers no other pattern, so the reference grammar
+  (`<feature>#<id>@<design version>`) and the commit and digest patterns are not checked
+  on C#. A reference list item only has to be non-empty there.
+- The C# emitter lowers no numeric bound (`designVersion`, `round`, `sequence`).
+- A testgen `domain` is a C# `object`, so C# also reads an array, a string or a number
+  there.
+- C# reads an explicit `null` for an optional member as an absent member and does not
+  write it back. The corpus lists such members in `csharpDrops`.
+
+`fixtures/design-units/` holds one example per arm and `cases.json`, which derives
+accepted and rejected variants from them, and from the lifecycle table (base
+`lifecycle.json`). `npm run check:design-units` and
+`DesignUnitCorpusTests` read the same normalized corpus. The test requires the C#
+re-serialization of each accepted case to equal the Zod output.
+
+### The lifecycle table
+
+`DesignUnitLifecycleV1` holds the lifecycle of a unit as data. The names follow the
+ontology lifecycle descriptors: `states` lists each state with `initial` and `terminal`,
+`facts` lists each fact of a unit that a guard reads, and `transitions` lists each
+transition with `from`, `to`, `trigger.eventType` and `guard`. A transition names one
+trigger event type, so two event types that cause the same change would be two
+transitions with the same `from` and `to`. The transition into the first state has no
+`from`.
+
+The table picks each state, by the rule "The lifecycle table picks each state" of the
+design (2026-12-04). A transition occurs when the unit is in `from` (has no state, for a
+transition with no `from`), a ledger row of the trigger event type commits, and the guard
+holds over the facts of the unit at that row. A fact that is absent admits no transition.
+For one state, one trigger and one set of facts, at most one guard holds. When no
+transition occurs, the state does not change, and a transition that the table does not
+hold does not occur. Remit's fold derives the facts and asks the table for the next
+state, and its evaluator of the stage guarantees runs the guards.
+
+Each fact is a `boolean` or an `integer`, of the `ActionPredicateScalarKindV1` vocabulary.
+The doc comment of `facts`, and so the JSON Schema description, gives the same meanings:
+
+| Fact | Scalar kind | Meaning |
+|---|---|---|
+| `unit.pinned` | `boolean` | The prepared row is the first row that pins this unit. |
+| `unit.textChanged` | `boolean` | The prepared row pins a later design version of the same workflow with other text for this unit. |
+| `unit.namedInSupersedes` | `boolean` | A unit of the prepared row names this unit in `supersedes`. |
+| `batch.reachedTasks` | `integer` | The tasks of the unit that the batch accepts or leaves unresolved. For a decision, an accepted task that states a choice for it also counts. |
+| `tasks.count` | `integer` | The tasks of the unit. |
+| `tasks.unresolved` | `integer` | The tasks of the unit that are unresolved after the row. |
+| `tasks.notSettled` | `integer` | The tasks of the unit that are not settled after the row. |
+
+The tasks of a task are the task itself. The tasks of a requirement are the tasks that
+implement it. The tasks of a decision are the tasks that it applies to, directly or
+through a requirement.
+
+| From | To | Trigger event type | Guard |
+|---|---|---|---|
+| (none) | `approved` | `workflow.prepared` | `unit.pinned` is true |
+| `approved`, `settled`, `unresolved` | `revised` | `workflow.prepared` | `unit.textChanged` is true and `unit.namedInSupersedes` is false |
+| `approved`, `settled`, `unresolved` | `superseded` | `workflow.prepared` | `unit.namedInSupersedes` is true |
+| `approved`, `unresolved` | `settled` | `execution.settled` | `batch.reachedTasks` is 1 or more, `tasks.count` is 1 or more, `tasks.notSettled` is 0 and `tasks.unresolved` is 0 |
+| `approved`, `settled` | `unresolved` | `execution.settled` | `batch.reachedTasks` is 1 or more and `tasks.unresolved` is 1 or more |
+
+`approved` is the initial state. `revised` and `superseded` are terminal. The row that
+sets `superseded` is in the stream of the later workflow. `design.revised`,
+`capsule.recompiled` and `deviation.decided` set no state. When one prepared row changes
+the text of a unit and also names it in `supersedes`, the unit is `superseded`, because
+the author named it.
+
+A guard is an `ActionPredicateV1`, the predicate language that `StepDefinition.completion`
+carries, as the bare predicate with no `expression` text. It uses only `all` and
+`property-comparison`. Each comparison compares one fact with a boolean literal or an
+integer literal, and its `property` names the fact with its declared `scalarKind`,
+`isNullable` false and no `enumTypeName`. An integer literal is a canonical base-10
+string: "is 1 or more" is `greater-than-or-equal` with `"1"`, and "is 0" is `equal` with
+`"0"`. A guard with one comparison is that `property-comparison` itself, the form to
+which the runtime model normalizes a conjunction of one operand. A guard with more
+comparisons is one `all` of them, in the order of the design table. Each predicate and
+literal object has `kind` as its first member, because the C# records read the
+polymorphic unions only with the discriminator first. Each `all`, comparison, property
+and literal holds only its declared members, and each fact is read by some guard.
+
+Where the design allows two readings, the table holds one, and the doc comment of
+`DesignUnitLifecycleV1` gives the design sentence for each:
+
+- Prepare sets `approved` when a unit first enters the ledger. A later capsule that holds
+  a `settled` or `unresolved` unit again, such as a repair capsule, does not set it back
+  to `approved`: "The state says what Remit verified at settle."
+- A state that prepare sets has the `workflow.prepared` row of the commit that pins the
+  capsule as its trigger, also when that commit holds `capsule.recompiled` (DR-4: "In
+  the commit that pins a capsule, prepare writes each unit of the design with its
+  intent, its relations and the state `approved`."). The fold reads the other three
+  event types, and none of them sets a state.
+- A `revised` or `superseded` unit is no longer live, so it has no outgoing transition.
+  A `superseded` unit whose text a later design version of its own workflow changes
+  stays `superseded`.
+
+The one source of the table is `Design/design-unit-lifecycle.json`. `emit-zod.mjs`
+emits it as the `DESIGN_UNIT_LIFECYCLE` constant, a frozen value with a read-only
+`DesignUnitLifecycleV1` type, and stops if the file does not satisfy the schema. The
+codegen guard keeps the constant equal to the file. The package build copies the file to
+`design-units/lifecycle.json`. The schema accepts any predicate as a guard and any scalar
+kind for a fact, so `scripts/design-unit-lifecycle.mjs` states the rules above, and
+`npm run check:design-units` applies them to the file and to the constant. The predicate
+models of the schema are open and the C# records drop a member that they do not know, so
+only these rules reject an extra member in a guard, such as an `expression` text.
+
+`DesignUnitLifecycleTests` reads the table with the C# record and checks it: each state
+once, one initial state, no transition out of a terminal state, each state example of the
+corpus allowed by some transition, and the same values, guards included, on the C# and
+Zod arms. It also requires the fact table, the transition table and the initial and
+terminal states above to restate the source, each meaning to equal the doc of `facts`,
+and each event type that this section says sets no state to trigger no transition.
+
+`DesignUnitLifecycleGuardTests` checks the facts and the guards against the design, and
+evaluates the guards: at most one transition holds for each state before, each trigger
+and each combination of the facts (each boolean true and false, each integer 0, 1, 2 and
+each literal of a guard with its two neighbours, which covers every integer), and each
+transition holds for some combination. It reads the raw JSON for extra members in a
+guard, and runs `scripts/design-unit-lifecycle.mjs` on a break of each of its rules.
+
+```ts
+import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";
+// or: import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/strategos-contracts/DesignUnitLifecycle";
+```
+
+### The corpus in the npm package
+
+The npm package ships the corpus at the stable path `design-units/`, resolvable by
+package specifier through the `exports` entry `./design-units/*.json`:
+
+| Specifier | Content |
+|---|---|
+| `@lvlup-sw/strategos-contracts/design-units/index.json` | the index |
+| `@lvlup-sw/strategos-contracts/design-units/<root>/<file>.json` | an example, as in `fixtures/design-units/` |
+| `@lvlup-sw/strategos-contracts/design-units/lifecycle.json` | the lifecycle table |
+| `@lvlup-sw/strategos-contracts/design-units/cases/<name>.json` | a case of `cases.json`, as a whole document |
+
+`index.json` has two lists. Each entry of `examples` has a `path` relative to the index
+and a `schema`: the root model name, which is also the JSON Schema file name and the Zod
+export name without the `Schema` suffix. Each example satisfies its schema. Each entry
+of `cases` has a `name`, a `path`, a `schema`, a `rule` and `valid`, the verdict of JSON
+Schema and the emitted Zod for that document. A reject case has `valid: false`, so the
+index never lists it as a document that satisfies its schema. The C# verdicts of the
+`csharp: "accepts"` cases are not in the index.
+
+```ts
+const index = JSON.parse(await readFile(new URL(
+  import.meta.resolve("@lvlup-sw/strategos-contracts/design-units/index.json")), "utf8"));
+```
+
+The package build (`npm run build:package`, also run by `npm pack`) writes the published
+copy and the index from the repository corpus, so neither is written by hand.
+`npm run check:design-units:package` installs the packed tarball outside the repository
+and reads each listed document by package specifier with the Zod schema it names.
+`DesignUnitCorpusTests` runs it. The NuGet package ships the schemas and not the corpus.
+
 ## Cross-product round-trip (T31, remit#1247)
 
 `scripts/cross-product-roundtrip.mjs` is the offline equivalence harness
@@ -191,10 +369,14 @@ remains for pointing the harness at an arbitrary Zod barrel.
 
 `scripts/emit-zod.mjs` reads the emitted JSON Schema and writes one Zod module
 per document into `Generated/zod/`, plus a barrel `index.ts` and the shared
-`_references.ts` runtime. The output is committed and diffed by the same
-codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
-CI. Distribution for GA is the existing `contracts-v*` git-tag channel that
-Remit already reads the schemas from; an npm package is a follow-up.
+`_references.ts` runtime. It also writes one module per published data document
+of `scripts/published-data.mjs`: a constant typed by its root model, emitted from
+a JSON file that must satisfy that model's schema (today `DESIGN_UNIT_LIFECYCLE`).
+The constant is frozen and its type is read-only. The output is committed and diffed by
+the same codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
+CI. The modules ship as the npm package `@lvlup-sw/strategos-contracts`, which
+`npm run build:package` builds into `dist/`. The `contracts-v*` git tag also carries the
+schemas.
 
 **The emitter is total.** Every JSON Schema keyword it meets is either lowered
 or an error. This matters more than it looks: every fixture in the conformance

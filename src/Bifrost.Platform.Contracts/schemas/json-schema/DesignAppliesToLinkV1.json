@@ -1,0 +1,31 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignAppliesToLinkV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "appliesTo",
+            "description": "The name of the link."
+        },
+        "from": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit that holds the link."
+        },
+        "to": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit that the link points to."
+        }
+    },
+    "required": [
+        "kind",
+        "from",
+        "to"
+    ],
+    "description": "A decision applies to a requirement or a task: `from` is the decision.",
+    "additionalProperties": false
+}

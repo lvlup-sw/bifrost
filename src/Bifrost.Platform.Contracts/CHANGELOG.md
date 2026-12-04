@@ -21,6 +21,90 @@ and carry a line here.
 
 - Select `ActionPropertyReferenceV2` in .NET or `ActionPropertyReferenceV2Schema` in npm for the same enum-name validation in both readers. Supply a nonblank `enumTypeName` for enum properties. Remove that field from boolean and other non-enum properties before migrating. Existing predicate v1 documents continue to use their original reader.
 
+- **Design units (DR-3 of "Design units in Remit"):** four versioned roots that Remit
+  writes at prepare and settle, with field names from the ontology descriptors (kind,
+  property, link, lifecycle state and trigger event).
+  - `DesignUnitV1`: a requirement, task, section or decision, with its reference
+    (`<feature>#<id>@<design version>`), title, text and digest. A task lists the paths
+    it `touches`. A requirement, a task and a decision can have `supersedes`. A decision
+    has `question`, `default`, `status` (`approved`, `answered`, `delegated`), `answer`
+    for `answered`, `appliesTo`, `round` and an optional `check`:
+    `DesignDecisionCheckV1`, a `testgen` table with an open `domain`, or a `test` path.
+  - `DesignUnitLinkV1`: `implements`, `appliesTo`, `supersedes` and `touches` links. The
+    target of a `touches` link is a repository path. Other targets are unit references.
+  - `DesignUnitStateV1`: the lifecycle state (`approved`, `settled`, `unresolved`,
+    `revised`, `superseded`), the ledger row that set it (`streamId`, `sequence`,
+    `eventType`), and its time.
+  - `DesignUnitResultV1`: a task result (claim status, evidence, verification, choices,
+    and the integration tip when settle observed one), a requirement result, and a
+    decision result at the `chosen`, `settled-under` or `verified` level. A `verified`
+    result has both commits and both outcomes. A `settled-under` result can note that
+    its check cannot fail. Each decision level can hold the choices of the agent.
+    `DesignChoiceV1` names a decision unit by reference, or a delegated decision of the
+    capsule by its id.
+- Each unit kind, decision status, link kind and decision level is a closed arm of one
+  `oneOf`. JSON Schema, the C# structural converters and the emitted Zod reject a field
+  on a kind that does not own it. The reference grammar, the commit and digest patterns
+  and the numeric bounds bind in JSON Schema and Zod only. The C# emitter does not lower
+  them. C# also reads a non-object testgen `domain`, and reads an explicit `null` for an
+  optional member as absent. The corpus records each of these documents.
+- The C# emitter maps a required member with an empty schema (TypeSpec `unknown`) to a
+  nullable `object` that is always written. A `null` testgen value now reads and writes
+  the same on every arm.
+- **Design unit lifecycle table:** `DesignUnitLifecycleV1` holds the lifecycle as data,
+  with the names of the ontology lifecycle descriptors. `states` lists each
+  `DesignUnitLifecycleStateV1` value with `initial` and `terminal`. `facts` lists each
+  fact of a unit at one ledger row that a guard reads (`DesignUnitLifecycleFactV1`:
+  `name` and `scalarKind`, an `ActionPredicateScalarKindV1`). `transitions` lists each
+  transition with `from` (absent into the initial state), `to`, `trigger.eventType` and
+  `guard`, one transition per trigger event type. The guard is an `ActionPredicateV1`
+  over the facts, by the design rule "The lifecycle table picks each state"
+  (2026-12-04): a transition occurs when the unit is in `from`, a row of the trigger event
+  type commits and the guard holds over the facts of the unit at that row. The table
+  declares the seven facts of the design (`unit.pinned`, `unit.textChanged`,
+  `unit.namedInSupersedes`, `batch.reachedTasks`, `tasks.count`, `tasks.unresolved`,
+  `tasks.notSettled`) and the guard of each transition, using only `all` and
+  `property-comparison` of one fact with a boolean or an integer literal. A guard with
+  one comparison is the bare comparison. The README states each fact and each guard, and
+  `DesignUnitLifecycleGuardTests` checks the guards against the design table and proves
+  that for one state, one trigger and one combination of the facts at most one guard
+  holds. `scripts/design-unit-lifecycle.mjs` states the guard rules that the schema does
+  not, among them that a guard holds only its declared members (no `expression` text) and
+  that each fact is read by a guard, and `npm run check:design-units` applies them. The
+  table itself ships in the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the
+  package root and from `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
+  `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
+  `Design/design-unit-lifecycle.json`. The constant is frozen and its type is read-only.
+  The README lists the transitions and the readings of the design that the table holds,
+  and `DesignUnitLifecycleTests` checks that list against the source.
+- `emit-zod.mjs` emits each published data document of `scripts/published-data.mjs` as a
+  module with one constant typed by its root model, and stops when the source file does
+  not satisfy the JSON Schema of that model. The codegen guard diffs the module like
+  every other emitted file.
+- `fixtures/design-units/` holds one example per arm and the derived cases that
+  `DesignUnitCorpusTests` and `npm run check:design-units` read. The npm package now ships
+  the corpus under `@lvlup-sw/strategos-contracts/design-units/`: the examples, the
+  lifecycle table, each case as a whole document, and `index.json`, which lists each
+  example with the root model it satisfies and each case with its verdict. A case can
+  derive from the lifecycle table: the corpus rejects a transition without a guard, a
+  guard of an unknown kind, a table without facts and a malformed fact. The package
+  build generates the published copy and the index from the repository corpus.
+  `npm run check:design-units:package` reads them from an installed tarball, and
+  `DesignUnitCorpusTests` runs it. The NuGet package ships the schemas and not the corpus.
+
+### Fixed
+
+- The C# emitter lowers the non-blank pattern and `minLength` on the items of a string
+  list, as it does on a single string member. A blank `touches` path, an empty reference
+  in `appliesTo` or `supersedes`, and a blank segment in
+  `ActionRelationHoldsPredicateV1.linkPath` are now rejected by the C# records too.
+  JSON Schema and Zod already rejected them.
+
+The open fields of the process layer of `OntologicalRecordData` can take these models
+later. They are unchanged in this release. All schema additions are new documents, so no
+0.18.0 schema changes and no allowlist entry is needed. The `linkPath` fix changes only
+the C# record, which now agrees with its 0.18.0 schema.
+
 ## [0.18.0]
 
 ### Changed

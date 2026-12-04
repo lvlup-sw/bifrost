@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignDelegatedChoiceV1.json",
+    "type": "object",
+    "properties": {
+        "delegatedDecision": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the delegated decision in the capsule of the batch. It names no\ndesign unit, and it is unique only inside that capsule."
+        },
+        "statement": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "What the agent chose, in its words."
+        }
+    },
+    "required": [
+        "delegatedDecision",
+        "statement"
+    ],
+    "description": "A choice that the agent stated under a delegated decision of the capsule\nthat is not a unit of the plan.",
+    "additionalProperties": false
+}
