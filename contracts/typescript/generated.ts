@@ -11,6 +11,8 @@ export interface ArtifactRefV1 {
   readonly length: NonnegativeInteger;
 }
 
+export type DashedUuid = string;
+
 export interface DispatchConflictV2 {
   readonly schemaVersion: 2;
   readonly kind: "operationKeyCollision";
@@ -70,6 +72,20 @@ export interface JobAttemptHistoryV2 {
   readonly nextAfter?: SequenceNumber;
 }
 
+export interface JobEffectFreeRerunReceiptWireV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly parentWorkId: DashedUuid;
+  readonly childWorkId: DashedUuid;
+  readonly decisionId: DashedUuid;
+  readonly committedParentRevision: SequenceNumber;
+}
+
+export interface JobEffectFreeRerunRequestWireV1 {
+  readonly expectedRevision: number;
+  readonly reason: string;
+}
+
 export interface JobKeyV1 {
   readonly service: Identifier;
   readonly job: Identifier;
@@ -118,6 +134,14 @@ export interface JobRequestV1 {
   readonly inputSchema: Identifier;
   readonly input: JsonValue;
   readonly admissionDeadline: UtcInstant;
+}
+
+export interface JobRerunLineageWireV1 {
+  readonly schemaVersion: 1;
+  readonly job: JobKeyV1;
+  readonly workId: DashedUuid;
+  readonly parentWorkId: DashedUuid;
+  readonly rootWorkId: DashedUuid;
 }
 
 export interface JobResultV1 {
@@ -229,12 +253,15 @@ export interface WireTypes {
   readonly JobAttemptEventV2: JobAttemptEventV2;
   readonly JobAttemptHistoryV1: JobAttemptHistoryV1;
   readonly JobAttemptHistoryV2: JobAttemptHistoryV2;
+  readonly JobEffectFreeRerunReceiptWireV1: JobEffectFreeRerunReceiptWireV1;
+  readonly JobEffectFreeRerunRequestWireV1: JobEffectFreeRerunRequestWireV1;
   readonly JobKeyV1: JobKeyV1;
   readonly JobOutcomeHistoryEntryV1: JobOutcomeHistoryEntryV1;
   readonly JobOutcomeHistoryV1: JobOutcomeHistoryV1;
   readonly JobPoolSearchPageV1: JobPoolSearchPageV1;
   readonly JobPoolSearchV1: JobPoolSearchV1;
   readonly JobRequestV1: JobRequestV1;
+  readonly JobRerunLineageWireV1: JobRerunLineageWireV1;
   readonly JobResultV1: JobResultV1;
   readonly JobScopeSearchPageV1: JobScopeSearchPageV1;
   readonly JobScopeSearchV1: JobScopeSearchV1;
@@ -259,12 +286,15 @@ export const schemaIds = {
   JobAttemptEventV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptEventV2.json",
   JobAttemptHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV1.json",
   JobAttemptHistoryV2: "https://schemas.lvlup.software/bifrost/v1/JobAttemptHistoryV2.json",
+  JobEffectFreeRerunReceiptWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunReceiptWireV1.json",
+  JobEffectFreeRerunRequestWireV1: "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunRequestWireV1.json",
   JobKeyV1: "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
   JobOutcomeHistoryEntryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryEntryV1.json",
   JobOutcomeHistoryV1: "https://schemas.lvlup.software/bifrost/v1/JobOutcomeHistoryV1.json",
   JobPoolSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchPageV1.json",
   JobPoolSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobPoolSearchV1.json",
   JobRequestV1: "https://schemas.lvlup.software/bifrost/v1/JobRequestV1.json",
+  JobRerunLineageWireV1: "https://schemas.lvlup.software/bifrost/v1/JobRerunLineageWireV1.json",
   JobResultV1: "https://schemas.lvlup.software/bifrost/v1/JobResultV1.json",
   JobScopeSearchPageV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchPageV1.json",
   JobScopeSearchV1: "https://schemas.lvlup.software/bifrost/v1/JobScopeSearchV1.json",
@@ -318,6 +348,13 @@ export const schemaDocuments = {
     ],
     "description": "Stable reference to immutable bytes. Credentials and expiring access URLs are supplied by deployment.",
     "additionalProperties": false
+  },
+  "DashedUuid": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json",
+    "type": "string",
+    "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+    "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
   },
   "DispatchConflictV2": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -566,6 +603,65 @@ export const schemaDocuments = {
     "description": "A bounded page of tracked lease activity and completion correlations for one retained admission.",
     "additionalProperties": false
   },
+  "JobEffectFreeRerunReceiptWireV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunReceiptWireV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "parentWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "childWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "decisionId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "committedParentRevision": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "parentWorkId",
+      "childWorkId",
+      "decisionId",
+      "committedParentRevision"
+    ],
+    "description": "The recorded result of a committed replacement decision.",
+    "additionalProperties": false
+  },
+  "JobEffectFreeRerunRequestWireV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobEffectFreeRerunRequestWireV1.json",
+    "type": "object",
+    "properties": {
+      "expectedRevision": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 9007199254740990
+      },
+      "reason": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024
+      }
+    },
+    "required": [
+      "expectedRevision",
+      "reason"
+    ],
+    "description": "The revision and reason of an operator's request to replace effect-free work.",
+    "additionalProperties": false
+  },
   "JobKeyV1": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$id": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json",
@@ -766,6 +862,38 @@ export const schemaDocuments = {
       "admissionDeadline"
     ],
     "description": "A portable job submission. Input is validated by the declared application schema.",
+    "additionalProperties": false
+  },
+  "JobRerunLineageWireV1": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "https://schemas.lvlup.software/bifrost/v1/JobRerunLineageWireV1.json",
+    "type": "object",
+    "properties": {
+      "schemaVersion": {
+        "type": "number",
+        "const": 1
+      },
+      "job": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/JobKeyV1.json"
+      },
+      "workId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "parentWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      },
+      "rootWorkId": {
+        "$ref": "https://schemas.lvlup.software/bifrost/v1/DashedUuid.json"
+      }
+    },
+    "required": [
+      "schemaVersion",
+      "job",
+      "workId",
+      "parentWorkId",
+      "rootWorkId"
+    ],
+    "description": "The retained ancestry of an exact replacement work receipt.",
     "additionalProperties": false
   },
   "JobResultV1": {

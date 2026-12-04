@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Transport;
@@ -41,8 +40,7 @@ public sealed class BifrostWorkRerunLineageClient
         }
 
         await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
-        var lineage = JsonSerializer.Deserialize(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false),
-            RerunLineageJsonContext.Default.JobRerunLineageV1);
+        var lineage = RerunLineageHttpProtocol.ReadLineage(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
         return RerunLineageHttpProtocol.Matches(job, workId, lineage)
             ? lineage
             : throw new HttpRequestException("The server returned lineage for a different or invalid admission.");

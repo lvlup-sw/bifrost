@@ -41,3 +41,9 @@ Each packaged JSON Schema is self-contained. Configure your Draft 2020-12 valida
 A dispatcher host can register `AddStrategosDurableWorkerLaunchHistory()` before mapping the Bifrost job routes. `BifrostClient.FindWorkerLaunchHistoryByWorkIdAsync` reads separately numbered supervisor launches for an authorized retained work receipt. Use `NextAfter` as the exclusive launch number for the same work ID.
 
 The state describes the durable supervisor record. A reserved launch can be running at the provider. A closed launch with a retry time records when the next launch becomes eligible. Older rows can omit the reservation and closure times. Allocator lease history remains available through the separate attempt endpoints.
+
+## Replacement work
+
+The opt-in lineage and effect-free rerun endpoints use `JobRerunLineageWireV1`, `JobEffectFreeRerunRequestWireV1`, and `JobEffectFreeRerunReceiptWireV1`. The typed .NET clients expose the existing `Strategos.Execution` records and convert their GUIDs to hyphenated strings in these payloads. Route paths and ordinary admission receipts retain their existing identifier formats.
+
+An effect-free rerun request must leave room for the committed revision within JavaScript's safe integer range. The maximum expected revision is 9,007,199,254,740,990. The operator's reason must also contain non-whitespace text, contain no NUL characters, and fit within 1,024 UTF-8 bytes.

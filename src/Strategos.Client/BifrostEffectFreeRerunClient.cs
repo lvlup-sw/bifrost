@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Text.Json;
 
 using Bifrost.Contracts;
 using Bifrost.Transport;
@@ -35,8 +34,7 @@ public sealed class BifrostEffectFreeRerunClient
         using var message = new HttpRequestMessage(HttpMethod.Post,
             JobHttpProtocol.Prefix.TrimStart('/') + RerunLineageHttpProtocol.EffectFreeRerunPath(job, parentWorkId, decisionId))
         {
-            Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(request,
-                RerunLineageJsonContext.Default.JobEffectFreeRerunRequestV1)),
+            Content = new ByteArrayContent(RerunLineageHttpProtocol.Write(request)),
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         using var response = await this.httpClient.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
@@ -63,8 +61,7 @@ public sealed class BifrostEffectFreeRerunClient
         }
 
         await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
-        var receipt = JsonSerializer.Deserialize(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false),
-            RerunLineageJsonContext.Default.JobEffectFreeRerunReceiptV1);
+        var receipt = RerunLineageHttpProtocol.ReadReceipt(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
         if (!RerunLineageHttpProtocol.Matches(job, parentWorkId, decisionId, request.ExpectedRevision, receipt))
         {
             throw new HttpRequestException("The server returned a replacement receipt for a different or invalid decision.");

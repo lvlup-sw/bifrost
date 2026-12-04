@@ -1,5 +1,3 @@
-using System.Text.Json;
-
 using Bifrost.Contracts;
 using Bifrost.Transport;
 
@@ -51,7 +49,7 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK,
-            JsonSerializer.SerializeToUtf8Bytes(lineage, RerunLineageJsonContext.Default.JobRerunLineageV1), context.RequestAborted)
+            RerunLineageHttpProtocol.Write(lineage), context.RequestAborted)
             .ConfigureAwait(false);
     }
 }

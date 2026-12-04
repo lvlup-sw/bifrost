@@ -82,6 +82,19 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed with { ExpectedRevision = 2 }, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.Conflict);
 
+        string rerunPath = $"bifrost/v1/jobs/by-work/{job.Service}/{job.Job}/{job.Version}/{childClaim.WorkId:N}/effect-free-reruns/{decision:N}";
+        foreach (string invalid in new[]
+        {
+            """{"expectedRevision":9007199254740991,"reason":"Replay"}""",
+            """{"expectedRevision":1,"reason":"Replay","actor":"untrusted"}""",
+            """{"expectedRevision":1,"reason":"Replay","reason":"duplicate"}""",
+        })
+        {
+            using var body = new StringContent(invalid, System.Text.Encoding.UTF8, "application/json");
+            using var response = await operatorHttp.PostAsync(rerunPath, body, ct);
+            await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        }
+
         var issued = await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct);
         await Assert.That(issued.Status).IsEqualTo(RemoteJobEffectFreeRerunStatus.Recorded);
         await Assert.That(await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).IsEqualTo(issued);
@@ -90,6 +103,17 @@ public sealed partial class WorkflowCoordinatorTests
         var replacement = (await fixture.ReadVisitAsync(childClaim.Address.InvocationId))!.IssuedRerun!.Receipt;
         var workId = replacement.Allocation.WorkId;
         await Assert.That(issued.Receipt).IsEqualTo(new JobEffectFreeRerunReceiptV1(1, job, childClaim.WorkId, workId, decision, 2));
+        using (var body = new StringContent("""{"expectedRevision":1,"reason":"Retry exact reviewed effect-free work."}""",
+            System.Text.Encoding.UTF8, "application/json"))
+        using (var response = await operatorHttp.PostAsync(rerunPath, body, ct))
+        {
+            response.EnsureSuccessStatusCode();
+            var payload = WireJson.Deserialize<JobEffectFreeRerunReceiptWireV1>(await response.Content.ReadAsByteArrayAsync(ct));
+            await Assert.That(payload.ParentWorkId).IsEqualTo(childClaim.WorkId.ToString("D"));
+            await Assert.That(payload.ChildWorkId).IsEqualTo(workId.ToString("D"));
+            await Assert.That(payload.DecisionId).IsEqualTo(decision.ToString("D"));
+        }
+
         rerunRights.RemoteAllowed = false;
         await Assert.That((await rerunClient.IssueAsync(job, childClaim.WorkId, decision, reviewed, ct)).Status)
             .IsEqualTo(RemoteJobEffectFreeRerunStatus.NotFound);
@@ -103,7 +127,12 @@ public sealed partial class WorkflowCoordinatorTests
         {
             response.EnsureSuccessStatusCode();
             await Assert.That(response.Headers.CacheControl?.NoStore).IsEqualTo(true);
-            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            var bytes = await response.Content.ReadAsByteArrayAsync(ct);
+            var payload = WireJson.Deserialize<JobRerunLineageWireV1>(bytes);
+            await Assert.That(payload.WorkId).IsEqualTo(workId.ToString("D"));
+            await Assert.That(payload.ParentWorkId).IsEqualTo(child.Allocation.WorkId.ToString("D"));
+            await Assert.That(payload.RootWorkId).IsEqualTo(original.WorkId.ToString("D"));
+            using var json = JsonDocument.Parse(bytes);
             await Assert.That(json.RootElement.EnumerateObject().Select(property => property.Name).Order(StringComparer.Ordinal)
                 .SequenceEqual(["job", "parentWorkId", "rootWorkId", "schemaVersion", "workId"])).IsTrue();
         }

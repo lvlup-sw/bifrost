@@ -161,6 +161,39 @@ model JobActionAuditV1 {
   recordedAt: UtcInstant;
 }
 
+@doc("A nonzero UUID in the hyphenated hexadecimal payload representation.")
+@pattern("^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])")
+scalar DashedUuid extends string;
+
+@doc("The retained ancestry of an exact replacement work receipt.")
+model JobRerunLineageWireV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  workId: DashedUuid;
+  parentWorkId: DashedUuid;
+  rootWorkId: DashedUuid;
+}
+
+@doc("The revision and reason of an operator's request to replace effect-free work.")
+model JobEffectFreeRerunRequestWireV1 {
+  @minValue(1)
+  @maxValue(9007199254740990)
+  expectedRevision: integer;
+  @minLength(1)
+  @maxLength(1024)
+  reason: string;
+}
+
+@doc("The recorded result of a committed replacement decision.")
+model JobEffectFreeRerunReceiptWireV1 {
+  schemaVersion: 1;
+  job: JobKeyV1;
+  parentWorkId: DashedUuid;
+  childWorkId: DashedUuid;
+  decisionId: DashedUuid;
+  committedParentRevision: SequenceNumber;
+}
+
 enum JobAttemptEventKindV1 {
   claimed,
   expired,

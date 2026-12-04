@@ -104,6 +104,20 @@ public sealed record JobAttemptHistoryV2(
     JobAttemptEventV2[] Entries,
     long? NextAfter = null);
 
+/// <summary>The recorded result of a committed replacement decision.</summary>
+public sealed record JobEffectFreeRerunReceiptWireV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string ParentWorkId,
+    string ChildWorkId,
+    string DecisionId,
+    long CommittedParentRevision);
+
+/// <summary>The revision and reason of an operator's request to replace effect-free work.</summary>
+public sealed record JobEffectFreeRerunRequestWireV1(
+    long ExpectedRevision,
+    string Reason);
+
 /// <summary>Names a job independently of CLR and TypeScript type names.</summary>
 public sealed record JobKeyV1(
     string Service,
@@ -153,6 +167,14 @@ public sealed record JobRequestV1(
     string InputSchema,
     JsonElement Input,
     DateTimeOffset AdmissionDeadline);
+
+/// <summary>The retained ancestry of an exact replacement work receipt.</summary>
+public sealed record JobRerunLineageWireV1(
+    long SchemaVersion,
+    JobKeyV1 Job,
+    string WorkId,
+    string ParentWorkId,
+    string RootWorkId);
 
 /// <summary>A committed disposition and revision for the matching workflow invocation.</summary>
 public sealed record JobResultV1(
@@ -312,12 +334,15 @@ public sealed record RoleBindingV1(
 [JsonSerializable(typeof(JobAttemptEventV2))]
 [JsonSerializable(typeof(JobAttemptHistoryV1))]
 [JsonSerializable(typeof(JobAttemptHistoryV2))]
+[JsonSerializable(typeof(JobEffectFreeRerunReceiptWireV1))]
+[JsonSerializable(typeof(JobEffectFreeRerunRequestWireV1))]
 [JsonSerializable(typeof(JobKeyV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryEntryV1))]
 [JsonSerializable(typeof(JobOutcomeHistoryV1))]
 [JsonSerializable(typeof(JobPoolSearchPageV1))]
 [JsonSerializable(typeof(JobPoolSearchV1))]
 [JsonSerializable(typeof(JobRequestV1))]
+[JsonSerializable(typeof(JobRerunLineageWireV1))]
 [JsonSerializable(typeof(JobResultV1))]
 [JsonSerializable(typeof(JobScopeSearchPageV1))]
 [JsonSerializable(typeof(JobScopeSearchV1))]

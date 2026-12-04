@@ -86,7 +86,7 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK,
-            JsonSerializer.SerializeToUtf8Bytes(result.Receipt!, RerunLineageJsonContext.Default.JobEffectFreeRerunReceiptV1),
+            RerunLineageHttpProtocol.Write(result.Receipt!),
             context.RequestAborted).ConfigureAwait(false);
     }
 
@@ -94,8 +94,7 @@ public static partial class JobHttpEndpoints
     {
         try
         {
-            using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
-            return document.RootElement.Deserialize(RerunLineageJsonContext.Default.JobEffectFreeRerunRequestV1);
+            return RerunLineageHttpProtocol.ReadRequest(bytes);
         }
         catch (JsonException)
         {
