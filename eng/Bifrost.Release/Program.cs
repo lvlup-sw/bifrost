@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0.
 using System.Formats.Tar;
 using System.IO.Compression;
+using System.Numerics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -25,6 +26,9 @@ internal static partial class Program
         {
             switch (args)
             {
+                case ["latest-stable", var index]:
+                    Console.WriteLine(LatestStable(index));
+                    return 0;
                 case ["version", var profile, var tag]:
                     Console.WriteLine(Version(profile, tag));
                     return 0;
@@ -68,6 +72,22 @@ internal static partial class Program
             Console.Error.WriteLine(error.Message);
             return 1;
         }
+    }
+
+    internal static string LatestStable(string index)
+    {
+        using var file = File.OpenRead(index);
+        using var document = JsonDocument.Parse(file, new JsonDocumentOptions { AllowDuplicateProperties = false });
+        return document.RootElement.GetProperty("versions").EnumerateArray()
+            .Select(v => v.GetString() ?? throw new InvalidDataException("Invalid registry version."))
+            .Where(v => !v.Contains('-') && NormalizedVersion().IsMatch(v))
+            .MaxBy(v =>
+            {
+                var parts = v.Split('.');
+                return (BigInteger.Parse(parts[0], System.Globalization.CultureInfo.InvariantCulture),
+                    BigInteger.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture),
+                    BigInteger.Parse(parts[2], System.Globalization.CultureInfo.InvariantCulture));
+            }) ?? throw new InvalidDataException("No normalized stable version in package index.");
     }
 
     private static string Version(string profile, string tag)
