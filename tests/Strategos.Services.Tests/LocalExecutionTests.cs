@@ -21,6 +21,40 @@ public sealed partial class LocalExecutionTests
     private static readonly string Digest = new('a', 64);
 
     [Test]
+    public async Task LocalHistoryRetainsScopedTransitionsAndAuditedQueueCancellation()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var limits = Limits(8, 4, 1);
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 2 };
+        var worker = Bind(fixture, (_, input, _) => ValueTask.FromResult(input));
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
+        local.SetPoolConcurrencyTarget("shared", 0);
+        var first = local.TryDispatch(fixture.First, Request("a", "first", clock)).Ticket!;
+        var second = local.TryDispatch(fixture.First, Request("a", "second", clock)).Ticket!;
+        var other = local.TryDispatch(fixture.First, Request("b", "other", clock)).Ticket!;
+        var query = new LocalWorkQuery(State: LocalWorkState.Pending);
+        var page = local.SearchWork("shared", "a", query, 1);
+        await Assert.That(page.Items.Single().WorkId).IsEqualTo(second.WorkId);
+        await Assert.That(local.SearchWork("shared", "a", query, 1, page.Next).Items.Single().WorkId).IsEqualTo(first.WorkId);
+        await Assert.That(local.FindWork("shared", "a", other.WorkId)).IsNull();
+        var action = new LocalWorkDecision(Guid.NewGuid(), 1, "operator", "Withdraw queued work");
+        await Assert.That(local.StopQueuedWork("shared", "b", first.WorkId, action)).IsNull();
+        var stopped = local.StopQueuedWork("shared", "a", first.WorkId, action)!;
+        await Assert.That(stopped.Current.State).IsEqualTo(LocalWorkState.Cancelled);
+        await Assert.That(stopped.Decision).IsEqualTo(action);
+        await Assert.That(local.StopQueuedWork("shared", "a", first.WorkId, action)).IsEqualTo(stopped);
+        await Assert.That(local.StopQueuedWork("shared", "a", first.WorkId, action with { Reason = "changed" })).IsNull();
+        local.SetPoolConcurrencyTarget("shared", 1);
+        await second.Completion.WaitAsync(Timeout);
+        await other.Completion.WaitAsync(Timeout);
+        await Assert.That(local.FindWork("shared", "a", first.WorkId)).IsNull();
+        var history = local.FindWork("shared", "a", second.WorkId)!.History;
+        await Assert.That(history.Select(e => e.State)).IsEquivalentTo([LocalWorkState.Pending, LocalWorkState.Running, LocalWorkState.Succeeded]);
+        await Assert.That(history[^1].Revision).IsEqualTo(3L);
+    }
+
+    [Test]
     public async Task NormalHostDispatchesTwoNamedJobsWithTheSameClrInput()
     {
         var fixture = Compile();

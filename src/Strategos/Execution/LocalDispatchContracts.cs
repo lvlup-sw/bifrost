@@ -10,6 +10,9 @@ namespace Strategos.Execution;
 /// <param name="InteractiveBoost">How far to advance an interactive admission within its tenant's ranking.</param>
 public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Concurrency, TimeSpan InteractiveBoost)
 {
+    /// <summary>Enables local operator history and bounds retained completed work per pool. Zero disables tracking.</summary>
+    public int TerminalHistoryCapacity { get; init; }
+
     /// <summary>Optional lower ceiling on total queued work for a tenant when admitting batch work.</summary>
     public int? BatchPendingPerTenant { get; init; }
 

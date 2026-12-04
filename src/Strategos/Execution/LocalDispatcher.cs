@@ -135,7 +135,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         this.worker.RequireActivation(job, request.ActivationId, request.Executable);
         string key = this.fairness.TryGetValue(dispatch.Pool, out var binding) ? binding.Select(request.Input) : string.Empty;
-        var admission = this.pools[dispatch.Pool].Admit(request, key, this.worker.Resolve(job), cancellationToken);
+        var admission = this.pools[dispatch.Pool].Admit(job.Key, request, key, this.worker.Resolve(job), cancellationToken);
         ExecutionTelemetry.ObserveAdmission(request.Class, admission.Outcome);
         return admission;
     }
@@ -145,6 +145,17 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
     /// <summary>Reads the target and current active worker slots for the exact compiled pool key.</summary>
     public LocalPoolConcurrency ReadPoolConcurrency(string pool) => this.RequirePool(pool).ReadConcurrency();
+
+    /// <summary>Reads the retained status and transitions for an authorized tenant and pool.</summary>
+    public LocalWorkSnapshot? FindWork(string pool, string tenant, Guid workId) => this.RequirePool(pool).FindWork(tenant, workId);
+
+    /// <summary>Stops an exact queued work revision for a trusted operator, or replays its retained decision.</summary>
+    public LocalWorkSnapshot? StopQueuedWork(string pool, string tenant, Guid workId, LocalWorkDecision decision) =>
+        this.RequirePool(pool).StopQueuedWork(tenant, workId, decision);
+
+    /// <summary>Pages through retained local work in an authorized tenant and pool.</summary>
+    public LocalWorkPage SearchWork(string pool, string tenant, LocalWorkQuery query, int limit = 50, LocalWorkCursor? cursor = null) =>
+        this.RequirePool(pool).SearchWork(tenant, query, limit, cursor);
 
     /// <summary>Reads queued work across classes for a trusted tenant and compiled pool.</summary>
     public int ReadTenantPending(string pool, string tenant)
@@ -194,7 +205,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
 
         if (!limits.TryGetValue(pool.Key, out var configured) || configured.Pending < pool.MinimumCapacity ||
             configured.Pending > pool.MaximumCapacity || configured.Pending <= 0 || configured.PendingPerTenant <= 0 ||
-            configured.BatchPendingPerTenant is <= 0 || configured.BatchPendingPerTenant > configured.PendingPerTenant ||
+            configured.TerminalHistoryCapacity < 0 || configured.BatchPendingPerTenant is <= 0 || configured.BatchPendingPerTenant > configured.PendingPerTenant ||
             configured.PendingPerTenant > configured.Pending || configured.Concurrency <= 0 || pool.PerTenantConcurrency <= 0 ||
             configured.InteractiveBoost < TimeSpan.Zero || configured.InteractiveBoost > TimeSpan.FromDays(365))
         {

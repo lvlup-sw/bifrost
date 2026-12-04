@@ -1,7 +1,11 @@
+using Strategos.Services;
+
 namespace Strategos.Execution;
 
 internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology)
 {
+    private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
+    private readonly Dictionary<Guid, Action>? queuedStops = limits.TerminalHistoryCapacity > 0 ? [] : null;
     private readonly Lock gate = new();
     private readonly Dictionary<string, TenantQueue> tenants = new(StringComparer.Ordinal);
     private readonly LinkedList<TenantQueue> turns = new();
@@ -18,7 +22,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     internal RelaxedDispatchTopology? Topology => topology;
 
-    internal LocalAdmission<TResult> Admit<TRequest, TResult>(LocalDispatchRequest<TRequest> request, string fairnessKey,
+    internal LocalAdmission<TResult> Admit<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request, string fairnessKey,
         Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken)
     {
         lock (this.gate)
@@ -69,16 +73,67 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             long admittedAt = (long)Int128.Clamp(elapsed, long.MinValue, long.MaxValue);
             var rank = DispatchRank.Create(admittedAt, checked(++this.admissionSequence), request.Class, limits.InteractiveBoost);
             var attempt = new TypedAttempt<TRequest, TResult>(rank, request, handler, clock, timestamp, cancellationToken);
+            this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, clock.GetUtcNow());
             key.Pending.Add(attempt);
             ++tenant.Pending;
             ++this.pending;
             ExecutionTelemetry.ChangePending(1);
             this.UpdateTurn(tenant, key);
-            attempt.Watch(() => this.CancelQueued(tenant, key, attempt), cancellationToken);
+            Action cancel = () => this.CancelQueued(tenant, key, attempt);
+            this.queuedStops?.Add(attempt.WorkId, cancel);
+            attempt.Watch(cancel, cancellationToken);
             this.SelectWork();
             return new(LocalAdmissionOutcome.Accepted, attempt.Ticket);
         }
     }
+
+    internal LocalWorkSnapshot? FindWork(string tenant, Guid id)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Find(tenant, id);
+        }
+    }
+
+    internal LocalWorkSnapshot? StopQueuedWork(string tenant, Guid workId, LocalWorkDecision decision)
+    {
+        ArgumentNullException.ThrowIfNull(decision);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Actor);
+        ArgumentException.ThrowIfNullOrWhiteSpace(decision.Reason);
+        if (decision.ActionId == Guid.Empty || decision.ExpectedRevision < 1 || decision.Actor.Length > 512 || decision.Reason.Length > 1024)
+        {
+            throw new ArgumentException("A cancellation needs an action ID, a positive revision and a bounded actor and reason.", nameof(decision));
+        }
+
+        lock (this.gate)
+        {
+            var journal = this.RequireHistory();
+            var item = journal.Find(tenant, workId);
+            if (item is null || item.Decision == decision)
+            {
+                return item;
+            }
+
+            if (item.Current.Revision != decision.ExpectedRevision || this.queuedStops is null || !this.queuedStops.TryGetValue(workId, out var stop))
+            {
+                return null;
+            }
+
+            journal.RecordDecision(workId, decision);
+            stop();
+            return journal.Find(tenant, workId);
+        }
+    }
+
+    internal LocalWorkPage SearchWork(string tenant, LocalWorkQuery query, int limit, LocalWorkCursor? cursor)
+    {
+        lock (this.gate)
+        {
+            return this.RequireHistory().Search(tenant, query, limit, cursor);
+        }
+    }
+
+    private LocalWorkHistory RequireHistory() => this.history ?? throw new InvalidOperationException("Enable terminal history on this pool.");
 
     internal LocalPoolConcurrency ReadConcurrency()
     {
@@ -183,9 +238,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             --this.pending;
             --tenant.Pending;
             ExecutionTelemetry.ChangePending(-1);
+            this.queuedStops?.Remove(attempt.WorkId);
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
             ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled);
+            this.history?.Transition(attempt.WorkId, LocalWorkState.Cancelled, clock.GetUtcNow());
             attempt.Cancel();
             this.SignalDrained();
         }
@@ -211,9 +268,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             ++key.Active;
             ExecutionTelemetry.ChangePending(-1);
             ExecutionTelemetry.ChangeActive(1);
+            this.queuedStops?.Remove(attempt.WorkId);
             attempt.LeaveQueue();
             this.UpdateTurn(tenant, key);
 
+            this.history?.Transition(attempt.WorkId, LocalWorkState.Running, clock.GetUtcNow());
             _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
     }
@@ -222,7 +281,13 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         try
         {
-            await attempt.RunAsync().ConfigureAwait(false);
+            await attempt.RunAsync(this.history is null ? null : state =>
+            {
+                lock (this.gate)
+                {
+                    this.history.Transition(attempt.WorkId, state, clock.GetUtcNow());
+                }
+            }).ConfigureAwait(false);
         }
         finally
         {
@@ -396,6 +461,8 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         private CancellationTokenRegistration cancellation;
         private bool queued = true;
 
+        internal Guid WorkId { get; } = Guid.NewGuid();
+
         internal DispatchRank Rank { get; } = rank;
 
         internal void Watch(Action cancel, CancellationToken cancellationToken)
@@ -418,7 +485,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal abstract void Cancel();
 
-        internal abstract ValueTask RunAsync();
+        internal abstract ValueTask RunAsync(Action<LocalWorkState>? finish);
     }
 
     private sealed class TypedAttempt<TRequest, TResult>(DispatchRank rank, LocalDispatchRequest<TRequest> request,
@@ -427,13 +494,12 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         : QueuedAttempt(rank)
     {
         private readonly TaskCompletionSource<TResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        private readonly Guid workId = Guid.NewGuid();
 
-        internal LocalDispatchTicket<TResult> Ticket => new(this.workId, this.completion.Task);
+        internal LocalDispatchTicket<TResult> Ticket => new(this.WorkId, this.completion.Task);
 
         internal override void Cancel() => this.completion.TrySetCanceled(cancellationToken);
 
-        internal override async ValueTask RunAsync()
+        internal override async ValueTask RunAsync(Action<LocalWorkState>? finish)
         {
             long? started = null;
             CancellationTokenSource? timeout = null;
@@ -443,7 +509,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 var context = new JobAttemptContext(
                     request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
                 {
-                    WorkId = this.workId,
+                    WorkId = this.WorkId,
                     ActivationId = request.ActivationId,
                     Executable = request.Executable,
                 };
@@ -456,18 +522,21 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, clock.GetElapsedTime(started.Value));
+                finish?.Invoke(LocalWorkState.Succeeded);
                 this.completion.TrySetResult(result);
             }
             catch (Exception) when (cancellationToken.IsCancellationRequested)
             {
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Canceled,
                     started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                finish?.Invoke(LocalWorkState.Cancelled);
                 this.Cancel();
             }
             catch (Exception failure)
             {
                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Failed,
                     started.HasValue ? clock.GetElapsedTime(started.Value) : null);
+                finish?.Invoke(LocalWorkState.Failed);
                 this.completion.TrySetException(timeout?.IsCancellationRequested == true
                     ? new TimeoutException("The local handler reached its attempt timeout.", failure) : failure);
             }
