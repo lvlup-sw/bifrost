@@ -78,6 +78,30 @@ public sealed partial class QuartzWakeTests
             await Assert.That(late.Source!.LateRange).IsEqualTo(new PortableScheduleLateRange(first.AddMinutes(5), 2,
                 new PortableScheduleCursor(first.AddMinutes(1), first.AddMinutes(1), 2)));
             await Assert.That(late.EquivalentNextDueAt).IsNull();
+            await Assert.That(late.LateRangeEvidence).IsNull();
+
+            var replayTarget = plainTarget with { Definition = plainTarget.Definition with { Missed = MissedOccurrencePolicy.Replay, ReplayLimit = 100 } };
+            var replaySource = source with { ScheduleId = "late-replay" };
+            var replay = await reader.CheckAsync(replaySource, originalSettings, replayTarget, ct);
+            await Assert.That(replay.Compatibility).IsEqualTo(PortableScheduleCompatibility.Unresolved);
+            await Assert.That(replay.EquivalentNextDueAt).IsNull();
+            var evidence = replay.LateRangeEvidence!;
+            await Assert.That(evidence.FirstScannedOrdinal).IsEqualTo(7L);
+            await Assert.That(evidence.SourceReplayOccurrenceIds.Count).IsEqualTo(100);
+            await Assert.That(evidence.SourceReplayOccurrenceIds[0]).IsEqualTo("2449ca7b5a79249ee28c681d52bf2700503912a5ad3b0b8821cdeb94757c955a");
+            await Assert.That(evidence.SourceReplayOccurrenceIds[^1]).IsEqualTo("ef52cf5e96d9a6b1f1c1058a9648cf7fcd803fbf4a4b900b9274bc47dbabdb6c");
+            var cutoff = anchor.AddMinutes(519);
+            await Assert.That(evidence.ProposedWindow).IsEqualTo(new ScheduleSweepWindow(cutoff.AddMinutes(1), cutoff.AddMicroseconds(1),
+                512, anchor.AddMinutes(518)));
+            var evaluated = ScheduleOccurrenceCalculator.Reconcile(new WorkflowScheduleState(replayTarget, cutoff, evidence.ProposedWindow),
+                cutoff.AddMinutes(1));
+            await Assert.That(evaluated.Occurrences.Single().NominalAt).IsEqualTo(cutoff.AddMinutes(1));
+            await Assert.That(evaluated.State.NextAt).IsEqualTo(cutoff.AddMinutes(2));
+            var mismatched = await reader.CheckAsync(replaySource, originalSettings,
+                replayTarget with { Definition = replayTarget.Definition with { ReplayLimit = 99 } }, ct);
+            await Assert.That(mismatched.Compatibility).IsEqualTo(PortableScheduleCompatibility.Incompatible);
+            await Assert.That(mismatched.LateRangeEvidence).IsNull();
+
             var oneShotTarget = target with { Definition = target.Definition with { Cadence = CadenceDefinition.Once(first) } };
             var oneShot = await reader.CheckAsync(source with { ScheduleId = "one-shot" }, originalSettings, oneShotTarget, ct);
             await Assert.That(oneShot.Compatibility).IsEqualTo(PortableScheduleCompatibility.EquivalentTiming);
@@ -185,8 +209,9 @@ public sealed partial class QuartzWakeTests
                         THEN '{"cadence":"at","Instant":"2026-01-01T00:01:00+00:00"}'::jsonb
                         WHEN schedule_id = 'at-anchor' THEN '{"cadence":"at","Instant":"2026-01-01T00:00:00+00:00"}'::jsonb
                         ELSE jsonb_build_object('cadence', 'interval', 'Period', '00:01:00', 'Jitter', jitter) END,
-                    'Class', 0, 'MissedFire', 1, 'Delivery', 0, 'AdmissionWindow', NULL)
-            FROM (VALUES ('report', 0.25), ('mismatched-seed', 0.25), ('plain', 0.0), ('late', 0.0), ('one-shot', 0.0), ('at-anchor', 0.0))
+                    'Class', 0, 'MissedFire', CASE WHEN schedule_id = 'late-replay' THEN 2 ELSE 1 END,
+                    'Delivery', 0, 'AdmissionWindow', NULL)
+            FROM (VALUES ('report', 0.25), ('mismatched-seed', 0.25), ('plain', 0.0), ('late', 0.0), ('late-replay', 0.0), ('one-shot', 0.0), ('at-anchor', 0.0))
                 AS definitions(schedule_id, jitter);
 
             INSERT INTO bifrost_v3_handover_fixture.schedule
@@ -204,6 +229,8 @@ public sealed partial class QuartzWakeTests
                 ('plain', 1, '2026-01-01 00:03:00Z', '2026-01-01 00:03:00Z', 3, NULL),
                 ('late', 0, '2026-01-01 00:03:00Z', '2026-01-01 00:03:00Z', 3,
                     '{"Cutoff":"2026-01-01T00:06:00+00:00","Count":2,"Latest":{"NominalAt":"2026-01-01T00:02:00+00:00","DueAt":"2026-01-01T00:02:00+00:00","Ordinal":2}}'),
+                ('late-replay', 0, '2026-01-01 08:39:00Z', '2026-01-01 08:39:00Z', 519,
+                    '{"Cutoff":"2026-01-01T08:39:00+00:00","Count":512,"Latest":{"NominalAt":"2026-01-01T08:38:00+00:00","DueAt":"2026-01-01T08:38:00+00:00","Ordinal":518}}'),
                 ('retired', 3, NULL, NULL, NULL, NULL)
             ) AS cursors(schedule_id, lifecycle, nominal_at, due_at, ordinal, late_range);
             """, ct);

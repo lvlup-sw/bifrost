@@ -79,3 +79,10 @@ delivery policy, original deadline, pin, and settlement while keeping command pa
 PostgreSQL. It reports an unverified pin or contradictory input explicitly. The original ledger
 cascades when its occurrence is removed, so an archived manual receipt can preserve the scheduler's
 settlement without independently proving the earlier inbox rejection.
+
+For an unfinished zero-amplitude interval scan, a timing check can return `LateRangeEvidence`.
+It verifies that the stored cursor follows the last scanned slot and translates the source's
+inclusive late cutoff to the native strict cutoff at the next microsecond. For replay, it lists
+the original automatic occurrence IDs selected during the completed part of the scan. Those
+IDs are lookup keys for reconciliation across the original generation. They do not attest that
+the scheduler recorded or admitted the work. A valid partial scan remains unresolved for handover.

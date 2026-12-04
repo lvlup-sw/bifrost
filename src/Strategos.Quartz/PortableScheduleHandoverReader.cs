@@ -16,6 +16,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
 {
     private const int MaxDefinitionBytes = 1_048_576;
     private const int SourceReplayLimit = 100;
+    private const int SourceLateScanLimit = 512;
     private readonly NpgsqlDataSource source = source ?? throw new ArgumentNullException(nameof(source));
 
     /// <summary>Observes the original persisted schedule and checks it entirely in memory against the supplied target.</summary>
@@ -112,11 +113,6 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             return disposition;
         }
 
-        if (observed.LateRange is not null)
-        {
-            return result with { Reason = "A retained partial late scan requires replay and receipt evidence." };
-        }
-
         var missed = definition.GetProperty("MissedFire").GetInt32() switch
         {
             0 => MissedOccurrencePolicy.Skip,
@@ -140,7 +136,46 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
             return Incompatible(result, "The missed-occurrence boundary, replay limit, or admission policy differs.");
         }
 
-        return disposition with { EquivalentNextDueAt = cursor.DueAt };
+        return observed.LateRange is { } range
+            ? CheckLateInterval(result, observed, cursor, range, target.Definition.Cadence, missed)
+            : disposition with { EquivalentNextDueAt = cursor.DueAt };
+    }
+
+    private static PortableScheduleHandoverCheck CheckLateInterval(PortableScheduleHandoverCheck result, PortableScheduleObservation source,
+        PortableScheduleCursor cursor, PortableScheduleLateRange range, CadenceDefinition cadence, MissedOccurrencePolicy missed)
+    {
+        if (cadence is not { Kind: CadenceKind.Interval, Interval: { } period } ||
+            range.Count % SourceLateScanLimit != 0 || range.Count > range.Latest.Ordinal ||
+            range.Latest.Ordinal != cursor.Ordinal - 1 || cursor.DueAt > range.Cutoff ||
+            cursor.NominalAt - range.Latest.NominalAt != period || range.Latest.DueAt != range.Latest.NominalAt ||
+            result.SourceSettings.LateThreshold.Ticks > DateTimeOffset.MaxValue.UtcTicks - range.Cutoff.UtcTicks)
+        {
+            return result with { Reason = "The retained partial late scan does not match the original bounded interval cursor." };
+        }
+
+        var through = range.Cutoff + result.SourceSettings.LateThreshold;
+        if (through > source.ObservedAt)
+        {
+            return result with { Reason = "The retained partial late scan horizon is later than the source observation." };
+        }
+
+        long first = range.Latest.Ordinal - range.Count + 1;
+        var window = new ScheduleSweepWindow(through, range.Cutoff.AddMicroseconds(1), range.Count, range.Latest.DueAt);
+        var replay = new List<string>();
+        if (missed == MissedOccurrencePolicy.Replay)
+        {
+            var nominal = source.Anchor.AddTicks(checked(first * period.Ticks));
+            for (int index = 0; index < SourceReplayLimit; index++)
+            {
+                replay.Add(PortableScheduleSourceIdentity.OccurrenceId(source.Identity, nominal.AddTicks(checked(index * period.Ticks))));
+            }
+        }
+
+        return result with
+        {
+            Reason = "The late scan boundary is verified. The selected replay identities and source authority require reconciliation.",
+            LateRangeEvidence = new(window, first, replay.AsReadOnly()),
+        };
     }
 
     private static PortableScheduleHandoverCheck CheckOneShot(PortableScheduleHandoverCheck result, PortableScheduleObservation observed,

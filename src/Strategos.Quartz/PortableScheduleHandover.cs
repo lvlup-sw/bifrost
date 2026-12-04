@@ -49,6 +49,12 @@ public enum PortableScheduleCompatibility
     NoSourceWake,
 }
 
+/// <summary>The translated clock boundary and original replay identities expected from a verified partial interval scan.</summary>
+/// <remarks>The listed replay identities are selections derived from the source clock. Inspect retained receipts separately
+/// across the original generation before deciding which deliveries were recorded or admitted.</remarks>
+public sealed record PortableScheduleLateRangeEvidence(ScheduleSweepWindow ProposedWindow, long FirstScannedOrdinal,
+    IReadOnlyList<string> SourceReplayOccurrenceIds);
+
 /// <summary>A bounded read-only disposition tied to one observed source revision and exact target definition.</summary>
 public sealed record PortableScheduleHandoverCheck(
     PortableScheduleSource SourceIdentity, PortableScheduleSourceSettings SourceSettings,
@@ -63,4 +69,7 @@ public sealed record PortableScheduleHandoverCheck(
 
     /// <summary>The original next due time when the timing check establishes an equivalent cursor.</summary>
     public DateTimeOffset? EquivalentNextDueAt { get; init; }
+
+    /// <summary>Verified partial interval arithmetic when recorded replay and handover authority remain unresolved.</summary>
+    public PortableScheduleLateRangeEvidence? LateRangeEvidence { get; init; }
 }
