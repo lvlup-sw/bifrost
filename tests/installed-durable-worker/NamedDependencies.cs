@@ -46,7 +46,7 @@ internal static class NamedDependencies
         var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
             [], [], executables, JsonSerializer.SerializeToElement(new { }));
         var seen = new ConcurrentDictionary<int, long>();
-        var submitted = new ConcurrentDictionary<int, DurableSubmittedWork>();
+        var handlerEnvelopes = new ConcurrentDictionary<int, DurableSubmittedWork>();
         var heldByInput = new Dictionary<int, TaskCompletionSource>
         {
             [7000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
@@ -60,7 +60,7 @@ internal static class NamedDependencies
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async ValueTask<int> Execute(IServiceProvider services, int input, JobAttemptContext attempt, CancellationToken token)
         {
-            if (attempt.SubmittedWork is { } original) submitted[input] = original;
+            if (attempt.SubmittedWork is { } original) handlerEnvelopes[input] = original;
             if (!seen.TryAdd(input, Stopwatch.GetTimestamp()) || attempt.WorkId == Guid.Empty)
             {
                 throw new InvalidOperationException("The worker started a duplicate or unidentified job.");
@@ -386,7 +386,7 @@ internal static class NamedDependencies
         partition = "s" + Guid.NewGuid().ToString("N");
         await SubmissionPolicyProof.VerifyAsync(database, partition, compiled.Digest, plain,
             binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
-            submitted, seen.ContainsKey, ct);
+            handlerEnvelopes, seen.ContainsKey, ct);
         partition = "k" + Guid.NewGuid().ToString("N");
         var dynamicRoutes = visits.Select(route => route with { Pool = partition,
             DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();
