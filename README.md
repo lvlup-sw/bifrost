@@ -1,45 +1,65 @@
-# Strategos
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/brand/bifrost-lockup-dark.svg">
+    <img src="docs/brand/bifrost-lockup-light.svg" alt="Bifrost" width="300">
+  </picture>
+</h1>
 
-[![NuGet](https://img.shields.io/nuget/v/LevelUp.Strategos.svg)](https://www.nuget.org/packages/LevelUp.Strategos)
-[![Contracts on npm](https://img.shields.io/npm/v/%40lvlup-sw%2Fstrategos-contracts)](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/ci.yml?branch=main)](https://github.com/lvlup-sw/bifrost/actions)
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![NuGet](https://badgen.net/nuget/v/LevelUp.Bifrost)](https://www.nuget.org/packages/LevelUp.Bifrost)
+[![Publish NuGet](https://img.shields.io/github/actions/workflow/status/lvlup-sw/bifrost/publish.yml?label=publish)](https://github.com/lvlup-sw/bifrost/actions/workflows/publish.yml)
+[![License](https://img.shields.io/github/license/lvlup-sw/bifrost?label=License&color=007ec6)](LICENSE)
 
-Strategos compiles and runs durable agentic workflows on .NET. Its shared
-workflow and ontology contracts let TypeScript tools validate the same
-documents that .NET applications consume.
+Bifrost is a .NET library for running background jobs at a pace your app and its dependencies can handle.
 
+Say 100 users request a PDF at once, and your renderer can handle 10 jobs at a time. If every request calls `await RenderAsync()`, all 100 can reach the renderer. With Bifrost, we can easily setup the following capabilities:
 
-## Run a Bifrost job
+- Run up to **10 jobs** at a time.
+- Queue up to **50 more**.
+- Ask later callers to try again when the queue is full.
 
-Use `LevelUp.Bifrost` to declare a versioned service, bind a scoped handler and submit typed jobs locally. A caller can recover the original receipt with its delivery key. For PostgreSQL execution, add `LevelUp.Bifrost.Durable`. An HTTP-only producer installs `LevelUp.Bifrost.Client`.
+Register a typed handler and set your limits. Bifrost runs the jobs and lets you choose how to share worker capacity. You can give interactive jobs priority over batch work or keep one busy tenant from taking all the worker slots.
 
-The [one-job application](tests/bifrost-one-job-smoke/Program.cs) starts from an empty tenant. Its [durable counterpart](tests/installed-durable-worker/SharedEcho.cs) runs the same declaration and handler. The [client guide](src/Bifrost.Client/README.md) covers authenticated job submission, inspection and operator decisions.
+The default queue runs in your app’s memory. If accepted jobs need to survive a restart, use the optional PostgreSQL-backed service. Your app can confirm that a job is queued and let callers check its status later. On-demand and scheduled jobs can share the same worker pool.
 
+A job can also be one step in a larger workflow. Use the Strategos packages to describe the steps in C#, wait for approval, or compensate for a step that already ran. Workflow and ontology definitions can be shared with TypeScript tools.
 
-## Strategos workflows
+## Run a job
 
-- **Define workflows in C#.** Declare typed steps, branches, parallel lanes,
-  approval gates, and compensation. The Roslyn generator checks the workflow
-  and emits saga handlers, commands, events, and state reducers.
-- **Run workflows durably.** Wolverine runs the generated sagas, and Marten
-  stores workflow events in PostgreSQL. Hosts can resume persisted workflows
-  and inspect recorded decisions and approvals.
-- **Share definitions across runtimes.** TypeSpec is the source for C# records,
-  JSON Schema, and TypeScript types with Zod validators. TypeScript tools
-  can validate workflow definitions with the public npm package.
-
-## Build a .NET workflow
-
-Add the DSL and source generator to a .NET 10 project.
+Add Bifrost to a .NET 10 application.
 
 ```bash
-dotnet add package LevelUp.Strategos --version 3.0.0
-dotnet add package LevelUp.Strategos.Generators --version 3.0.0
+dotnet add package LevelUp.Bifrost --version 4.0.0
 ```
 
-The [content publishing sample](samples/ContentPipeline/ContentWorkflow.cs)
-defines a workflow with typed steps.
+Declare the job’s input and result, give it a version, and bind its handler. In the [one-job application](tests/bifrost-one-job-smoke/Echo.cs), the handler returns the text it receives. The [caller](tests/bifrost-one-job-smoke/Program.cs) starts the job with a delivery key. If the caller loses the response, it can use that key to recover the original receipt. The work ID on the receipt lets it check the status and read the result.
+
+<a name="core-concepts"></a>
+<a name="priority-dispatch"></a>
+
+## Choose a dispatch policy
+
+Each in-memory or PostgreSQL pool uses one policy. FIFO starts the oldest eligible job. Pool-wide priority lets interactive work move ahead of batch work. Tenant rotation gives other tenants a turn, even when one tenant has a backlog. Within a tenant’s turn, relaxed priority samples queue heads to select the next job. [Pool policies](src/Bifrost/Services/ServiceDefinition.cs) · [Relaxed dispatch sample](samples/Bifrost.RelaxedDispatch/)
+
+The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It runs offline from a source checkout.
+
+<a name="scheduling"></a>
+
+## From schedule to outcome
+
+Both modes share one scheduling API. A schedule can fire once, at an interval, or on a five-field cron expression. If the scheduler misses 09:01 through 09:03, you can skip all three fires, coalesce them into the 09:03 occurrence, or replay them in order up to a configured limit.
+
+Run the scheduling sample from the repository root. The first command triggers a schedule twice with the same request ID and recovers the original work ID. The second fills the pool and shows what happens when the admission deadline expires.
+
+```bash
+dotnet run --project samples/Bifrost.RuntimeParity -- memory
+dotnet run --project samples/Bifrost.RuntimeParity -- memory full
+```
+
+PostgreSQL recovers committed schedules and pending deliveries. In-memory state ends on restart. The [scheduling sample](samples/Bifrost.RuntimeParity/) shows how to run the same declaration against a disposable PostgreSQL database.
+
+## Build a workflow
+
+The [content publishing sample](samples/ContentPipeline/ContentWorkflow.cs) has four steps. A draft goes through review and approval before it can be published.
 
 ```csharp
 var workflow = Workflow<ContentState>
@@ -50,86 +70,30 @@ var workflow = Workflow<ContentState>
     .Finally<PublishContent>();
 ```
 
-Run the sample from a checkout with the .NET 10 SDK. It uses mock services and
-runs without a model API key or a database.
+Run `dotnet run --project samples/ContentPipeline` to try it with mock services. In your own project, install `LevelUp.Strategos` and `LevelUp.Strategos.Generators`. The source generator checks the workflow and emits its handlers. A durable workflow host uses Wolverine for sagas and Marten for event storage in PostgreSQL. [First workflow](docs/src/content/docs/guide/first-workflow.md) · [Parallel steps](docs/src/content/docs/guide/parallel.md) · [Approvals](docs/src/content/docs/guide/approvals.md)
 
-```bash
-dotnet run --project samples/ContentPipeline
-```
+## Packages
 
-The other samples cover [adaptive model routing](samples/MultiModelRouter/)
-and [bounded coding loops](samples/AgenticCoder/). A durable host uses
-PostgreSQL for Marten persistence. See the
-[workflow guide](https://lvlup-sw.github.io/bifrost/guide/first-workflow/)
-for state, step implementations, and host setup.
-
-## Consume the shared contracts
-
-Contracts are released independently of the .NET runtime. Use the same Contracts
-version across producers and consumers when they exchange workflow documents.
-
-| Consumer | Package | Provides |
-| --- | --- | --- |
-| .NET | [`LevelUp.Strategos.Contracts` 0.17.0](https://www.nuget.org/packages/LevelUp.Strategos.Contracts/0.17.0) | C# records, JSON Schema, and fixtures |
-| TypeScript or JavaScript | [`@lvlup-sw/strategos-contracts` 0.17.0](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts/v/0.17.0) | TypeScript types and Zod validators |
-
-For .NET consumers:
-
-```bash
-dotnet add package LevelUp.Strategos.Contracts --version 0.17.0
-```
-
-For TypeScript or JavaScript consumers:
-
-```bash
-npm install --save-exact @lvlup-sw/strategos-contracts@0.17.0
-```
-
-The npm package is public and installs without a GitHub Packages token. If
-your project maps the `@lvlup-sw` scope to GitHub Packages, update its registry
-configuration to resolve this package from public npm.
-
-```ts
-import { WorkflowDefinitionV1Schema } from "@lvlup-sw/strategos-contracts";
-
-export function validateWorkflow(document: unknown) {
-    return WorkflowDefinitionV1Schema.safeParse(document);
-}
-```
-
-The schema validates the workflow document. The .NET generator checks
-workflow and action bindings during compilation. See the
-[Contracts reference](src/Bifrost.Platform.Contracts/README.md) for schema coverage,
-compatibility rules, and release details.
-
-## Release highlights
-
-- **[Strategos 3.0.0](https://github.com/lvlup-sw/bifrost/releases/tag/v3.0.0)**
-  adds cross-assembly checks for workflow-bound ontology actions and defines
-  the shared workflow kernel, including authority and content-hash fields.
-  Existing .NET consumers should read the
-  [3.0 migration guide](docs/src/content/docs/guide/ontology/migration-v3.md).
-- **[Contracts 0.17.0](https://github.com/lvlup-sw/bifrost/releases/tag/contracts-v0.17.0)**
-  publishes the TypeScript package to public npm with provenance and includes
-  `AGWF050` in the shared diagnostic catalog. The generator that reports
-  `AGWF050` for conflicting fork lanes landed on `main` after 3.0.0.
-
-## Packages and documentation
-
-| Use case | NuGet packages |
+| What you are building | Start here |
 | --- | --- |
-| Workflow authoring and compilation | `LevelUp.Strategos`, `LevelUp.Strategos.Generators` |
-| Agent steps, tools, and runtime services | `LevelUp.Strategos.Agents`, `LevelUp.Strategos.Agents.Mcp`, `LevelUp.Strategos.Infrastructure`, `LevelUp.Strategos.Identity.Abstractions` |
-| Domain objects, links, actions, and analyzers | `LevelUp.Strategos.Ontology`, `LevelUp.Strategos.Ontology.Generators` |
-| Ontology storage, embeddings, and MCP hosting | `LevelUp.Strategos.Ontology.Npgsql`, `LevelUp.Strategos.Ontology.Embeddings`, `LevelUp.Strategos.Ontology.MCP`, `LevelUp.Strategos.Ontology.MCP.Hosting` |
+| An app that runs jobs locally | `LevelUp.Bifrost` |
+| A service that recovers accepted work after a restart | [`LevelUp.Bifrost.Durable`](src/Bifrost.Durable/README.md) |
+| An HTTP producer or a host that serves it | [`LevelUp.Bifrost.Client`](src/Bifrost.Client/README.md) and [`LevelUp.Bifrost.AspNetCore`](src/Bifrost.AspNetCore/README.md) |
+| A schedule host with clustered Quartz wakeups | [`LevelUp.Bifrost.Quartz`](src/Bifrost.Quartz/README.md) |
+| A workflow with typed steps, branches, or compensation | `LevelUp.Strategos` and `LevelUp.Strategos.Generators` |
+| A model of domain objects, links, and actions | [`LevelUp.Strategos.Ontology`](docs/src/content/docs/guide/ontology/index.md) |
 
-`LevelUp.Strategos.Rag` is deprecated. Use `LevelUp.Strategos.Ontology` for new
-retrieval integrations.
+### Share contracts with TypeScript
 
-[Documentation](https://lvlup-sw.github.io/bifrost/) ·
-[Ontology guide](https://lvlup-sw.github.io/bifrost/guide/ontology/) ·
-[Changelog](CHANGELOG.md)
+Use the same contracts version on both sides of an exchange. The contracts have their own releases.
 
-## License
+| Documents you exchange | NuGet | npm |
+| --- | --- | --- |
+| Job requests, receipts, status, and results | [`LevelUp.Bifrost.Contracts` 0.1.0](https://www.nuget.org/packages/LevelUp.Bifrost.Contracts/0.1.0) | [`@lvlup-sw/bifrost-contracts` 0.1.0](https://www.npmjs.com/package/@lvlup-sw/bifrost-contracts/v/0.1.0) |
+| Workflow and ontology definitions | [`LevelUp.Strategos.Contracts` 0.19.1](https://www.nuget.org/packages/LevelUp.Strategos.Contracts/0.19.1) | [`@lvlup-sw/strategos-contracts` 0.19.1](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts/v/0.19.1) |
 
-Apache-2.0. See [LICENSE](LICENSE).
+The [Bifrost contracts guide](contracts/README.md) shows how to validate job messages in .NET and TypeScript. The [Strategos contracts reference](src/Bifrost.Platform.Contracts/README.md) covers workflow schemas, Zod validators, and compatibility.
+
+## Build and contribute
+
+Install the .NET SDK specified in [global.json](global.json). From the repository root, run `dotnet build bifrost.slnx -c Release`. See the [contributing guide](CONTRIBUTING.md), [releases](https://github.com/lvlup-sw/bifrost/releases), and [Apache 2.0 license](LICENSE).
