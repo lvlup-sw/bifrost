@@ -285,7 +285,7 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("pool_fairness_concurrency_check", "(fairness_concurrency > 0)");
                 table.HasCheckConstraint("pool_check1", "((fairness_pending IS NULL) = (fairness_concurrency IS NULL))");
                 table.HasCheckConstraint("pool_last_workflow_position_check", "(last_workflow_position >= 0)");
-                table.HasCheckConstraint("pool_check2", "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND (fairness_pending IS NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
+                table.HasCheckConstraint("pool_check2", "(((relaxed_version = 0) AND (relaxed_sizing_input = 0) AND (NOT relaxed_explicit) AND (relaxed_stripes = 0)) OR ((relaxed_version = 1) AND (relaxed_sizing_input > 0) AND (workflow_capacity IS NOT NULL) AND ((relaxed_stripes >= 1) AND (relaxed_stripes <= 1024)) AND ((relaxed_stripes & (relaxed_stripes - 1)) = 0)))");
             });
 
             entity.Property(e => e.Pool1)
@@ -323,6 +323,7 @@ internal partial class AllocatorContext : DbContext
             entity.Property(e => e.Pool)
                 .UseCollation("C")
                 .HasColumnName("pool");
+            entity.Property(e => e.KeyTurn).HasColumnName("key_turn");
             entity.Property(e => e.Position)
                 .ValueGeneratedOnAdd()
                 .UseIdentityAlwaysColumn()

@@ -14,6 +14,23 @@ Admission happens before dispatch. When the pending queue fills, an immediate su
 | **Keyed** | Rotate among ready keys. Within the selected key, start the oldest eligible job. Set per-key concurrency limits. |
 | **Exact Priority** | Rank across the pool by acceptance time adjusted for work class. Break ties by admission order. |
 | **Relaxed Priority** | Approximate class priority by sampling queue heads. Use automatic stripe sizing or set the count explicitly. |
-| **Keyed Priority** | Rotate among ready keys, then apply exact priority within the selected key. Interactive work can jump ahead within its key while other keys still get a turn. |
+| **Keyed Priority** | Rotate among ready keys, then rank jobs within the selected key. Choose exact ranking (the default) or relaxed ranking. |
 
-**Keyed Priority uses exact priority within the selected key.** A higher-ranked job in another key waits for that key’s turn. Relaxed priority samples stripe heads and runs as a separate pool policy.
+### Choose how to rank jobs within a key
+
+Use `FairnessKey` to give each session, customer, or other group its own turn within a tenant. The default ordering, `PoolOrdering.TenantRotation`, picks the best eligible rank in that key. Choose it when a waiting interactive job must precede lower-ranked work on the same turn.
+
+For relaxed ranking, use the same key projection and select relaxed ordering.
+
+```csharp
+var pool = service.Pool("exports")
+    .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
+    .FairnessKey("exports.session", requestSchema, ReadSessionKey);
+```
+
+On a key’s turn, relaxed ranking samples two stripes and takes the better eligible head. If both samples miss, it searches for a ready stripe. A lower-ranked job can start while a higher-ranked job waits in another stripe of the same key. Other keys keep their turns, and per-key pending and concurrency limits still apply.
+
+- **In memory**, supply the usual fairness binding and `LocalPoolLimits.FairnessKey`. Stripe sizing is automatic unless you set `RelaxedStripeCount`.
+- **On PostgreSQL**, supply the fairness binding and `AllocationLimits.FairnessKey`. Set `RelaxedPriority` to a `DurableRelaxedPriority` with the same selector count and optional stripe count on every dispatcher for that physical pool. Apply allocator migration 18 before running the updated dispatcher. Earlier PostgreSQL dispatchers ranked eligible jobs across keys within a tenant. The updated dispatcher gives each ready key its turn before applying either ranking policy. Route to a new physical pool when switching an existing pool between exact and relaxed ranking, and drain its outstanding work on the old route.
+
+An explicit stripe count must be a power of two from 1 through 1024. With one stripe, the head is the best eligible job in the key.

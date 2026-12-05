@@ -30,7 +30,7 @@ If the PDF needs sign-off, make rendering one step in a durable workflow. After 
 
 ## Choose a dispatch policy
 
-Choose one dispatch policy per pool. FIFO starts the oldest eligible job. Exact Priority ranks ready jobs across the pool, while Relaxed Priority samples queue heads. Use Keyed dispatch when tenants or sessions need turns and concurrency limits. **Keyed Priority uses exact priority within the selected key**, so interactive work can move ahead of batch work while other keys still get their turn. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
+Choose one dispatch policy per pool. FIFO starts the oldest eligible job. Exact Priority ranks ready jobs across the pool, while Relaxed Priority samples queue heads. Use Keyed dispatch when tenants or sessions need turns and concurrency limits. Keyed Priority ranks work within the selected key. Exact ranking is the default. Choose relaxed ranking to sample queue heads within that key. [Dispatch policy guide](docs/src/content/docs/guide/dispatch-policy.md)
 
 <a name="scheduling"></a>
 

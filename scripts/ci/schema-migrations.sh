@@ -55,7 +55,7 @@ for store in allocator effects scheduler control catalog runner; do
     case "$store" in
         allocator)
             run_tool apply allocator 20261204000002_AllocationAndRetention
-            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==15' >/dev/null
+            run_tool plan allocator | jq -e '.Plan.State=="pending" and (.Plan.Apply|length)==16' >/dev/null
             run_tool apply allocator "$target"
             reject run_tool apply allocator 20261204000002_AllocationAndRetention
             ;;
@@ -159,6 +159,7 @@ SCHEMA_TEST_EF14_CONNECTION="$SCHEMA_TEST_CONNECTION;Database=$candidate_db" \
 sql "$candidate_db" -c "UPDATE strategos_allocation.workflow_pending SET virtual_time=4123"
 run_tool apply allocator 20261204000016_FirstGrantEligibility
 run_tool apply allocator 20261204000017_WorkHistory
+run_tool apply allocator 20261204000018_KeyedPriority
 assert_current allocator
 [[ $(sql "$candidate_db" -c "SELECT count(*) FROM strategos_allocation.work_history") == 0 ]]
 [[ $(sql "$candidate_db" -c "SELECT bool_and(first_grant_after IS NULL) AND count(*)=2 FROM strategos_allocation.intent WHERE tenant='old-tenant'") == t ]]
