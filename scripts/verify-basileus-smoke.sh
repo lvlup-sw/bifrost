@@ -61,6 +61,7 @@ cat > "$SMOKE_NUGET_CONFIG" <<EOF
   </packageSources>
   <packageSourceMapping>
     <packageSource key="strategos-local">
+      <package pattern="LevelUp.Bifrost.Contracts" />
       <package pattern="LevelUp.Strategos" />
       <package pattern="LevelUp.Strategos.*" />
     </packageSource>
@@ -138,6 +139,7 @@ verify_restored_artifact() {
 
 declare -A FEED_PACKAGES
 for package_id in \
+  'LevelUp.Bifrost.Contracts' \
   'LevelUp.Strategos.Contracts' \
   'LevelUp.Strategos.Identity.Abstractions' \
   'LevelUp.Strategos' \
@@ -170,6 +172,7 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
 
 echo "Verified restored local artifacts (SHA-256):"
 for package_id in \
+  'LevelUp.Bifrost.Contracts' \
   'LevelUp.Strategos.Contracts' \
   'LevelUp.Strategos.Identity.Abstractions' \
   'LevelUp.Strategos' \

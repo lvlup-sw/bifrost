@@ -115,6 +115,7 @@ find_exact_package() {
 # Resolve exact package identities from nuspec metadata. Filename-prefix matching
 # is deliberately insufficient because one feed can contain multiple package
 # versions and similarly prefixed packages.
+BIFROST_CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
 CORE_NUPKG="$(find_exact_package 'LevelUp.Strategos')"
 AGENTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Agents')"
 GEN_NUPKG="$(find_exact_package 'LevelUp.Strategos.Generators')"
@@ -176,6 +177,7 @@ cat > "$PROBE_DIR/NuGet.Config" <<EOF
   <packageSourceMapping>
     <packageSource key="strategos-local">
       <package pattern="LevelUp.Strategos*" />
+      <package pattern="LevelUp.Bifrost.Contracts" />
     </packageSource>
     <packageSource key="nuget.org">
       <package pattern="*" />
@@ -476,6 +478,7 @@ verify_restored_artifact() {
   fi
 }
 
+verify_restored_artifact 'LevelUp.Bifrost.Contracts' "$(package_metadata_value "$BIFROST_CONTRACTS_NUPKG" version)" "$BIFROST_CONTRACTS_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos' "$VERSION" "$CORE_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos.Agents' "$VERSION" "$AGENTS_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION" "$CONTRACTS_NUPKG"

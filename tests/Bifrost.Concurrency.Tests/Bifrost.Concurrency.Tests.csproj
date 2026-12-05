@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <!-- The invariant suite uses internal stripe state and counters stripped from consumer archives. -->
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" Aliases="Shipping" />
     <Compile Include="../../contracts/Concurrency/*.cs" Link="Instrumented/%(Filename)%(Extension)" />
     <PackageReference Include="TUnit" />
     <None Update="Systematic/synthetic-fifo-counterexample.json" CopyToOutputDirectory="PreserveNewest" />

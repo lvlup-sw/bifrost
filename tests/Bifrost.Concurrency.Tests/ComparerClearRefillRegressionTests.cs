@@ -1,4 +1,6 @@
-using Bifrost.Concurrency;
+extern alias Shipping;
+
+using ShippingQueue = Shipping::Bifrost.Concurrency.ConcurrentPriorityQueue<string, int>;
 
 namespace Bifrost.Tests.Concurrency;
 
@@ -8,11 +10,11 @@ internal class ComparerClearRefillRegressionTests
     public void FailedEnqueueThenClearMatchesFreshQueueCapacity()
     {
         var comparer = new FaultComparer();
-        var queue = ConcurrentPriorityQueue<string, int>.Create(new()
+        var queue = ShippingQueue.Create(new()
         {
             Capacity = 8, Stickiness = int.MaxValue, BufferCapacity = 0, Comparer = comparer,
         });
-        var fresh = ConcurrentPriorityQueue<string, int>.Create(new()
+        var fresh = ShippingQueue.Create(new()
         {
             Capacity = 8, Stickiness = int.MaxValue, BufferCapacity = 0, Comparer = comparer,
         });
