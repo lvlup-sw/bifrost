@@ -18,7 +18,8 @@
 # installs the distribution's PostgreSQL package first. The local server also
 # supplies an allocation database for the Durable and Quartz suites. When the
 # worker injects only its disposable behavioral database, both suites use it
-# unless given a separate allocation binding. Recovery remains independent.
+# unless given a separate allocation binding. The local setup starts a second
+# server for recovery when no independent control connection was supplied.
 # As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
@@ -124,6 +125,20 @@ start_postgres() {
     -o "-c listen_addresses=127.0.0.1 -p $PG_PORT -k $PG_DIR" start >/dev/null
   PG_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$PG_DIR/data" -m fast stop)
   trap '"${PG_STOP[@]}" >/dev/null || true' EXIT
+
+  # A recovery witness must have a different PostgreSQL system identifier.
+  # Use a private socket so the second server needs no additional TCP port.
+  if [[ -z "${STRATEGOS_RECOVERY_CONTROL_TEST_CONN:-}" ]]; then
+    local witness="$PG_DIR/witness"
+    "${as_pg[@]}" mkdir "$witness"
+    "${as_pg[@]}" "$bin/initdb" -D "$witness/data" -U postgres --pwfile="$PG_DIR/password" \
+      --auth=scram-sha-256 -E UTF8 >/dev/null
+    "${as_pg[@]}" "$bin/pg_ctl" -D "$witness/data" -l "$witness/server.log" -w \
+      -o "-c listen_addresses='' -p $PG_PORT -k $witness" start >/dev/null
+    RECOVERY_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$witness/data" -m fast stop)
+    trap '"${RECOVERY_STOP[@]}" >/dev/null || true; "${PG_STOP[@]}" >/dev/null || true' EXIT
+    export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=$witness;Port=$PG_PORT;Username=postgres;Password=$password;Database=postgres"
+  fi
   PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_behavioral
   export STRATEGOS_BEHAVIORAL_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=4;Database=strategos_behavioral"
   if [[ -z "${STRATEGOS_ALLOCATION_TEST_CONN:-}" ]]; then
