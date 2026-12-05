@@ -12,7 +12,7 @@ permissions:
 jobs:
   durable-source-test:
     name: Durable roles and pilots (PostgreSQL)
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 30
     services:
       scheduler:
@@ -68,25 +68,10 @@ jobs:
           done
           bash scripts/ci/schema-ownership.sh
           SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
-      - name: Verify local dispatch, schedules, search, and samples
+      - name: Verify managed-work replay against both runtimes
         env:
           DURABLE_TASK_SCHEDULER_CONNECTION_STRING: Endpoint=http://127.0.0.1:${{ job.services.scheduler.ports['8080'] }};TaskHub=default;Authentication=None
-        run: |
-          set -euo pipefail
-          dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
-          dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$RUNNER_TEMP/queue-mutation-results"
-          dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
-          dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
-          dotnet samples/Bifrost.AgentFramework/bin/Release/net10.0/Strategos.AgentFramework.dll
-          dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
-          dotnet run --project samples/AgenticCoder --configuration Release
-          dotnet run --project samples/MultiModelRouter --configuration Release
-          dotnet run --project samples/ContentPipeline --configuration Release
-          dotnet run --project samples/ContentPipeline --configuration Release -- --reject
-          dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
-          dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
-          bash samples/Bifrost.RuntimeParity/verify.sh memory
-          dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
+        run: dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
       - name: Verify durable source with PostgreSQL and controlled providers
         env:
           STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
@@ -104,7 +89,12 @@ jobs:
           done
           docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
             -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
-          for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
+          # Protected PR coverage uses a disposable behavioral PostgreSQL database.
+          suites=(Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Bifrost.Transport)
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            suites+=(Generators.Behavioral)
+          fi
+          for suite in "${suites[@]}"; do
             parallel=()
             if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
             test_folder="Bifrost.${suite#Bifrost.}.Tests"
@@ -117,7 +107,7 @@ jobs:
 
   native-runtime-test:
     name: Installed dispatch, scheduling and pilots
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     timeout-minutes: 20
     services:
       workload:

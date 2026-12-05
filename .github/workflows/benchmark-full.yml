@@ -33,7 +33,7 @@ env:
 
 jobs:
   benchmark:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     steps:
       - name: Checkout current
         uses: actions/checkout@v7
@@ -110,7 +110,7 @@ jobs:
   compare:
     needs: benchmark
     if: inputs.comparison_ref != ''
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     steps:
       - name: Checkout comparison ref
         uses: actions/checkout@v7
@@ -170,7 +170,7 @@ jobs:
   comment-pr:
     needs: benchmark
     if: github.event.pull_request || inputs.pr_number != ''
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     steps:
       - name: Download results
         uses: actions/download-artifact@v8

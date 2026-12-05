@@ -44,7 +44,12 @@ steps:
     command: scripts/ci/samples.sh
     agents: { queue: pr-small }
     timeout_in_minutes: 15
+    artifact_paths: "ci-out/queue-mutation-results/**/*"
     if_changed:
+      - "contracts/Concurrency/**"
+      - "eng/Bifrost.QueueMutationProof/**"
+      - "tests/Bifrost.Concurrency.Tests/**"
+      - "tests/Bifrost.Benchmarks.Tests/**"
       - "samples/**"
       - "src/**"
       - "Directory.Build.*"

@@ -39,3 +39,13 @@ dotnet run --project samples/Bifrost.RelaxedDispatch --configuration Release -- 
 echo "--- Verifying local durable work replay through Wolverine"
 dotnet build samples/Bifrost.ManagedWork --configuration Release
 dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime wolverine
+
+echo "--- Verifying runtime parity in memory"
+bash samples/Bifrost.RuntimeParity/verify.sh memory
+
+echo "--- Proving the queue mutation controls"
+mkdir -p "$OUT"
+dotnet run --project eng/Bifrost.QueueMutationProof --configuration Release -- "$OUT/queue-mutation-results"
+
+echo "--- Testing the benchmark fixtures"
+dotnet run --project tests/Bifrost.Benchmarks.Tests --configuration Release

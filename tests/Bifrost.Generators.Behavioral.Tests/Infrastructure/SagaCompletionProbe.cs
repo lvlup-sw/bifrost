@@ -84,6 +84,40 @@ internal static class SagaCompletionProbe
             // phase; the document poll below is the authoritative signal.
         }
 
+        return await ObserveAsync<TSaga>(host, invocations, workflowId, invocationsBefore, budget);
+    }
+
+    // Error policies and durable outbox work can keep Wolverine's global tracker open
+    // after this saga has completed. Publish once and observe the workflow directly.
+    internal static async Task<bool> RunDurableAsync<TSaga>(
+        IHost host,
+        WorkflowInvocationLog invocations,
+        Guid workflowId,
+        object startCommand,
+        TimeSpan budget)
+        where TSaga : class
+    {
+        var invocationsBefore = invocations.TotalCount;
+        await PublishAsync(host, startCommand);
+        var outcome = await ObserveAsync<TSaga>(host, invocations, workflowId, invocationsBefore, budget);
+        return outcome.Completed;
+    }
+
+    internal static async Task PublishAsync(IHost host, object startCommand)
+    {
+        ArgumentNullException.ThrowIfNull(startCommand);
+        await using var scope = host.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IMessageBus>().PublishAsync(startCommand);
+    }
+
+    private static async Task<WorkflowRunOutcome> ObserveAsync<TSaga>(
+        IHost host,
+        WorkflowInvocationLog invocations,
+        Guid workflowId,
+        int invocationsBefore,
+        TimeSpan budget)
+        where TSaga : class
+    {
         var store = host.Services.GetRequiredService<IDocumentStore>();
         var stopwatch = Stopwatch.StartNew();
 

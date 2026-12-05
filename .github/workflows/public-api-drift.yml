@@ -56,7 +56,7 @@ jobs:
   notify-on-drift:
     name: Diff baseline + notify exarchos (fail-soft)
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     steps:
       - name: Checkout (full history for tag diff)
         uses: actions/checkout@v7
@@ -119,7 +119,7 @@ jobs:
     # silently rot.
     name: Mocked-gh notify dry-run (#51 T14)
     if: github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2204
     steps:
       - name: Checkout
         uses: actions/checkout@v7

@@ -4,8 +4,6 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Diagnostics;
-
 using JasperFx.Resources;
 
 using Marten;
@@ -17,7 +15,6 @@ using Strategos.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
-using Wolverine.Tracking;
 
 namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 
@@ -110,50 +107,14 @@ public sealed class CompensateOnFailureHostFixture : IAsyncInitializer, IAsyncDi
     /// <see langword="true"/> when the saga reached its terminal phase within the
     /// budget; otherwise <see langword="false"/>.
     /// </returns>
-    public async Task<bool> RunToTerminalAsync<TSaga>(
+    public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
         TimeSpan? terminalBudget = null)
-        where TSaga : class
-    {
-        ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
-
-        var runtime = this.RequireHost();
-        var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
-
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(budget)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-            // The error/dead-letter machinery may keep the tracked session busy past
-            // the point the saga has already routed into the compensation-then-
-            // OnFailure chain; fall through to the saga-absence poll, which is the
-            // authoritative terminal signal.
-        }
-
-        var store = runtime.Services.GetRequiredService<IDocumentStore>();
-        var sw = Stopwatch.StartNew();
-
-        while (sw.Elapsed < budget)
-        {
-            await using var query = store.QuerySession();
-            var saga = await query.LoadAsync<TSaga>(workflowId);
-            if (saga is null)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-        }
-
-        return false;
-    }
+        where TSaga : class =>
+        SagaCompletionProbe.RunDurableAsync<TSaga>(
+            this.RequireHost(), this.Invocations, workflowId, startCommand,
+            terminalBudget ?? TimeSpan.FromSeconds(60));
 
     /// <summary>
     /// Stops and disposes the host and the shared Postgres container.

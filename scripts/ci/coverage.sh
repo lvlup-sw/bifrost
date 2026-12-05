@@ -182,7 +182,10 @@ main() {
     mkdir "$output"
     echo "--- Testing $project"
     parallel=()
-    [[ "$project" == */Strategos.Durable.Tests.csproj ]] && parallel=(--maximum-parallel-tests 8)
+    case "$project" in
+      */Strategos.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
+      */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    esac
     dotnet run --project "$project" -c Release --no-build --no-restore -- \
       --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
       --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \

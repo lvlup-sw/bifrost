@@ -4,8 +4,6 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Diagnostics;
-
 using JasperFx.Resources;
 
 using Marten;
@@ -17,7 +15,6 @@ using Strategos.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
-using Wolverine.Tracking;
 
 namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 
@@ -128,57 +125,14 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
     /// <see langword="true"/> when the saga reached its terminal phase within the
     /// budget; otherwise <see langword="false"/>.
     /// </returns>
-    public async Task<bool> RunToTerminalAsync<TSaga>(
+    public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
         TimeSpan? terminalBudget = null)
-        where TSaga : class
-    {
-        ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
-
-        var runtime = this.RequireHost();
-        var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
-
-        // Publish the start command. The failing step throws; the error chain
-        // publishes the trigger via the outbox. That trigger + the OnFailure handler
-        // worker + completion are released by the durability agent and polled for
-        // below, so the tracked publish is allowed to settle without requiring the
-        // whole OnFailure cascade to be synchronous.
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(budget)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-            // The error/dead-letter machinery may keep the tracked session busy past
-            // the point the saga has already routed to the OnFailure chain; fall
-            // through to the saga-absence poll, which is the authoritative terminal
-            // signal.
-        }
-
-        var store = runtime.Services.GetRequiredService<IDocumentStore>();
-        var sw = Stopwatch.StartNew();
-
-        while (sw.Elapsed < budget)
-        {
-            await using var query = store.QuerySession();
-            var saga = await query.LoadAsync<TSaga>(workflowId);
-            if (saga is null)
-            {
-                // MarkCompleted() removed the saga document: terminal Failed reached
-                // after the OnFailure handler step ran.
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-        }
-
-        return false;
-    }
+        where TSaga : class =>
+        SagaCompletionProbe.RunDurableAsync<TSaga>(
+            this.RequireHost(), this.Invocations, workflowId, startCommand,
+            terminalBudget ?? TimeSpan.FromSeconds(60));
 
     /// <summary>
     /// Runs a generated workflow saga on the success path and reports the full outcome:
@@ -196,11 +150,8 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
     /// </param>
     /// <returns>The observed outcome of the run.</returns>
     /// <remarks>
-    /// <see cref="RunToTerminalAsync{TSaga}"/> reports completion from document absence
-    /// alone, which cannot distinguish a saga that finished from one that was never
-    /// created. That is tolerable for the failure-path proof, whose separate
-    /// invocation-count assertions supply the missing evidence, but a terminal-completion
-    /// claim needs the evidence built in — so this overload requires it.
+    /// This overload captures tracked message failures and reports the invocation
+    /// evidence alongside the terminal outcome for success-path tests.
     /// </remarks>
     public Task<WorkflowRunOutcome> RunToTerminalWithOutcomeAsync<TSaga>(
         Guid workflowId,
