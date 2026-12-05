@@ -21,79 +21,78 @@ Register a typed handler and set your limits. Bifrost runs the jobs and lets you
 
 The default queue runs in your app’s memory. If accepted jobs need to survive a restart, use the optional PostgreSQL-backed service. Your app can confirm that a job is queued and let callers check its status later. On-demand and scheduled jobs can share the same worker pool.
 
-A job can also be one step in a larger workflow. Use the Strategos packages to describe the steps in C#, wait for approval, or compensate for a step that already ran. Workflow and ontology definitions can be shared with TypeScript tools.
+## Design
 
-## Run a job
-
-Add Bifrost to a .NET 10 application.
-
-```bash
-dotnet add package LevelUp.Bifrost --version 4.0.0
-```
-
-Declare the job’s input and result, give it a version, and bind its handler. In the [one-job application](tests/bifrost-one-job-smoke/Echo.cs), the handler returns the text it receives. The [caller](tests/bifrost-one-job-smoke/Program.cs) starts the job with a delivery key. If the caller loses the response, it can use that key to recover the original receipt. The work ID on the receipt lets it check the status and read the result.
+![With a .NET channel and BackgroundService, your app implements worker coordination and dispatch rules. With Bifrost, your app chooses a policy and supplies the typed handler. Bifrost manages the pool.](docs/images/execution-ownership.svg)
 
 <a name="core-concepts"></a>
 <a name="priority-dispatch"></a>
 
 ## Choose a dispatch policy
 
-Each in-memory or PostgreSQL pool uses one policy. FIFO starts the oldest eligible job. Pool-wide priority lets interactive work move ahead of batch work. Tenant rotation gives other tenants a turn, even when one tenant has a backlog. Within a tenant’s turn, relaxed priority samples queue heads to select the next job. [Pool policies](src/Bifrost/Services/ServiceDefinition.cs) · [Relaxed dispatch sample](samples/Bifrost.RelaxedDispatch/)
+Each in-memory or PostgreSQL pool uses one policy. Delayed or blocked jobs wait. Cancelled jobs are skipped. Full queues reject immediate submissions unless you configure a cancellable wait.
 
-The [Agent Framework sample](samples/Bifrost.AgentFramework/README.md) runs one turn per chat session at a time while other sessions keep moving. It runs offline from a source checkout.
+| Dispatch | How it chooses the next job |
+| --- | --- |
+| **FIFO** | Start the oldest eligible job in the pool. |
+| **Keyed** | Rotate among ready keys. Within the selected key, start the oldest eligible job. Set per-key concurrency limits. |
+| **Exact Priority** | Rank across the pool by acceptance time adjusted for work class. Break ties by admission order. |
+| **Relaxed Priority** | Approximate class priority by sampling queue heads. Use automatic stripe sizing or set the count explicitly. |
+| **Keyed Priority** | Rotate among ready keys, then apply exact priority within the selected key. Interactive work can jump ahead within its key while other keys still get a turn. |
 
 <a name="scheduling"></a>
 
 ## From schedule to outcome
 
-Both modes share one scheduling API. A schedule can fire once, at an interval, or on a five-field cron expression. If the scheduler misses 09:01 through 09:03, you can skip all three fires, coalesce them into the 09:03 occurrence, or replay them in order up to a configured limit.
+Both modes share one scheduling API. Quartz wakes the scheduler, and Bifrost admits scheduled work to the same pools as on-demand jobs. Apps without schedules can skip Quartz.
 
-Run the scheduling sample from the repository root. The first command triggers a schedule twice with the same request ID and recovers the original work ID. The second fills the pool and shows what happens when the admission deadline expires.
+- **Cadence.** Five-field cron with UTC by default, intervals, or one-shots.
+- **Missed fires.** After missing 09:01–09:03, skip all three, coalesce to 09:03, or replay each in order, up to 100.
+- **Full queues.** Delivery retries until its admission deadline by default. You can configure immediate rejection.
+- **Tracking.** A manual trigger returns an occurrence ID. After admission, the work ID tracks execution.
 
-```bash
-dotnet run --project samples/Bifrost.RuntimeParity -- memory
-dotnet run --project samples/Bifrost.RuntimeParity -- memory full
-```
+PostgreSQL recovers committed schedules and pending deliveries. Retrying an already admitted occurrence returns its original work ID. In-memory state ends on restart. Start durable deployments in a fresh namespace or empty store.
 
-PostgreSQL recovers committed schedules and pending deliveries. In-memory state ends on restart. The [scheduling sample](samples/Bifrost.RuntimeParity/) shows how to run the same declaration against a disposable PostgreSQL database.
-
-## Build a workflow
-
-The [content publishing sample](samples/ContentPipeline/ContentWorkflow.cs) has four steps. A draft goes through review and approval before it can be published.
-
-```csharp
-var workflow = Workflow<ContentState>
-    .Create("content-pipeline")
-    .StartWith<GenerateDraft>()
-    .Then<AiReviewContent>()
-    .Then<AwaitHumanApproval>()
-    .Finally<PublishContent>();
-```
-
-Run `dotnet run --project samples/ContentPipeline` to try it with mock services. In your own project, install `LevelUp.Strategos` and `LevelUp.Strategos.Generators`. The source generator checks the workflow and emits its handlers. A durable workflow host uses Wolverine for sagas and Marten for event storage in PostgreSQL. [First workflow](docs/src/content/docs/guide/first-workflow.md) · [Parallel steps](docs/src/content/docs/guide/parallel.md) · [Approvals](docs/src/content/docs/guide/approvals.md)
+For the release candidate, see the [dispatch and scheduling guide](docs/runtime-parity.md) and its shared memory and PostgreSQL sample.
 
 ## Packages
 
-| What you are building | Start here |
+Bifrost targets .NET 10. Start with [`LevelUp.Bifrost`](https://www.nuget.org/packages/LevelUp.Bifrost) and add the integrations you need.
+
+| Package | Purpose |
 | --- | --- |
-| An app that runs jobs locally | `LevelUp.Bifrost` |
-| A service that recovers accepted work after a restart | [`LevelUp.Bifrost.Durable`](src/Bifrost.Durable/README.md) |
-| An HTTP producer or a host that serves it | [`LevelUp.Bifrost.Client`](src/Bifrost.Client/README.md) and [`LevelUp.Bifrost.AspNetCore`](src/Bifrost.AspNetCore/README.md) |
-| A schedule host with clustered Quartz wakeups | [`LevelUp.Bifrost.Quartz`](src/Bifrost.Quartz/README.md) |
-| A workflow with typed steps, branches, or compensation | `LevelUp.Strategos` and `LevelUp.Strategos.Generators` |
-| A model of domain objects, links, and actions | [`LevelUp.Strategos.Ontology`](docs/src/content/docs/guide/ontology/index.md) |
+| `LevelUp.Bifrost` | In-process queues, worker pools, dispatch, and typed handlers |
+| `LevelUp.Bifrost.Core` | Orchestrator abstractions and options |
+| `LevelUp.Bifrost.Concurrency` | Standalone concurrent priority queues |
+| `LevelUp.Bifrost.Resilience` | Polly policies for submission and handler execution |
+| `LevelUp.Bifrost.HealthChecks` | .NET health check integration |
+| `LevelUp.Bifrost.OpenTelemetry` | Queue, worker, and handler metrics |
+| `LevelUp.Bifrost.Scheduling` | Shared scheduling API and Quartz integration for in-memory and durable pools |
+| `LevelUp.Bifrost.Scheduling.Core` | Shared schedule, cadence, and occurrence contracts |
+| `LevelUp.Bifrost.Scheduling.Testing` | Fake-clock tools for testing schedule and delivery behavior |
+| `LevelUp.Bifrost.Durable` | Durable work admission, execution contracts, and worker dispatch |
+| `LevelUp.Bifrost.Durable.PostgreSql` | PostgreSQL storage for accepted work, execution attempts, and result references |
+| `LevelUp.Bifrost.Durable.Quartz` | Clustered Quartz wakeups and durable occurrence delivery |
+| `LevelUp.Bifrost.Durable.Http` | ASP.NET Core endpoints and hosting for durable execution |
+| `LevelUp.Bifrost.Durable.Client` | Typed HTTP client for submitting work, checking status, and managing schedules |
 
-### Share contracts with TypeScript
+## Example
 
-Use the same contracts version on both sides of an exchange. The contracts have their own releases.
+The [Agent Framework sample](samples/Bifrost.AgentFramework.Sample/README.md) runs one turn per chat session at a time while other sessions keep moving. It runs offline from a source checkout.
 
-| Documents you exchange | NuGet | npm |
-| --- | --- | --- |
-| Job requests, receipts, status, and results | [`LevelUp.Bifrost.Contracts` 0.1.0](https://www.nuget.org/packages/LevelUp.Bifrost.Contracts/0.1.0) | [`@lvlup-sw/bifrost-contracts` 0.1.0](https://www.npmjs.com/package/@lvlup-sw/bifrost-contracts/v/0.1.0) |
-| Workflow and ontology definitions | [`LevelUp.Strategos.Contracts` 0.19.1](https://www.nuget.org/packages/LevelUp.Strategos.Contracts/0.19.1) | [`@lvlup-sw/strategos-contracts` 0.19.1](https://www.npmjs.com/package/@lvlup-sw/strategos-contracts/v/0.19.1) |
+```sh
+dotnet run -c Release --project samples/Bifrost.AgentFramework.Sample
+```
 
-The [Bifrost contracts guide](contracts/README.md) shows how to validate job messages in .NET and TypeScript. The [Strategos contracts reference](src/Bifrost.Platform.Contracts/README.md) covers workflow schemas, Zod validators, and compatibility.
+The sample uses Keyed dispatch with one running turn per session. To give interactive turns priority over batch work within each session, select Keyed Priority for the pool and classify the turns by work class.
 
 ## Build and contribute
 
-Install the .NET SDK specified in [global.json](global.json). From the repository root, run `dotnet build bifrost.slnx -c Release`. See the [contributing guide](CONTRIBUTING.md), [releases](https://github.com/lvlup-sw/bifrost/releases), and [Apache 2.0 license](LICENSE).
+Install the .NET 10 SDK specified in [global.json](global.json). From a source checkout, build and run the tests.
+
+```sh
+dotnet build src/Bifrost.sln -c Release
+dotnet test --solution src/Bifrost.sln -c Release
+```
+
+See the [documentation index](docs/README.md), [releases](https://github.com/lvlup-sw/bifrost/releases), and [Apache 2.0 license](LICENSE).

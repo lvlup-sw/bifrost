@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 688 448" role="img" aria-labelledby="execution-ownership-title execution-ownership-desc" id="execution-ownership-root">
+    <title id="execution-ownership-title">Who owns the worker pool?</title>
+    <desc id="execution-ownership-desc">With a .NET channel and BackgroundService, the app implements per-key limits, dispatch, and worker coordination. With Bifrost, the app selects Keyed dispatch and Bifrost applies those rules. When tenant A is at its limit and tenant B has work ready, B can use the free worker. The app supplies the typed handler in both cases.</desc>
+    <defs>
+      <style>#execution-ownership-root .diagram { overflow-x: auto; }
+      #execution-ownership-root .bullet { fill: #514e48; }
+      #execution-ownership-root .paper { fill: #fcf9f4; stroke: #d8d4cd; }
+      #execution-ownership-root .plain { fill: #f1eee9; stroke: #d5cec4; }
+      #execution-ownership-root .accent { fill: #fff1e6; stroke: #b2764a; }
+      #execution-ownership-root .handler { fill: #fffdf9; stroke: #b8b1a6; }
+      #execution-ownership-root .rule { stroke: #c6bfb4; }
+      #execution-ownership-root .flow { fill: none; stroke: #514e48; stroke-width: 2; }
+      #execution-ownership-root .arrow { fill: #514e48; }
+      #execution-ownership-root text { fill: #1d2230; font: 18px system-ui, sans-serif; }
+      #execution-ownership-root .title { fill: #212e5e; font: 38px Georgia, serif; }
+      #execution-ownership-root .owner { fill: #5a5147; font-size: 14px; font-weight: 700; letter-spacing: 1px; }
+      #execution-ownership-root .brand { fill: #873e17; }
+      #execution-ownership-root .name { font-size: 23px; font-weight: 700; }
+      #execution-ownership-root .detail { fill: #514e48; font-size: 17px; }
+      #execution-ownership-root .code { fill: #514e48; font: 14px ui-monospace, monospace; }
+      #execution-ownership-root .emphasis { font-weight: 700; }
+      @media (prefers-color-scheme: dark) {
+#execution-ownership-root .bullet { fill: #d6cec4; }
+      #execution-ownership-root .paper { fill: #191b22; stroke: #4a4e5a; }
+      #execution-ownership-root .plain { fill: #252831; stroke: #565a66; }
+      #execution-ownership-root .accent { fill: #32251e; stroke: #c5885a; }
+      #execution-ownership-root .handler { fill: #24262f; stroke: #73717a; }
+      #execution-ownership-root .rule { stroke: #656068; }
+      #execution-ownership-root .flow { stroke: #d6cec4; }
+      #execution-ownership-root .arrow { fill: #d6cec4; }
+      #execution-ownership-root text, #execution-ownership-root .title { fill: #fcf9f4; }
+      #execution-ownership-root .detail, #execution-ownership-root .owner, #execution-ownership-root .code { fill: #d6cec4; }
+      #execution-ownership-root .brand { fill: #ffc29b; }
+}</style>
+      <style>
+        #execution-ownership-root .bullet { fill: #514e48; }
+        #execution-ownership-root .paper { fill: #fcf9f4; stroke: #d8d4cd; }
+        #execution-ownership-root .plain { fill: #f1eee9; stroke: #d5cec4; }
+        #execution-ownership-root .accent { fill: #fff1e6; stroke: #b2764a; }
+        #execution-ownership-root .handler { fill: #fffdf9; stroke: #b8b1a6; }
+        #execution-ownership-root .rule { stroke: #c6bfb4; }
+        #execution-ownership-root .flow { fill: none; stroke: #514e48; stroke-width: 2; }
+        #execution-ownership-root .arrow { fill: #514e48; }
+        #execution-ownership-root text { fill: #1d2230; font: 18px system-ui, sans-serif; }
+        #execution-ownership-root .title { fill: #212e5e; font: 38px Georgia, serif; }
+        #execution-ownership-root .owner { fill: #5a5147; font-size: 14px; font-weight: 700; letter-spacing: 1px; }
+        #execution-ownership-root .brand { fill: #873e17; }
+        #execution-ownership-root .name { font-size: 23px; font-weight: 700; }
+        #execution-ownership-root .detail { fill: #514e48; font-size: 17px; }
+        #execution-ownership-root .code { fill: #514e48; font: 14px ui-monospace, monospace; }
+        #execution-ownership-root .emphasis { font-weight: 700; }
+        @media (prefers-color-scheme: dark) {
+          #execution-ownership-root .bullet { fill: #d6cec4; }
+          #execution-ownership-root .paper { fill: #191b22; stroke: #4a4e5a; }
+          #execution-ownership-root .plain { fill: #252831; stroke: #565a66; }
+          #execution-ownership-root .accent { fill: #32251e; stroke: #c5885a; }
+          #execution-ownership-root .handler { fill: #24262f; stroke: #73717a; }
+          #execution-ownership-root .rule { stroke: #656068; }
+          #execution-ownership-root .flow { stroke: #d6cec4; }
+          #execution-ownership-root .arrow { fill: #d6cec4; }
+          #execution-ownership-root text, #execution-ownership-root .title { fill: #fcf9f4; }
+          #execution-ownership-root .detail, #execution-ownership-root .owner, #execution-ownership-root .code { fill: #d6cec4; }
+          #execution-ownership-root .brand { fill: #ffc29b; }
+        }
+      </style>
+      <marker id="execution-ownership-arrow" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+        <path class="arrow" d="M0 0 L8 4 L0 8 Z"/>
+      </marker>
+    </defs>
+
+    <rect class="paper" x="0.5" y="0.5" width="687" height="447" rx="8"/>
+    <g aria-hidden="true" transform="translate(28 16) scale(1.3333)">
+      <!-- Bifrost arch mark from docs/brand/bifrost-small.svg -->
+      <rect width="36" height="36" rx="8" fill="#212E5E"/>
+      <path fill="#ED8236" d="M4.2 13.2 Q18 8.5 31.8 13.2 L30.8 16.5 Q18 12.2 5.2 16.5Z"/>
+      <path fill="#FCF9F4" fill-rule="evenodd" d="M4.2 18.4 Q18 14 31.8 18.4 V28.5 H26.4 C25 20.6 11 20.6 9.6 28.5 H4.2Z M7 19.8 Q9.8 18.8 12.6 18.2 V21.5 C10.3 22.4 8.4 24 7 26Z M29 19.8 Q26.2 18.8 23.4 18.2 V21.5 C25.7 22.4 27.6 24 29 26Z"/>
+    </g>
+    <text class="title" x="88" y="53">Who owns the worker pool?</text>
+    <text class="detail" x="28" y="88">One worker is free. Tenant A is at its limit and tenant B has a job ready.</text>
+
+    <path class="flow" d="M178 324 V336 Q178 344 186 344 H272 Q280 344 280 352 V368" marker-end="url(#execution-ownership-arrow)"/>
+    <path class="flow" d="M510 324 V336 Q510 344 502 344 H416 Q408 344 408 352 V368" marker-end="url(#execution-ownership-arrow)"/>
+
+    <rect class="plain" x="24" y="112" width="308" height="212" rx="8"/>
+    <text class="name" x="44" y="146">Standard .NET</text>
+    <text class="code" x="44" y="173">Channel&lt;T&gt; + BackgroundService</text>
+    <line class="rule" x1="44" y1="191" x2="312" y2="191"/>
+    <text class="owner" x="44" y="218">YOUR APP IMPLEMENTS</text>
+    <circle aria-hidden="true" class="bullet" cx="46" cy="241" r="2.5"/>
+    <text x="58" y="247">Count running jobs per key</text>
+    <circle aria-hidden="true" class="bullet" cx="46" cy="269" r="2.5"/>
+    <text x="58" y="275">Find the next eligible key</text>
+    <circle aria-hidden="true" class="bullet" cx="46" cy="297" r="2.5"/>
+    <text x="58" y="303">Wake workers as slots free up</text>
+
+    <rect class="accent" x="356" y="112" width="308" height="212" rx="8"/>
+    <text class="name" x="376" y="146">With Bifrost</text>
+    <text class="detail" x="376" y="173">Your app selects Keyed dispatch</text>
+    <line class="rule" x1="376" y1="191" x2="644" y2="191"/>
+    <text class="owner brand" x="376" y="218">BIFROST ENFORCES THE RULE</text>
+    <circle aria-hidden="true" class="bullet" cx="378" cy="241" r="2.5"/>
+    <text x="390" y="247">A waits at its limit.</text>
+    <circle aria-hidden="true" class="bullet" cx="378" cy="269" r="2.5"/>
+    <text class="emphasis" x="390" y="275">B gets the free worker.</text>
+    <circle aria-hidden="true" class="bullet" cx="378" cy="297" r="2.5"/>
+    <text x="390" y="303">A rejoins when a slot opens.</text>
+
+    <rect class="handler" x="164" y="368" width="360" height="56" rx="6"/>
+    <text class="emphasis" x="344" y="393" text-anchor="middle">Your typed handler</text>
+    <text class="detail" x="344" y="414" text-anchor="middle">Your app owns the job logic.</text>
+  </svg>
