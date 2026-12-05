@@ -302,7 +302,7 @@ Full benchmark results stored in:
 
 To reproduce:
 ```bash
-dotnet run -c Release --project src/Strategos.Benchmarks -- --filter '*'
+dotnet run -c Release --project src/Bifrost.Benchmarks -- --filter '*'
 ```
 
 ---

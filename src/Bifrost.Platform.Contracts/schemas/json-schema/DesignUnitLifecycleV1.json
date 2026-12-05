@@ -1,0 +1,38 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleV1.json",
+    "type": "object",
+    "properties": {
+        "states": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitLifecycleStateEntryV1.json"
+            },
+            "minItems": 1,
+            "description": "Each state of the lifecycle, one entry per state."
+        },
+        "facts": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitLifecycleFactV1.json"
+            },
+            "minItems": 1,
+            "description": "Each fact of a unit at one ledger row that a guard reads, one entry per\nfact. The consumer derives the facts from the ledger and the units:\n\n- `unit.pinned`: The prepared row is the first row that pins this unit.\n- `unit.textChanged`: The prepared row pins a later design version of the same workflow with other text for this unit.\n- `unit.namedInSupersedes`: A unit of the prepared row names this unit in `supersedes`.\n- `batch.reachedTasks`: The tasks of the unit that the batch accepts or leaves unresolved. For a decision, an accepted task that states a choice for it also counts.\n- `tasks.count`: The tasks of the unit.\n- `tasks.unresolved`: The tasks of the unit that are unresolved after the row.\n- `tasks.notSettled`: The tasks of the unit that are not settled after the row.\n\nThe tasks of a task are the task itself. The tasks of a requirement are\nthe tasks that implement it. The tasks of a decision are the tasks that it\napplies to, directly or through a requirement."
+        },
+        "transitions": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitLifecycleTransitionV1.json"
+            },
+            "minItems": 1,
+            "description": "Each transition of the lifecycle, one entry per trigger event type."
+        }
+    },
+    "required": [
+        "states",
+        "facts",
+        "transitions"
+    ],
+    "description": "The lifecycle of a design unit as a table: each state, the facts of a unit\nthat the guards read, and each transition with the state before, the state\nafter, the event type of the ledger row that triggers it and its guard. The\nnames follow the ontology lifecycle descriptors. The package publishes the\ntable itself as the `DESIGN_UNIT_LIFECYCLE` constant and as\n`design-units/lifecycle.json`.\n\nThe table picks each state. A transition occurs when the unit is in `from`\n(has no state, for a transition with no `from`), a ledger row of the trigger\nevent type commits, and the guard holds over the facts of the unit at that\nrow. `facts` defines each fact. A fact that is absent admits no transition:\na comparison of an absent fact does not hold, and so neither does a guard\nthat reads it. For one state, one trigger and one set of facts, at most one\nguard holds. When no transition occurs, the state of the unit does not\nchange. A transition that the table does not hold does not occur. When one\nprepared row changes the text of a unit and also names it in `supersedes`,\nthe unit is `superseded`, because the author named it: the guard of\n`revised` requires `unit.namedInSupersedes` to be false.\n\nWhere the design (\"Design units in Remit\") allows two readings, the table\nholds one:\n\n- Prepare sets `approved` when a unit first enters the ledger. A later\ncapsule that holds a `settled` or `unresolved` unit again, such as a repair\ncapsule, does not set it back to `approved`, because \"The state says what\nRemit verified at settle.\"\n- A state that prepare sets has the `workflow.prepared` row of the commit\nthat pins the capsule as its trigger, also when that commit holds\n`capsule.recompiled`: \"In the commit that pins a capsule, prepare writes\neach unit of the design with its intent, its relations and the state\n`approved`.\" (DR-4), and the state table names prepare, not a recompile, as\nthe step that sets `approved`, `revised` and `superseded`. The fold also\nreads `capsule.recompiled`, `design.revised` and `deviation.decided`, and\nnone of them sets a state.\n- `revised` and `superseded` have no outgoing transition, because \"A live\nunit is `approved`, `settled` or `unresolved`.\" A `superseded` unit whose\ntext a later design version of its own workflow changes stays `superseded`.",
+    "additionalProperties": false
+}

@@ -1,0 +1,113 @@
+// =============================================================================
+// <copyright file="WorkflowTransactionContext.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
+using Marten;
+using Npgsql;
+using Wolverine.Runtime;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
+public sealed class WorkflowTransactionContext : IAsyncDisposable
+{
+    private readonly ExecutionTransaction step;
+    private readonly string invocationId;
+    private readonly ITransactionObserver? observer;
+    private readonly RecoveryRuntimeSession? recovery;
+    private readonly List<IRecoveryMutationPermit> childScopes = [];
+
+    internal WorkflowTransactionContext(
+        NpgsqlTransaction transaction,
+        IDocumentSession documents,
+        MessageContext outbox,
+        ExecutionTransaction step,
+        Guid invocationId,
+        ITransactionObserver? observer,
+        RecoveryRuntimeSession? recovery)
+    {
+        this.Transaction = transaction;
+        this.Documents = documents;
+        this.Outbox = outbox;
+        this.step = step;
+        this.invocationId = invocationId.ToString("N");
+        this.observer = observer;
+        this.recovery = recovery;
+    }
+
+    /// <summary>The active PostgreSQL transaction for immediate Strategos writes.</summary>
+    public NpgsqlTransaction Transaction { get; }
+
+    /// <summary>The Marten session enlisted in the same transaction. The boundary saves queued documents.</summary>
+    public IDocumentSession Documents { get; }
+
+    /// <summary>The Wolverine context for staging messages on the same database transaction.</summary>
+    /// <remarks>Publish and schedule durable routes. The transaction boundary owns flushing.</remarks>
+    public MessageContext Outbox { get; }
+
+    /// <summary>Lets the optional observer interrupt execution after staging a named write.</summary>
+    /// <param name="name">The stable name of a staged write.</param>
+    /// <param name="cancellationToken">Cancellation from the executing host.</param>
+    /// <returns>A task that completes when execution can continue.</returns>
+    public ValueTask ObserveWriteAsync(string name, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        return this.ObserveAsync(TransactionMoment.AfterWrite, cancellationToken, name);
+    }
+
+    async ValueTask IAsyncDisposable.DisposeAsync()
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await permit.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal async ValueTask<IRecoveryMutationPermit?> EnlistChildScopeAsync(RecoveryScope scope, Guid callId, CancellationToken cancellationToken)
+    {
+        if (this.recovery is not null)
+        {
+            var permit = await this.recovery.EnterWorkloadAsync(scope, RecoveryMutation.WorkflowWrite, callId, cancellationToken)
+                .ConfigureAwait(false);
+            this.childScopes.Add(permit);
+            return permit;
+        }
+
+        return null;
+    }
+
+    internal async ValueTask ReleaseRolledBackChildScopeAsync(IRecoveryMutationPermit? permit)
+    {
+        if (permit is not null)
+        {
+            await permit.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+            this.childScopes.Remove(permit);
+            await permit.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    internal async Task StageChildScopeReceiptsAsync(CancellationToken cancellationToken)
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(this.Transaction, permit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal async Task RecordChildScopesCommittedAsync()
+    {
+        foreach (var permit in this.childScopes)
+        {
+            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+    }
+
+    internal ValueTask ObserveAsync(
+        TransactionMoment moment, CancellationToken cancellationToken, string? write = null) =>
+        this.observer?.ReachAsync(new TransactionCheckpoint(this.step, moment, this.invocationId, write), cancellationToken)
+        ?? ValueTask.CompletedTask;
+}

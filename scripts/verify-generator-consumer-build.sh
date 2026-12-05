@@ -42,6 +42,10 @@
 #                         binding, that an illegal seam across the boundary is
 #                         refuted with AGWF041, and that a producer built without
 #                         the generator is refused with AONT222.
+#   9. service worker   - a marked service with a named handler and IANA cron
+#                         emits a worker manifest equal to the runtime compiler.
+#                         The generator ships only the expected analyzer support
+#                         assets and declares no consumer package dependencies.
 #
 # Out of reach of any descriptor tag: -p:RunAnalyzers=false and
 # -p:RunAnalyzersDuringBuild=false unload EVERY analyzer, so NotConfigurable
@@ -111,6 +115,7 @@ find_exact_package() {
 # Resolve exact package identities from nuspec metadata. Filename-prefix matching
 # is deliberately insufficient because one feed can contain multiple package
 # versions and similarly prefixed packages.
+BIFROST_CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
 CORE_NUPKG="$(find_exact_package 'LevelUp.Strategos')"
 AGENTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Agents')"
 GEN_NUPKG="$(find_exact_package 'LevelUp.Strategos.Generators')"
@@ -172,6 +177,7 @@ cat > "$PROBE_DIR/NuGet.Config" <<EOF
   <packageSourceMapping>
     <packageSource key="strategos-local">
       <package pattern="LevelUp.Strategos*" />
+      <package pattern="LevelUp.Bifrost.Contracts" />
     </packageSource>
     <packageSource key="nuget.org">
       <package pattern="*" />
@@ -472,6 +478,7 @@ verify_restored_artifact() {
   fi
 }
 
+verify_restored_artifact 'LevelUp.Bifrost.Contracts' "$(package_metadata_value "$BIFROST_CONTRACTS_NUPKG" version)" "$BIFROST_CONTRACTS_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos' "$VERSION" "$CORE_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos.Agents' "$VERSION" "$AGENTS_NUPKG"
 verify_restored_artifact 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION" "$CONTRACTS_NUPKG"
@@ -1117,3 +1124,115 @@ if ! grep -Fq "AONT222" "$PROBE_DIR/xasm-unexported.log"; then
   exit 2
 fi
 echo "OK: a binding declared by an assembly that exports no proof catalog is refused with AONT222."
+
+# --- Arm 9: service declaration and analyzer closure -----------------------
+# The shared compiler's private calendar and codec must be adjacent to the
+# analyzer. Consumer runtime references come from the product packages.
+if unzip -p "$GEN_NUPKG" '*.nuspec' | grep -E '<dependency[[:space:]/>]' >/dev/null; then
+  echo "FAIL: the packed generator declares a consumer package dependency." >&2
+  exit 2
+fi
+
+EXPECTED_ANALYZER_ASSETS=(
+  analyzers/dotnet/cs/Cronos.dll
+  analyzers/dotnet/cs/Microsoft.Bcl.AsyncInterfaces.dll
+  analyzers/dotnet/cs/Strategos.Generators.dll
+  analyzers/dotnet/cs/Strategos.Identity.Abstractions.dll
+  analyzers/dotnet/cs/System.Buffers.dll
+  analyzers/dotnet/cs/System.Memory.dll
+  analyzers/dotnet/cs/System.Runtime.CompilerServices.Unsafe.dll
+  analyzers/dotnet/cs/System.Text.Encodings.Web.dll
+  analyzers/dotnet/cs/System.Text.Json.dll
+  analyzers/dotnet/cs/System.Threading.Tasks.Extensions.dll
+)
+if ! diff -u <(printf '%s\n' "${EXPECTED_ANALYZER_ASSETS[@]}" | LC_ALL=C sort) \
+  <(unzip -Z1 "$GEN_NUPKG" | grep -E '^(analyzers|lib|ref|runtimes)/[^/].*[^/]$' | LC_ALL=C sort); then
+  echo "FAIL: the packed generator has missing analyzer assets or unexpected consumer assets." >&2
+  exit 2
+fi
+
+SERVICE_DIR="$PROBE_DIR/service"
+mkdir -p "$SERVICE_DIR"
+cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <StrategosServiceRole>Worker</StrategosServiceRole>
+    <StrategosServiceSchemaVersion>1</StrategosServiceSchemaVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="LevelUp.Strategos" Version="$VERSION" />
+    <PackageReference Include="LevelUp.Strategos.Generators" Version="$VERSION" />
+  </ItemGroup>
+</Project>
+EOF
+
+cat > "$SERVICE_DIR/Program.cs" <<'EOF'
+using Strategos.Builders;
+using Strategos.Generated;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+var builder = Service.Create("packed-service");
+PackedService.Define(builder);
+var compiled = ServiceCompiler.Compile(builder.Build()).Service
+    ?? throw new InvalidOperationException("Runtime service compilation failed.");
+var generated = ServiceCatalog.For("packed-service");
+
+if (generated.Role != "Worker" || generated.GraphDigest != compiled.Digest
+    || generated.ManifestJson is not { } manifestJson
+    || manifestJson != RoleArtifacts.Write(compiled.Worker)
+    || generated.RequirementsJson != RoleArtifacts.Write(RoleArtifacts.Requirements(compiled.Worker))
+    || generated.JobCatalogJson != RoleArtifacts.Write(compiled.JobsFor(ServiceRole.Worker))
+    || !manifestJson.Contains("packed-service.handle", StringComparison.Ordinal)
+    || manifestJson.Contains("packed-service.schedule", StringComparison.Ordinal))
+{
+    throw new InvalidOperationException("Generated worker artifacts do not match the worker-only runtime contracts.");
+}
+
+if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Strategos.Generators.dll")))
+{
+    throw new InvalidOperationException("The analyzer flowed into the consumer runtime output.");
+}
+
+[ServiceAttribute("packed-service")]
+internal static class PackedService
+{
+    internal static void Define(ServiceBuilder service)
+    {
+        var payload = new Schema<int>("packed-service.value");
+        var pool = service.Pool("local");
+        var job = service.Job("one", 1, payload, payload).In(pool).Handler("packed-service.handle");
+        service.Schedule("regular", 1, job, CadenceDefinition.CronExpression("30 1 * * *"))
+            .InTimeZone("America/New_York")
+            .Input("packed-service.schedule", ScheduledInput);
+    }
+
+    private static int ScheduledInput(ScheduleOccurrence occurrence) => 1;
+}
+EOF
+
+if ! dotnet restore "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m --no-cache \
+       /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
+       /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-restore.log" 2>&1; then
+  echo "INDETERMINATE: the packed service consumer could not restore." >&2
+  cat "$PROBE_DIR/service-restore.log" >&2
+  exit 3
+fi
+
+if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore \
+       /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
+       /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
+  echo "FAIL: the packed service consumer failed to compile warning-free." >&2
+  cat "$PROBE_DIR/service-build.log" >&2
+  exit 2
+fi
+
+if ! dotnet run --project "$SERVICE_DIR/ServiceProbe.csproj" --no-build --no-restore; then
+  echo "FAIL: the packed service consumer could not verify its generated worker artifact." >&2
+  exit 2
+fi
+echo "OK: the packed analyzer emits the worker-only service artifacts without flowing runtime assets."

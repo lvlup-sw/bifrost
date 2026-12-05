@@ -14,7 +14,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `LinkDescriptor_Description_DefaultsToNull`
-   - File: `src/Strategos.Ontology.Tests/Descriptors/LinkDescriptorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Descriptors/LinkDescriptorTests.cs`
    - Add test verifying `new LinkDescriptor("Orders", "TradeOrder", LinkCardinality.OneToMany).Description` is null
    - Expected failure: `LinkDescriptor` has no `Description` property
 
@@ -24,7 +24,7 @@
    - Expected failure: same — property doesn't exist
 
 3. **[GREEN]** Add `Description` property to `LinkDescriptor`
-   - File: `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs`
+   - File: `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs`
    - Add `public string? Description { get; init; }`
 
 4. **[REFACTOR]** None expected
@@ -38,7 +38,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `HasMany_WithDescription_SetsDescriptorDescription`
-   - File: `src/Strategos.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs` (extend existing)
    - Build an ontology with `obj.HasMany<TestOrder>("Orders").Description("Order link desc")`, assert `LinkDescriptor.Description == "Order link desc"`
    - Expected failure: `ILinkBuilder` has no `Description` method
 
@@ -47,8 +47,8 @@
    - Same pattern with `HasOne`
 
 3. **[GREEN]** Add `Description` to `ILinkBuilder` and `LinkBuilder`
-   - File: `src/Strategos.Ontology/Builder/ILinkBuilder.cs` — add `ILinkBuilder Description(string description);`
-   - File: `src/Strategos.Ontology/Builder/LinkBuilder.cs` — add `_description` field, `Description()` method, update `Build()` to use `with { Description = _description }`
+   - File: `src/Bifrost.Ontology/Builder/ILinkBuilder.cs` — add `ILinkBuilder Description(string description);`
+   - File: `src/Bifrost.Ontology/Builder/LinkBuilder.cs` — add `_description` field, `Description()` method, update `Build()` to use `with { Description = _description }`
 
 4. **[REFACTOR]** Simplify `LinkBuilder.Build()` to use a single `with` expression for both `InverseLinkName` and `Description`
 
@@ -61,18 +61,18 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `CrossDomainLinkBuilder_WithDescription_SetsDescription`
-   - File: `src/Strategos.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs` (extend existing)
    - Build with `.Description("Cross-domain desc")`, assert `descriptor.Description == "Cross-domain desc"`
    - Expected failure: `ICrossDomainLinkBuilder` has no `Description` method
 
 2. **[RED]** Write test: `CrossDomainLinkDescriptor_Description_DefaultsToNull`
-   - File: `src/Strategos.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs`
    - Build without `.Description()`, assert `descriptor.Description` is null
 
 3. **[GREEN]** Add `Description` to descriptor, interface, and builder
-   - File: `src/Strategos.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` — add `public string? Description { get; init; }`
-   - File: `src/Strategos.Ontology/Builder/ICrossDomainLinkBuilder.cs` — add `ICrossDomainLinkBuilder Description(string description);`
-   - File: `src/Strategos.Ontology/Builder/CrossDomainLinkBuilder.cs` — add `_description` field, `Description()` method, update `Build()` to set `Description = _description`
+   - File: `src/Bifrost.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` — add `public string? Description { get; init; }`
+   - File: `src/Bifrost.Ontology/Builder/ICrossDomainLinkBuilder.cs` — add `ICrossDomainLinkBuilder Description(string description);`
+   - File: `src/Bifrost.Ontology/Builder/CrossDomainLinkBuilder.cs` — add `_description` field, `Description()` method, update `Build()` to set `Description = _description`
 
 4. **[REFACTOR]** None expected
 
@@ -85,13 +85,13 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `CrossDomainLink_Description_ThreadedToResolved`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs` (extend existing)
    - Build a graph with a cross-domain link that has `.Description("test desc")`. After graph build, check `graph.CrossDomainLinks[0].Description == "test desc"`
    - Expected failure: `ResolvedCrossDomainLink` constructor doesn't accept `Description`
 
 2. **[GREEN]** Add `Description` to `ResolvedCrossDomainLink` and thread through `OntologyGraphBuilder.ResolveCrossDomainLinks`
-   - File: `src/Strategos.Ontology/ResolvedCrossDomainLink.cs` — add `string? Description = null` positional parameter
-   - File: `src/Strategos.Ontology/OntologyGraphBuilder.cs` — in `ResolveCrossDomainLinks`, add `Description: descriptor.Description` to the `new ResolvedCrossDomainLink(...)` call (~line 160-167)
+   - File: `src/Bifrost.Ontology/ResolvedCrossDomainLink.cs` — add `string? Description = null` positional parameter
+   - File: `src/Bifrost.Ontology/OntologyGraphBuilder.cs` — in `ResolveCrossDomainLinks`, add `Description: descriptor.Description` to the `new ResolvedCrossDomainLink(...)` call (~line 160-167)
 
 3. **[REFACTOR]** None expected
 
@@ -104,13 +104,13 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `TraverseLinks_ResultIncludesLinkDescription`
-   - File: `src/Strategos.Ontology.Tests/OntologyGraphTraversalTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.Tests/OntologyGraphTraversalTests.cs` (extend existing)
    - Build a graph where a link has a Description. Call `graph.TraverseLinks(...)`, assert `result[0].Description` matches the link's description
    - Expected failure: `LinkTraversalResult` has no `Description` property
 
 2. **[GREEN]** Add `Description` to `LinkTraversalResult` and thread through `OntologyGraph.TraverseLinks`
-   - File: `src/Strategos.Ontology/LinkTraversalResult.cs` — add `string? Description = null` positional parameter
-   - File: `src/Strategos.Ontology/OntologyGraph.cs` — in `TraverseLinks` (~line 106), add `link.Description` to `new LinkTraversalResult(targetType, link.Name, currentDepth + 1, link.Description)`
+   - File: `src/Bifrost.Ontology/LinkTraversalResult.cs` — add `string? Description = null` positional parameter
+   - File: `src/Bifrost.Ontology/OntologyGraph.cs` — in `TraverseLinks` (~line 106), add `link.Description` to `new LinkTraversalResult(targetType, link.Name, currentDepth + 1, link.Description)`
 
 3. **[REFACTOR]** None expected
 
@@ -123,7 +123,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `OntologyExplore_Links_IncludesDescription`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyExploreToolTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyExploreToolTests.cs` (extend existing)
    - Build a graph where a link has `.Description(...)`. Explore with `scope: "links"`. Assert result dictionary contains `["description"]` key with correct value
    - Expected failure: `ExploreLinks` doesn't include `description` key
 
@@ -133,12 +133,12 @@
    - Expected failure: `ExploreTraversal` doesn't include `description` key
 
 3. **[GREEN]** Add description to explore tool output
-   - File: `src/Strategos.Ontology.MCP/OntologyExploreTool.cs`
+   - File: `src/Bifrost.Ontology.MCP/OntologyExploreTool.cs`
      - `ExploreLinks` (~line 106): add `["description"] = l.Description` to dictionary
      - `ExploreTraversal` (~line 164): add `["description"] = r.Description` to dictionary
 
 4. **[GREEN]** Update `TestTradingDomainOntology` to include a link description for test coverage
-   - File: `src/Strategos.Ontology.MCP.Tests/TestOntologyGraphFactory.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/TestOntologyGraphFactory.cs`
    - Add `.Description("Orders placed against this position")` to the `HasMany<TestOrder>("Orders")` call
 
 5. **[REFACTOR]** None expected
@@ -154,7 +154,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test fixture: Create `EvaluatorTestDomain` with linked types
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` (**NEW**)
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` (**NEW**)
    - Test domain types: `EvalSource(string Name, int Value)`, `EvalTarget(string Label)`, `IEvalInterface` (CLR interface implemented by `EvalSource`)
    - Test domain ontology: registers `EvalSource` with `HasMany<EvalTarget>("targets")` link, implements `IEvalInterface`
    - Helper: `BuildTestGraph()` returns `OntologyGraph`, `BuildTestResolver()` returns `Func<string, IReadOnlyList<object>>`
@@ -176,7 +176,7 @@
    - Resolver returns empty list, assert empty result
 
 7. **[GREEN]** Implement `InMemoryExpressionEvaluator` with Root + Filter + Include
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` (**NEW**)
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` (**NEW**)
    - Constructor takes `OntologyGraph`, builds `_descriptorIndex`
    - `Evaluate<T>` method with recursive expression matching
    - Handle: `RootExpression`, `FilterExpression`, `IncludeExpression`
@@ -193,7 +193,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Evaluate_TraverseLink_ReturnsTargetTypeItems`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
    - Build `RootExpression("EvalSource")` → `TraverseLinkExpression("targets", typeof(EvalTarget))`, assert returns all `EvalTarget` items
    - Expected failure: `TraverseLinkExpression` falls through to `NotSupportedException`
 
@@ -205,7 +205,7 @@
    - Use link name "nonexistent", assert throws `InvalidOperationException` with descriptive message
 
 4. **[GREEN]** Add `TraverseLinkExpression` handling
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
    - Implement `ResolveSourceDescriptorName` to walk source subtree
    - Look up link descriptor from `_descriptorIndex[sourceDescriptorName].Links`
    - Call `itemResolver(link.TargetTypeName)` and cast to `T`
@@ -221,7 +221,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Evaluate_InterfaceNarrow_FiltersToImplementors`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
    - Seed both `EvalSource` and `EvalTarget` items. Build expression: `Root("EvalSource")` → `InterfaceNarrowExpression(typeof(IEvalInterface))`
    - Assert: only `EvalSource` items returned (since only `EvalSource` implements `IEvalInterface`)
    - Expected failure: `InterfaceNarrowExpression` falls through to `NotSupportedException`
@@ -231,7 +231,7 @@
    - Assert: empty result
 
 3. **[GREEN]** Add `InterfaceNarrowExpression` handling
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
    - Recursively evaluate source, then filter by `typeof(T).IsAssignableFrom(item.GetType())`
 
 4. **[REFACTOR]** None expected
@@ -245,7 +245,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `Evaluate_RawFilter_ThrowsNotSupported`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs`
    - Build `RawFilterExpression` wrapper, assert throws `NotSupportedException`
    - Expected failure: `RawFilterExpression` may fall through to the generic `NotSupportedException` — test should verify the message is descriptive
 
@@ -257,7 +257,7 @@
    - Launch 10 parallel `Evaluate` calls, assert all return correct results without exceptions
 
 4. **[GREEN]** Ensure `RawFilterExpression` throws with descriptive message. Verify error paths are clean.
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs`
    - Add explicit `RawFilterExpression` case in the match with descriptive `NotSupportedException`
    - Verify the generic fallback `NotSupportedException` for truly unknown expression types
 
@@ -274,7 +274,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `ExecuteAsync_WithGraph_TraverseLink_Works`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs` (extend existing)
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs` (extend existing)
    - Create provider with `new InMemoryObjectSetProvider(graph)`, seed items, execute a `TraverseLinkExpression`
    - Assert: correct target items returned
    - Expected failure: constructor `InMemoryObjectSetProvider(OntologyGraph)` does not exist
@@ -291,7 +291,7 @@
    - Assert: correct items streamed
 
 5. **[GREEN]** Add graph-aware constructors and delegation
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
    - Add `_evaluator` field (`InMemoryExpressionEvaluator?`)
    - Add `InMemoryObjectSetProvider(OntologyGraph graph)` constructor
    - Add `InMemoryObjectSetProvider(OntologyGraph graph, IEmbeddingProvider? embeddingProvider)` constructor
@@ -311,7 +311,7 @@
 **Phase:** RED → GREEN → REFACTOR
 
 1. **[RED]** Write test: `ExecuteSimilarityAsync_WithGraph_SourceFiltered`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs`
    - Create graph-aware provider, seed items, execute similarity with a `FilterExpression` on the source
    - Assert: evaluator filters source items before keyword scoring
 
@@ -319,7 +319,7 @@
    - Same test with parameterless constructor, verify existing behavior unchanged
 
 3. **[GREEN]** Wire evaluator into `ExecuteSimilarityAsync`
-   - File: `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
+   - File: `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs`
    - In `ExecuteSimilarityAsync`: if `_evaluator != null`, use `_evaluator.Evaluate<T>(expression.Source, GetSeededItems)` for source filtering; else use `ApplyExpressionLegacy`
 
 4. **[REFACTOR]** Clean up any duplication between evaluator and legacy paths
@@ -365,30 +365,30 @@ Track A (Link Descriptions):        Track B (Expression Evaluator):
 
 | Test File | Tasks | Status |
 |-----------|-------|--------|
-| `src/Strategos.Ontology.Tests/Descriptors/LinkDescriptorTests.cs` | 1 | Extend |
-| `src/Strategos.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs` | 2 | Extend |
-| `src/Strategos.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs` | 3 | Extend |
-| `src/Strategos.Ontology.Tests/OntologyGraphBuilderTests.cs` | 4 | Extend |
-| `src/Strategos.Ontology.Tests/OntologyGraphTraversalTests.cs` | 5 | Extend |
-| `src/Strategos.Ontology.MCP.Tests/OntologyExploreToolTests.cs` | 6 | Extend |
-| `src/Strategos.Ontology.MCP.Tests/TestOntologyGraphFactory.cs` | 6 | Extend |
-| `src/Strategos.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` | 7-10 | **NEW** |
-| `src/Strategos.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs` | 11-12 | Extend |
+| `src/Bifrost.Ontology.Tests/Descriptors/LinkDescriptorTests.cs` | 1 | Extend |
+| `src/Bifrost.Ontology.Tests/Builder/IObjectTypeBuilderTests.cs` | 2 | Extend |
+| `src/Bifrost.Ontology.Tests/Builder/CrossDomainLinkBuilderTests.cs` | 3 | Extend |
+| `src/Bifrost.Ontology.Tests/OntologyGraphBuilderTests.cs` | 4 | Extend |
+| `src/Bifrost.Ontology.Tests/OntologyGraphTraversalTests.cs` | 5 | Extend |
+| `src/Bifrost.Ontology.MCP.Tests/OntologyExploreToolTests.cs` | 6 | Extend |
+| `src/Bifrost.Ontology.MCP.Tests/TestOntologyGraphFactory.cs` | 6 | Extend |
+| `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryExpressionEvaluatorTests.cs` | 7-10 | **NEW** |
+| `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryObjectSetProviderTests.cs` | 11-12 | Extend |
 
 ## Production File Summary
 
 | Production File | Tasks | Change |
 |-----------------|-------|--------|
-| `src/Strategos.Ontology/Descriptors/LinkDescriptor.cs` | 1 | Add property |
-| `src/Strategos.Ontology/Builder/ILinkBuilder.cs` | 2 | Add method |
-| `src/Strategos.Ontology/Builder/LinkBuilder.cs` | 2 | Implement method |
-| `src/Strategos.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` | 3 | Add property |
-| `src/Strategos.Ontology/Builder/ICrossDomainLinkBuilder.cs` | 3 | Add method |
-| `src/Strategos.Ontology/Builder/CrossDomainLinkBuilder.cs` | 3 | Implement method |
-| `src/Strategos.Ontology/ResolvedCrossDomainLink.cs` | 4 | Add parameter |
-| `src/Strategos.Ontology/OntologyGraphBuilder.cs` | 4 | Thread description |
-| `src/Strategos.Ontology/LinkTraversalResult.cs` | 5 | Add parameter |
-| `src/Strategos.Ontology/OntologyGraph.cs` | 5 | Thread description |
-| `src/Strategos.Ontology.MCP/OntologyExploreTool.cs` | 6 | Add description to output |
-| `src/Strategos.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` | 7-10 | **NEW** |
-| `src/Strategos.Ontology/ObjectSets/InMemoryObjectSetProvider.cs` | 11-12 | Refactor |
+| `src/Bifrost.Ontology/Descriptors/LinkDescriptor.cs` | 1 | Add property |
+| `src/Bifrost.Ontology/Builder/ILinkBuilder.cs` | 2 | Add method |
+| `src/Bifrost.Ontology/Builder/LinkBuilder.cs` | 2 | Implement method |
+| `src/Bifrost.Ontology/Descriptors/CrossDomainLinkDescriptor.cs` | 3 | Add property |
+| `src/Bifrost.Ontology/Builder/ICrossDomainLinkBuilder.cs` | 3 | Add method |
+| `src/Bifrost.Ontology/Builder/CrossDomainLinkBuilder.cs` | 3 | Implement method |
+| `src/Bifrost.Ontology/ResolvedCrossDomainLink.cs` | 4 | Add parameter |
+| `src/Bifrost.Ontology/OntologyGraphBuilder.cs` | 4 | Thread description |
+| `src/Bifrost.Ontology/LinkTraversalResult.cs` | 5 | Add parameter |
+| `src/Bifrost.Ontology/OntologyGraph.cs` | 5 | Thread description |
+| `src/Bifrost.Ontology.MCP/OntologyExploreTool.cs` | 6 | Add description to output |
+| `src/Bifrost.Ontology/ObjectSets/InMemoryExpressionEvaluator.cs` | 7-10 | **NEW** |
+| `src/Bifrost.Ontology/ObjectSets/InMemoryObjectSetProvider.cs` | 11-12 | Refactor |

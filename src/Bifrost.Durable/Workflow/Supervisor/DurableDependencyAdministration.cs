@@ -1,0 +1,95 @@
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Strategos.Execution;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+/// <summary>Changes a provisioned named quota through the trusted deployment host.</summary>
+public static class DurableDependencyAdministration
+{
+    /// <summary>Changes a declared resource's limits without replenishing consumed permits or revoking running work.</summary>
+    /// <remarks>Supply the known previous limits and register the replacement limits on the deployment host.
+    /// Retained visits and live hosts immediately honor the stored policy. New hosts validate it before listening.</remarks>
+    public static async Task ChangeStrategosDependencyQuotaAsync(this IServiceProvider services, string key,
+        DurableDependencyQuota expected, DurableDependencyQuota replacement, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(replacement);
+        expected.Validate();
+        replacement.Validate();
+        var routes = services.GetRequiredService<DurableDispatchRoutes>();
+        if (!routes.NamedDependencies.TryGetValue(key, out var enrolled) || enrolled != replacement)
+        {
+            throw new InvalidOperationException("Register the replacement quota on the deployment host before changing it.");
+        }
+
+        await using var scope = services.CreateAsyncScope();
+        var transactions = scope.ServiceProvider.GetRequiredService<WorkflowTransactions>();
+        await transactions.ExecuteAsync(ExecutionTransaction.Admit, Guid.NewGuid(), null, async (context, ct) =>
+        {
+            await using var mutex = Mutex(context.Transaction, key, wait: true);
+            await mutex.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            var now = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            var current = await context.Documents.LoadAsync<WorkflowDependencyBucket>(key, ct).ConfigureAwait(false)
+                ?? new(key, replacement, replacement.Burst, now);
+            if (current.Quota != replacement)
+            {
+                current.RequireQuota(expected);
+            }
+
+            context.Documents.Store(current with
+            {
+                Quota = replacement,
+                Tokens = Math.Min(replacement.Burst, current.TokensAt(now)),
+                RefilledAt = now > current.RefilledAt ? now : current.RefilledAt,
+                OperatorAdjusted = true,
+            });
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    internal static async Task<bool> TryLockAsync(NpgsqlTransaction transaction, string key, CancellationToken ct)
+    {
+        await using var mutex = Mutex(transaction, key, wait: false);
+        return await mutex.ExecuteScalarAsync(ct).ConfigureAwait(false) is true;
+    }
+
+    // Probe outside the protected write transaction. Each auto-commit query releases its lock and connection
+    // before the delay. BeginOnce must acquire the same key again in the transaction that extends the lease.
+    internal static async Task WaitForRenewalAsync(NpgsqlDataSource source, string key, SupervisedClaim claim, CancellationToken ct)
+    {
+        int delay = 10;
+        while (true)
+        {
+            await using var check = source.CreateCommand("""
+                SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))
+                FROM strategos_allocation.intent i JOIN strategos_allocation.generation g USING (tenant, scope, generation)
+                WHERE i.tenant=$2 AND i.scope=$3 AND i.generation=$4 AND i.invocation_id=$5 AND i.work_id=$6
+                    AND i.lease_id=$7 AND i.lease_expires_at>clock_timestamp() AND i.outcome_kind IS NULL
+                """);
+            check.Parameters.AddWithValue(key);
+            check.Parameters.AddWithValue(claim.Address.Tenant);
+            check.Parameters.AddWithValue(claim.Address.Scope);
+            check.Parameters.AddWithValue(claim.Address.Generation);
+            check.Parameters.AddWithValue(claim.Address.InvocationId);
+            check.Parameters.AddWithValue(claim.WorkId);
+            check.Parameters.AddWithValue(claim.LeaseId);
+            if (await check.ExecuteScalarAsync(ct).ConfigureAwait(false) is not false) return;
+
+            await Task.Delay(TimeSpan.FromMilliseconds(delay), ct).ConfigureAwait(false);
+            delay = Math.Min(delay * 2, 100);
+        }
+    }
+
+    private static NpgsqlCommand Mutex(NpgsqlTransaction transaction, string key, bool wait)
+    {
+        var command = new NpgsqlCommand(wait
+            ? "SELECT pg_advisory_xact_lock(hashtextextended($1, 76332))"
+            : "SELECT pg_try_advisory_xact_lock(hashtextextended($1, 76332))",
+            transaction.Connection, transaction);
+        command.Parameters.AddWithValue(key);
+        return command;
+    }
+}

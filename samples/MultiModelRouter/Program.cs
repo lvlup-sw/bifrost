@@ -4,13 +4,22 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Selection;
-using Strategos.Steps;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
 using MultiModelRouter;
 using MultiModelRouter.Services;
 using MultiModelRouter.State;
-using MultiModelRouter.Steps;
 
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Selection;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+// Sample queries representing different categories
+// The next query uses the beliefs recorded for this answer.
 Console.WriteLine("==============================================");
 Console.WriteLine("  Multi-Model Router Sample");
 Console.WriteLine("  Thompson Sampling for Model Selection");
@@ -29,13 +38,35 @@ agentSelector.BeliefUpdated += (agentId, category, success, alpha, beta) =>
     Console.WriteLine($"  -> Belief updated: {agentId}:{category} [{outcome}] Alpha={alpha} Beta={beta} Rate={rate:F1}%");
 };
 
-// Create workflow steps
-var classifyQuery = new ClassifyQuery();
-var selectModel = new SelectModel(agentSelector, confidenceThreshold: 0.3m);
-var generateResponse = new GenerateResponse(modelProvider);
-var recordFeedback = new RecordFeedback(agentSelector);
+var service = Service.Create("multi-model-router");
+var pool = service.Pool("routing").PerTenantConcurrency(1);
+var stateSchema = new Schema<RouterState>("router.state");
+var answer = TypedJob<string, RouterAnswer>.From(service.Job("answer", 1, new Schema<string>("router.query"),
+    new Schema<RouterAnswer>("router.answer")).In(pool).Handler("router.answer"));
+var feedback = TypedJob<RouterState, RouterState>.From(service.Job("feedback", 1, stateSchema, stateSchema)
+    .In(pool).Handler("router.feedback"));
+var compiled = ServiceCompiler.Compile(service.Build()).Service
+    ?? throw new InvalidOperationException("The router service definition did not compile.");
+var jobs = new RouterJobs(agentSelector, modelProvider);
+var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
+    .Bind(answer, "router.answer", jobs.AnswerAsync)
+    .Bind(feedback, "router.feedback", jobs.FeedbackAsync)
+    .Build();
 
-// Sample queries representing different categories
+var builder = Host.CreateApplicationBuilder(args);
+builder.Logging.SetMinimumLevel(LogLevel.Warning);
+builder.Services.AddStrategosHostProfile(HostProfile.Development);
+builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+{
+    [pool.Key] = new(16, 16, 1, TimeSpan.Zero),
+});
+
+var host = builder.Build();
+await using var hostOwner = (IAsyncDisposable)host;
+await host.StartAsync();
+var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+
 var queries = new[]
 {
     ("What is the capital of France?", QueryCategory.Factual, 5),
@@ -61,57 +92,32 @@ Console.WriteLine();
 
 var modelStats = new Dictionary<string, int>();
 
-for (int i = 0; i < queries.Length; i++)
+try
 {
-    var (query, expectedCategory, rating) = queries[i];
-
-    Console.WriteLine($"--- Query {i + 1}/{queries.Length} ---");
-    Console.WriteLine($"Query: \"{query}\"");
-
-    // Create initial state
-    var workflowId = Guid.NewGuid();
-    var state = new RouterState
+    for (int i = 0; i < queries.Length; i++)
     {
-        WorkflowId = workflowId,
-        UserQuery = query,
-    };
+        var (query, _, rating) = queries[i];
+        Console.WriteLine($"--- Query {i + 1}/{queries.Length} ---");
+        Console.WriteLine($"Query: \"{query}\"");
 
-    // Step 1: Classify Query
-    var context = StepContext.Create(workflowId, nameof(ClassifyQuery), "Classify");
-    var result = await classifyQuery.ExecuteAsync(state, context, CancellationToken.None);
-    state = result.UpdatedState;
-    Console.WriteLine($"Category: {state.Category}");
+        var workflowId = Guid.NewGuid();
+        var result = await DispatchAsync(answer, workflowId, new($"answer-{workflowId:N}"), query);
+        var state = result.State;
+        Console.WriteLine($"Category: {state.Category}");
+        Console.WriteLine($"Selected Model: {state.SelectedModel} (Confidence: {result.SelectionConfidence:P0})");
+        modelStats[state.SelectedModel] = modelStats.GetValueOrDefault(state.SelectedModel) + 1;
+        Console.WriteLine($"Response: {state.Response[..Math.Min(60, state.Response.Length)]}...");
 
-    // Step 2: Select Model
-    context = StepContext.Create(workflowId, nameof(SelectModel), "Select");
-    result = await selectModel.ExecuteAsync(state, context, CancellationToken.None);
-    state = result.UpdatedState;
-    Console.WriteLine($"Selected Model: {state.SelectedModel} (Confidence: {state.Confidence:P0})");
+        var userFeedback = new UserFeedback(rating, rating >= 4 ? "Good!" : "Could be better", DateTimeOffset.UtcNow);
+        Console.WriteLine($"User Rating: {rating}/5");
 
-    // Track model usage
-    if (!modelStats.TryGetValue(state.SelectedModel, out var count))
-    {
-        count = 0;
+        await DispatchAsync(feedback, Guid.NewGuid(), new($"feedback-{workflowId:N}"), state with { Feedback = userFeedback });
+        Console.WriteLine();
     }
-
-    modelStats[state.SelectedModel] = count + 1;
-
-    // Step 3: Generate Response
-    context = StepContext.Create(workflowId, nameof(GenerateResponse), "Generate");
-    result = await generateResponse.ExecuteAsync(state, context, CancellationToken.None);
-    state = result.UpdatedState;
-    Console.WriteLine($"Response: {state.Response[..Math.Min(60, state.Response.Length)]}...");
-
-    // Simulate user feedback
-    var feedback = new UserFeedback(rating, rating >= 4 ? "Good!" : "Could be better", DateTimeOffset.UtcNow);
-    state = state with { Feedback = feedback };
-    Console.WriteLine($"User Rating: {rating}/5");
-
-    // Step 4: Record Feedback
-    context = StepContext.Create(workflowId, nameof(RecordFeedback), "Record");
-    result = await recordFeedback.ExecuteAsync(state, context, CancellationToken.None);
-
-    Console.WriteLine();
+}
+finally
+{
+    await host.StopAsync();
 }
 
 // Print final statistics
@@ -151,3 +157,14 @@ foreach (var model in models)
 Console.WriteLine();
 Console.WriteLine("Thompson Sampling learns over time which models perform best for each category.");
 Console.WriteLine("Run multiple times to see how initial randomness affects exploration/exploitation.");
+
+async Task<TResult> DispatchAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job, Guid invocationId,
+    OperationKey operation, TRequest input)
+{
+    var request = new LocalDispatchRequest<TRequest>("router-sample", invocationId, operation,
+        DateTimeOffset.UtcNow.AddMinutes(1), input, PoolWorkClass.Interactive);
+    var admission = dispatcher.TryDispatch(job, request, stopping);
+    var ticket = admission.Ticket
+        ?? throw new InvalidOperationException($"The local dispatcher rejected {job.Key}: {admission.Outcome}.");
+    return await ticket.Completion.WaitAsync(stopping);
+}

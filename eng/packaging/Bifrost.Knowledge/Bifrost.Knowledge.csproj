@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Knowledge</PackageId>
+    <Title>Bifrost.Knowledge</Title>
+    <Description>Scoped ontology queries and actions. Add the storage or embeddings provider selected by the host.</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../../../src/Bifrost.Ontology/Strategos.Ontology.csproj" PrivateAssets="none" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,10 @@
+{
+  "kind": "requirement",
+  "reference": "ask-step#DR-4@2",
+  "feature": "ask-step",
+  "id": "DR-4",
+  "designVersion": 2,
+  "title": "Prepare writes the units and binds the decisions",
+  "text": "In the commit that pins a capsule, prepare writes each unit of the design with its intent, its relations and the state approved.",
+  "digest": "sha256:9490c4297d206077011d03d444bf6c895d2016aea2ba651fe8508586db84434f"
+}

@@ -1,4 +1,5 @@
 name: Deploy Documentation
+run-name: ${{ inputs.repository_cutover_id && format('Bifrost Pages cutover {0}', inputs.repository_cutover_id) || github.event.head_commit.message || 'Deploy Documentation' }}
 
 on:
   push:
@@ -7,6 +8,11 @@ on:
       - 'docs/**'
       - '.github/workflows/docs.yml'
   workflow_dispatch:
+    inputs:
+      repository_cutover_id:
+        description: Correlation ID for the repository rename
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -46,6 +52,7 @@ jobs:
           path: docs/dist
 
   deploy:
+    if: github.repository_id == '1128754495' && github.repository == 'lvlup-sw/bifrost'
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

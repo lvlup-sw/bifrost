@@ -1,0 +1,70 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignVerifiedDecisionResultV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "decision",
+            "description": "The result is of a decision."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "batchId": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the settle batch that produced the result."
+        },
+        "level": {
+            "type": "string",
+            "const": "verified",
+            "description": "The check of the decision failed on the base commit and passed on the final tree."
+        },
+        "baseCommit": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
+            "description": "The base commit that the capsule pinned."
+        },
+        "baseOutcome": {
+            "type": "string",
+            "const": "failed",
+            "description": "The outcome of the check on the base commit. A test that does not load there counts as failed."
+        },
+        "finalCommit": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$",
+            "description": "The commit of the final tree: the integration tip of the settlement."
+        },
+        "finalOutcome": {
+            "type": "string",
+            "const": "passed",
+            "description": "The outcome of the check on the final tree."
+        },
+        "choices": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignChoiceV1.json"
+            },
+            "description": "The choices that the agent stated under a delegated decision. Omitted\nwhen the agent stated none or the decision was not delegated."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "batchId",
+        "level",
+        "baseCommit",
+        "baseOutcome",
+        "finalCommit",
+        "finalOutcome"
+    ],
+    "description": "The result of a decision whose check failed on the base commit and passed on\nthe final tree (DR-11). Both outcomes are pinned, so a result with any other\npair of outcomes is not `verified`.",
+    "additionalProperties": false
+}

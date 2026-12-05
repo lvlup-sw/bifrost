@@ -36,7 +36,7 @@ strategy-compiler contract layer: `LevelUp.Strategos.Contracts` 0.4.0,
 `GateClass` / `GateDeclaration`, execution-profile metadata, JSON workflow
 import through `AdditionalFiles`, and the export-only workflow wire contract.
 That release is not re-documented here. Read the
-[2.10.0 section of the CHANGELOG](https://github.com/lvlup-sw/strategos/blob/main/CHANGELOG.md#2100---2026-08-07)
+[2.10.0 section of the CHANGELOG](https://github.com/lvlup-sw/bifrost/blob/main/CHANGELOG.md#2100---2026-08-07)
 first, then continue with this page.
 
 **Ontology-only consumers** (`LevelUp.Strategos.Ontology*` without the
@@ -61,7 +61,7 @@ needed, and none of the removed surfaces carries an obsolete shim.
 The cross-language contracts package is versioned independently and moves
 0.4.0 → 0.12.0 across the same window. While it is pre-1.0, a minor may narrow
 the schema in place; every narrowing is listed in
-`src/Strategos.Contracts/schemas/breaking-changes.allowlist.json` and in the
+`src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json` and in the
 package's own CHANGELOG. After 1.0 a breaking change will require a new
 schema root.
 
@@ -275,8 +275,9 @@ points:
 ```csharp
 // ObjectSet<T>: the principal is now the first argument.
 await positions.ApplyAsync(principal, "Activate", request, ct);
+// Every hard precondition is enforced by default; opting out is explicit.
 await positions.ApplyAsync(principal, "Activate", request,
-    new ActionDispatchOptions { EnforcePreconditions = true }, ct);
+    new ActionDispatchOptions { EnforcePreconditions = false }, ct);
 
 // IOntologyQuery: principal-aware, instance-scoped discovery.
 var candidates = await query.GetCandidateActionsAsync(
@@ -350,7 +351,8 @@ your own `DispatcherDecorators` run:
    through `IActionFactResolver`, evaluates the action's hard formula, and
    fails closed. A hard formula that contains `RelationHolds` is **always**
    enforced, regardless of `ActionDispatchOptions.EnforcePreconditions`; other
-   hard predicates are enforced when that option is set. Unknown is not
+   hard predicates are enforced unless that option is explicitly `false`
+   (a context with no options enforces them). Unknown is not
    allowed: a missing resolver, an absent custom evaluator, or an evaluator
    failure produces `Indeterminate`, which is refused with a structured log
    entry.
@@ -710,9 +712,10 @@ invoking the evaluator. External and event reads remain the evaluator's
 responsibility.
 
 Caller-supplied discovery facts are not trusted at dispatch. The dispatcher
-loads authoritative facts for the target with `IActionFactResolver`. When
-`ActionDispatchOptions.EnforcePreconditions` is true, every hard predicate
-must evaluate `Satisfied`; unsatisfied and indeterminate both fail closed.
+loads authoritative facts for the target with `IActionFactResolver`. Unless
+`ActionDispatchOptions.EnforcePreconditions` is explicitly false, every hard
+predicate must evaluate `Satisfied`; unsatisfied and indeterminate both fail
+closed. A context with no options enforces every hard predicate.
 
 Hard predicates containing a relation remain mandatory even when general
 enforcement is disabled. The complete `AND`/`OR`/`NOT` formula is evaluated.

@@ -1,0 +1,22 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitResultV1.json",
+    "oneOf": [
+        {
+            "$ref": "DesignTaskResultV1.json"
+        },
+        {
+            "$ref": "DesignRequirementResultV1.json"
+        },
+        {
+            "$ref": "DesignChosenDecisionResultV1.json"
+        },
+        {
+            "$ref": "DesignSettledUnderDecisionResultV1.json"
+        },
+        {
+            "$ref": "DesignVerifiedDecisionResultV1.json"
+        }
+    ],
+    "description": "The result of one design unit (DR-3, DR-5, DR-11): of a task, of a\nrequirement, or of a decision at one of its three levels.\n\nThe arms are closed and disjoint on `kind` and, for a decision, `level`. So\nonly a task result has a claim `status`, and a `verified` decision result\nhas both commits and both outcomes."
+}

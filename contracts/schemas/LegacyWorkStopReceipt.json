@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopReceipt.json",
+  "type": "object",
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "const": "Applied"
+    },
+    "revision": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "state": {
+      "$ref": "#/$defs/LegacyWorkStopState"
+    }
+  },
+  "required": [
+    "outcome",
+    "revision",
+    "state"
+  ],
+  "description": "The original receipt of the committed stop action.",
+  "additionalProperties": false,
+  "$defs": {
+    "LegacyWorkStopState": {
+      "type": "string",
+      "enum": [
+        "Cancelled",
+        "NeedsReview"
+      ],
+      "description": "The terminal or review disposition of a committed historical stop audit."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

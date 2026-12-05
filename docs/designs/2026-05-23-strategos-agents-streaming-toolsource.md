@@ -1,6 +1,6 @@
 # Strategos.Agents — streaming responses + in-process tool sources
 
-**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/strategos/issues/89), [#90](https://github.com/lvlup-sw/strategos/issues/90); closes [#91](https://github.com/lvlup-sw/strategos/issues/91)
+**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (completion) · **Tracks:** [#89](https://github.com/lvlup-sw/bifrost/issues/89), [#90](https://github.com/lvlup-sw/bifrost/issues/90); closes [#91](https://github.com/lvlup-sw/bifrost/issues/91)
 
 ## Problem Statement
 
@@ -223,9 +223,9 @@ New stable IDs on `AgentDiagnostics`: `AGAG007` (in-process tool-source resoluti
 
 ## Testing Strategy
 
-**Unit** (`Strategos.Agents.Tests/Unit/`): builder validation for `WithStreaming`/`WithToolSource` (DR-2, DR-9); `AgentToolSource` reflection over `[AgentTool]` (DR-8); diagnostic literals (DR-11); failure-path tests for `AGAG007`/`AGAG009` asserting `Diagnostic` and state reference-equality (DR-4, DR-8). `IChatClient` faked via in-test stub; internal collaborators real.
+**Unit** (`Bifrost.Agents.Tests/Unit/`): builder validation for `WithStreaming`/`WithToolSource` (DR-2, DR-9); `AgentToolSource` reflection over `[AgentTool]` (DR-8); diagnostic literals (DR-11); failure-path tests for `AGAG007`/`AGAG009` asserting `Diagnostic` and state reference-equality (DR-4, DR-8). `IChatClient` faked via in-test stub; internal collaborators real.
 
-**Integration** (`Strategos.Agents.Tests/Integration/`): the DR-12 real-chain gate — streaming + tool-source through the full pipeline, fake `IChatClient` at the bottom, no category filter.
+**Integration** (`Bifrost.Agents.Tests/Integration/`): the DR-12 real-chain gate — streaming + tool-source through the full pipeline, fake `IChatClient` at the bottom, no category filter.
 
 **Cross-product smoke** (`tests/basileus-smoke/`): the existing surface assertion plus the package-version bump; confirms the clean break compiles against the basileus-consumed surface.
 
@@ -264,7 +264,7 @@ Three sub-variants for #90, all rejected in favor of the unified clean break:
 
 ## References
 
-- Issues: [#89 streaming](https://github.com/lvlup-sw/strategos/issues/89), [#90 tools-as-AIFunctions](https://github.com/lvlup-sw/strategos/issues/90), [#91 Mcp cadence](https://github.com/lvlup-sw/strategos/issues/91)
+- Issues: [#89 streaming](https://github.com/lvlup-sw/bifrost/issues/89), [#90 tools-as-AIFunctions](https://github.com/lvlup-sw/bifrost/issues/90), [#91 Mcp cadence](https://github.com/lvlup-sw/bifrost/issues/91)
 - Predecessor design: [MEAI 10.5 adoption (2026-05-17)](2026-05-17-strategos-agents-meai-10-5.md)
 - MEAI 10.5: <https://devblogs.microsoft.com/dotnet/announcing-microsoft-extensions-ai-10-5/>
 - Strategos invariants: [[INV-1]] (durability), [[INV-3]] (MCP latest spec), [[INV-4]] (concrete nomenclature), [[INV-5]] (stable diagnostic IDs), [[INV-6]] (sealed-by-default), [[INV-7]] (immutable state)

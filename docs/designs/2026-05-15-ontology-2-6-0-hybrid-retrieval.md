@@ -2,8 +2,8 @@
 
 **Status.** Design — approved for planning.
 **Milestone.** Ontology 2.6.0 — Hybrid Retrieval Seams.
-**Umbrella issue.** [#47](https://github.com/lvlup-sw/strategos/issues/47).
-**Sub-issues.** [#56 (DR-1)](https://github.com/lvlup-sw/strategos/issues/56), [#57 (DR-2)](https://github.com/lvlup-sw/strategos/issues/57), [#58 (DR-3)](https://github.com/lvlup-sw/strategos/issues/58).
+**Umbrella issue.** [#47](https://github.com/lvlup-sw/bifrost/issues/47).
+**Sub-issues.** [#56 (DR-1)](https://github.com/lvlup-sw/bifrost/issues/56), [#57 (DR-2)](https://github.com/lvlup-sw/bifrost/issues/57), [#58 (DR-3)](https://github.com/lvlup-sw/bifrost/issues/58).
 **Predecessor.** Ontology 2.5.0 — Dispatch Guarantees + Polyglot Ingestion + MCP 2025-11-25 + Starlight docs. Released; tag pushed; merge-queue clear.
 **Successor.** Strategos 2.7.0 — Convergence (TypeSpec parity, IWorkflowBuilder PublicAPI baseline).
 
@@ -44,9 +44,9 @@ Three additive surfaces under a new namespace `Strategos.Ontology.Retrieval`, pl
 
 | PR | Slice | Issue | Files touched | Depends on |
 |---|---|---|---|---|
-| **PR-A** | DR-1: `IKeywordSearchProvider` seam | #56 | `Strategos.Ontology/Retrieval/IKeywordSearchProvider.cs` + records + exception; in-memory test provider in `Strategos.Ontology.Tests/Retrieval/`. | — |
-| **PR-B** | DR-2: `RankFusion` utilities | #57 | `Strategos.Ontology/Retrieval/RankFusion.cs` (+ partials), `RankedCandidate`, `ScoredCandidate`, `FusedResult` records, Qdrant DBSF parity oracle JSON, BenchmarkDotNet entries. | — |
-| **PR-C** | DR-3: `HybridQueryOptions` wiring | #58 | `Strategos.Ontology/Retrieval/HybridQueryOptions.cs`, `FusionMethod` enum, `HybridMeta` typed sub-record on `ResponseMeta`, modifications to `Strategos.Ontology.MCP/OntologyQueryTool.cs` and `Strategos.Ontology.MCP/ResponseMeta.cs`. | PR-A, PR-B |
+| **PR-A** | DR-1: `IKeywordSearchProvider` seam | #56 | `Bifrost.Ontology/Retrieval/IKeywordSearchProvider.cs` + records + exception; in-memory test provider in `Bifrost.Ontology.Tests/Retrieval/`. | — |
+| **PR-B** | DR-2: `RankFusion` utilities | #57 | `Bifrost.Ontology/Retrieval/RankFusion.cs` (+ partials), `RankedCandidate`, `ScoredCandidate`, `FusedResult` records, Qdrant DBSF parity oracle JSON, BenchmarkDotNet entries. | — |
+| **PR-C** | DR-3: `HybridQueryOptions` wiring | #58 | `Bifrost.Ontology/Retrieval/HybridQueryOptions.cs`, `FusionMethod` enum, `HybridMeta` typed sub-record on `ResponseMeta`, modifications to `Bifrost.Ontology.MCP/OntologyQueryTool.cs` and `Bifrost.Ontology.MCP/ResponseMeta.cs`. | PR-A, PR-B |
 
 PR-A and PR-B touch disjoint files. They can be developed and merged in any order. PR-C is the wiring slice and depends on both.
 
@@ -182,7 +182,7 @@ The wiring slice (PR-C) consults the registered provider via constructor injecti
 
 ### 4.4 In-memory test provider
 
-Lives at `Strategos.Ontology.Tests/Retrieval/InMemoryKeywordSearchProvider.cs`. Deterministic; takes a `Dictionary<string, IReadOnlyList<(string DocId, double Score)>>` indexed by collection name. Used by PR-C tests too.
+Lives at `Bifrost.Ontology.Tests/Retrieval/InMemoryKeywordSearchProvider.cs`. Deterministic; takes a `Dictionary<string, IReadOnlyList<(string DocId, double Score)>>` indexed by collection name. Used by PR-C tests too.
 
 ### 4.5 Acceptance criteria
 
@@ -315,11 +315,11 @@ Strategos extensions (qdrant raises ZeroDivisionError in both cases):
 - **Weighted-vs-unweighted parity.** All-`1.0` weights produce bit-identical output to `weights = null`.
 - **Edge cases.** Empty input, single-list, n-list disjoint, n-list full overlap, `topK = 0`, `topK > size`, zero-weight list, length-mismatch (throws).
 - **Property tests.** Output is a permutation of the union of input `DocumentId`s capped at `topK`; pairwise ordering follows fused score; increasing `k` is monotonic in flattening; uniform-weight scaling does not change ordering.
-- **Benchmark.** 2-list × 100-candidate < 1 ms median on x64 (BenchmarkDotNet entry under `Strategos.Benchmarks/Subsystems/RankFusion/`).
+- **Benchmark.** 2-list × 100-candidate < 1 ms median on x64 (BenchmarkDotNet entry under `Bifrost.Benchmarks/Subsystems/RankFusion/`).
 
 **DistributionBased:**
 
-- **Qdrant parity oracle.** A fixed test corpus computed by calling `qdrant_client.hybrid.fusion.distribution_based_score_fusion` directly (qdrant-client 1.12.1) and committed as JSON at `Strategos.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`. C# reproduces ordering and per-document scores within `1e-9` on **non-degenerate inputs**; degenerate inputs (single-element / zero-variance lists, where qdrant raises `ZeroDivisionError`) use the documented Strategos 0.5-convention extension. **Hard gate.** Regenerator script at `scripts/regenerate-dbsf-oracle.py`; `--check` mode is wired into the `dbsf-parity-guard` CI job (`.github/workflows/ci.yml`) so silent drift is mechanically rejected.
+- **Qdrant parity oracle.** A fixed test corpus computed by calling `qdrant_client.hybrid.fusion.distribution_based_score_fusion` directly (qdrant-client 1.12.1) and committed as JSON at `Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`. C# reproduces ordering and per-document scores within `1e-9` on **non-degenerate inputs**; degenerate inputs (single-element / zero-variance lists, where qdrant raises `ZeroDivisionError`) use the documented Strategos 0.5-convention extension. **Hard gate.** Regenerator script at `scripts/regenerate-dbsf-oracle.py`; `--check` mode is wired into the `dbsf-parity-guard` CI job (`.github/workflows/ci.yml`) so silent drift is mechanically rejected.
 - **Edge cases.** Empty list, single-element list (→ 0.5 — Strategos extension), zero-variance list (→ 0.5 — Strategos extension), heavily-skewed scores, mixed positive/negative scores.
 - **Deterministic ordering under outliers.** A query with a heavy outlier in one path (q4-outlier-heavy) is included in the oracle. DBSF without clamping still yields a deterministic, qdrant-equivalent ordering, but no longer "blunts" outliers the way a clamping variant would.
 - **Property tests.** Translation invariance (adding constant offset to all scores in a list doesn't change output); scale invariance (multiplying by positive constant doesn't change output); weight monotonicity.
@@ -657,6 +657,6 @@ Score-aware fusion consuming `BmSaturationThreshold`; reranker/cross-encoder lay
 - **Bruch, Gai, Ingber (2024).** *An Analysis of Fusion Functions for Hybrid Retrieval.* ACM TOIS (arXiv:2210.11934).
 - **Qdrant DBSF.** `qdrant_client/hybrid/fusion.py::distribution_based_score_fusion`, Qdrant 1.11+.
 - **Elasticsearch wRRF.** *Weighted Reciprocal Rank Fusion in Elasticsearch* (Search Labs, 2025-09-15).
-- **Umbrella issue.** [strategos#47](https://github.com/lvlup-sw/strategos/issues/47).
-- **Sub-issues.** [#56](https://github.com/lvlup-sw/strategos/issues/56), [#57](https://github.com/lvlup-sw/strategos/issues/57), [#58](https://github.com/lvlup-sw/strategos/issues/58).
+- **Umbrella issue.** [strategos#47](https://github.com/lvlup-sw/bifrost/issues/47).
+- **Sub-issues.** [#56](https://github.com/lvlup-sw/bifrost/issues/56), [#57](https://github.com/lvlup-sw/bifrost/issues/57), [#58](https://github.com/lvlup-sw/bifrost/issues/58).
 - **Predecessor design.** `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`, `docs/designs/2026-05-10-ontology-2-5-0-polyglot-ingestion.md`.

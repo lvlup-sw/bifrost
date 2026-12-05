@@ -292,7 +292,7 @@ obj/
   Debug/
     net8.0/
       generated/
-        Strategos.Generators/
+        Bifrost.Generators/
           ProcessOrderWorkflow.g.cs
           ProcessOrderSaga.g.cs
           ProcessOrderStateReducer.g.cs

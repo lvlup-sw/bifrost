@@ -50,7 +50,7 @@ Replacing 30 literals with 30 `helper(sb)` calls is *still* per-site: a future e
 ### Task 001: `GeneratedCodeStamper` + `GeneratorMetadata` (+ unit tests)
 - **Implements:** DR-1, DR-2, DR-3
 - **Risk tier:** high (boundary-touching: alters generated output every consumer compiles)
-- **Files:** `src/Strategos.Generators/Helpers/GeneratedCodeStamper.cs` (new), `src/Strategos.Generators/Helpers/GeneratorMetadata.cs` (new), `src/Strategos.Generators.Tests/Helpers/GeneratedCodeStamperTests.cs` (new)
+- **Files:** `src/Bifrost.Generators/Helpers/GeneratedCodeStamper.cs` (new), `src/Bifrost.Generators/Helpers/GeneratorMetadata.cs` (new), `src/Bifrost.Generators.Tests/Helpers/GeneratedCodeStamperTests.cs` (new)
 - **Details:**
   - `GeneratorMetadata.ToolName = "LevelUp.Strategos"`; `ToolVersion` = `static readonly`, resolved from `typeof(GeneratorMetadata).Assembly` informational version, stripped at `+`, fallback `AssemblyName.Version` → `"1.0.0"`.
   - `GeneratedCodeStamper.Stamp(string source) -> string`: `CSharpSyntaxTree.ParseText(source, CSharpParseOptions(LanguageVersion.Latest))`; rewriter visits `ClassDeclarationSyntax`/`RecordDeclarationSyntax`/`StructDeclarationSyntax`/`InterfaceDeclarationSyntax`/`EnumDeclarationSyntax` whose `Parent` is `BaseNamespaceDeclarationSyntax` or `CompilationUnitSyntax`; adds the two attribute lists (skip if `GeneratedCode` already present); moves the node's leading trivia onto the first added attribute list so xmldoc/indent survive; returns `root.ToFullString()`.
@@ -61,7 +61,7 @@ Replacing 30 literals with 30 `helper(sb)` calls is *still* per-site: a future e
 - **Implements:** DR-1
 - **Risk tier:** high (boundary-touching)
 - **Depends on:** T1
-- **Files:** `src/Strategos.Generators/WorkflowIncrementalGenerator.cs`, `src/Strategos.Generators/StateReducerIncrementalGenerator.cs`
+- **Files:** `src/Bifrost.Generators/WorkflowIncrementalGenerator.cs`, `src/Bifrost.Generators/StateReducerIncrementalGenerator.cs`
 - **Details:** replace all 10 `spc.AddSource(hint, SourceText.From(src, Encoding.UTF8))` with `GeneratedCodeStamper.AddStampedSource(spc, hint, src)`; delete the hard-coded `[System.CodeDom.Compiler.GeneratedCode("Strategos.Generators","1.0.0")]` line in `WrapMermaidAsCSharp`.
 
 ### Task 003: Delete hand-rolled `[GeneratedCode]` literals from emitters
@@ -75,11 +75,11 @@ Replacing 30 literals with 30 `helper(sb)` calls is *still* per-site: a future e
 - **Implements:** DR-4, DR-5
 - **Risk tier:** high (locks the structural invariant)
 - **Depends on:** T1, T2, T3
-- **Files:** new `src/Strategos.Generators.Tests/CoverageAttributeStampingTests.cs` (driver enumeration + AddSource-guard), edits to `StateReducerGeneratorIntegrationTests.cs` and the ~10 per-emitter `*IncludesGeneratedCodeAttribute` tests.
+- **Files:** new `src/Bifrost.Generators.Tests/CoverageAttributeStampingTests.cs` (driver enumeration + AddSource-guard), edits to `StateReducerGeneratorIntegrationTests.cs` and the ~10 per-emitter `*IncludesGeneratedCodeAttribute` tests.
 - **Details:**
   - **Enumeration (DR-5):** drive both generators on a rich workflow (fork/loop/approval/confidence/compensation/`.WithContext`/validation) + a `[WorkflowState]` record; for every generated tree, every top-level type decl must contain `GeneratedCode("LevelUp.Strategos"` **and** `ExcludeFromCodeCoverage`.
   - **Guard (DR-4):** read the two generator `.cs` files; assert no raw `spc.AddSource(` / `context.AddSource(` outside `GeneratedCodeStamper`.
-  - **Relocate (oracle integrity — intentional, called out in the PR):** the ~10 per-emitter `Contains("[GeneratedCode(\"Strategos.Generators\"")` assertions test emitter *text*, but stamping has moved to the sink — they would assert a deliberately-removed implementation detail. Retire those specific assertions (the behavior they guarded is now asserted centrally and more completely by DR-5). Update the driver-level `StateReducerGeneratorIntegrationTests.Generator_IncludesGeneratedCodeAttribute` to the new tool name **and** add an `ExcludeFromCodeCoverage` assertion.
+  - **Relocate (oracle integrity — intentional, called out in the PR):** the ~10 per-emitter `Contains("[GeneratedCode(\"Bifrost.Generators\"")` assertions test emitter *text*, but stamping has moved to the sink — they would assert a deliberately-removed implementation detail. Retire those specific assertions (the behavior they guarded is now asserted centrally and more completely by DR-5). Update the driver-level `StateReducerGeneratorIntegrationTests.Generator_IncludesGeneratedCodeAttribute` to the new tool name **and** add an `ExcludeFromCodeCoverage` assertion.
 
 ### Task 005: Docs + CHANGELOG
 - **Implements:** DR-6 (docs portion)

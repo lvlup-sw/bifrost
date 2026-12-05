@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAction.json",
+  "type": "object",
+  "properties": {
+    "actionId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "kind": {
+      "type": "string",
+      "const": "Cancel"
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    }
+  },
+  "required": [
+    "actionId",
+    "kind",
+    "reason"
+  ],
+  "description": "The retained operator's original stop action.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    }
+  }
+}

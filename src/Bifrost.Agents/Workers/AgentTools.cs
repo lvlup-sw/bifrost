@@ -1,0 +1,205 @@
+using System.Collections.Immutable;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+
+namespace Strategos.Agents.Workers;
+
+/// <summary>A typed host tool with an explicit grant and fixed callback.</summary>
+public sealed class AgentTool
+{
+    private readonly Func<AgentAttempt, JsonElement, CancellationToken, ValueTask<JsonElement>> invoke;
+
+    private AgentTool(
+        string name,
+        string requiredGrant,
+        Func<AgentAttempt, JsonElement, CancellationToken, ValueTask<JsonElement>> invoke)
+    {
+        this.Name = name;
+        this.RequiredGrant = requiredGrant;
+        this.invoke = invoke;
+    }
+
+    /// <summary>The name used in a provider tool request.</summary>
+    public string Name { get; }
+
+    /// <summary>The grant required before parsing or running the tool.</summary>
+    public string RequiredGrant { get; }
+
+    /// <summary>Registers a named, typed tool under an explicit grant.</summary>
+    public static AgentTool Create<TInput, TOutput>(
+        string name,
+        string requiredGrant,
+        JsonTypeInfo<TInput> input,
+        JsonTypeInfo<TOutput> output,
+        Func<AgentAttempt, TInput, CancellationToken, ValueTask<TOutput>> tool)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(requiredGrant);
+        ArgumentNullException.ThrowIfNull(input);
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(tool);
+
+        return new(name, requiredGrant, async (scope, json, cancel) =>
+        {
+            var typed = json.Deserialize(input);
+            if (typed is null)
+            {
+                throw new JsonException("A typed tool argument is required.");
+            }
+
+            return JsonSerializer.SerializeToElement(await tool(scope, typed, cancel).ConfigureAwait(false), output);
+        });
+    }
+
+    internal ValueTask<JsonElement> InvokeAsync(AgentAttempt scope, JsonElement arguments, CancellationToken cancellationToken) =>
+        this.invoke(scope, arguments, cancellationToken);
+}
+
+/// <summary>Records a tool authorization decision without including model arguments or output.</summary>
+public sealed record AgentToolDecision(string Tenant, string Actor, string Invocation, string Attempt, string? Tool, AgentToolStatus Status);
+
+/// <summary>Checks current authority for an explicitly granted tool against the trusted attempt.</summary>
+public interface IAgentToolAuthorizer
+{
+    /// <summary>Confirms that the grant remains valid for the actor, tenant, and current attempt.</summary>
+    ValueTask<bool> IsAllowedAsync(AgentAttempt attempt, string requiredGrant, CancellationToken cancellationToken);
+}
+
+/// <summary>Receives allow and deny decisions under trusted scope before a tool body can execute.</summary>
+public interface IAgentToolAudit
+{
+    /// <summary>Records a typed tool authorization decision.</summary>
+    ValueTask RecordAsync(AgentToolDecision decision, CancellationToken cancellationToken);
+}
+
+/// <summary>The disposition of one provider tool request.</summary>
+public enum AgentToolStatus
+{
+    /// <summary>The request passed the grant check and the tool was allowed to run.</summary>
+    Allowed,
+
+    /// <summary>The tool is unknown or the actor lacks the required grant.</summary>
+    Denied,
+
+    /// <summary>The request exceeds the configured per-attempt budget.</summary>
+    BudgetExceeded,
+
+    /// <summary>The tool ran, but the serialized response exceeded the allowed bound.</summary>
+    OutputLimitExceeded,
+
+    /// <summary>The inference attempt has already ended.</summary>
+    Closed,
+}
+
+/// <summary>The outcome and optional response of one scoped tool request.</summary>
+public sealed record AgentToolCall(AgentToolStatus Status, JsonElement? Output = null);
+
+/// <summary>A call broker scoped to one worker attempt. It captures host authority rather than accepting it from the provider.</summary>
+public sealed class AgentToolSession
+{
+    private readonly AgentAttempt attempt;
+    private readonly ImmutableDictionary<string, AgentTool> tools;
+    private readonly AgentLimits limits;
+    private readonly IAgentToolAuthorizer? authorizer;
+    private readonly IAgentToolAudit? audit;
+    private readonly CancellationToken attemptCancellation;
+    private readonly SemaphoreSlim gate = new(1, 1);
+    private bool closed;
+    private int calls;
+
+    internal AgentToolSession(
+        AgentAttempt attempt,
+        ImmutableDictionary<string, AgentTool> tools,
+        AgentLimits limits,
+        IAgentToolAuthorizer? authorizer,
+        IAgentToolAudit? audit,
+        CancellationToken cancellationToken)
+    {
+        this.attempt = attempt;
+        this.tools = tools;
+        this.limits = limits;
+        this.authorizer = authorizer;
+        this.audit = audit;
+        this.attemptCancellation = cancellationToken;
+        this.Available = [.. tools.Values.Where(tool => attempt.Authority.Grants.Contains(tool.RequiredGrant))
+            .Select(tool => tool.Name).Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>The subset of registered tools eligible for this actor's grants.</summary>
+    public ImmutableArray<string> Available { get; }
+
+    /// <summary>Invokes one eligible tool or returns a fixed denial before parsing or running the callback.</summary>
+    public async ValueTask<AgentToolCall> InvokeAsync(string name, JsonElement arguments, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(this.attemptCancellation, cancellationToken);
+        await this.gate.WaitAsync(cancellation.Token).ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref this.closed))
+            {
+                return new(AgentToolStatus.Closed);
+            }
+
+            this.tools.TryGetValue(name, out var tool);
+            if (tool is null || !this.attempt.Authority.Grants.Contains(tool.RequiredGrant) ||
+                this.authorizer is null ||
+                !await this.authorizer.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
+            {
+                await this.RecordAsync(tool?.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
+                return new(AgentToolStatus.Denied);
+            }
+
+            if (this.calls >= this.limits.ToolCalls || arguments.ValueKind == JsonValueKind.Undefined ||
+                Encoding.UTF8.GetByteCount(arguments.GetRawText()) > this.limits.ToolInputBytes)
+            {
+                await this.RecordAsync(tool.Name, AgentToolStatus.BudgetExceeded, cancellation.Token).ConfigureAwait(false);
+                return new(AgentToolStatus.BudgetExceeded);
+            }
+
+            if (this.audit is not null)
+            {
+                await this.RecordAsync(tool.Name, AgentToolStatus.Allowed, cancellation.Token).ConfigureAwait(false);
+                if (!await this.authorizer!.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
+                {
+                    await this.RecordAsync(tool.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
+                    return new(AgentToolStatus.Denied);
+                }
+            }
+
+            if (Volatile.Read(ref this.closed))
+            {
+                return new(AgentToolStatus.Closed);
+            }
+
+            cancellation.Token.ThrowIfCancellationRequested();
+            this.calls++;
+            var output = await tool.InvokeAsync(this.attempt, arguments, cancellation.Token).ConfigureAwait(false);
+            if (Encoding.UTF8.GetByteCount(output.GetRawText()) > this.limits.ToolOutputBytes)
+            {
+                await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, cancellation.Token).ConfigureAwait(false);
+                return new(AgentToolStatus.OutputLimitExceeded);
+            }
+
+            return new(AgentToolStatus.Allowed, output);
+        }
+        finally
+        {
+            this.gate.Release();
+        }
+    }
+
+    internal async ValueTask CloseAsync()
+    {
+        Volatile.Write(ref this.closed, true);
+        await this.gate.WaitAsync().ConfigureAwait(false);
+        this.gate.Release();
+    }
+
+    private ValueTask RecordAsync(string? name, AgentToolStatus status, CancellationToken cancellationToken) =>
+        this.audit is { } sink
+            ? sink.RecordAsync(new(this.attempt.Authority.Tenant, this.attempt.Authority.Actor, this.attempt.Invocation,
+                this.attempt.Attempt, name, status), cancellationToken)
+            : ValueTask.CompletedTask;
+}

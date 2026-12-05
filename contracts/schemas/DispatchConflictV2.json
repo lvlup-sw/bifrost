@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/DispatchConflictV2.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 2
+    },
+    "kind": {
+      "type": "string",
+      "const": "operationKeyCollision"
+    },
+    "job": {
+      "$ref": "#/$defs/JobKeyV1"
+    },
+    "tenantId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "invocationId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "operationKey": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "generation": {
+      "$ref": "#/$defs/SequenceNumber"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "job",
+    "tenantId",
+    "invocationId",
+    "operationKey",
+    "generation"
+  ],
+  "description": "A distinct visit attempted to use an operation key already assigned to another invocation.",
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

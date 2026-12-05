@@ -5,7 +5,7 @@ import starlight from '@astrojs/starlight'
 
 export default defineConfig({
   site: 'https://lvlup-sw.github.io',
-  base: '/strategos/',
+  base: '/bifrost/',
   trailingSlash: 'always',  // see decision below
   markdown: {
     // Astro 7 defaults to the Sätteri markdown pipeline, whose smart
@@ -20,8 +20,8 @@ export default defineConfig({
   redirects: {
     // The 2.13 migration guide was folded into the 3.0 guide for 3.0.0-rc.1.
     // Astro does not prepend `base` to a redirect target (verified against the
-    // built dist/), so the target carries the /strategos/ prefix explicitly.
-    '/guide/ontology/migration-v2-13/': '/strategos/guide/ontology/migration-v3/',
+    // built dist/), so the target carries the /bifrost/ prefix explicitly.
+    '/guide/ontology/migration-v2-13/': '/bifrost/guide/ontology/migration-v3/',
   },
   integrations: [
     starlight({
@@ -30,10 +30,10 @@ export default defineConfig({
       logo: { src: './src/assets/logo.svg' },
       favicon: '/logo.svg',
       social: [
-        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/strategos' },
+        { icon: 'github', label: 'GitHub', href: 'https://github.com/lvlup-sw/bifrost' },
       ],
       editLink: {
-        baseUrl: 'https://github.com/lvlup-sw/strategos/edit/main/docs/',
+        baseUrl: 'https://github.com/lvlup-sw/bifrost/edit/main/docs/',
       },
       pagefind: true,
       sidebar: [

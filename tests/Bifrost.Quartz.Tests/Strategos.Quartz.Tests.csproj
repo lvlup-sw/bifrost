@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures/BifrostQuartzBridge.sql" />
+    <EmbeddedResource Include="Fixtures/BifrostPortableSchedule.sql" />
+    <EmbeddedResource Include="Fixtures/BifrostPortableDelivery.sql" />
+    <EmbeddedResource Include="Fixtures/BifrostInboxRetention.sql" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <PackageReference Include="TUnit" />
+    <ProjectReference Include="..\..\src\Bifrost.Quartz\Strategos.Quartz.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Testing\Strategos.Testing.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,28 @@
+{
+  "kind": "task",
+  "reference": "ask-step#T-04@2",
+  "batchId": "batch-7",
+  "status": "completed",
+  "evidence": [
+    {
+      "kind": "test",
+      "ref": "tests/verbs/prepare/bind-knowledge.test.ts"
+    },
+    {
+      "kind": "commit",
+      "ref": "100ec4462dec34f6824f7e65f377076ce5d51ced"
+    }
+  ],
+  "verification": [
+    {
+      "outcome": "verified"
+    }
+  ],
+  "integrationTip": "306a967f976ebd7de25d9e0aa1cf499e8b6d4928",
+  "choices": [
+    {
+      "decision": "ask-step#D-3@2",
+      "statement": "The receipt names each decision that did not fit in a list unboundDecisions."
+    }
+  ]
+}

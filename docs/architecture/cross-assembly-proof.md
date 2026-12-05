@@ -150,15 +150,15 @@ is available when a TypeScript arm wants to read a catalog.
 
 ## Where the evidence is
 
-- `tests/Strategos.Generators.Tests/Proof/CrossAssemblyBindingHarnessTests.cs` — the
+- `tests/Bifrost.Generators.Tests/Proof/CrossAssemblyBindingHarnessTests.cs` — the
   two-assembly harness. A producer is emitted to a real PE image and handed to the
   consumer as a `MetadataReference`, so the consumer sees metadata and nothing else.
   Export, defer, import, merge, prove, refute, and each refusal.
-- `tests/Strategos.Generators.Tests/Proof/ProofCatalogWireTests.cs` — the emitted bytes
+- `tests/Bifrost.Generators.Tests/Proof/ProofCatalogWireTests.cs` — the emitted bytes
   validate against `ProofCatalogV1`, and every exportable contract round-trips to the
   *same* formula (`StableKey`, not logical equivalence: equivalence would pass for a
   projection that normalized on the way through).
-- `tests/Strategos.Ontology.Generators.Tests/Analyzers/AONT222BindingExportTests.cs` —
+- `tests/Bifrost.Ontology.Generators.Tests/Analyzers/AONT222BindingExportTests.cs` —
   the declaring-side refusal, and the pin that the two analyzer assemblies agree on an
   attribute name neither can reference.
 - `scripts/verify-generator-consumer-build.sh` arm 7 — the same seam at the packed tier,

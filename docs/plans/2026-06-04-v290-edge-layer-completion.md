@@ -51,7 +51,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-10 · **testingStrategy:** unit (propertyTests: no, benchmarks: no)
 
 1. [RED] `TraverseLinkExpression_WithDescriptorNameOverride_CarriesTargetDescriptorName`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/TraverseLinkExpressionTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/TraverseLinkExpressionTests.cs`
    - Expected failure: `TraverseLink<T>(link, descriptorName)` overload and `TargetDescriptorName` property don't exist yet.
 2. [GREEN] Add optional `string? targetDescriptorName = null` to `TraverseLinkExpression` (ObjectSetExpression.cs:83) and a `TraverseLink<TLinked>(string linkName, string descriptorName)` overload on `ObjectSet<T>` (ObjectSet.cs:67) — mirroring `RootExpression(type, name)`.
 3. [REFACTOR] XML docs; keep the single-arg overload delegating with `null`.
@@ -62,7 +62,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-10 · **testingStrategy:** unit
 
 1. [RED] `Traverse_TargetClrTypeRegisteredUnderTwoDescriptors_RoutesToLinkDeclaredTarget`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryTraversalIdentityTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryTraversalIdentityTests.cs`
    - Expected failure: today the evaluator re-derives the partition from `typeof(TLinked).Name`, so a CLR type registered under two descriptors mis-routes/throws.
 2. [GREEN] In `InMemoryExpressionEvaluator`, resolve the hop target's descriptor name from the source descriptor's `LinkDescriptor` for the link (`TargetTypeName`, then `TargetSymbolKey`), honoring `TraverseLinkExpression.TargetDescriptorName` override when present. Remove `typeof(TLinked)`-based identity from the hop.
 3. [REFACTOR] Extract a single `ResolveHopTargetDescriptor(...)` helper reused by both providers' resolution.
@@ -73,7 +73,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-10 · **testingStrategy:** unit
 
 1. [RED] `Traverse_SymbolKeyOnlyTarget_ResolvesWithoutReflection`
-   - File: `src/Strategos.Ontology.Tests/ObjectSets/InMemoryTraversalIdentityTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/ObjectSets/InMemoryTraversalIdentityTests.cs`
    - Expected failure: a `ClrType = null, SymbolKey = …` target can't be found via `typeof`-keyed lookup.
 2. [GREEN] Ensure `ResolveHopTargetDescriptor` reads `TargetSymbolKey` → descriptor name with no `typeof`/reflection on the hop path.
 
@@ -87,7 +87,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-6 · **testingStrategy:** unit (analyzer)
 
 1. [RED] `Analyze_AssociationWithInvalidEndpointCardinality_FiresAONT210` + `Analyze_ConformantManyToManyAssociation_DoesNotFireAONT210`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/AONT210CardinalityAnalyzerTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/AONT210CardinalityAnalyzerTests.cs`
    - Expected failure: no such diagnostic/rule exists.
 2. [GREEN] Add rule to `OntologyDefinitionAnalyzer`; register next-free id (provisional `AONT210`, verify) in `OntologyDiagnosticIds.cs` + descriptor in `OntologyDiagnostics.cs`. Flags an association whose endpoints can't form a valid many-to-one reified relation, at the declaration site.
 3. [REFACTOR] Mirror the `AONT041` enforcement style.
@@ -98,7 +98,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-10, DR-6 · **testingStrategy:** unit (analyzer)
 
 1. [RED] `Analyze_TraverseLinkToMultiRegisteredTargetWithoutOverride_FiresAONT211` + `Analyze_TraverseLinkWithDescriptorNameOverride_DoesNotFireAONT211` + `Analyze_TraverseLinkToSingleRegisteredTarget_DoesNotFireAONT211`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/AONT211AmbiguousTraversalTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/AONT211AmbiguousTraversalTests.cs`
    - Expected failure: rule absent.
 2. [GREEN] Add rule (provisional `AONT211`, verify) in the same analyzer pass: a `TraverseLink<TLinked>` whose declared link target is ambiguously multi-registered AND no `descriptorName` override is supplied reports at the call site.
 
@@ -112,7 +112,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-5 · **testingStrategy:** unit (analyzer) + build
 
 1. [RED] `Analyze_ResidualEdgePropertyAuthoring_FiresAONT209WithAssociationFixit`
-   - File: `src/Strategos.Ontology.Generators.Tests/Analyzers/AONT209EdgePropertyRemovalTests.cs`
+   - File: `src/Bifrost.Ontology.Generators.Tests/Analyzers/AONT209EdgePropertyRemovalTests.cs`
    - Expected failure: diagnostic absent; `IEdgeBuilder` still compiles.
 2. [GREEN] Add stable diagnostic (provisional `AONT209`, verify) with fix-it message naming `Association<T>` + the design. Remove `IEdgeBuilder`, `EdgeBuilder`, `ManyToMany<T>(name, Action<IEdgeBuilder>)`, `LinkDescriptor.EdgeProperties`, `RequiredEdgeProperty`/`ExternalLinkExtensionPoint.RequiredEdgeProperties`, and their `OntologyGraphHasher` references; solution builds.
 3. [REFACTOR] Update `PublicAPI.Unshipped.txt`; add CHANGELOG **Cross-product breaking changes** entry (the currently-`_(none this release)_` section). #114 closes on merge.
@@ -123,7 +123,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-5 (INV-3) · **testingStrategy:** unit
 
 1. [RED] `ExploreTool_AfterEdgePropertyRemoval_RetainsMetaEnvelopeAndOutputSchema`
-   - File: `src/Strategos.Ontology.MCP.Tests/OntologyExploreToolTests.cs`
+   - File: `src/Bifrost.Ontology.MCP.Tests/OntologyExploreToolTests.cs`
    - Expected failure: edits to drop edge-property refs must not strip `_meta`/`OutputSchema`.
 2. [GREEN] Remove edge-property references from `OntologyExploreTool` while preserving `_meta` + `OutputSchema`.
 
@@ -137,7 +137,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-7 · **testingStrategy:** unit (SQL-shape)
 
 1. [RED] `Schema_PureLink_EmitsJunctionTableWithEndpointFksAndEdgeId` + `Schema_Association_EmitsObjectTableWithFkEndpointColumns`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorEdgeSchemaTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorEdgeSchemaTests.cs`
    - Expected failure: no edge/junction DDL emitter exists (greenfield on the edge surface).
 2. [GREEN] Generate junction table (endpoint FK cols + edge id) for a pure link; object table with FK endpoint columns for an `Association<T>`. New row-mapping types are `sealed` `init`-only records (INV-6/7); raw Npgsql only, no Marten (INV-2).
 3. [REFACTOR] Share snake_case/type mapping with existing `TypeMapper`.
@@ -148,7 +148,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-7, DR-8 · **testingStrategy:** integration (DB-gated)
 
 1. [RED] `Relate_StoresRow_AndUnrelate_RemovesRow_WithEagerEndpointValidation`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorRelateTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorRelateTests.cs`
    - Expected failure: provider has no relate/unrelate.
 2. [GREEN] Implement `IObjectSetWriter` relate/unrelate on `PgVectorObjectSetProvider`; relating to a non-existent endpoint surfaces a typed error consistent with the in-memory `RelationEndpointNotFoundException` (DR-8).
 
@@ -158,7 +158,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN → REFACTOR · **Implements:** DR-7, DR-10 · **testingStrategy:** unit (SQL-shape) + integration
 
 1. [RED] `Traverse_InstanceAnchored_LowersToVertexJunctionVertexJoin` (asserts generated SQL shape) + `Traverse_ZeroRelations_ReturnsEmpty`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorTraversalTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorTraversalTests.cs`
    - Expected failure: `ExpressionTranslator` doesn't lower `TraverseLinkExpression`.
 2. [GREEN] `SqlGenerator`/`ExpressionTranslator` lower traversal to `vertex ⋈ junction ⋈ vertex`, consuming the DR-10-resolved descriptor name (the shared `ResolveHopTargetDescriptor`), never `typeof`. Reuse Track A's resolver so multi-registration/SymbolKey-only route correctly.
 3. [REFACTOR] De-dup join construction.
@@ -169,7 +169,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-7 · **testingStrategy:** integration (DB-gated)
 
 1. [RED] `Query_AssociationWithPgVectorColumn_ComposesSimilarityAndEdgeAttributeFilter`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/PgVectorAssociationSimilarityTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/PgVectorAssociationSimilarityTests.cs`
    - Expected failure: association tables don't yet carry a vector column / composed query.
 2. [GREEN] Allow a `pgvector` column on an association object table; compose similarity + edge-attribute filters in one query.
 
@@ -183,7 +183,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-9 · **testingStrategy:** integration
 
 1. [RED] `RationaleOntology_SymbolKeyOnly_RelatesTraversesValidates_InMemory`
-   - File: `src/Strategos.Ontology.Tests/Integration/RationaleOntologyEdgeTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Integration/RationaleOntologyEdgeTests.cs`
    - Expected failure: no rationale corpus exists; exercises decisions/constraints + `Supersedes`/`Motivates`/`ConflictsWith` as `Association<T>` with `SymbolKey`-only descriptors, no reflection.
 2. [GREEN] Add the corpus fixture + any minimal primitive generalization needed for the SymbolKey-only relate→traverse path.
 
@@ -193,7 +193,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** DR-9, DR-10 · **testingStrategy:** integration (DB-gated)
 
 1. [RED] `RationaleOntology_SameCorpus_InMemoryAndNpgsql_ProduceIdenticalResults`
-   - File: `src/Strategos.Ontology.Npgsql.Tests/Integration/RationaleOntologyParityTests.cs`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/Integration/RationaleOntologyParityTests.cs`
    - Expected failure: corpus not wired to the Npgsql provider.
 2. [GREEN] Run the Task-12 corpus through the Npgsql provider; assert identical observable relate→traverse→validate results.
 
@@ -207,7 +207,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
    - `SelfLoop_WhenLinkDisallows_ThrowsTypedError_NeverSilentDrop_BothProviders`
    - `Traverse_ZeroRelations_ReturnsEmpty_NotAllTargets_BothProviders` (#114 guard)
    - `Traverse_AmbiguousMultiRegistrationWithoutOverride_ThrowsAtRuntime_NeverMisroutes`
-   - File: `src/Strategos.Ontology.Tests/Integration/EdgeFailureModeMatrixTests.cs`
+   - File: `src/Bifrost.Ontology.Tests/Integration/EdgeFailureModeMatrixTests.cs`
    - Expected failure: some modes not yet enforced uniformly across providers.
 2. [GREEN] Close any parity gaps so both providers fail identically.
 
@@ -217,7 +217,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 **Phase:** RED → GREEN · **Implements:** INV-6 · **testingStrategy:** unit
 
 1. [RED] Add the new junction/edge-table/SQL-mapping types to the `EdgeStoreTypes_AreSealed`-style list.
-   - File: `src/Strategos.Ontology.Tests/InvariantGuardTests.cs` (+ an Npgsql-side guard if the types live there)
+   - File: `src/Bifrost.Ontology.Tests/InvariantGuardTests.cs` (+ an Npgsql-side guard if the types live there)
    - Expected failure: new types not yet covered.
 2. [GREEN] Confirm each new type is `sealed`; fix any that aren't.
 

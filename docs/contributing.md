@@ -13,7 +13,7 @@ Thank you for your interest in improving the Strategos documentation! This guide
 ### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/lvlup-sw/strategos.git
+git clone https://github.com/lvlup-sw/bifrost.git
 cd strategos
 ```
 

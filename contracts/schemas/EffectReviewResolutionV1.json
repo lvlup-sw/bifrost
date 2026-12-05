@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewResolutionV1.json",
+  "type": "string",
+  "enum": [
+    "confirmResult",
+    "confirmNotApplied"
+  ]
+}

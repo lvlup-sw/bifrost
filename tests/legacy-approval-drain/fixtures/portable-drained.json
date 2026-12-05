@@ -1,0 +1,167 @@
+{
+  "approvals": [
+    {
+      "Deadline": null,
+      "DecidedAt": "2026-12-04T10:28:33.239978+00:00",
+      "Id": "a9748829-3a74-4a53-a9cf-af6f5aa8c555",
+      "Node": "gate",
+      "OpenedAt": "2026-12-04T10:28:33.239978+00:00",
+      "Outcome": 2,
+      "Run": {
+        "ActivationId": null,
+        "Generation": 1,
+        "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+        "Scope": "approval-race",
+        "Tenant": "team-a",
+        "Workflow": {
+          "Name": "approval-flow",
+          "Version": 1
+        }
+      }
+    }
+  ],
+  "generation": [
+    {
+      "active_generation": 1,
+      "generation_scope": "approval-race",
+      "tenant": "team-a"
+    }
+  ],
+  "intents": [
+    {
+      "allocation_attempt_ceiling": 2,
+      "allocation_closed_at": null,
+      "allocation_generation": 1,
+      "allocation_namespace": "bifrost_v3_workflow_fixture",
+      "attempt_retry_delay_ticks": null,
+      "execution_timeout_ticks": null,
+      "fingerprint": "\\xc2f4d91265dc3432366b33f2eccbee619150f69a8021a9846a39eb89750b9d60",
+      "generation": 1,
+      "generation_scope": "approval-race",
+      "invocation_id": "453a9f2c-576d-462d-9393-aaa07564d079",
+      "minimum_replay_until": null,
+      "operation_key": "453a9f2c576d462d9393aaa07564d079",
+      "pool": "workflow-0874dfe7dadff9d9f49e184afc2a96e20dd7f421c81f4a01dade29693cb453d8",
+      "tenant": "team-a",
+      "work_id": "c2da0e73-44c7-4669-a474-830c9854fff6"
+    }
+  ],
+  "outcomes": [
+    {
+      "action_id": null,
+      "failure_code": null,
+      "notice_staged_at": "2026-12-04T10:28:38.371306+00:00",
+      "recorded_at": "2026-12-04T10:28:38.363786+00:00",
+      "result_reference": "original-result",
+      "revision": 3,
+      "state": 3,
+      "tenant": "team-a",
+      "work_id": "c2da0e73-44c7-4669-a474-830c9854fff6"
+    }
+  ],
+  "runs": [
+    {
+      "Activation": null,
+      "AdmissionOverloadId": null,
+      "AdmissionOverloadPool": null,
+      "CursorId": null,
+      "FirstInvocation": "453a9f2c-576d-462d-9393-aaa07564d079",
+      "Id": "c625e9fd-f879-f1aa-9db5-a8bf972694ba",
+      "InitialState": {
+        "Advances": 0,
+        "Deadline": "2026-12-04T10:33:32.5299551+00:00",
+        "Operation": "report",
+        "Proof": null
+      },
+      "LastTerminalInvocation": "453a9f2c-576d-462d-9393-aaa07564d079",
+      "LoopIterations": {},
+      "NextNode": null,
+      "ParentCallId": null,
+      "Revision": 3,
+      "Run": {
+        "ActivationId": null,
+        "Generation": 1,
+        "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+        "Scope": "approval-race",
+        "Tenant": "team-a",
+        "Workflow": {
+          "Name": "approval-flow",
+          "Version": 1
+        }
+      },
+      "State": {
+        "Advances": 1,
+        "Deadline": "2026-12-04T10:33:32.5299551+00:00",
+        "Operation": "report",
+        "Proof": "original-completion"
+      },
+      "TerminalOutcome": 0
+    }
+  ],
+  "visits": [
+    {
+      "Admission": {
+        "AttemptRetryDelay": null,
+        "Class": 0,
+        "DependencyKey": null,
+        "MaxAttempts": 2,
+        "Pool": "workflow-0874dfe7dadff9d9f49e184afc2a96e20dd7f421c81f4a01dade29693cb453d8",
+        "ReplayExpiredAttempts": false
+      },
+      "HasPendingAdmission": false,
+      "Id": "453a9f2c-576d-462d-9393-aaa07564d079",
+      "OperationConflict": null,
+      "Reconciliation": null,
+      "Visit": {
+        "CancellationRequested": false,
+        "Intent": {
+          "Address": {
+            "Generation": 1,
+            "InvocationId": "453a9f2c-576d-462d-9393-aaa07564d079",
+            "Scope": "approval-race",
+            "Tenant": "team-a"
+          },
+          "AdmissionDeadline": "2026-12-04T10:33:32.5299551+00:00",
+          "AuthoredRetry": null,
+          "CursorId": "4cf7e134-a4a0-4541-8aef-5fe2237d5b2d",
+          "Executable": null,
+          "ExecutionTimeout": null,
+          "ForkArm": null,
+          "InputBytes": [
+            34,
+            114,
+            101,
+            112,
+            111,
+            114,
+            116,
+            34
+          ],
+          "InputSchema": "fixture.input.v1",
+          "InvocationId": "453a9f2c-576d-462d-9393-aaa07564d079",
+          "Job": {
+            "Name": "read",
+            "Version": 1
+          },
+          "Node": "rejected",
+          "OperationKey": "453a9f2c576d462d9393aaa07564d079",
+          "ResultSchema": "fixture.output.v1",
+          "Run": {
+            "ActivationId": null,
+            "Generation": 1,
+            "GraphDigest": "ec04bc4be32d3724f9a52a28d11ab54fc45d28becc5a6217674b7417dee264ae",
+            "Scope": "approval-race",
+            "Tenant": "team-a",
+            "Workflow": {
+              "Name": "approval-flow",
+              "Version": 1
+            }
+          }
+        },
+        "LastOutcomeRevision": 3,
+        "Phase": 3,
+        "WorkId": "c2da0e73-44c7-4669-a474-830c9854fff6"
+      }
+    }
+  ]
+}

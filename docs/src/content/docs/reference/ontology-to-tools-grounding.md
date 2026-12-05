@@ -111,11 +111,10 @@ facts)` distinguishes available from indeterminate operations while excluding
 those proven unavailable; `GetActionConstraintReport` exposes all three states
 [§4.14.5, §4.14.12].
 
-The key difference is the default policy rather than the shape of feedback. Both
-systems can return structured constraint results, but Strategos keeps general
-hard-predicate enforcement opt-in through
-`ActionDispatchOptions.EnforcePreconditions`. Hard predicates containing a
-relation are always enforced. When enforcement blocks dispatch,
+Both systems can return structured constraint results. Strategos enforces every
+hard predicate at dispatch by default; a host can opt out of general enforcement
+with `ActionDispatchOptions.EnforcePreconditions = false`. Hard predicates
+containing a relation are always enforced. When enforcement blocks dispatch,
 `ActionResult.Violations` preserves satisfied/unsatisfied/indeterminate
 distinctions so an agent can correct or escalate the call. OTC enables its
 feedback loop as the normal construction path; ablating that loop drops
@@ -252,7 +251,7 @@ expression. Unknown discriminators are rejected.
 
 ## 6. Comparison with Nirenburg & Raskin Analysis
 
-This analysis complements the [Nirenburg & Raskin theoretical grounding](/strategos/reference/ontology-theoretical-grounding/). The two sources address different aspects of our ontology layer:
+This analysis complements the [Nirenburg & Raskin theoretical grounding](/bifrost/reference/ontology-theoretical-grounding/). The two sources address different aspects of our ontology layer:
 
 | Aspect | N&R (2004) | Zhou et al. (2025) |
 |--------|-----------|-------------------|
@@ -297,6 +296,6 @@ The N&R analysis identifies *structural* gaps in our ontology model (hierarchy, 
 
 All files in `docs/reference/ontology-to-tools-compilation/`:
 
-- [main-paper.md](/strategos/reference/ontology-to-tools-compilation/main-paper/) — Sections 1-6
-- [supplementary.md](/strategos/reference/ontology-to-tools-compilation/supplementary/) — Background, methods, prompts, traces
-- [references.md](/strategos/reference/ontology-to-tools-compilation/references/) — Bibliography
+- [main-paper.md](/bifrost/reference/ontology-to-tools-compilation/main-paper/) — Sections 1-6
+- [supplementary.md](/bifrost/reference/ontology-to-tools-compilation/supplementary/) — Background, methods, prompts, traces
+- [references.md](/bifrost/reference/ontology-to-tools-compilation/references/) — Bibliography

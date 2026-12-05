@@ -25,7 +25,7 @@ collects the mechanical grep and structural patterns per invariant.
   design and review time through [`.exarchos.yml`](../../../.exarchos.yml). Its
   `references` point back here.
 
-Change them together. `tests/Strategos.Architecture.Tests` asserts that every
+Change them together. `tests/Bifrost.Architecture.Tests` asserts that every
 `U-N` in the catalog has exactly one `U-N-*.md` here and vice versa, and that
 every referenced path exists.
 

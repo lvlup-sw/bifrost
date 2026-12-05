@@ -1,0 +1,536 @@
+using System.Text.Json;
+
+using Bifrost.Contracts;
+
+using Marten;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+/// <summary>Owns provider calls, launch reconciliation, heartbeat and fenced outcome publication.</summary>
+public sealed class AttemptSupervisor
+{
+    private readonly SupervisorStore store;
+    private readonly IWorkerHandlerReentryPlan? reentry;
+    private readonly DurableOutcomeWriter outcomes;
+    private readonly IIsolatedWorkerLauncher launcher;
+    private readonly IWorkerArtifactVerifier artifacts;
+    private readonly IDurableResultReader readers;
+    private readonly IWorkerEffectReconciler effects;
+    private readonly RecoveryRuntimeSession? recovery;
+    private readonly RecoveryWorkerArtifactRegistrar? recoveryArtifacts;
+    private readonly WorkflowActivationCatalog? activations;
+    private readonly DurableInferenceCompletion? inference;
+    private readonly IsolatedInferenceArtifactReader? inferenceArtifact;
+
+    /// <summary>Composes a trusted supervisor with verified launch and result adapters.</summary>
+    public AttemptSupervisor(WorkflowTransactions transactions, PostgresAllocator allocator, IDocumentStore documents,
+        DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts, IDurableResultReader readers,
+        IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null, RecoveryRuntimeSession? recovery = null)
+        : this(null, transactions, allocator, documents, outcomes, launcher, artifacts, readers, effects, limits, effectPlan, recovery)
+    {
+    }
+
+    /// <summary>Composes the supervisor with optional activation-pinned isolated inference completion.</summary>
+    public AttemptSupervisor(WorkflowActivationCatalog? activations, WorkflowTransactions transactions, PostgresAllocator allocator,
+        IDocumentStore documents, DurableOutcomeWriter outcomes, IIsolatedWorkerLauncher launcher, IWorkerArtifactVerifier artifacts,
+        IDurableResultReader readers, IWorkerEffectReconciler effects, SupervisorLimits limits, IWorkerEffectPlan? effectPlan = null,
+        RecoveryRuntimeSession? recovery = null, DurableInferenceCompletion? inference = null, IIsolatedInferenceArtifactStore? inferenceStore = null,
+        RecoveryWorkerArtifactRegistrar? recoveryArtifacts = null)
+    {
+        ArgumentNullException.ThrowIfNull(transactions);
+        ArgumentNullException.ThrowIfNull(allocator);
+        ArgumentNullException.ThrowIfNull(limits);
+        if (limits.TenantProviderPermits is { } tenantPermits)
+        {
+            ArgumentOutOfRangeException.ThrowIfLessThan(tenantPermits, 1);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(tenantPermits, limits.ProviderPermits);
+        }
+
+        ArgumentNullException.ThrowIfNull(documents);
+        this.outcomes = outcomes ?? throw new ArgumentNullException(nameof(outcomes));
+        this.launcher = launcher ?? throw new ArgumentNullException(nameof(launcher));
+        this.artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
+        this.readers = readers ?? throw new ArgumentNullException(nameof(readers));
+        this.effects = effects ?? throw new ArgumentNullException(nameof(effects));
+        this.recovery = recovery;
+        this.recoveryArtifacts = recoveryArtifacts;
+        this.activations = activations;
+        this.inference = inference;
+        this.inferenceArtifact = inferenceStore is null ? null : new(inferenceStore);
+        this.reentry = effectPlan as IWorkerHandlerReentryPlan;
+        this.store = new SupervisorStore(transactions, allocator, documents, limits, effectPlan, recovery?.Epoch, recoveryArtifacts);
+        if (recovery is not null && !launcher.EnforcesRecoveryEpoch)
+        {
+            throw new RecoveryGateException("The isolated runner must enforce the independent recovery epoch before accepting a launch or stop.");
+        }
+
+        if (recovery is not null && recoveryArtifacts is null)
+        {
+            throw new RecoveryGateException("The recovery-protected supervisor requires an independent worker artifact registrar.");
+        }
+
+        if (!launcher.EnforcesLaunchAuthority)
+        {
+            throw new InvalidOperationException("The runner must enforce the current launch authority and pinned worker identity.");
+        }
+    }
+
+    internal Task VerifyRecoveryConfigurationAsync(RecoveryRuntimeSession? expected, CancellationToken cancellationToken)
+    {
+        if (this.recovery != expected)
+        {
+            throw new RecoveryGateException("The active supervisor is not bound to the host's issued recovery epoch.");
+        }
+
+        return this.recovery is null ? Task.CompletedTask : this.recoveryArtifacts!.VerifyAsync(cancellationToken);
+    }
+
+    /// <summary>Reads trusted dispatcher occupancy, including external waits awaiting confirmed termination.</summary>
+    public Task<SupervisorProviderOccupancy> ReadProviderOccupancyAsync(string tenant, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tenant);
+        return this.store.ReadOccupancyAsync(tenant, cancellationToken);
+    }
+
+    /// <summary>Claims one admitted visit through the existing allocator, or returns null while another supervisor owns it.</summary>
+    public Task<SupervisedClaim?> ClaimAsync(DispatchAddress address, Guid workId, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        ArgumentOutOfRangeException.ThrowIfEqual(workId, Guid.Empty);
+        return this.store.ClaimAsync(address, workId, cancellationToken);
+    }
+
+    internal Task<SupervisedClaim?> ClaimCompatibleAsync(SupervisionCandidate candidate,
+        IReadOnlyCollection<HostActivationCheck> roles, CancellationToken cancellationToken) =>
+        this.store.ClaimAsync(candidate.Address, candidate.WorkId, cancellationToken, roles);
+
+    /// <summary>Verifies the runner's exact work, launch and lease against the durable reservation.</summary>
+    public Task<bool> VerifyLaunchAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.HasAuthorityAsync(claim, launchId, starting: true, cancellationToken);
+    }
+
+    /// <summary>Verifies the current trusted lease before the runner accepts a stop request.</summary>
+    public Task<bool> VerifyStopAuthorityAsync(SupervisedClaim claim, Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.HasAuthorityAsync(claim, launchId, starting: false, cancellationToken);
+    }
+
+    /// <summary>Checks whether the launch's generation or work has been permanently retired.</summary>
+    public Task<bool> VerifyRetirementAuthorityAsync(Guid launchId, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.store.IsRetiredAsync(launchId, cancellationToken);
+    }
+
+    // Unknown or quarantined scopes retain the durable reservation.
+    /// <summary>Reconciles open launches after their work has permanently lost eligibility.</summary>
+    /// <remarks>Expired leases remain available for takeover. Ambiguous stop results retain their capacity and spend.</remarks>
+    public async Task<int> SweepRetiredAsync(int limit, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
+        int settled = 0;
+        foreach (var launch in await this.store.ReadActiveAsync(cancellationToken).ConfigureAwait(false))
+        {
+            try
+            {
+                if (!await this.store.IsRetiredAsync(launch, cancellationToken).ConfigureAwait(false))
+                {
+                    continue;
+                }
+
+                var stopped = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
+                        ? this.launcher.StopRetiredAsync(launch.Id, SupervisorStore.Scope(launch.Request.Address), session.Epoch, ct)
+                        : this.launcher.StopRetiredAsync(launch.Id, ct),
+                    observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
+                if (stopped is { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } &&
+                    await this.store.SettleRetiredAsync(launch, spend, cancellationToken).ConfigureAwait(false) &&
+                    ++settled == limit)
+                {
+                    break;
+                }
+            }
+            catch (Exception error) when (error is WorkerLaunchUncertainException or RecoveryGateException)
+            {
+            }
+        }
+
+        return settled;
+    }
+
+    /// <summary>Renews the supplied dispatcher claim and advances its single existing launch.</summary>
+    public async Task<SupervisorResult> AdvanceAsync(SupervisedClaim claim, CancellationToken cancellationToken = default)
+    {
+        ValidateClaim(claim);
+        var (disposition, launch, beforeLaunchOutcome) = await this.store.BeginAsync(claim, cancellationToken).ConfigureAwait(false);
+        if (beforeLaunchOutcome is not null)
+        {
+            var result = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                beforeLaunchOutcome, cancellationToken: cancellationToken)
+                .ConfigureAwait(false);
+            return new(result.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
+                ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost);
+        }
+
+        if (disposition != SupervisorDisposition.Waiting || launch is null)
+        {
+            return new(disposition, launch?.Id);
+        }
+
+        if (launch.Phase == SupervisorLaunchPhase.Closed)
+        {
+            return await this.FinishAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            return await this.AdvanceLaunchAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+        catch (WorkerLaunchUncertainException)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+    }
+
+    // The runner verifies the claim and independent epoch at acceptance and keeps the caller-supplied ID.
+    // An external waiter may settle without a worker. Reacquiring CPU needs a separately reserved slot.
+    // Require a provider tombstone before a new attempt can reuse the stable effect identity.
+    private async Task<SupervisorResult> AdvanceLaunchAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        var now = await this.store.ClockAsync(claim, cancellationToken).ConfigureAwait(false);
+        if (now is null)
+        {
+            return new(SupervisorDisposition.LeaseLost, launch.Id);
+        }
+
+        if (now >= launch.ExternalDeadline)
+        {
+            return await this.EndExternalWaitAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (launch.Request.RecoveryEpoch != this.recovery?.Epoch || now >= launch.Request.ExecutionDeadline)
+        {
+            return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+        }
+
+        var seen = await this.launcher.LookupAsync(launch.Id, cancellationToken).ConfigureAwait(false);
+        if (this.recovery is { } current && seen.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown) &&
+            seen.RecoveryEpoch != current.Epoch)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        if (seen.State == IsolatedWorkerState.Missing && launch.Phase == SupervisorLaunchPhase.Reserved)
+        {
+            if (!await this.VerifyLaunchAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+            {
+                return new(SupervisorDisposition.Waiting, launch.Id);
+            }
+
+            seen = await this.CallRunnerAsync(launch, ct => this.launcher.StartAsync(launch.Request, claim, ct),
+                observed => observed.State is not (IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        switch (seen.State)
+        {
+            case IsolatedWorkerState.Running when launch.Phase == SupervisorLaunchPhase.ExternalWait:
+                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.ExternalWait:
+                if (!await this.store.WaitAsync(claim, launch.Id, seen, cancellationToken).ConfigureAwait(false))
+                {
+                    return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (seen.RecheckAt.HasValue)
+                {
+                    DurableExecutionTelemetry.RecordExternalRecheck();
+                }
+
+                return new(seen.RecheckAt.HasValue ? SupervisorDisposition.ScheduledRecheck : SupervisorDisposition.Waiting, launch.Id);
+            case IsolatedWorkerState.Succeeded:
+                return await this.CompleteAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.Failed:
+                return await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            case IsolatedWorkerState.Stopped:
+                return await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false);
+        }
+
+        return new(SupervisorDisposition.Waiting, launch.Id);
+    }
+
+    private async Task<SupervisorResult> CompleteAsync(SupervisedClaim claim, WorkflowSupervisorLaunch launch,
+        IsolatedWorkerObservation seen, CancellationToken cancellationToken)
+    {
+        if (seen.ActualSpend is not { } spend)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var request = launch.Request;
+        var artifact = seen.Artifact;
+        bool verified = seen.RecoveryEpoch == request.RecoveryEpoch && request.RecoveryEpoch == this.recovery?.Epoch &&
+            seen.ActivationId == request.ActivationId && seen.ExecutableDigest == request.Executable.ArtifactDigest &&
+            artifact is not null && IsValidArtifact(artifact) && this.IsValidResult(request, seen.Result) &&
+            await this.artifacts.VerifyAsync(request, artifact, seen.Result, cancellationToken).ConfigureAwait(false);
+        WorkerInferenceCandidate? candidate = null;
+        if (verified && this.RequiresInference(launch))
+        {
+            candidate = this.inference is not null && this.inferenceArtifact is not null
+                ? await this.inferenceArtifact.ReadAsync(request, artifact!, seen.Result, cancellationToken).ConfigureAwait(false)
+                : null;
+            verified = candidate is not null;
+        }
+
+        await using var callback = verified && this.recovery is { } session
+            ? await session.EnterCallbackAsync(seen.RecoveryEpoch!, SupervisorStore.Scope(claim.Address), launch.Id, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
+        string? reason = verified ? null : "Isolated worker result evidence failed verification.";
+        RecoveryArtifactRegistration? registration = null;
+        if (callback is not null)
+        {
+            var receipt = await this.recoveryArtifacts!.RegisterAsync(request, artifact!, cancellationToken).ConfigureAwait(false);
+            registration = receipt.Registration;
+            if (registration is null)
+            {
+                verified = false;
+                reason = "Isolated worker result has no verified independent artifact registration.";
+            }
+        }
+
+        if (verified && request.HandlerReentryPolicy is not null)
+        {
+            if (this.reentry is null || !this.reentry.Supports(request))
+            {
+                verified = false;
+                reason = "The declared handler continuation policy is unavailable.";
+            }
+            else if (this.reentry.ReadYield(request, seen.Result) is { } yield)
+            {
+                if (yield.Reason is { Length: > 0 and <= 256 } && launch.Request.DurableProgress?.ExternalDeadline is not null &&
+                    await this.store.WaitAsync(claim, launch.Id, seen with { RecheckAt = yield.RecheckAt, WaitReason = yield.Reason },
+                        cancellationToken, new(spend, artifact!, registration)).ConfigureAwait(false))
+                {
+                    if (callback is not null) await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+                    return new(SupervisorDisposition.ScheduledRecheck, launch.Id);
+                }
+
+                verified = false;
+                reason = "The completed handler could not commit its requested external recheck.";
+            }
+        }
+
+        var closed = await this.store.CloseAsync(claim, launch.Id, spend,
+            verified ? AllocationOutcomeKind.Succeeded : AllocationOutcomeKind.ReviewRequired, reason,
+            verified ? artifact : null, verified ? seen.Result.GetRawText() : null, null, cancellationToken, candidate, registration)
+            .ConfigureAwait(false);
+        var result = await this.FinishAsync(claim, closed, cancellationToken, registration).ConfigureAwait(false);
+        if (callback is not null)
+        {
+            if (closed is not null)
+            {
+                await callback.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+            else
+            {
+                await callback.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>Records review on an uncertain stop while retirement holds the provider reservation.</summary>
+    private async Task<SupervisorResult> EndExternalWaitAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await this.StopAsync(claim, launch, cancellationToken).ConfigureAwait(false);
+            if (result.Disposition != SupervisorDisposition.Waiting)
+            {
+                return result;
+            }
+        }
+        catch (WorkerLaunchUncertainException)
+        {
+        }
+
+        var review = new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "External wait deadline elapsed without confirmed settlement.");
+        var recorded = await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, review,
+            cancellationToken: cancellationToken).ConfigureAwait(false);
+        return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
+            ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+    }
+
+    private async Task<SupervisorResult> StopAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, CancellationToken cancellationToken)
+    {
+        if (!await this.VerifyStopAuthorityAsync(claim, launch.Id, cancellationToken).ConfigureAwait(false))
+        {
+            return new(SupervisorDisposition.LeaseLost, launch.Id);
+        }
+
+        var seen = await this.CallRunnerAsync(launch, ct => this.recovery is { } session
+                ? this.launcher.StopAsync(launch.Id, claim, session.Epoch, ct)
+                : this.launcher.StopAsync(launch.Id, claim, ct),
+            observed => observed.State == IsolatedWorkerState.Stopped, cancellationToken).ConfigureAwait(false);
+        return seen.State == IsolatedWorkerState.Stopped
+            ? await this.RecordStoppedAsync(claim, launch, seen, cancellationToken).ConfigureAwait(false)
+            : new(SupervisorDisposition.Waiting, launch.Id);
+    }
+
+    private async Task<SupervisorResult> RecordStoppedAsync(
+        SupervisedClaim claim, WorkflowSupervisorLaunch launch, IsolatedWorkerObservation seen, CancellationToken cancellationToken)
+    {
+        if (seen.ActualSpend is not { } spend)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var closed = await this.store.CloseAsync(claim, launch.Id, spend,
+            AllocationOutcomeKind.ReviewRequired, "Isolated worker effect requires reconciliation.",
+            null, null, this.effects, cancellationToken).ConfigureAwait(false);
+        return await this.FinishAsync(claim, closed, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<SupervisorResult> FinishAsync(SupervisedClaim claim, WorkflowSupervisorLaunch? launch,
+        CancellationToken cancellationToken, RecoveryArtifactRegistration? recentlyVerified = null)
+    {
+        if (launch is null)
+        {
+            return new(SupervisorDisposition.LeaseLost);
+        }
+
+        if (launch.RetryAt is not null)
+        {
+            return new(SupervisorDisposition.Waiting, launch.Id);
+        }
+
+        var outcome = new AllocationOutcome(launch.Outcome!.Value, Reason: launch.Reason);
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded)
+        {
+            if (launch.Request.RecoveryEpoch != this.recovery?.Epoch)
+            {
+                outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated result was accepted under a different recovery epoch.");
+            }
+            else if (this.recovery is not null && (launch.Artifact is not { } saved || launch.ArtifactRegistration is not { } receipt ||
+                !RecoveryWorkerArtifactRegistrar.Matches(launch.Request.Address, saved, receipt.Reference) ||
+                !await this.recoveryArtifacts!.IsRegistrationCurrentAsync(receipt, receipt == recentlyVerified, cancellationToken).ConfigureAwait(false)))
+            {
+                outcome = new(AllocationOutcomeKind.ReviewRequired, Reason: "The saved isolated result could not be verified against its independent artifact registration.");
+            }
+        }
+
+        var result = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.ResultJson is { } json
+            ? new DurableTypedResult(launch.Request.ResultSchema, JsonSerializer.Deserialize<JsonElement>(json))
+            : null;
+        OutcomeResult recorded;
+        if (outcome.Kind == AllocationOutcomeKind.Succeeded && this.RequiresInference(launch))
+        {
+            recorded = this.inference is not null && launch.InferenceCandidate is { } candidate && launch.Artifact is { } artifact
+                ? await this.inference.CommitIsolatedAsync(claim, launch.Request, candidate, artifact, launch.CompensableEffect, cancellationToken)
+                    .ConfigureAwait(false)
+                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId,
+                    new(AllocationOutcomeKind.ReviewRequired, Reason: "The isolated launch has no verified inference evidence."),
+                    cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            recorded = outcome.Kind == AllocationOutcomeKind.Succeeded && launch.CompensableEffect is { } effect
+                ? await this.outcomes.CompleteWithEffectAsync(claim.Address, claim.WorkId, claim.LeaseId, result!, effect, cancellationToken)
+                    .ConfigureAwait(false)
+                : await this.outcomes.CompleteAsync(claim.Address, claim.WorkId, claim.LeaseId, outcome, result, cancellationToken)
+                    .ConfigureAwait(false);
+        }
+
+        return new(recorded.Status is OutcomeStatus.Applied or OutcomeStatus.Duplicate
+            ? SupervisorDisposition.Committed : SupervisorDisposition.LeaseLost, launch.Id);
+    }
+
+    private bool RequiresInference(WorkflowSupervisorLaunch launch) =>
+        launch.RequiresInferenceEvidence || launch.InferenceCandidate is not null ||
+        (this.activations?.Find(launch.Request.ActivationId) is { } activation &&
+         InferenceCompletion.RequiresEvidence(activation.Manifest.EffectiveSettings, launch.Request.Executable.Job));
+
+    private async ValueTask<IsolatedWorkerObservation> CallRunnerAsync(WorkflowSupervisorLaunch launch,
+        Func<CancellationToken, ValueTask<IsolatedWorkerObservation>> mutate, Func<IsolatedWorkerObservation, bool> acknowledged,
+        CancellationToken cancellationToken)
+    {
+        await using var permit = this.recovery is { } session
+            ? await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch, launch.Id, cancellationToken)
+                .ConfigureAwait(false)
+            : null;
+        var seen = await mutate(cancellationToken).ConfigureAwait(false);
+        if (permit is not null)
+        {
+            if (seen.RecoveryEpoch != this.recovery!.Epoch)
+            {
+                return new(IsolatedWorkerState.Unknown);
+            }
+
+            if (acknowledged(seen))
+            {
+                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+
+        return seen;
+    }
+
+    private bool IsValidResult(IsolatedWorkerRequest request, JsonElement result)
+    {
+        if (result.ValueKind == JsonValueKind.Undefined)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var json = JsonDocument.Parse(result.GetRawText(), new JsonDocumentOptions { AllowDuplicateProperties = false });
+            return this.readers.Accepts(request.ResultSchema, request.Executable.ResultReaderDigest, json.RootElement);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsValidArtifact(WorkerResultArtifact artifact)
+    {
+        if (string.IsNullOrWhiteSpace(artifact.ObjectVersion))
+        {
+            return false;
+        }
+
+        try
+        {
+            _ = WireJson.Serialize(artifact.Reference);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static void ValidateClaim(SupervisedClaim claim)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(claim.Address);
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.WorkId, Guid.Empty);
+        ArgumentOutOfRangeException.ThrowIfEqual(claim.LeaseId, Guid.Empty);
+    }
+}

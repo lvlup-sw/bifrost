@@ -37,6 +37,8 @@ The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Stra
 | AGWF048 | Error | Two assemblies declare one ordinal action identity |
 | AGWF049 | Error | A closed-enum wire slot carries a value outside its vocabulary |
 | AGWF050 | Error | Concurrent fork paths declare conflicting action frames |
+| AGWF051 | Error | A step instance name or loop name is not a C# identifier |
+| AGWF052 | Error | A step's retry `maxAttempts` exceeds 32 |
 | AGSR001 | Error | `[Append]` can only be applied to collection types |
 | AGSR002 | Error | `[Merge]` can only be applied to dictionary types |
 
@@ -74,7 +76,7 @@ whether some consumer will supply the workflow, so a binding nothing ever declar
 never proved by anyone. A leaf application says it is the last compilation with
 `<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`, and a
 deferral there is an error. See
-[cross-assembly binding proof](https://github.com/lvlup-sw/strategos/blob/main/docs/architecture/cross-assembly-proof.md)
+[cross-assembly binding proof](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/cross-assembly-proof.md)
 for the manifest, its refusals, and adoption.
 
 The refinement rule is contravariant in requirements and covariant in
@@ -339,6 +341,31 @@ Every `Fork()` construct must be followed by `Join<T>()` to merge parallel paths
     .Then<ProcessItemStep>()
     .Then<CheckProgressStep>())
 .Finally<EndStep>();
+```
+
+---
+
+### AGWF051: Invalid Step Identifier
+
+| Property | Value |
+|----------|-------|
+| Severity | Error |
+| Category | Structural Validation |
+
+A step instance name or a `RepeatUntil` loop name becomes part of generated phase, command, and event names, so it must be a valid C# identifier. The check applies to C# definitions and to the `instanceName` of every step in an imported `*.workflow.json`. A workflow that declares an invalid name generates no saga. Other workflows in the project still generate.
+
+**Invalid:**
+```csharp
+.StartWith<ValidateStep>()
+.Then<ValidateStep>("final-validation")  // Error: hyphen
+.RepeatUntil(s => s.Done, "9th pass", loop => loop.Then<ProcessStep>())  // Error: space, leading digit
+```
+
+**Valid:**
+```csharp
+.StartWith<ValidateStep>()
+.Then<ValidateStep>("FinalValidation")
+.RepeatUntil(s => s.Done, "NinthPass", loop => loop.Then<ProcessStep>())
 ```
 
 ---

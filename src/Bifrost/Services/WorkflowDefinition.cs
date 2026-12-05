@@ -1,0 +1,149 @@
+// =============================================================================
+// <copyright file="WorkflowDefinition.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Collections.Immutable;
+
+#if STRATEGOS_ANALYZER
+namespace Strategos.Generators.ServiceModel;
+#else
+namespace Strategos.Services;
+#endif
+
+/// <summary>A versioned workflow state and its named node graph.</summary>
+public sealed record WorkflowDefinition(VersionedKey Key, string StateSchema, string? Entry, ImmutableArray<NodeDefinition> Nodes);
+
+/// <summary>A node and the portable data used by its transition and runtime policies.</summary>
+public sealed record NodeDefinition(
+    string Key,
+    NodeKind Kind,
+    ImmutableArray<EdgeDefinition> Edges,
+    BindingReference? Function = null,
+    DispatchDefinition? Dispatch = null,
+    SubworkflowDefinition? Subworkflow = null,
+    ImmutableArray<string> JoinSources = default,
+    int? MaxIterations = null,
+    string? ApprovalGrant = null,
+    RetryPolicy? Retry = null,
+    TimeSpan? Timeout = null,
+    CompensationDefinition? Compensation = null,
+    string? Context = null,
+    string? Diagnostic = null)
+{
+    /// <summary>The join inputs, empty for nodes that do not use joins.</summary>
+    public ImmutableArray<string> JoinSources { get; init; } = JoinSources.IsDefault ? [] : JoinSources;
+}
+
+/// <summary>The kind of transition a node performs.</summary>
+public enum NodeKind
+{
+    /// <summary>Applies a local state transition.</summary>
+    Step,
+
+    /// <summary>Dispatches a typed job and waits for an outcome.</summary>
+    Dispatch,
+
+    /// <summary>Routes by ordered guards and a fallback edge.</summary>
+    Branch,
+
+    /// <summary>Starts all outbound branches.</summary>
+    Fork,
+
+    /// <summary>Waits for its declared branch arrivals.</summary>
+    Join,
+
+    /// <summary>Evaluates a bounded iteration and exit.</summary>
+    Loop,
+
+    /// <summary>Suspends for an authorized decision.</summary>
+    Approval,
+
+    /// <summary>Runs a versioned child workflow.</summary>
+    Subworkflow,
+
+    /// <summary>Completes this workflow.</summary>
+    End,
+}
+
+/// <summary>Labels a transition and optionally associates it with a named function.</summary>
+/// <remarks>A null target terminates the selected path unless it represents a suspended review.</remarks>
+public sealed record EdgeDefinition(EdgeKind Kind, string Label, string? Target = null, BindingReference? Function = null);
+
+/// <summary>Portable dispatch results, control-flow edges, and approval dispositions.</summary>
+public enum EdgeKind
+{
+    /// <summary>An unconditional next step or fork branch.</summary>
+    Next,
+
+    /// <summary>A conditional branch in declaration order.</summary>
+    Case,
+
+    /// <summary>A branch fallback.</summary>
+    Otherwise,
+
+    /// <summary>The bounded portion of a loop.</summary>
+    Iterate,
+
+    /// <summary>The loop's exit.</summary>
+    Exit,
+
+    /// <summary>A successful job and its result.</summary>
+    Success,
+
+    /// <summary>A failed job and its failure details.</summary>
+    Failure,
+
+    /// <summary>A cancelled job.</summary>
+    Cancelled,
+
+    /// <summary>A job superseded by another generation.</summary>
+    Superseded,
+
+    /// <summary>A suspension requiring reconciliation, even with no explicit successor.</summary>
+    ReviewRequired,
+
+    /// <summary>A positive authorized approval decision.</summary>
+    Approved,
+
+    /// <summary>A negative authorized approval decision.</summary>
+    Rejected,
+}
+
+/// <summary>Portable bindings associated with one typed job dispatch.</summary>
+public sealed record DispatchDefinition(
+    VersionedKey Job,
+    BindingReference? Request,
+    BindingReference? Operation,
+    BindingReference? Deadline);
+
+/// <summary>A typed child workflow and its input and completion projections.</summary>
+public sealed record SubworkflowDefinition(
+    VersionedKey Workflow,
+    BindingReference Input,
+    BindingReference Completion);
+
+/// <summary>A visit-scoped retry policy.</summary>
+public sealed record RetryPolicy(int MaxAttempts, TimeSpan Delay);
+
+/// <summary>A named compensation step scoped to the service, workflow version, and node.</summary>
+public sealed record CompensationDefinition(string Key, BindingReference Function);
+
+/// <summary>Details passed to a typed failure reducer.</summary>
+public sealed record DispatchFailure(string Code, string? Detail = null);
+
+/// <summary>Details passed to a cancellation reducer.</summary>
+public sealed record DispatchCancellation(string? Reason = null);
+
+/// <summary>Details passed to a supersession reducer.</summary>
+public sealed record DispatchSupersession(long Generation);
+
+/// <summary>Details passed to a reducer when reconciliation is required.</summary>
+public sealed record DispatchReviewRequired(string Code, string? Detail = null);
+
+/// <summary>Identifies the original visit and effect when compensating.</summary>
+public sealed record CompensationContext(string InvocationId, string EffectId);
+
+/// <summary>A terminal arm and its independent state at an ordered all-terminal join.</summary>
+public sealed record JoinedWorkflowArm<TState>(string Arm, string Outcome, TState State);

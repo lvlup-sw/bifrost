@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>bifrost-recovery</AssemblyName>
+    <RootNamespace>Bifrost.Recovery</RootNamespace>
+    <PackageId>LevelUp.Bifrost.Recovery.Tool</PackageId>
+    <PackAsTool>true</PackAsTool>
+    <ToolCommandName>bifrost-recovery</ToolCommandName>
+    <Description>PostgreSQL WAL archive and restore commands for Bifrost operators.</Description>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bifrost.Recovery.Rehearsal" />
+    <EmbeddedResource Include="WriterProbe.sql" LogicalName="writer-probe.sql" />
+    <EmbeddedResource Include="RestoreProbe.sql" LogicalName="restore-probe.sql" />
+  </ItemGroup>
+</Project>

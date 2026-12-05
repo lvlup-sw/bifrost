@@ -6,8 +6,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Strategos\Strategos.csproj" />
-    <ProjectReference Include="..\..\src\Strategos.Infrastructure\Strategos.Infrastructure.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="..\..\src\Bifrost\Strategos.csproj" />
+    <ProjectReference Include="..\..\src\Bifrost.Infrastructure\Strategos.Infrastructure.csproj" />
   </ItemGroup>
 
 </Project>

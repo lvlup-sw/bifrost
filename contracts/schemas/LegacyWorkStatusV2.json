@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStatusV2.json",
+  "type": "object",
+  "properties": {
+    "workId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "state": {
+      "$ref": "#/$defs/LegacyWorkState"
+    },
+    "attempts": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "acceptedAt": {
+      "$ref": "#/$defs/UtcInstant"
+    },
+    "jobType": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "cancellationRequested": {
+      "type": "boolean"
+    },
+    "revision": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "parentWorkId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "rootWorkId": {
+      "$ref": "#/$defs/DashedUuid"
+    }
+  },
+  "required": [
+    "workId",
+    "state",
+    "attempts",
+    "acceptedAt",
+    "jobType",
+    "cancellationRequested",
+    "revision"
+  ],
+  "description": "The scope-authorized historical status projection for a retained native allocation.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "LegacyWorkState": {
+      "type": "string",
+      "enum": [
+        "Pending",
+        "Running",
+        "Succeeded",
+        "Failed",
+        "NeedsReview",
+        "Cancelled"
+      ],
+      "description": "The state names consumed by the historical Bifrost status client."
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "UtcInstant": {
+      "type": "string",
+      "pattern": "^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,7})?Z(?![\\s\\S])",
+      "format": "date-time",
+      "description": "An absolute UTC instant with zero to seven fractional-second digits."
+    }
+  }
+}

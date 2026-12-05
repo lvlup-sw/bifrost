@@ -47,7 +47,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `MeaiPipeline_StructuredOutputWithToolAndMcp_RoundTripsThroughChain`
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
    - Expected failure: types `AgentStepBuilder<,>`, `IMcpToolSource`, `AgentDiagnostics` do not exist; compile error.
    - Run: `dotnet build` — MUST FAIL with `CS0246`.
 2. [GREEN] Deferred — this test passes only after T-019 + T-020 finish wiring the full chain.
@@ -72,11 +72,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `AgentDiagnostics_AllSixCodes_DeclaredAsConstStringMatchingPattern`
-   - File: `src/Strategos.Agents.Tests/Unit/Diagnostics/AgentDiagnosticsTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Diagnostics/AgentDiagnosticsTests.cs`
    - Behavior: reflection finds 6 `public const string` fields named `AGAG001`..`AGAG006`; each value matches regex `^AGAG\d{3}$`.
    - Expected failure: `AgentDiagnostics` type does not exist.
 2. [GREEN] Implement minimum code.
-   - File: `src/Strategos.Agents.Abstractions/Diagnostics/AgentDiagnostics.cs` (if Abstractions project exists) OR `src/Strategos.Agents/Abstractions/Diagnostics/AgentDiagnostics.cs`.
+   - File: `src/Strategos.Agents.Abstractions/Diagnostics/AgentDiagnostics.cs` (if Abstractions project exists) OR `src/Bifrost.Agents/Abstractions/Diagnostics/AgentDiagnostics.cs`.
    - Declare `public static class AgentDiagnostics` with six `const string` fields.
 3. [REFACTOR] Add XML doc per code (one line, domain voice — no AI clichés; will be grep-gated in T-023).
 
@@ -99,11 +99,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `AgentExceptionHierarchy_AllSubclasses_DeclareDiagnosticProperty`
-   - File: `src/Strategos.Agents.Tests/Unit/Exceptions/AgentExceptionHierarchyTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Exceptions/AgentExceptionHierarchyTests.cs`
    - Behavior: reflection over assembly finds `AgentException` (abstract) + 6 sealed subclasses: `AgentBuilderValidationException` (AGAG001), `AgentStructuredOutputException` (AGAG002), `AgentDuplicateToolException` (AGAG003), `AgentMcpException` (AGAG004), `AgentToolLoopException` (AGAG005), `AgentChatResponseException` (AGAG006). Every subclass has `string Diagnostic { get; }` returning the matching AGAG code in every public constructor.
    - Expected failure: types do not exist.
 2. [GREEN] Implement minimum code.
-   - File: `src/Strategos.Agents/Exceptions/AgentException.cs` (base) + one file per subclass under `src/Strategos.Agents/Exceptions/`.
+   - File: `src/Bifrost.Agents/Exceptions/AgentException.cs` (base) + one file per subclass under `src/Bifrost.Agents/Exceptions/`.
    - Each subclass sets `Diagnostic` to its AGAG code; payload-bearing classes (e.g. `AgentStructuredOutputException`) carry `RawPayload` (≤4 KB truncation, asserted in T-009).
 3. [REFACTOR] Extract truncation helper for `RawPayload` if duplicated across classes.
 
@@ -126,12 +126,12 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `IAgentStep_GenericContract_ExtendsIWorkflowStepWithTwoTypeParameters`
-   - File: `src/Strategos.Agents.Tests/Unit/Abstractions/IAgentStepContractTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Abstractions/IAgentStepContractTests.cs`
    - Behavior: reflection asserts `IAgentStep<,>` is an interface with two type parameters; first param has `class, IWorkflowState` constraints; the open generic extends `IWorkflowStep<>` over the first param. Confirms no `GetOutputSchemaType()` or `GetSystemPrompt()` methods exist on the new interface.
    - Expected failure: type does not exist.
 2. [GREEN] Declare interface.
-   - File: `src/Strategos.Agents/Abstractions/IAgentStep.cs` (replace existing single-arity definition in T-021; for now leave the old one untouched so it doesn't compile-break before T-021).
-   - Actually: introduce in a *new file* `src/Strategos.Agents/Abstractions/IAgentStepT2.cs` to avoid colliding with T-021's deletion. Final consolidation in T-021.
+   - File: `src/Bifrost.Agents/Abstractions/IAgentStep.cs` (replace existing single-arity definition in T-021; for now leave the old one untouched so it doesn't compile-break before T-021).
+   - Actually: introduce in a *new file* `src/Bifrost.Agents/Abstractions/IAgentStepT2.cs` to avoid colliding with T-021's deletion. Final consolidation in T-021.
 
 **Verification:**
 - [ ] Reflection assertions green.
@@ -152,11 +152,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `IMcpToolSource_PortShape_NoModelContextProtocolDependency`
-   - File: `src/Strategos.Agents.Tests/Unit/Abstractions/IMcpToolSourceContractTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Abstractions/IMcpToolSourceContractTests.cs`
    - Behavior: reflection asserts `IMcpToolSource` exists in `Strategos.Agents.Abstractions` namespace, declares `Task<IReadOnlyList<AIFunction>> GetToolsAsync(CancellationToken)`, and the **assembly** containing it has no reference to `ModelContextProtocol.*` packages (asserted via `Assembly.GetReferencedAssemblies()`).
    - Expected failure: type does not exist.
 2. [GREEN] Declare port.
-   - File: `src/Strategos.Agents/Abstractions/IMcpToolSource.cs`.
+   - File: `src/Bifrost.Agents/Abstractions/IMcpToolSource.cs`.
    - Single method; uses `Microsoft.Extensions.AI.AIFunction` (already in `Strategos.Agents` deps).
 3. [REFACTOR] Add XML doc anchored to design DR-5.
 
@@ -178,11 +178,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `AgentStepConfiguration_SealedRecord_CarriesAllHookDelegates`
-   - File: `src/Strategos.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/Configuration/AgentStepConfigurationTests.cs`
    - Behavior: reflection asserts `AgentStepConfiguration<,>` is `sealed` and a `record`; constructor takes `Func<TState, string> systemPrompt`, `Func<TState, string> userPrompt`, `Func<TState, TResult, CancellationToken, Task<StepResult<TState>>> applyResult`, plus optional collections for tools, MCP source, chat options, configurator, max-iterations.
    - Expected failure: type does not exist.
 2. [GREEN] Declare record.
-   - File: `src/Strategos.Agents/Configuration/AgentStepConfiguration.cs`.
+   - File: `src/Bifrost.Agents/Configuration/AgentStepConfiguration.cs`.
    - Internal constructor (only `AgentStepBuilder` may construct).
 3. [REFACTOR] N/A.
 
@@ -204,11 +204,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `AgentStepBase_TypeShape_IsSealedAndImplementsGenericInterface`
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBaseTypeShapeTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBaseTypeShapeTests.cs`
    - Behavior: reflection asserts `AgentStepBase<,>` is `sealed`, has `internal` constructor taking `IChatClient` and `AgentStepConfiguration<TState, TResult>`, and implements `IAgentStep<TState, TResult>`. Compile-time check: a test attempting to subclass it produces a compiler error (verified via Roslyn `SyntaxFactory` snippet that we compile in-test using `CSharpCompilation`).
    - Expected failure: type does not exist.
 2. [GREEN] Declare scaffold class with no logic yet.
-   - File: `src/Strategos.Agents/AgentStepBase.cs` — REPLACES current content (the existing abstract `AgentStepBase<TState>` is renamed in T-021 to clean break; for this task we add the new type *alongside* the old until T-021, by writing to `AgentStepBaseT2.cs`).
+   - File: `src/Bifrost.Agents/AgentStepBase.cs` — REPLACES current content (the existing abstract `AgentStepBase<TState>` is renamed in T-021 to clean break; for this task we add the new type *alongside* the old until T-021, by writing to `AgentStepBaseT2.cs`).
    - `ExecuteAsync` returns `throw new NotImplementedException()` — actual implementation in T-008.
 
 **Verification:**
@@ -230,11 +230,11 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `ExecuteAsync_TypedResponse_InvokesApplyResultWithTypedPayload`
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs`
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs`
    - Behavior: build an `AgentStepBase<TestState, MyDto>` via direct construction (`AgentStepConfiguration` real). `IChatClient` is `NSubstitute.Substitute.For<IChatClient>()` returning a `ChatResponse<MyDto>` whose `TryGetResult` yields a populated `MyDto`. Assert `ApplyResult` hook is invoked with the typed `MyDto` instance (not a string).
    - Expected failure: `ExecuteAsync` throws `NotImplementedException`.
 2. [GREEN] Implement `ExecuteAsync`.
-   - File: `src/Strategos.Agents/AgentStepBase.cs` (or `AgentStepBaseT2.cs` per T-007 split).
+   - File: `src/Bifrost.Agents/AgentStepBase.cs` (or `AgentStepBaseT2.cs` per T-007 split).
    - Build messages from system/user-prompt hooks; call `_chatClient.GetResponseAsync<TResult>(messages, options, ct)`; on `TryGetResult` true, invoke `applyResult` hook.
 3. [REFACTOR] Extract `BuildMessages` helper internal to the orchestrator if it grows past 10 lines.
 
@@ -257,7 +257,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `ExecuteAsync_TryGetResultFalse_ThrowsAgentStructuredOutputExceptionWithAGAG002`
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs` (same file as T-008).
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs` (same file as T-008).
    - Behavior: `IChatClient` returns `ChatResponse<MyDto>` whose `TryGetResult` yields `false`; raw text is `"{bad}"`. Assert `AgentStructuredOutputException` is thrown with `Diagnostic == "AGAG002"`, `RawPayload != null`, and `RawPayload.Length <= 4096`. Also assert `applyResult` hook was NEVER invoked (no silent fallback).
    - Expected failure: orchestrator currently returns default(TResult) or throws something else.
 2. [GREEN] Modify `ExecuteAsync`.
@@ -279,7 +279,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Description:** Guard the DR-10 boundary where the IChatClient returns null or an empty `ChatResponse<TResult>`. Throw `AgentChatResponseException` with `AGAG006`. State must be reference-equal pre- and post-throw (no partial mutation). A negative sub-test asserts that `OperationCanceledException` from the chat client propagates **unwrapped** — cancellation isn't a domain failure.
 
 **Phase:** RED → GREEN · **Test Layer:** integration · **Acceptance Test Ref:** T-001 · **Implements:** DR-10
-**Files:** `src/Strategos.Agents/AgentStepBase.cs`, `src/Strategos.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs`
+**Files:** `src/Bifrost.Agents/AgentStepBase.cs`, `src/Bifrost.Agents.Tests/Integration/AgentStepBaseExecuteTests.cs`
 
 **TDD Steps:**
 1. [RED] Write test: `ExecuteAsync_NullChatResponse_ThrowsAgentChatResponseExceptionWithAGAG006`
@@ -304,7 +304,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Description:** The DR-8 mechanical bound on tool-call iteration. `UseFunctionInvocation(opts => opts.MaximumIterationsPerRequest = 8)` is configured at builder build-time; orchestrator catches the overflow and rethrows as `AgentToolLoopException` with `AGAG005` and a `PartialTrace`. The exact-8 limit is asserted by counting fake IChatClient invocations — no documented contract, mechanical enforcement (per [[feedback_no_handwavy_mitigations]]).
 
 **Phase:** RED → GREEN · **Test Layer:** integration · **Acceptance Test Ref:** T-001 · **Implements:** DR-8, DR-10
-**Files:** `src/Strategos.Agents/AgentStepBase.cs`, `src/Strategos.Agents.Tests/Integration/AgentStepBaseToolLoopTests.cs`
+**Files:** `src/Bifrost.Agents/AgentStepBase.cs`, `src/Bifrost.Agents.Tests/Integration/AgentStepBaseToolLoopTests.cs`
 
 **TDD Steps:**
 1. [RED] Write test: `ExecuteAsync_ToolCallsExceedMaxIterations_ThrowsAgentToolLoopExceptionAtExactlyEight`
@@ -335,7 +335,7 @@ Every DR → ≥1 task. Provenance chain complete.
    - `Build_WithoutSystemPromptHook_ThrowsAgentBuilderValidationExceptionWithAGAG001AndNamingMissingHook`
    - `Build_WithoutUserPromptHook_ThrowsAgentBuilderValidationExceptionWithAGAG001AndNamingMissingHook`
    - `Build_WithoutApplyResultHook_ThrowsAgentBuilderValidationExceptionWithAGAG001AndNamingMissingHook`
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderValidationTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderValidationTests.cs`.
    - Expected failure: `AgentStepBuilder<,>` type does not exist.
 2. [GREEN] Implement builder skeleton with three internal nullable hook fields. `Build()` checks each and throws `AgentBuilderValidationException(missingHookName)`. The exception's `Message` includes the missing hook name verbatim ("SystemPrompt"/"UserPrompt"/"ApplyResult").
 
@@ -360,7 +360,7 @@ Every DR → ≥1 task. Provenance chain complete.
 1. [RED] Write tests:
    - `WithTool_MultipleDistinctTools_AccumulatesAllInConfiguration`
    - `WithTool_DuplicateToolName_ThrowsAgentDuplicateToolExceptionWithAGAG003AtBuildTime`
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderToolsTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderToolsTests.cs`.
    - Behavior: register two distinct `AIFunctionFactory.Create(...)` tools; `Build()` produces config whose `Tools` collection contains both. Then add a tool with a name colliding with one already registered → expect `AgentDuplicateToolException` with `Diagnostic == "AGAG003"`. Detection is at `.Build()` time, not at registration time (allows fluent reuse).
    - Expected failure: `WithTool` does not exist.
 2. [GREEN] Implement `WithTool(AIFunction)`; accumulate into private list; in `Build()`, check for name collisions via `tools.GroupBy(t => t.Name)`.
@@ -388,7 +388,7 @@ Every DR → ≥1 task. Provenance chain complete.
    - `WithMcpToolSource_StoresPortInConfiguration`
    - `WithMaxToolIterations_Zero_ThrowsArgumentOutOfRangeException`
    - `WithMaxToolIterations_NegativeNumber_ThrowsArgumentOutOfRangeException`
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderOptionsTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderOptionsTests.cs`.
    - Expected failure: methods do not exist.
 2. [GREEN] Implement the three setters with the asserted guards.
 
@@ -411,7 +411,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeStrategosFunctionsAndFunctionInvocation`
-   - File: `src/Strategos.Agents.Tests/Integration/AgentStepBuilderConfiguratorTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Integration/AgentStepBuilderConfiguratorTests.cs`.
    - Behavior: pass a host configurator that calls `.UseLogging(loggerFactory)`. Call `.WithTool(...)` once. Build. Inspect the resulting `IChatClient` chain (via a custom probing delegating handler at each layer) — assert logging-middleware sits *before* function-invocation in the call order. Use a real `LoggerFactory.Create(b => b.AddProvider(testProvider))` where `testProvider` records calls; assert it received logs *before* the function-invocation tool call.
    - Expected failure: `ConfigureChatClient` does not exist.
 2. [GREEN] Implement `ConfigureChatClient(Action<ChatClientBuilder>)`. In `Build()`, instantiate `ChatClientBuilder(baseChatClient)`, apply host configurator first, then `UseStrategosFunctions(tools)`, then `UseFunctionInvocation(opts => opts.MaximumIterationsPerRequest = maxIterations)`.
@@ -434,7 +434,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `Build_ReturnType_IsIAgentStepInterfaceNotAgentStepBaseConcrete`
-   - File: `src/Strategos.Agents.Tests/Unit/AgentStepBuilderReturnTypeTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/AgentStepBuilderReturnTypeTests.cs`.
    - Behavior: reflection asserts `AgentStepBuilder<,>.Build()` declared return type is `IAgentStep<TState, TResult>`. Verify caller is forced to use the interface (a test with a `var built = builder.Build();` followed by `typeof(IAgentStep<,>).IsInstanceOfType(built)` — and `built.GetType()` returns `AgentStepBase<,>` but the *declared* return is the interface).
    - Expected failure: `Build()` returns the concrete type.
 2. [GREEN] Set return type to `IAgentStep<TState, TResult>`.
@@ -458,10 +458,10 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `StrategosAgentsMcp_Package_HasCorrectPackageMetadataAndDependsOnModelContextProtocolClient`
-   - File: `src/Strategos.Agents.Mcp.Tests/PackageMetadataTests.cs` (new test project).
+   - File: `src/Bifrost.Agents.Mcp.Tests/PackageMetadataTests.cs` (new test project).
    - Behavior: assembly-level reflection: `LevelUp.Strategos.Agents.Mcp` package metadata present (read from MSBuild props); `ModelContextProtocol.Client` is a direct PackageReference; pinned version is the latest 2025-11-25-spec-conformant release at PR time.
    - Expected failure: project does not exist.
-2. [GREEN] Create `src/Strategos.Agents.Mcp/Strategos.Agents.Mcp.csproj` with `PackageId = LevelUp.Strategos.Agents.Mcp`, version stub `2.7.0-preview.2`, `<PackageReference Include="ModelContextProtocol.Client" />`. Create matching test project `src/Strategos.Agents.Mcp.Tests/`. Add to `src/strategos.sln`. Wire `Directory.Packages.props` for centralized version management.
+2. [GREEN] Create `src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj` with `PackageId = LevelUp.Strategos.Agents.Mcp`, version stub `2.7.0-preview.2`, `<PackageReference Include="ModelContextProtocol.Client" />`. Create matching test project `src/Bifrost.Agents.Mcp.Tests/`. Add to `src/strategos.sln`. Wire `Directory.Packages.props` for centralized version management.
 
 **Verification:**
 - [ ] `dotnet restore` succeeds.
@@ -485,7 +485,7 @@ Every DR → ≥1 task. Provenance chain complete.
    - `GetToolsAsync_ValidMcpServer_ReturnsListedTools`
    - `GetToolsAsync_HandshakeFails_ThrowsAgentMcpExceptionWithAGAG004AndRedactedEndpoint`
    - `McpToolSource_ImplementsIAsyncDisposable_DisposesUnderlyingClient`
-   - File: `src/Strategos.Agents.Mcp.Tests/McpToolSourceTests.cs`.
+   - File: `src/Bifrost.Agents.Mcp.Tests/McpToolSourceTests.cs`.
    - Use an in-process MCP test server stub (or `McpClientFactory` with `StdioClientTransport` pointed at a no-op echo binary in CI) for happy path; for failure path point at a closed port to trigger handshake failure.
    - Expected failure: `McpToolSource` does not exist.
 2. [GREEN] Implement `McpToolSource : IMcpToolSource, IAsyncDisposable`. Wrap `McpClientFactory.CreateAsync(...)` + `client.ListToolsAsync(...)`. On handshake failure, catch `McpException` (or generic timeout) and rethrow `AgentMcpException` with `Diagnostic = "AGAG004"`, endpoint passed through a redaction helper (strip user-info from URI, mask any Authorization-like properties).
@@ -507,7 +507,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Description:** First half of the DR-9 acceptance assertions move from skeleton to live behavior. Builder configured with one `AIFunction` adder; fake `IChatClient` (at bottom of the chain) emits a tool-call then a structured response; assert tool invoked, typed payload arrived at apply-result hook, fake's chain position is bottom-most.
 
 **Phase:** RED → GREEN · **Test Layer:** acceptance · **Acceptance Test Ref:** T-001 · **Implements:** DR-9 (i)(ii), DR-3, DR-4
-**Files:** `src/Strategos.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
+**Files:** `src/Bifrost.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
 
 **TDD Steps:**
 1. [RED] The portion of T-001's acceptance test covering structured output + tool round-trip is moved from skeleton to assertion.
@@ -531,7 +531,7 @@ Every DR → ≥1 task. Provenance chain complete.
 **Description:** Second half of the DR-9 acceptance. In-process `IMcpToolSource` test adapter yields a known `AIFunction`; host configurator calls `.UseLogging(...)`. Assert MCP path is exercised and logging fires before function invocation. With T-019 + T-020 green, the T-001 acceptance test goes GREEN.
 
 **Phase:** RED → GREEN · **Test Layer:** acceptance · **Acceptance Test Ref:** T-001 · **Implements:** DR-9 (iii)(iv), DR-5, DR-6
-**Files:** `src/Strategos.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
+**Files:** `src/Bifrost.Agents.Tests/Integration/AgentStepBaseIntegrationTests.cs`
 
 **TDD Steps:**
 1. [RED] Extend T-001's acceptance test:
@@ -558,20 +558,20 @@ Every DR → ≥1 task. Provenance chain complete.
 
 **TDD Steps:**
 1. [RED] Write test: `Strategos_Agents_Assembly_HasNoSingleAritIAgentStepOrAgentStepBase`
-   - File: `src/Strategos.Agents.Tests/Unit/MigrationInvariantTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/MigrationInvariantTests.cs`.
    - Behavior: reflection over the assembly: `typeof(IAgentStep<>).IsAssignableFrom(*)` returns no types; `typeof(AgentStepBase<>)` does not exist; `AgentStepBaseTests.TestAgentStep` does not exist.
    - Expected failure: those types still exist.
 2. [GREEN] Delete:
-   - `src/Strategos.Agents/Abstractions/IAgentStep.cs` (old single-arity).
-   - The old single-arity `AgentStepBase<TState>` class declaration in `src/Strategos.Agents/AgentStepBase.cs`.
-   - `src/Strategos.Agents.Tests/AgentStepBaseTests.cs` (the old test file; its successor tests are already in `src/Strategos.Agents.Tests/Unit/` and `src/Strategos.Agents.Tests/Integration/`).
+   - `src/Bifrost.Agents/Abstractions/IAgentStep.cs` (old single-arity).
+   - The old single-arity `AgentStepBase<TState>` class declaration in `src/Bifrost.Agents/AgentStepBase.cs`.
+   - `src/Bifrost.Agents.Tests/AgentStepBaseTests.cs` (the old test file; its successor tests are already in `src/Bifrost.Agents.Tests/Unit/` and `src/Bifrost.Agents.Tests/Integration/`).
    - Rename the new `IAgentStepT2.cs` → `IAgentStep.cs` (consolidate file naming).
 3. [REFACTOR] Confirm no other source files reference the old types via `dotnet build`.
 
 **Verification:**
 - [ ] Reflection-based migration invariant test green.
 - [ ] `dotnet build src/strategos.sln` clean (0 warnings, 0 errors).
-- [ ] grep: `grep -rn 'IAgentStep<[A-Z][^,]*>$\|class AgentStepBase<[A-Z][^,]*>$' src/Strategos.Agents/ --include='*.cs' | grep -v IAgentStep.cs` returns zero hits.
+- [ ] grep: `grep -rn 'IAgentStep<[A-Z][^,]*>$\|class AgentStepBase<[A-Z][^,]*>$' src/Bifrost.Agents/ --include='*.cs' | grep -v IAgentStep.cs` returns zero hits.
 
 **Dependencies:** T-007, T-019, T-020.
 **Parallelizable:** No (gated by all builder + integration tests landing first).
@@ -604,7 +604,7 @@ Every DR → ≥1 task. Provenance chain complete.
 
 ### Task 23: DR-11 Migration sweep — README rewrite + CHANGELOG breaking entry + grep-gate scripts
 
-**Description:** Closes the DR-11 migration & documentation sweep. Rewrites `src/Strategos.Agents/README.md` with a ≤15-line builder example, adds `## [2.7.0] ### Changed (BREAKING) — Agent step contract` to root CHANGELOG with before/after migration recipe, and ships three CI grep-gate scripts: `scripts/check-agag-hygiene.sh` (DR-7 AGAG literal containment), `scripts/check-catch-discipline.sh` (DR-10 no parameterless catches), `scripts/check-prose.sh` (DIM-8 AI-vocabulary blocklist).
+**Description:** Closes the DR-11 migration & documentation sweep. Rewrites `src/Bifrost.Agents/README.md` with a ≤15-line builder example, adds `## [2.7.0] ### Changed (BREAKING) — Agent step contract` to root CHANGELOG with before/after migration recipe, and ships three CI grep-gate scripts: `scripts/check-agag-hygiene.sh` (DR-7 AGAG literal containment), `scripts/check-catch-discipline.sh` (DR-10 no parameterless catches), `scripts/check-prose.sh` (DIM-8 AI-vocabulary blocklist).
 
 **Phase:** GREEN-only (docs + tooling) · **Test Layer:** unit (grep) · **Implements:** DR-7, DR-10, DR-11
 
@@ -615,11 +615,11 @@ Every DR → ≥1 task. Provenance chain complete.
    - `Source_AgentDiagnosticsLiterals_OnlyAppearInDiagnosticsAndExceptionFiles`
    - `Source_NoParameterlessCatch_ExistsInStrategosAgents`
    - `Prose_NoAIVocabularyClusters_InStrategosAgentsSourceAndDocs`
-   - File: `src/Strategos.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`.
+   - File: `src/Bifrost.Agents.Tests/Unit/DocumentationAndProseGateTests.cs`.
    - Each test runs the corresponding shell gate as a subprocess (`scripts/check-prose.sh`, `scripts/check-agag-hygiene.sh`, etc.) and asserts exit code 0.
    - Expected failure: scripts don't exist; README is stale; CHANGELOG missing.
 2. [GREEN] (parallelizable substeps):
-   - Rewrite `src/Strategos.Agents/README.md` with a ≤15-line canonical builder example (per Risks §7).
+   - Rewrite `src/Bifrost.Agents/README.md` with a ≤15-line canonical builder example (per Risks §7).
    - Add `## [2.7.0] - 2026-MM-DD` `### Changed (BREAKING) — Agent step contract` to root `CHANGELOG.md` with 5–10 line migration recipe (before/after code blocks).
    - Write `scripts/check-agag-hygiene.sh` (grep AGAG literals outside Diagnostics + Exceptions files; exit non-zero on hit).
    - Write `scripts/check-catch-discipline.sh` (grep `catch *(` then exclude `catch (NamedType` patterns; exit non-zero on `catch` / `catch (Exception)` without rethrow).

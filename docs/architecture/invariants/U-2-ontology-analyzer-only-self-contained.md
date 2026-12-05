@@ -18,11 +18,11 @@ It does not lower into Wolverine, Marten, or any other downstream library. It do
 
 ## Repo-grounded checks
 
-- `src/Strategos.Ontology.Generators/Strategos.Ontology.Generators.csproj:8,13` — `IsRoslynComponent` with analyzer-only role; description: "Roslyn diagnostic analyzers... Validates... at compile time"
-- `src/Strategos.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs` — single analyzer driving all AONT reporting
-- `src/Strategos.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs:5-49` — stable, monotonic IDs
-- `grep -rn 'Wolverine\|Marten' src/Strategos.Ontology*/` returns zero matches (current state)
-- `src/Strategos.Ontology.MCP/OntologyStubGenerator.cs:11-25` — runtime stub emitter, not a Roslyn component (allowed)
+- `src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj:8,13` — `IsRoslynComponent` with analyzer-only role; description: "Roslyn diagnostic analyzers... Validates... at compile time"
+- `src/Bifrost.Ontology.Generators/Analyzers/OntologyDefinitionAnalyzer.cs` — single analyzer driving all AONT reporting
+- `src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs:5-49` — stable, monotonic IDs
+- `grep -rn 'Wolverine\|Marten' src/Bifrost.Ontology*/` returns zero matches (current state)
+- `src/Bifrost.Ontology.MCP/OntologyStubGenerator.cs:11-25` — runtime stub emitter, not a Roslyn component (allowed)
 
 ## Cross-cutting overlap
 
@@ -44,7 +44,7 @@ It does not lower into Wolverine, Marten, or any other downstream library. It do
 **Violation A — coupling:**
 
 ```xml
-<!-- src/Strategos.Ontology/Strategos.Ontology.csproj -->
+<!-- src/Bifrost.Ontology/Strategos.Ontology.csproj -->
 <ItemGroup>
   <PackageReference Include="Marten" Version="*" />  <!-- couples ontology to event store -->
 </ItemGroup>
@@ -53,7 +53,7 @@ It does not lower into Wolverine, Marten, or any other downstream library. It do
 **Violation B — role drift:**
 
 ```csharp
-// src/Strategos.Ontology.Generators/OntologyClientGenerator.cs
+// src/Bifrost.Ontology.Generators/OntologyClientGenerator.cs
 [Generator(LanguageNames.CSharp)]
 public sealed class OntologyClientGenerator : IIncrementalGenerator
 {

@@ -1,0 +1,406 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Time.Testing;
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Execution.Scheduling;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Services.Tests;
+
+public sealed partial class LocalExecutionTests
+{
+    [Test]
+    public async Task StandaloneAndCalendarBindingsApplyTheTrustedClassBeforeAdmissionAndRanking()
+    {
+        var declaration = Service.Create("source-classes");
+        var pool = declaration.Pool("shared");
+        declaration.Job("batch", 1, ValueSchema, ValueSchema).In(pool).Handler("batch");
+        var normal = declaration.Job("normal", 1, ValueSchema, ValueSchema).In(pool).Handler("normal");
+        declaration.Job("high", 1, ValueSchema, ValueSchema).In(pool).Handler("high");
+        var later = Start.AddDays(1);
+        declaration.Schedule("calendar", 1, normal, CadenceDefinition.Once(later)).Input("calendar.input", ProjectClass);
+        var graph = ServiceCompiler.Compile(declaration.Build()).Service!;
+        var catalog = graph.JobsFor(ServiceRole.Worker);
+        var batchId = catalog.ResolveJob(new("batch", 1), ValueSchema, ValueSchema);
+        var normalId = catalog.ResolveJob(new("normal", 1), ValueSchema, ValueSchema);
+        var highId = catalog.ResolveJob(new("high", 1), ValueSchema, ValueSchema);
+        var schedules = new LocalScheduleBindings(graph.Dispatcher, [LocalScheduleBinding.Create(
+            "calendar", "calendar.input", TypedJob<string, string>.From(normal), PoolWorkClass.Default, ProjectClass)]);
+        var limits = Limits(8, 8, 1, TimeSpan.FromSeconds(3));
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, BatchPenalty = TimeSpan.FromSeconds(3), BatchPendingPerTenant = 1 };
+        var app = Host.CreateApplicationBuilder();
+        app.Services.AddSingleton<TimeProvider>(new FakeTimeProvider(Start));
+        app.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        app.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        var order = new ConcurrentQueue<string>();
+        var bindings = app.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits, schedules: schedules);
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Task.FromResult(bindings.Bind(highId, (PoolWorkClass)99, Run)));
+        bindings.Bind(batchId, Run).Bind(normalId, PoolWorkClass.Default, Run)
+            .BindPipeline(highId, PoolWorkClass.Interactive, Run, []);
+        using var host = app.Build();
+        await host.StartAsync();
+        var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        dispatcher.SetPoolConcurrencyTarget("shared", 0);
+        await using var scope = host.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        await Assert.That(await client.StartJobAsync(batchId, "batch", "b")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(batchId, "blocked", "b2")).IsEqualTo(new JobStartResult.Rejected(JobStartFailure.Full));
+        await Assert.That(await client.StartJobAsync(normalId, "normal", "n")).IsTypeOf<JobStartResult.Accepted>();
+        await Assert.That(await client.StartJobAsync(highId, "interactive", "h")).IsTypeOf<JobStartResult.Accepted>();
+        var ops = host.Services.GetRequiredService<IWorkflowScheduleOperations>();
+        var journal = host.Services.GetRequiredService<IWorkflowScheduleJournal>();
+        var owner = new ScheduleScope("source-classes", "tenant", "calendar");
+        await journal.RegisterAsync(new(owner, graph.Dispatcher.Schedules.Single(), graph.Digest, Start, TimeSpan.Zero, TimeSpan.FromMinutes(1)));
+        var manual = await ops.TriggerAsync(owner, new(1, 0), "manual", Start);
+        await host.Services.GetRequiredService<LocalScheduleDelivery>().RunDueAsync(8);
+        await Assert.That((await ops.ReadOccurrenceAsync(owner, manual.OccurrenceId!))!.Status).IsEqualTo(WorkflowOccurrenceStatus.Delivered);
+        dispatcher.SetPoolConcurrencyTarget("shared", 1);
+        await host.StopAsync();
+        await Assert.That(order.SequenceEqual(["interactive", "normal", "calendar", "batch"])).IsTrue();
+
+        ValueTask<string> Run(IServiceProvider services, string input, JobAttemptContext context, CancellationToken token)
+        {
+            order.Enqueue(input);
+            return ValueTask.FromResult(input);
+        }
+    }
+
+    private static string ProjectClass(ScheduleOccurrence occurrence) => occurrence.Schedule;
+
+    [Test]
+    public async Task ProducerReadsTheFrozenResultAfterTheHandlerScopeIsDisposed()
+    {
+        var definition = Service.Create("snapshot");
+        definition.Job("copy", 1, new Schema<int>("int"), new Schema<JsonElement>("json"))
+            .In(definition.Pool("shared")).Handler("copy");
+        var graph = ServiceCompiler.Compile(definition.Build()).Service!;
+        var handle = graph.JobsFor(ServiceRole.Worker).ResolveJob(new("copy", 1), new Schema<int>("int"), new Schema<JsonElement>("json"));
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => JsonDocument.Parse("42"));
+        builder.Services.AddBifrost(graph, new JsonSerializerOptions { TypeInfoResolver = new DefaultJsonTypeInfoResolver() })
+            .UseLocalExecution().Bind(handle, (services, _, _, _) => ValueTask.FromResult(services.GetRequiredService<JsonDocument>().RootElement));
+        using var host = builder.Build();
+        await host.StartAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, 1, "scope");
+        await host.StopAsync();
+        var id = Guid.Parse(accepted.Receipt.WorkId);
+        var first = await client.GetResultAsync(handle, id);
+        var replay = await client.GetResultAsync(handle, id);
+        await Assert.That(first!.Value.GetInt32()).IsEqualTo(42);
+        await Assert.That(replay!.Value.GetInt32()).IsEqualTo(42);
+    }
+
+    [Test]
+    public async Task StandaloneRetryReentersBothDecoratorsWithFreshScopesAndOneReceipt()
+    {
+        var order = new ConcurrentQueue<string>();
+        var attempts = new List<JobAttemptContext>();
+        var (graph, handle, _) = PipelineGraph();
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        builder.Services.AddScoped(_ => new RemoteJobPrincipal("tenant", "app"));
+        builder.Services.AddScoped(_ => new PipelineScope(order));
+        var limits = Limits(4, 4, 1);
+        limits["shared"] = limits["shared"] with { TerminalHistoryCapacity = 16, Observation = new(4, 32, 4, true) };
+        var retry = new LocalHandlerRetry(2, TimeSpan.FromSeconds(5), TimeSpan.Zero, e => e is IOException);
+        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits)
+            .BindPipeline(handle, (services, input, context, _) =>
+            {
+                services.GetRequiredService<PipelineScope>();
+                order.Enqueue("handler");
+                attempts.Add(context);
+                return attempts.Count == 1 ? ValueTask.FromException<string>(new IOException("retry")) : ValueTask.FromResult(input);
+            }, [Decorate("A"), Decorate("B")], retry);
+        using var host = builder.Build();
+        await host.StartAsync();
+        await using var scope = host.Services.CreateAsyncScope();
+        var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+        var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
+        using var stream = dispatcher.GetPoolObserver("shared")!.SubscribeWork("tenant");
+        var accepted = (JobStartResult.Accepted)await client.StartJobAsync(handle, "value", "stable-delivery");
+        await Assert.That(await client.StartJobAsync(handle, "value", "stable-delivery")).IsEqualTo(new JobStartResult.Accepted(accepted.Receipt, true));
+        await host.StopAsync();
+        var terminal = (await stream.ReadAllAsync().OfType<LocalWorkNotification>().ToListAsync()).Last();
+        await Assert.That(terminal.State).IsEqualTo(LocalWorkState.Succeeded);
+        await Assert.That(terminal.AttemptCount).IsEqualTo(2);
+        await Assert.That(terminal.Stage).IsEqualTo(LocalTerminalStage.Handler);
+        await Assert.That(terminal.Duration.HasValue).IsTrue();
+        await Assert.That(order.SequenceEqual(new[] { "A+", "B+", "created", "handler", "B-", "A-", "disposed" }
+            .Concat(new[] { "A+", "B+", "created", "handler", "B-", "A-", "disposed" }))).IsTrue();
+        await Assert.That(attempts[0].AttemptId).IsNotEqualTo(attempts[1].AttemptId);
+        await Assert.That(attempts[0] with { AttemptId = attempts[1].AttemptId }).IsEqualTo(attempts[1]);
+        var result = await client.GetResultAsync(handle, Guid.Parse(accepted.Receipt.WorkId));
+        await Assert.That(result?.Value).IsEqualTo("value");
+
+        LocalJobDecorator<string, string> Decorate(string label) => next => async (provider, item, context, ct) =>
+        {
+            order.Enqueue(label + "+");
+            try
+            {
+                return await next(provider, item, context, ct);
+            }
+            finally
+            {
+                order.Enqueue(label + "-");
+            }
+        };
+    }
+
+    [Test]
+    public async Task TotalBudgetAndCallerCancellationStopRetryingAndKeepTheSlotUntilExit()
+    {
+        var (graph, handle, typed) = PipelineGraph();
+        var clock = new FakeTimeProvider(Start);
+        var builder = Host.CreateApplicationBuilder();
+        builder.Services.AddSingleton<TimeProvider>(clock);
+        builder.Services.AddSingleton<IJobStartPolicy, PipelinePolicy>();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exit = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int calls = 0;
+        var limits = Limits(4, 4, 1);
+        limits["shared"] = limits["shared"] with
+        {
+            TerminalHistoryCapacity = 16,
+            Observation = new(2, 16, 4, true) { SnapshotPayload = _ => throw new IOException("payload unavailable") },
+        };
+        builder.Services.AddBifrost(graph, LocalCommandJson.Default.Options).UseLocalExecution(limits)
+            .BindPipeline(handle, async (_, input, _, token) =>
+            {
+                Interlocked.Increment(ref calls);
+                if (input == "timeout")
+                {
+                    entered.TrySetResult();
+                    using var watch = token.Register(() => cancelled.TrySetResult());
+                    await exit.Task.WaitAsync(Timeout);
+                    token.ThrowIfCancellationRequested();
+                }
+
+                if (input == "cancel")
+                {
+                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, token);
+                }
+
+                return input;
+            }, [], new(3, TimeSpan.FromSeconds(1), TimeSpan.Zero, _ => true));
+        using var host = builder.Build();
+        await host.StartAsync();
+        var local = host.Services.GetRequiredService<LocalDispatcher>();
+        var observer = local.GetPoolObserver("shared")!;
+        try
+        {
+            var held = local.TryDispatch(typed, Request("tenant", "timeout", clock));
+            await entered.Task.WaitAsync(Timeout);
+            var queued = local.TryDispatch(typed, Request("tenant", "after", clock));
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await cancelled.Task.WaitAsync(Timeout);
+            await Assert.That(calls).IsEqualTo(1);
+            await Assert.That(queued.Ticket!.Completion.IsCompleted).IsFalse();
+            exit.TrySetResult();
+            await Assert.ThrowsAsync<TimeoutException>(() => held.Ticket!.Completion.WaitAsync(Timeout));
+            await Completion(queued);
+            using var caller = new CancellationTokenSource();
+            var abort = local.TryDispatch(typed, Request("tenant", "cancel", clock), caller.Token);
+            await caller.CancelAsync();
+            await AssertCancelledAsync(abort);
+            var failure = observer.ReadDeadLetters("tenant").Single();
+            await Assert.That(failure.Capture).IsEqualTo(LocalCaptureDisposition.PayloadCaptureFailed);
+            await Assert.That(failure.Payload).IsNull();
+            await Assert.That(failure.FailureType).IsEqualTo(typeof(TimeoutException).FullName);
+            await Assert.That(failure.AttemptCount).IsEqualTo(1);
+        }
+        finally
+        {
+            exit.TrySetResult();
+            await host.StopAsync();
+        }
+    }
+
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ClassesRespectBoostDefaultAndBatchPenaltyWithStableSaturation(bool poolWide)
+    {
+        var credit = TimeSpan.FromTicks(100);
+        var penalty = TimeSpan.FromTicks(300);
+        await Assert.That(DispatchRank.Create(long.MaxValue - 1, 1, PoolWorkClass.Batch, credit, penalty)).IsEqualTo(new DispatchRank(long.MaxValue, 1));
+        await Assert.That(DispatchRank.Create(long.MinValue + 1, 3, PoolWorkClass.Interactive, credit, penalty)).IsEqualTo(new DispatchRank(long.MinValue, 3));
+        await Assert.That(DispatchRank.Create(10, 5, PoolWorkClass.Default, credit, penalty)).IsEqualTo(new DispatchRank(10, 5));
+        var fixture = Compile(poolWide ? PoolOrdering.PoolWidePriority : PoolOrdering.TenantRotation);
+        var clock = new FakeTimeProvider(Start);
+        var limits = Limits(8, 8, 1, credit);
+        limits["shared"] = limits["shared"] with { BatchPenalty = penalty };
+        var order = new ConcurrentQueue<string>();
+        var worker = Bind(fixture, (_, input, _) =>
+        {
+            order.Enqueue(input);
+            return ValueTask.FromResult(input);
+        });
+        await using var dispatcher = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
+        dispatcher.SetPoolConcurrencyTarget("shared", 0);
+        foreach (var (label, kind) in new[] { ("b1", PoolWorkClass.Batch), ("b2", PoolWorkClass.Batch), ("d", PoolWorkClass.Default), ("i", PoolWorkClass.Interactive) })
+        {
+            dispatcher.TryDispatch(fixture.First, Request(poolWide ? label : "tenant", label, clock) with { Class = kind });
+        }
+
+        await dispatcher.DisposeAsync();
+        await Assert.That(order.SequenceEqual(["i", "d", "b1", "b2"])).IsTrue();
+    }
+
+    [Test]
+    [NotInParallel]
+    public async Task ObserverReportsStableWorkerSlotsAndMeterCapturePressureWithoutPayloadTags()
+    {
+        var fixture = Compile();
+        var clock = new FakeTimeProvider(Start);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var worker = Bind(fixture, async (_, input, ct) =>
+        {
+            if (input == "held")
+            {
+                entered.TrySetResult();
+                await release.Task.WaitAsync(Timeout, ct);
+            }
+
+            if (input == "private-failure")
+            {
+                throw new InvalidOperationException(input);
+            }
+
+            return input;
+        });
+        var limits = Limits(4, 4, 1);
+        limits["shared"] = limits["shared"] with
+        {
+            Observation = new(2, 32, 1, true) { SnapshotPayload = _ => throw new IOException("private-snapshot") },
+        };
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, worker, fixture.Service.Digest, limits, clock);
+        var metrics = new Dictionary<string, long>();
+        var dimensions = new List<string>();
+        var units = new Dictionary<string, string?>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, owner) =>
+            {
+                if (instrument.Meter.Name == "Bifrost.Execution")
+                {
+                    units[instrument.Name] = instrument.Unit;
+                    owner.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+        {
+            metrics[instrument.Name] = value;
+            foreach (var tag in tags)
+            {
+                dimensions.Add(tag.Key + "=" + tag.Value);
+            }
+        });
+        listener.Start();
+        listener.RecordObservableInstruments();
+        foreach (string name in new[]
+        {
+            "orchestrator.items.enqueued", "orchestrator.items.processed", "orchestrator.items.failed",
+            "orchestrator.items.deadlettered", "bifrost.orchestrator.rejected", "orchestrator.queue.pending",
+            "bifrost.orchestrator.queue.ready", "bifrost.orchestrator.queue.blocked", "bifrost.orchestrator.outcomes",
+            "bifrost.orchestrator.deadletter.captured", "bifrost.orchestrator.deadletter.capture_errors",
+            "bifrost.orchestrator.deadletter.evictions",
+            "orchestrator.dlq.depth",
+        })
+        {
+            await Assert.That(units[name]).IsEqualTo("{item}");
+        }
+
+        await Assert.That(units["bifrost.orchestrator.deadletter.notifications_dropped"]).IsEqualTo("{notification}");
+        await Assert.That(units["bifrost.orchestrator.handler.attempts"]).IsEqualTo("{attempt}");
+        await Assert.That(units["orchestrator.workers.active"]).IsEqualTo("{worker}");
+        await Assert.That(units["orchestrator.processing.duration"]).IsEqualTo("ms");
+        await Assert.That(units["bifrost.orchestrator.queue_wait"]).IsEqualTo("ms");
+        long depth = metrics["orchestrator.dlq.depth"];
+        long errors = metrics["bifrost.orchestrator.deadletter.capture_errors"];
+        long failed = metrics["orchestrator.items.failed"];
+        long succeeded = metrics["orchestrator.items.processed"];
+        long captured = metrics["orchestrator.items.deadlettered"];
+        try
+        {
+            await Completion(local.TryDispatch(fixture.First, Request("tenant", "first", clock)));
+            var first = local.ReadPoolWorkers("shared")!.Workers.Single();
+            await Assert.That(first.Completed).IsEqualTo(1L);
+            var failure = local.TryDispatch(fixture.First, Request("tenant", "private-failure", clock));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => failure.Ticket!.Completion.WaitAsync(Timeout));
+            var held = local.TryDispatch(fixture.First, Request("tenant", "held", clock));
+            await entered.Task.WaitAsync(Timeout);
+            await Assert.That(local.TryRetirePoolWorker("shared", Guid.Empty)).IsFalse();
+            await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsTrue();
+            await Assert.That(local.TryRetirePoolWorker("shared", first.WorkerId)).IsFalse();
+            var retiring = local.ReadPoolWorkers("shared")!.Workers.Single();
+            local.SetPoolConcurrencyTarget("shared", 1);
+            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Single().Retiring).IsTrue();
+            await Assert.That(retiring.WorkerId).IsEqualTo(first.WorkerId);
+            await Assert.That(retiring.WorkId).IsEqualTo(held.Ticket!.WorkId);
+            await Assert.That(retiring.Retiring && retiring.Completed == 2 && retiring.Attempts == 2 && retiring.Failed == 1).IsTrue();
+            listener.RecordObservableInstruments();
+            await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth + 1);
+            await Assert.That(metrics["orchestrator.items.failed"]).IsEqualTo(failed + 1);
+            await Assert.That(metrics["orchestrator.items.processed"]).IsEqualTo(succeeded + 1);
+            await Assert.That(metrics["orchestrator.items.deadlettered"]).IsEqualTo(captured + 1);
+            await Assert.That(metrics["bifrost.orchestrator.deadletter.capture_errors"]).IsEqualTo(errors + 1);
+            await Assert.That(dimensions.All(tag => !tag.Contains("private", StringComparison.Ordinal) && !tag.Contains("tenant", StringComparison.Ordinal))).IsTrue();
+            release.TrySetResult();
+            await Completion(held);
+            await local.DisposeAsync();
+            await Assert.That(local.ReadPoolWorkers("shared")!.Workers.Count).IsEqualTo(0);
+            listener.RecordObservableInstruments();
+            await Assert.That(metrics["orchestrator.dlq.depth"]).IsEqualTo(depth);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+    }
+
+    private static (CompiledService Graph, JobHandle<string, string> Handle, TypedJob<string, string> Typed) PipelineGraph()
+    {
+        var service = Service.Create("retry-proof");
+        var declaration = service.Job("one", 1, ValueSchema, ValueSchema).In(service.Pool("shared"))
+            .Handler("run.one").Recovery(JobRecovery.Idempotent);
+        return (ServiceCompiler.Compile(service.Build()).Service!, new(new("retry-proof", "one", 1), ValueSchema.Id, ValueSchema.Id),
+            TypedJob<string, string>.From(declaration));
+    }
+
+    private sealed class PipelinePolicy : IJobStartPolicy
+    {
+        public ValueTask<JobStartAccess> AuthorizeAsync(RemoteJobPrincipal principal, JobKeyV1 job, JobStartOperation operation,
+            CancellationToken cancellationToken) => ValueTask.FromResult(JobStartAccess.Allowed);
+    }
+
+    private sealed class PipelineScope : IAsyncDisposable
+    {
+        private readonly ConcurrentQueue<string> order;
+        internal PipelineScope(ConcurrentQueue<string> order)
+        {
+            this.order = order;
+            order.Enqueue("created");
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            order.Enqueue("disposed");
+            return ValueTask.CompletedTask;
+        }
+    }
+}

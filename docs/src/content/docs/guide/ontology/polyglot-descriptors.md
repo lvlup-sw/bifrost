@@ -145,5 +145,5 @@ A `SymbolKey`-only polymorphic interface is not a missing API to invent on the f
 
 ## Where to go next
 
-- [Getting Started](/strategos/guide/ontology/) — the hand-authored DSL.
-- [Similarity Search](/strategos/guide/ontology/similarity-search/) — works against polyglot and CLR descriptors alike.
+- [Getting Started](/bifrost/guide/ontology/) — the hand-authored DSL.
+- [Similarity Search](/bifrost/guide/ontology/similarity-search/) — works against polyglot and CLR descriptors alike.

@@ -1,0 +1,22 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignVerificationV1.json",
+    "type": "object",
+    "properties": {
+        "outcome": {
+            "$ref": "DesignVerificationOutcomeV1.json",
+            "description": "The outcome of the verification."
+        },
+        "failedLeaf": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The leaf of the verification segment that failed. Omitted when nothing failed."
+        }
+    },
+    "required": [
+        "outcome"
+    ],
+    "description": "One verification result of a task: the outcome of its settlement trace and,\nfor a failure, the leaf that failed. The smallest shape that names what\nsettle verified.",
+    "additionalProperties": false
+}

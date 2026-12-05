@@ -100,7 +100,7 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
 
 **Phase:** RED → GREEN → REFACTOR
 
-1. [RED] Inspect `src/Strategos.Ontology.Npgsql/PgVectorObjectSetProvider.cs` and `PgVectorServiceCollectionExtensions.cs`. Confirm no use of:
+1. [RED] Inspect `src/Bifrost.Ontology.Npgsql/PgVectorObjectSetProvider.cs` and `PgVectorServiceCollectionExtensions.cs`. Confirm no use of:
    - `date` / `time` columns (would trigger DateOnly/TimeOnly default mapping change).
    - `cidr` type (NpgsqlCidr removed in favour of `IPNetwork`).
    - `BeginTextImportAsync` / `BeginTextExportAsync` COPY APIs.
@@ -109,7 +109,7 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
 2. [GREEN] Edit `src/Directory.Packages.props`: `Npgsql` 9.0.3 → 10.0.2. Resolve any compile errors surfaced.
 3. [REFACTOR] Gates. Commit as `build(deps): Npgsql 9.0.3 → 10.0.2`.
 
-**File touched:** `src/Directory.Packages.props` + (contingent) `src/Strategos.Ontology.Npgsql/*.cs`.
+**File touched:** `src/Directory.Packages.props` + (contingent) `src/Bifrost.Ontology.Npgsql/*.cs`.
 **Dependencies:** Task 3.
 **Parallelizable:** No.
 **Exit criterion:** Build + all tests green; `Strategos.Ontology.Npgsql.Tests` passes; no ontology integration behavior change.
@@ -142,7 +142,7 @@ Held at current: NSubstitute 5.3.0 (6.0 RC skipped), MinVer 6.0.0, Lvlup.Build 1
    Resolve any compile warnings in `Strategos.Generators` / `Strategos.Ontology.Generators` (netstandard2.0 targets, `IsRoslynComponent=true`).
 3. [REFACTOR] Run both generator test projects. Verify snapshots MUST match exactly (behavioral invariance). Commit as `build(deps): Microsoft.CodeAnalysis.CSharp 4.14.0 → 5.3.0 (Roslyn 5)`.
 
-**File touched:** `src/Directory.Packages.props` + (contingent) `src/Strategos.Generators/**/*.cs`, `src/Strategos.Ontology.Generators/**/*.cs`.
+**File touched:** `src/Directory.Packages.props` + (contingent) `src/Bifrost.Generators/**/*.cs`, `src/Bifrost.Ontology.Generators/**/*.cs`.
 **Dependencies:** Task 5.
 **Parallelizable:** No.
 **Exit criterion:** Both generator test projects pass with zero snapshot drift. Full-solution build + test green.

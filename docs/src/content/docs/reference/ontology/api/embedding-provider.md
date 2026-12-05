@@ -6,7 +6,7 @@ sidebar:
 
 `IEmbeddingProvider` is the abstraction over text-embedding services consumed by the similarity-search path. A registered provider is injected into every backend that runs a `SimilarityExpression` (e.g. `PgVectorObjectSetProvider`), where it converts a `queryText` into a dense float vector at query time and converts stored documents into embeddings at write time.
 
-Namespace: `Strategos.Ontology.Embeddings`. Source: `src/Strategos.Ontology/Embeddings/IEmbeddingProvider.cs`.
+Namespace: `Strategos.Ontology.Embeddings`. Source: `src/Bifrost.Ontology/Embeddings/IEmbeddingProvider.cs`.
 
 ## Members
 

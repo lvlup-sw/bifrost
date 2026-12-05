@@ -1,0 +1,25 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignDecisionChoiceV1.json",
+    "type": "object",
+    "properties": {
+        "decision": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the decision unit, `<feature>#<id>@<design version>`."
+        },
+        "statement": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "What the agent chose, in its words."
+        }
+    },
+    "required": [
+        "decision",
+        "statement"
+    ],
+    "description": "A choice that the agent stated under a decision unit of the plan (DR-5).",
+    "additionalProperties": false
+}

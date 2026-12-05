@@ -6,7 +6,7 @@ sidebar:
 
 `OntologyGraph.Version` is a deterministic SHA-256 hash over the structural fields of a frozen graph. The hash is computed by `OntologyGraphHasher` at the end of `OntologyGraphBuilder.Build()` and exposed as a 64-character lowercase hex string (no algorithm prefix). Identical DSL input produces an identical hash across processes and machines. MCP responses surface it as `_meta.ontologyVersion` (with a `"sha256:"` prefix added at the wire boundary) so consumers can invalidate cached schema views when the graph changes shape.
 
-Namespace: `Strategos.Ontology`. Source: `src/Strategos.Ontology/Internal/OntologyGraphHasher.cs`, `src/Strategos.Ontology/OntologyGraph.cs`.
+Namespace: `Strategos.Ontology`. Source: `src/Bifrost.Ontology/Internal/OntologyGraphHasher.cs`, `src/Bifrost.Ontology/OntologyGraph.cs`.
 
 Implements issue #44.
 

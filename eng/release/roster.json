@@ -1,0 +1,208 @@
+{
+  "product": [
+    {
+      "id": "LevelUp.Bifrost",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Agents",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.AspNetCore",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.AspNetCore",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Client",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Client",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Durable",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Knowledge",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Mcp",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Quartz",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Quartz",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Recovery.Tool",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Recovery.Tool",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Schema",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Schema",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Schema.Tool",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Schema.Tool",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Bifrost.Testing",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Testing",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Agents",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Agents",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Agents.Mcp",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Agents.Mcp",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Generators",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Identity.Abstractions",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Identity.Abstractions",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Infrastructure",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Infrastructure",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.Embeddings",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.Embeddings",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.Generators",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.MCP",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.MCP",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.MCP.Hosting",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.MCP.Hosting",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.Npgsql",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Ontology.Npgsql",
+      "kind": "symbols"
+    },
+    {
+      "id": "LevelUp.Strategos.Rag",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Rag",
+      "kind": "symbols"
+    }
+  ],
+  "strategos-contracts": [
+    {
+      "id": "@lvlup-sw/strategos-contracts",
+      "kind": "npm"
+    },
+    {
+      "id": "LevelUp.Strategos.Contracts",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Strategos.Contracts",
+      "kind": "symbols"
+    }
+  ],
+  "bifrost-contracts": [
+    {
+      "id": "@lvlup-sw/bifrost-contracts",
+      "kind": "npm"
+    },
+    {
+      "id": "LevelUp.Bifrost.Contracts",
+      "kind": "nuget"
+    },
+    {
+      "id": "LevelUp.Bifrost.Contracts",
+      "kind": "symbols"
+    }
+  ]
+}

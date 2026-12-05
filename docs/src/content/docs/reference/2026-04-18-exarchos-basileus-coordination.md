@@ -465,7 +465,7 @@ The issues below become the source of truth for execution. Each existing issue c
 
 **Release target:** Strategos 2.5.0 as the coordination floor. Basileus §6.2 "Basileus Ontology MCP Endpoint" work starts only after 2.5.0 ships.
 
-**Strategos 2.6.0 (hybrid retrieval seams — [strategos#47](https://github.com/lvlup-sw/strategos/issues/47); scope from `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §4):**
+**Strategos 2.6.0 (hybrid retrieval seams — [strategos#47](https://github.com/lvlup-sw/bifrost/issues/47); scope from `docs/designs/2026-04-19-retrieval-composition-for-ontology-mcp.md` §4):**
 
 | # | Action | Scope |
 |---|---|---|
@@ -593,7 +593,7 @@ These remain open and tracked on the relevant issues:
 - Ontology ingestion cost analysis — grounding for §2.14 SLOs
 - Data shape → query performance and relevance — grounding for ingest-design §4.4 chunking/metadata/index choices; surfaces the compositional work (hybrid retrieval) resolved by the follow-on design
 - Retrieval composition for the Ontology MCP Endpoint — resolves ADR open questions §9.8 and §9.9; commits Strategos 2.6.0 seams + Basileus Azure-native implementations of hybrid BM25+vector+RRF+rerank+bounded-graph-expansion pipeline
-- [Platform Architecture §11.7 Channel integration](/strategos/reference/platform-architecture/#117-claude-code-channel-integration)
+- [Platform Architecture §11.7 Channel integration](/bifrost/reference/platform-architecture/#117-claude-code-channel-integration)
 - Distributed SDLC Pipeline §12 Basileus integration
 - Data Fabric & Ontology Context
 - Ingestion Concept

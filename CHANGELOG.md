@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Bifrost 0.7.3 migration
+
+The unified producer APIs use a versioned job, tenant and work ID for operations.
+The host derives the actor and tenant from its authenticated principal.
+
+| 0.7.3 operation | Unified client operation |
+| --- | --- |
+| Submit and recover a receipt | `BifrostClient.SubmitAsync` and `FindReceiptAsync` |
+| Search a pool, including work in review | `SearchPoolAsync` with a state filter, or `SearchPoolByClassAsync` |
+| Read work status, outcomes and attempts | `FindStatusByWorkIdAsync`, `FindOutcomeHistoryByWorkIdAsync` and `FindAttemptHistoryV2ByWorkIdAsync` |
+| Request cancellation | `BifrostWorkStopClient.RequestStopAsync` with a stable decision ID |
+| Resolve a reviewed external effect | Use the effect review endpoint with the case revision and authoritative observation |
+| Rerun and follow a replacement | `BifrostEffectFreeRerunClient.IssueAsync` or `BifrostClient.IssueExternalRerunAsync`, then `BifrostWorkRerunLineageClient.FindRerunLineageAsync` |
+| Audit a decision | `BifrostWorkActionAuditClient.GetActionAuditAsync` or the effect case's audit endpoint |
+| Count a tenant's work in a physical pool | `ReadTenantCountsAsync` |
+| Find an original inbox or portable work ID | `SearchArchivedWorkAsync`, `ReadArchivedHistoryAsync` and `ReadArchivedActionAsync` |
+
+Continue an archive page with its original cursor. A replacement requires a native receipt and the original executable and effect evidence.
+The [HTTP host guide](src/Bifrost.AspNetCore/README.md) lists the grants and registrations for each operation.
+
 ### Security
 
 - Ontology queries require a registered object type. The MCP query tool resolves the type
@@ -22,6 +42,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to the active execution. Once a completion is claimed, replaying it has no effect.
 - Diagnostic forks require the saga to be at the declared anchor and each required
   evidence field to reference an event in that workflow's Marten stream.
+- A step instance name or loop name that is not a C# identifier is reported as
+  `AGWF051` (Contracts 0.19.0), from C# definitions and imported `*.workflow.json`
+  files alike. Only that workflow is skipped. Before this, the name faulted the
+  source generator and the build lost every generated saga.
+- Workflow JSON import reports AGWF042 for the file, and lowers nothing from it, when a
+  fork's origin or join names no step, another fork already uses that origin or join, or
+  a path index is negative or repeated. The same applies to
+  approval points that share a preceding step and diagnostic-fork
+  edges missing an anchor, trigger, evidence field name, compensation seed, or a positive
+  `maxForks`. These inputs used to fault the source generator, which then emitted no
+  workflow in the compilation.
+- Embedding input is limited to `EmbeddingInput.MaxCharacters` (4096 characters). The MCP
+  query tool refuses a longer `semanticQuery` before any search, `SimilarityExpression`
+  refuses longer query text, and the OpenAI-compatible provider refuses a longer text
+  before sending any request in the call.
+- The in-memory and file-system artifact stores accept a category only as a single segment
+  of ASCII letters, digits, `-`, `.`, `_` or `~` (not `.` or `..`). The in-memory store
+  resolves a reference only when its path is exactly `/{category}/{id}` with no query or
+  fragment, so a returned reference always names the artifact it was issued for.
+- The MCP action tool refuses actions marked `RequiresConfirmation` unless a host-registered
+  `IActionConfirmationVerifier` confirms the caller, action and object being dispatched.
+  Request content is not treated as a confirmation, and a batch is refused whole when any
+  target is unconfirmed.
+- Action dispatch enforces every hard precondition by default, including when an
+  `ActionContext` carries no options, as on the `ontology_action` MCP tool and
+  `ObjectSet.ApplyAsync`. Unsatisfied and indeterminate property, link, and custom
+  predicates fail closed before the action runs. `ActionDispatchOptions.EnforcePreconditions`
+  now defaults to `true`; set it to `false` to enforce only hard relation formulas.
+  Denials for property predicates serialize: `PredicateLiteral` no longer exposes its
+  kind-specific accessors to JSON serializers.
+- The PostgreSQL provider applies every filter on a link traversal to the hop it
+  follows, so a relation precondition matches only the calling principal. The relation
+  resolver also counts a returned row only when its id is the caller's. An interface
+  narrow over a hop is refused instead of ignored.
+
+- Legacy compensation and workflow recovery require a saga-issued failure claim.
+  Rollback failure and timeout messages affect only the matching inverse execution.
+- The workflow generator caps retry policies at 32 attempts (AGWF052).
+  The action-contract solver limits frame projection and satisfiability search.
+- Structural ontology queries stop issuing continuation cursors at the page limit.
 
 ### Fixed
 
@@ -393,7 +453,7 @@ and the import front-end read four closed enums as free strings.
 - `StepContext.IsCompensation` is now derived from `RollbackId` rather than an independent `init` property, so the pair can no longer disagree. Setting `IsCompensation` explicitly is a compile error; set `RollbackId` instead.
 - `CompensationConfiguration.WithTimeout` and the `Timeout` init accessor reject a deadline less than or equal to `TimeSpan.Zero` with `ArgumentOutOfRangeException`. `null` (use the generated default) is still allowed.
 - **Contracts 0.12.0 — compensation defaults and the typed-inverse rule are on the wire.** `CompensationConfiguration.requiredOnFailure` now carries `"default": true` in the emitted schema, and the rule that a typed `inverseAction` requires `requiredOnFailure = true` — previously enforced only by the `AGWF044` analyzer — is stated as a JSON Schema conditional (`if`/`then`) that any Draft 2020-12 validator enforces. `timeout` documents the 300-second inverse deadline the generated runtime applies when omitted.
-- **The Contracts schema-diff gate can fail again.** While the candidate `ContractsVersion` carried a pre-1.0 minor bump over the published baseline, every BREAKING change was reported as "allowed by the pre-1.0 minor version increment" and the gate exited 0 — the failing exit was unreachable for a product reason. Each BREAKING change must now also match an entry in `src/Strategos.Contracts/schemas/breaking-changes.allowlist.json` (exact file, path and message, with a version inside the compared window), and `contracts-schema-diff.yml` gained a second arm that diffs the pull request's merge base against head so a narrowing is compared against the versions the PR actually moves between.
+- **The Contracts schema-diff gate can fail again.** While the candidate `ContractsVersion` carried a pre-1.0 minor bump over the published baseline, every BREAKING change was reported as "allowed by the pre-1.0 minor version increment" and the gate exited 0 — the failing exit was unreachable for a product reason. Each BREAKING change must now also match an entry in `src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json` (exact file, path and message, with a version inside the compared window), and `contracts-schema-diff.yml` gained a second arm that diffs the pull request's merge base against head so a narrowing is compared against the versions the PR actually moves between.
 - **`WorkflowDefinitionV1` v1 narrowing policy is stated on the contract.** `schemaVersion` is a pinned literal `1.0`; while the Contracts package is pre-1.0 a minor may narrow the document in place and every narrowing must be listed in the breaking-change allowlist; after 1.0 a breaking change requires a V2 root. The previous wording promised additive-only minors, which the pre-1.0 releases were not delivering.
 - **Contracts CHANGELOG correction.** The 0.12.0 compensation-identity bullet claimed the importer already rejected a blank `compensationStepType`. That was false for the empty string: `WireToModelBridge` guarded on `!string.IsNullOrEmpty` and silently dropped the entire compensation block, so a valid-looking document produced a saga with no compensation. It is now a build error.
 
@@ -728,7 +788,7 @@ the step that mints the push credential — (`vars.NUGET_USER`) instead of `secr
 **Supply-chain workflows (`ci/147-supply-chain-workflows`).** CodeQL, dependency-review, and
 TruffleHog land as new workflow files. Existing `ci.yml` org-reusable pins are untouched.
 
-**`sln` → `slnx` and pointer `CLAUDE.md` (`chore/147-slnx-claude-md`).** `src/strategos.slnx`
+**`sln` → `slnx` and pointer `CLAUDE.md` (`chore/147-slnx-claude-md`).** `src/bifrost.slnx`
 and `tests/basileus-smoke/Basileus.Smoke.slnx` replace the XML solutions; `SOLUTION_PATH` in
 publish and CI follows. `CLAUDE.md` defers to `AGENTS.md`.
 `LvlupTreatWarningsAsErrors` is not in this wave.
@@ -736,7 +796,7 @@ publish and CI follows. `CLAUDE.md` defers to `AGENTS.md`.
 **Merge note — `publish.yml`.** T4 (`ci/147-nuget-oidc-publish`) and T6
 (`chore/147-slnx-claude-md`) both edit `.github/workflows/publish.yml`. The weave must keep
 both: OIDC `NuGet/login` + `steps.login.outputs.NUGET_API_KEY`, and
-`SOLUTION_PATH: 'src/strategos.slnx'`.
+`SOLUTION_PATH: 'src/bifrost.slnx'`.
 
 ### Release engineering
 
@@ -923,7 +983,7 @@ surface, even when empty** — it forces deliberate author intent. The 7
 `IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`,
 `IStepConfiguration<TState>`) are a cross-product contract mirrored by
 exarchos's `strategos-api-mirror.test.ts`. They are baselined in
-`src/Strategos/PublicAPI/PublicAPI.Shipped.txt` and enforced by
+`src/Bifrost/PublicAPI/PublicAPI.Shipped.txt` and enforced by
 `Microsoft.CodeAnalysis.PublicApiAnalyzers` (RS0016/RS0017). When a builder
 signature changes, the CI gate fails closed with the message:
 
@@ -965,7 +1025,7 @@ object-with-two-endpoints that carries its own key and its own edge-attribute
 properties. A new analyzer diagnostic **`AONT209`** (error) fires on any residual
 edge-property authoring attempt and points to `Association<T>`.
 
-These types are not part of the `src/Strategos` builder PublicAPI baseline (which
+These types are not part of the `src/Bifrost` builder PublicAPI baseline (which
 is scoped to the 7 `Strategos.Builders` interfaces), so no `PublicAPI.*.txt`
 re-baseline is required. The ontology graph version hash changed: the `|EDGE|`
 framing was removed from `OntologyGraphHasher`, so cached graph versions will
@@ -1013,7 +1073,7 @@ remain registered but dormant (INV-5: ids are never reused).
   bulk edge ingestion (#115). The in-memory provider fulfils it with a per-request
   loop carrying the same eager-validation/self-loop/idempotency contract; the
   Npgsql provider throws `NotSupportedException` until #115 lands the batched DML.
-  These `Strategos.Ontology` types are not part of the `src/Strategos` builder
+  These `Strategos.Ontology` types are not part of the `src/Bifrost` builder
   PublicAPI baseline (scoped to the 7 `Strategos.Builders` interfaces), so no
   `PublicAPI.*.txt` re-baseline is required.
 - **R8 — pgvector iterative-scan knobs.** New `IterativeScanOptions` /
@@ -1110,7 +1170,7 @@ stream — no new mutation surface (INV-7).
     result carries `_meta` + `OutputSchema` (INV-3).
   - relate/unrelate stays gated through `OntologyActionTool` → `IActionDispatcher`; the
     read/traverse tools take no `IObjectSetWriter`. These ontology-MCP types are not part
-    of the `src/Strategos` builder PublicAPI baseline, so no `PublicAPI.*.txt` re-baseline
+    of the `src/Bifrost` builder PublicAPI baseline, so no `PublicAPI.*.txt` re-baseline
     is required.
 
 ### Changed
@@ -1124,7 +1184,7 @@ stream — no new mutation surface (INV-7).
   the configured provider and returns real rows. Every tool result still carries its
   `_meta` envelope and `OutputSchema` (INV-3). Hosts that called the tools previously
   saw only a stub echo; they must now register an `IObjectSetProvider` for the query
-  path. These hosting types are not part of the `src/Strategos` builder PublicAPI
+  path. These hosting types are not part of the `src/Bifrost` builder PublicAPI
   baseline, so no `PublicAPI.*.txt` re-baseline is required.
 
 ### Added — Fork-path step configuration (DR-17, #134)
@@ -1307,7 +1367,7 @@ var step = new AgentStepBuilder<DocumentState, DocumentAnalysis>()
     .Build(chatClient);
 ```
 
-See `src/Strategos.Agents/README.md` for the canonical example and
+See `src/Bifrost.Agents/README.md` for the canonical example and
 `docs/designs/2026-05-17-strategos-agents-meai-10-5.md` for the
 design rationale.
 

@@ -1,0 +1,34 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitStateV1.json",
+    "type": "object",
+    "properties": {
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The reference of the unit, `<feature>#<id>@<design version>`."
+        },
+        "state": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The lifecycle state."
+        },
+        "trigger": {
+            "$ref": "DesignUnitTriggerV1.json",
+            "description": "The ledger row that set the state."
+        },
+        "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the ledger row was written (UTC)."
+        }
+    },
+    "required": [
+        "reference",
+        "state",
+        "trigger",
+        "timestamp"
+    ],
+    "description": "The lifecycle state of one design unit (DR-3), and the ledger row that set\nit. Only a ledger row changes the state. The state says what Remit verified\nat settle and makes no claim about later commits.",
+    "additionalProperties": false
+}

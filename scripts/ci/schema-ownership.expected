@@ -1,0 +1,14 @@
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:                $"CREATE UNIQUE INDEX IF NOT EXISTS {QuoteIdentifier(keyIndexName)} "
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:            $"CREATE INDEX IF NOT EXISTS {QuoteIdentifier(indexName)} "
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:            $"CREATE INDEX IF NOT EXISTS {asOfNowIndex} "
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.Append($"CREATE INDEX IF NOT EXISTS {indexName} ON {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} USING {indexMethod} (embedding {opsClass})");
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {QuoteIdentifier(schema)}.{QuoteIdentifier(tableName)} (");
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {qSchema}.{QuoteIdentifier(junctionTableName)} (");
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:        sb.AppendLine($"CREATE TABLE IF NOT EXISTS {qSchema}.{QuoteIdentifier(tableName)} (");
+src/Bifrost.Ontology.Npgsql/Internal/SqlGenerator.cs:    /// matching the <c>CREATE TABLE IF NOT EXISTS</c> posture. INV-2: raw DDL only.
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}"."{table}" ADD CONSTRAINT "{name}" {check};
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}"."{table}" ENABLE ALWAYS TRIGGER "{name}"
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                ALTER TABLE "{schema}".occurrence ENABLE ROW LEVEL SECURITY
+src/Bifrost.Quartz/PortableScheduleHandoverInstaller.cs:                CREATE TRIGGER "{name}" BEFORE UPDATE OR DELETE ON "{schema}"."{table}"
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                ALTER TABLE {name} ENABLE ALWAYS TRIGGER strategos_quartz_epoch;
+src/Bifrost.Quartz/PostgresQuartzRecoveryFence.cs:                CREATE OR REPLACE TRIGGER strategos_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}

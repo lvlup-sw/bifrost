@@ -57,10 +57,10 @@ FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CONTRACTS_CSPROJ="$REPO_ROOT/src/Strategos.Contracts/Strategos.Contracts.csproj"
-IDENTITY_CSPROJ="$REPO_ROOT/src/Strategos.Identity.Abstractions/Strategos.Identity.Abstractions.csproj"
-CORE_CSPROJ="$REPO_ROOT/src/Strategos/Strategos.csproj"
-AGENTS_CSPROJ="$REPO_ROOT/src/Strategos.Agents/Strategos.Agents.csproj"
+CONTRACTS_CSPROJ="$REPO_ROOT/src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj"
+IDENTITY_CSPROJ="$REPO_ROOT/src/Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj"
+CORE_CSPROJ="$REPO_ROOT/src/Bifrost/Strategos.csproj"
+AGENTS_CSPROJ="$REPO_ROOT/src/Bifrost.Agents/Strategos.Agents.csproj"
 
 for project_path in "$CONTRACTS_CSPROJ" "$IDENTITY_CSPROJ" "$CORE_CSPROJ" "$AGENTS_CSPROJ"; do
   if [[ ! -f "$project_path" ]]; then
@@ -177,6 +177,7 @@ assert_dependency_version() {
 # keeps LevelUp.Strategos cleanup from matching sibling packages such as
 # LevelUp.Strategos.Agents.
 for package_id in \
+  'LevelUp.Bifrost.Contracts' \
   'LevelUp.Strategos.Contracts' \
   'LevelUp.Strategos.Identity.Abstractions' \
   'LevelUp.Strategos' \
@@ -187,6 +188,7 @@ done
 # Serialize MSBuild and disable shared build servers for every closure member;
 # the gate must be controlled by artifact/API correctness, not restore
 # scheduling. AgentsSmokeVersion is consumed only by Strategos.Agents.csproj.
+pack_project "$REPO_ROOT/contracts/Bifrost.Contracts.csproj" 'LevelUp.Bifrost.Contracts'
 pack_project "$CONTRACTS_CSPROJ" 'LevelUp.Strategos.Contracts'
 pack_project "$IDENTITY_CSPROJ" 'LevelUp.Strategos.Identity.Abstractions'
 pack_project "$CORE_CSPROJ" 'LevelUp.Strategos'
@@ -201,6 +203,8 @@ if ! CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Strategos.Contracts')" \
   exit 3
 fi
 
+BIFROST_CONTRACTS_NUPKG="$(find_exact_package 'LevelUp.Bifrost.Contracts')"
+BIFROST_CONTRACTS_VERSION="$(package_metadata_value "$BIFROST_CONTRACTS_NUPKG" version)"
 CONTRACTS_VERSION="$(package_metadata_value "$CONTRACTS_NUPKG" version)"
 IDENTITY_VERSION="$(package_metadata_value "$IDENTITY_NUPKG" version)"
 CORE_VERSION="$(package_metadata_value "$CORE_NUPKG" version)"
@@ -229,6 +233,8 @@ assert_exact_artifact 'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSI
 assert_exact_artifact 'LevelUp.Strategos' "$CORE_VERSION" "$CORE_NUPKG"
 assert_exact_artifact 'LevelUp.Strategos.Agents' "$AGENTS_VERSION" "$AGENTS_NUPKG"
 
+assert_exact_artifact 'LevelUp.Bifrost.Contracts' "$BIFROST_CONTRACTS_VERSION" "$BIFROST_CONTRACTS_NUPKG"
+assert_dependency_version "$CORE_NUPKG" 'LevelUp.Bifrost.Contracts' "$BIFROST_CONTRACTS_VERSION"
 assert_dependency_version "$CORE_NUPKG" 'LevelUp.Strategos.Contracts' "$CONTRACTS_VERSION"
 assert_dependency_version "$CORE_NUPKG" 'LevelUp.Strategos.Identity.Abstractions' "$IDENTITY_VERSION"
 assert_dependency_version "$AGENTS_NUPKG" 'LevelUp.Strategos' "$CORE_VERSION"

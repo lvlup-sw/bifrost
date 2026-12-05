@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Original Bifrost CI receipts use the earlier class roster and per-assembly line and branch floors.
+# Recheck a saved results directory with: dotnet run --project eng/Bifrost.Coverage -- coverage DIRECTORY
+# Check one saved run with: dotnet run --project eng/Bifrost.Coverage -- trx FILE
 # Build once, run every coverage test project, and gate merged line coverage.
 #
 # The gate counts exact Cobertura line counters over the Strategos shipping
@@ -12,12 +15,19 @@
 # starts a throwaway PostgreSQL server on 127.0.0.1 for the duration of the run.
 # That needs either PostgreSQL server binaries in the image (initdb, pg_ctl,
 # createdb), or root with apt-get and package network access, in which case it
-# installs the distribution's postgresql package first. As root the server runs
-# as the postgres user, because PostgreSQL refuses to run as root.
+# installs the distribution's PostgreSQL package first. The local server also
+# supplies an allocation database for the Durable and Quartz suites. When the
+# worker injects only its disposable behavioral database, both suites use it
+# unless given a separate allocation binding. The local setup starts a second
+# server for recovery when no independent control connection was supplied.
+# As root, the server runs as the postgres user.
 source "$(dirname "$0")/lib.sh"
 
+dotnet build eng/Bifrost.Coverage --configuration Release
+coverage_gate=(dotnet eng/Bifrost.Coverage/bin/Release/net10.0/Bifrost.Coverage.dll)
+
 THRESHOLD=80
-SOLUTION=strategos.slnx
+SOLUTION=bifrost.slnx
 ASSEMBLY_FILTERS='-*Tests;-JasperFx*;-Wolverine*;-Marten*;-Weasel*;-Npgsql*'
 PG_PORT=55432
 
@@ -25,22 +35,28 @@ PG_PORT=55432
 # shrink without a reviewed scripts/ci change. Benchmarks.Tests is out of scope
 # and Contracts.Tests runs in the contracts step.
 PROJECTS=(
-  tests/Strategos.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
-  tests/Strategos.Agents.Tests/Strategos.Agents.Tests.csproj
-  tests/Strategos.Architecture.Tests/Strategos.Architecture.Tests.csproj
-  tests/Strategos.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
-  tests/Strategos.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
-  tests/Strategos.Generators.Tests/Strategos.Generators.Tests.csproj
-  tests/Strategos.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj
-  tests/Strategos.Infrastructure.Tests/Strategos.Infrastructure.Tests.csproj
-  tests/Strategos.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj
-  tests/Strategos.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-  tests/Strategos.Ontology.MCP.Hosting.Tests/Strategos.Ontology.MCP.Hosting.Tests.csproj
-  tests/Strategos.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
-  tests/Strategos.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
-  tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj
-  tests/Strategos.Rag.Tests/Strategos.Rag.Tests.csproj
-  tests/Strategos.Tests/Strategos.Tests.csproj
+  tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj
+  tests/Bifrost.Agents.Mcp.Tests/Strategos.Agents.Mcp.Tests.csproj
+  tests/Bifrost.Agents.Tests/Strategos.Agents.Tests.csproj
+  tests/Bifrost.Architecture.Tests/Strategos.Architecture.Tests.csproj
+  tests/Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj
+  tests/Bifrost.Durable.Tests/Strategos.Durable.Tests.csproj
+  tests/Bifrost.EnumJson.SourceGeneration.Tests/Strategos.EnumJson.SourceGeneration.Tests.csproj
+  tests/Bifrost.Generators.Behavioral.Tests/Strategos.Generators.Behavioral.Tests.csproj
+  tests/Bifrost.Generators.Tests/Strategos.Generators.Tests.csproj
+  tests/Bifrost.Identity.Abstractions.Tests/Strategos.Identity.Abstractions.Tests.csproj
+  tests/Bifrost.Infrastructure.Tests/Strategos.Infrastructure.Tests.csproj
+  tests/Bifrost.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj
+  tests/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Hosting.Tests/Strategos.Ontology.MCP.Hosting.Tests.csproj
+  tests/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+  tests/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj
+  tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
+  tests/Bifrost.Quartz.Tests/Strategos.Quartz.Tests.csproj
+  tests/Bifrost.Rag.Tests/Strategos.Rag.Tests.csproj
+  tests/Bifrost.Services.Tests/Strategos.Services.Tests.csproj
+  tests/Bifrost.Testing.Tests/Strategos.Testing.Tests.csproj
+  tests/Bifrost.Tests/Strategos.Tests.csproj
 )
 
 check_roster() {
@@ -60,7 +76,7 @@ complete_solution() {
   local path
   while IFS= read -r path; do
     case "$path" in
-      samples/* | src/Strategos.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
+      samples/* | src/Bifrost.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
         return 0
         ;;
     esac
@@ -76,7 +92,10 @@ pg_bindir() {
 }
 
 start_postgres() {
-  [[ -n "${STRATEGOS_BEHAVIORAL_TEST_CONN:-}" ]] && return
+  if [[ -n "${STRATEGOS_BEHAVIORAL_TEST_CONN:-}" ]]; then
+    export STRATEGOS_ALLOCATION_TEST_CONN="${STRATEGOS_ALLOCATION_TEST_CONN:-$STRATEGOS_BEHAVIORAL_TEST_CONN}"
+    return
+  fi
 
   local bin
   bin=$(pg_bindir || true)
@@ -106,8 +125,26 @@ start_postgres() {
     -o "-c listen_addresses=127.0.0.1 -p $PG_PORT -k $PG_DIR" start >/dev/null
   PG_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$PG_DIR/data" -m fast stop)
   trap '"${PG_STOP[@]}" >/dev/null || true' EXIT
+
+  # A recovery witness must have a different PostgreSQL system identifier.
+  # Use a private socket so the second server needs no additional TCP port.
+  if [[ -z "${STRATEGOS_RECOVERY_CONTROL_TEST_CONN:-}" ]]; then
+    local witness="$PG_DIR/witness"
+    "${as_pg[@]}" mkdir "$witness"
+    "${as_pg[@]}" "$bin/initdb" -D "$witness/data" -U postgres --pwfile="$PG_DIR/password" \
+      --auth=scram-sha-256 -E UTF8 >/dev/null
+    "${as_pg[@]}" "$bin/pg_ctl" -D "$witness/data" -l "$witness/server.log" -w \
+      -o "-c listen_addresses='' -p $PG_PORT -k $witness" start >/dev/null
+    RECOVERY_STOP=("${as_pg[@]}" "$bin/pg_ctl" -D "$witness/data" -m fast stop)
+    trap '"${RECOVERY_STOP[@]}" >/dev/null || true; "${PG_STOP[@]}" >/dev/null || true' EXIT
+    export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=$witness;Port=$PG_PORT;Username=postgres;Password=$password;Database=postgres"
+  fi
   PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_behavioral
   export STRATEGOS_BEHAVIORAL_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=4;Database=strategos_behavioral"
+  if [[ -z "${STRATEGOS_ALLOCATION_TEST_CONN:-}" ]]; then
+    PGPASSWORD="$password" "$bin/createdb" -h 127.0.0.1 -p "$PG_PORT" -U postgres strategos_allocation
+    export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=$PG_PORT;Username=postgres;Password=$password;Maximum Pool Size=8;Database=strategos_allocation"
+  fi
 }
 
 reportgenerator() {
@@ -138,26 +175,28 @@ main() {
 
   start_postgres
 
-  local index project output allow_empty
+  local index project output allow_empty parallel
   for index in "${!PROJECTS[@]}"; do
     project=${PROJECTS[$index]}
     output=$(printf '%s/project-%02d' "$results" "$index")
     mkdir "$output"
     echo "--- Testing $project"
+    parallel=()
+    [[ "$project" == */Strategos.Durable.Tests.csproj ]] && parallel=(--maximum-parallel-tests 8)
     dotnet run --project "$project" -c Release --no-build --no-restore -- \
       --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
       --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
-      --report-trx --report-trx-filename tests.trx --results-directory "$output"
+      --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}"
     # Architecture tests contain no shipping code, so their report may be empty.
     allow_empty=()
     [[ "$project" == */Strategos.Architecture.Tests.csproj ]] && allow_empty=(--allow-empty)
-    python3 scripts/ci/coverage_gate.py project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+    "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
   done
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \
     -reporttypes:Cobertura -verbosity:Warning "-assemblyfilters:$ASSEMBLY_FILTERS"
-  python3 scripts/ci/coverage_gate.py merged "$results/Cobertura.xml" --threshold "$THRESHOLD"
+  "${coverage_gate[@]}" merged "$results/Cobertura.xml" --threshold "$THRESHOLD"
 }
 
 main "$@"

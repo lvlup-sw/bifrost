@@ -1,0 +1,5 @@
+{
+  "kind": "touches",
+  "from": "ask-step#T-04@2",
+  "to": "src/verbs/prepare/bind-knowledge.ts"
+}

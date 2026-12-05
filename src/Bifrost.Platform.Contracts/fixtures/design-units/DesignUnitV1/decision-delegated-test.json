@@ -1,0 +1,24 @@
+{
+  "kind": "decision",
+  "reference": "ask-step#D-3@2",
+  "feature": "ask-step",
+  "id": "D-3",
+  "designVersion": 2,
+  "title": "Where does the receipt name the decisions that did not fit?",
+  "text": "A task holds at most 16 decisions. The receipt names each one that did not fit.",
+  "digest": "sha256:624eebec2457f6356bf66545fbe2f82143f4c253a34ba71e2041e981276e2afe",
+  "status": "delegated",
+  "question": "Where does the receipt name the decisions that did not fit?",
+  "default": "A list on the receipt",
+  "appliesTo": [
+    "ask-step#T-04@2"
+  ],
+  "round": 2,
+  "supersedes": [
+    "plan-receipts#D-7@3"
+  ],
+  "check": {
+    "kind": "test",
+    "path": "tests/verbs/prepare/receipt-overflow.test.ts"
+  }
+}

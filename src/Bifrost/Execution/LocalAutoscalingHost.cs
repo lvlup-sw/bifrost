@@ -1,0 +1,58 @@
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+
+namespace Strategos.Execution;
+
+internal sealed partial class LocalAutoscalingHost(LocalDispatcher dispatcher, IReadOnlyList<(string Pool, TimeSpan Interval)> plans,
+    TimeProvider clock, ILogger<LocalAutoscalingHost> logger) : IHostedService, IAsyncDisposable
+{
+    private readonly Lock gate = new();
+    private readonly List<ITimer> timers = [];
+    private Task? stopped;
+
+    public Task StartAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (this.gate)
+        {
+            if (this.stopped is not null || this.timers.Count != 0)
+            {
+                throw new InvalidOperationException("The local autoscaling host can start only once.");
+            }
+
+            foreach (var (pool, interval) in plans)
+            {
+                this.timers.Add(clock.CreateTimer(_ => this.Evaluate(pool), null, interval, interval));
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => this.StopTimers().WaitAsync(cancellationToken);
+
+    public ValueTask DisposeAsync() => new(this.StopTimers());
+
+    private void Evaluate(string pool)
+    {
+        try
+        {
+            dispatcher.EvaluatePoolAutoscaling(pool);
+        }
+        catch (Exception error)
+        {
+            LogEvaluationFailure(logger, pool, error);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Local autoscaling will retry pool {Pool} at the next evaluation")]
+    private static partial void LogEvaluationFailure(ILogger logger, string pool, Exception error);
+
+    private Task StopTimers()
+    {
+        lock (this.gate)
+        {
+            return this.stopped ??= Task.WhenAll(this.timers.Select(timer => timer.DisposeAsync().AsTask()));
+        }
+    }
+}

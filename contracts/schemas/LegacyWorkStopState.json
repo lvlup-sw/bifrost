@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopState.json",
+  "type": "string",
+  "enum": [
+    "Cancelled",
+    "NeedsReview"
+  ],
+  "description": "The terminal or review disposition of a committed historical stop audit."
+}

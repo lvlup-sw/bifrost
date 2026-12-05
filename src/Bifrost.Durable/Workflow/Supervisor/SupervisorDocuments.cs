@@ -1,0 +1,68 @@
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Effects;
+using Strategos.Durable.Workflow.Recovery;
+using Strategos.Execution;
+
+namespace Strategos.Durable.Workflow.Supervisor;
+
+internal enum SupervisorLaunchPhase
+{
+    Reserved,
+    ExternalWait,
+    Closed,
+}
+
+internal sealed record WorkflowSupervisorLaunch(
+    Guid Id, Guid WorkId, string Budget, int Number, IsolatedWorkerRequest Request, SupervisorLaunchPhase Phase,
+    int MaxAttempts, TimeSpan RetryDelay, DateTimeOffset? WaitUntil = null, DateTimeOffset? RetryAt = null,
+    long? ActualSpend = null, AllocationOutcomeKind? Outcome = null, string? Reason = null,
+    WorkerResultArtifact? Artifact = null, string? ResultJson = null, WorkflowEffectIntent? CompensableEffect = null,
+    WorkerInferenceCandidate? InferenceCandidate = null, bool RequiresInferenceEvidence = false,
+    RecoveryArtifactRegistration? ArtifactRegistration = null, DateTimeOffset? ReservedAt = null, DateTimeOffset? ClosedAt = null,
+    bool EffectFreePlan = false, WorkflowEffectIntent? PinnedExternalEffect = null, string? WaitReason = null,
+    DateTimeOffset? RecheckAt = null, long WaitCount = 0, DateTimeOffset? InheritedWaitUntil = null)
+{
+    public Guid? YieldedLease { get; init; }
+
+    public bool DependencyHistoryFromFirstLaunch { get; init; }
+
+    public long DependencyRevision { get; init; }
+
+    public string? DependencyKey { get; init; }
+
+    public bool ReleaseDependencyWhileParked { get; init; }
+
+    public bool DependencyHeld { get; init; }
+
+    public Guid? DependencyWakeLease { get; init; }
+
+    public DateTimeOffset? DependencyWakeUntil { get; init; }
+
+    internal DateTimeOffset? ExternalDeadline => WaitUntil < InheritedWaitUntil ? WaitUntil : InheritedWaitUntil ?? WaitUntil;
+}
+
+internal sealed record WorkflowSupervisorBudget(
+    string Id, SupervisorLimits Limits, int Cpu = 0, int Providers = 0, int Waits = 0, long Spend = 0);
+
+internal sealed record WorkflowDependencyBucket(string Id, DurableDependencyQuota Quota, decimal Tokens, DateTimeOffset RefilledAt)
+{
+    public bool OperatorAdjusted { get; init; }
+
+    internal decimal TokensAt(DateTimeOffset now)
+    {
+        var elapsed = Math.Max(0, (now - RefilledAt).Ticks) / (decimal)TimeSpan.TicksPerSecond;
+        return elapsed == 0 ? Tokens : Quota.StartsPerSecond >= (Quota.Burst - Tokens) / elapsed
+            ? Quota.Burst : Tokens + elapsed * Quota.StartsPerSecond;
+    }
+
+    internal void RequireQuota(DurableDependencyQuota configured)
+    {
+        if (Quota != configured)
+        {
+            throw new InvalidOperationException("The shared dependency already has different pinned limits.");
+        }
+    }
+}
+
+internal sealed record WorkflowDependencyTransition(string Id, Guid WorkId, long Revision, int Launch,
+    DateTimeOffset RecordedAt, SupervisorLaunchPhase Phase, bool Retired, bool PermitHeld, long WaitCount);

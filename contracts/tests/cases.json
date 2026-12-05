@@ -1,0 +1,974 @@
+[
+  {
+    "name": "named job",
+    "contract": "JobKeyV1",
+    "valid": true,
+    "json": "{\"service\":\"order-export\",\"job\":\"send\",\"version\":1}"
+  },
+  {
+    "name": "job submit",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "retained receipt",
+    "contract": "ReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "immutable artifact",
+    "contract": "ArtifactRefV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "committed outcome",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "review has no worker result",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"reviewRequired\",\"effectId\":\"sink-1\"}"
+  },
+  {
+    "name": "worker binding",
+    "contract": "RoleBindingV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "opaque null input",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":null,\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "present opaque null result",
+    "contract": "JobResultV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":null,\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "maximum sequence",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":9007199254740991,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "maximum identifier length",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "location length counts Unicode characters",
+    "contract": "ArtifactRefV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"location\":\"🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂🙂\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "role enum",
+    "contract": "HostRoleV1",
+    "valid": true,
+    "json": "\"dispatcher\""
+  },
+  {
+    "name": "outcome enum",
+    "contract": "OutcomeKindV1",
+    "valid": true,
+    "json": "\"reviewRequired\""
+  },
+  {
+    "name": "integral JSON decimal and exponent",
+    "contract": "JobRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1.0,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1.00},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1e0,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "wrong schema version",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "schema version as string",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":\"1\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "null job key",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":null,\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "unknown envelope field",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\",\"extra\":false}"
+  },
+  {
+    "name": "unknown nested job field",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1,\"unknown\":true},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "wrong casing for tenant member",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\",\"TenantId\":\"tenant-1\"}"
+  },
+  {
+    "name": "identifier contains whitespace",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders west\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier contains a trailing newline",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders\\n\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier exceeds maximum length",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "identifier starts with punctuation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"-west\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "unsafe generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":9007199254740992,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "non-integer generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1.25,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "nonpositive generation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":0,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "numeric timestamp",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":1835439009}"
+  },
+  {
+    "name": "valid ISO date-time offset but wrong wire representation",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T13:10:09+01:00\"}"
+  },
+  {
+    "name": "UTC offset written as digits",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09+00:00\"}"
+  },
+  {
+    "name": "lowercase UTC designator",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09z\"}"
+  },
+  {
+    "name": "calendar-invalid day",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2027-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "calendar range excludes a zero year",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"0000-01-01T00:00:00Z\"}"
+  },
+  {
+    "name": "day exceeds calendar month length",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-04-31T12:10:09Z\"}"
+  },
+  {
+    "name": "unrepresentable sub-tick precision",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:09.12345678Z\"}"
+  },
+  {
+    "name": "deployed tick format disallows leap seconds",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3],\"filter\":null},\"admissionDeadline\":\"2028-02-29T12:10:60Z\"}"
+  },
+  {
+    "name": "missing input",
+    "contract": "JobRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"generation\":1,\"inputSchema\":\"order.export.v1\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"}"
+  },
+  {
+    "name": "null optional effect identity",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"reviewRequired\",\"effectId\":null}"
+  },
+  {
+    "name": "stringified outcome revision",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":\"2\",\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "unknown outcome literal",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"timeout\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "numeric outcome enum",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":0,\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "result without its schema ID",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "schema ID without present result",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"artifact\":{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "wrong nested artifact schema version",
+    "contract": "JobResultV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"workId\":\"work-1\",\"generation\":1,\"outcomeRevision\":2,\"outcome\":\"succeeded\",\"resultSchema\":\"order.export.result.v1\",\"result\":{\"count\":2},\"artifact\":{\"schemaVersion\":2,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":100},\"effectId\":\"sink-1\",\"attemptId\":\"attempt-1\"}"
+  },
+  {
+    "name": "noncanonical SHA256",
+    "contract": "ArtifactRefV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"mediaType\":\"text/csv\",\"length\":100}"
+  },
+  {
+    "name": "unknown role",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"supervisor\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "negative artifact length",
+    "contract": "ArtifactRefV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"location\":\"private/orders/export-01.csv\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mediaType\":\"text/csv\",\"length\":-1}"
+  },
+  {
+    "name": "deployment settings cannot be included",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\",\"endpoint\":\"https://example.invalid\"}"
+  },
+  {
+    "name": "absent optional job role binding",
+    "contract": "RoleBindingV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "explicit null optional job role binding",
+    "contract": "RoleBindingV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"role\":\"worker\",\"bindingId\":\"send.run\",\"job\":null,\"inputSchema\":\"order.export.v1\",\"outputSchema\":\"order.export.result.v1\"}"
+  },
+  {
+    "name": "typed operation collision",
+    "contract": "DispatchConflictV2",
+    "valid": true,
+    "json": "{\"schemaVersion\":2,\"kind\":\"operationKeyCollision\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  },
+  {
+    "name": "unrecognized collision classification",
+    "contract": "DispatchConflictV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"kind\":\"serviceUnavailable\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  },
+  {
+    "name": "legacy revision on collision envelope",
+    "contract": "DispatchConflictV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"kind\":\"operationKeyCollision\",\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-02\",\"operationKey\":\"orders:west-01\",\"generation\":1}"
+  },
+  {
+    "name": "status while work is admitted",
+    "contract": "JobStatusV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"state\":\"pending\",\"revision\":0}"
+  },
+  {
+    "name": "status at a committed outcome",
+    "contract": "JobStatusV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"state\":\"succeeded\",\"revision\":2}"
+  },
+  {
+    "name": "invalid status outcome name",
+    "contract": "JobStatusV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"state\":\"complete\",\"revision\":1}"
+  },
+  {
+    "name": "committed outcome history page",
+    "contract": "JobOutcomeHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"revision\":1,\"outcome\":\"reviewRequired\",\"recordedAt\":\"2028-02-29T12:03:09Z\"}],\"nextAfter\":1}"
+  },
+  {
+    "name": "empty retained outcome history",
+    "contract": "JobOutcomeHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[]}"
+  },
+  {
+    "name": "outcome history refuses internal lease fields",
+    "contract": "JobOutcomeHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"revision\":1,\"outcome\":\"reviewRequired\",\"recordedAt\":\"2028-02-29T12:03:09Z\",\"leaseId\":\"overshared\"}],\"nextAfter\":1}"
+  },
+  {
+    "name": "outcome history requires an array",
+    "contract": "JobOutcomeHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":{\"revision\":1,\"outcome\":\"reviewRequired\",\"recordedAt\":\"2028-02-29T12:03:09Z\"},\"nextAfter\":1}"
+  },
+  {
+    "name": "tracked attempt history page",
+    "contract": "JobAttemptHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\"}]}"
+  },
+  {
+    "name": "attempt history refuses fence details",
+    "contract": "JobAttemptHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":1,\"attempt\":1,\"kind\":\"claimed\",\"recordedAt\":\"2028-02-29T12:03:09Z\",\"leaseId\":\"private\"}]}"
+  },
+  {
+    "name": "exact scope search",
+    "contract": "JobScopeSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "scope search requires a scope",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "scope search rejects nonportable continuation",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AA==\"}"
+  },
+  {
+    "name": "scope search rejects oversized page limit",
+    "contract": "JobScopeSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"scope\":\"invoice:batch-a\",\"generation\":1,\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":101,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "empty scope search results",
+    "contract": "JobScopeSearchPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"items\":[]}"
+  },
+  {
+    "name": "scope search results conceal nonportable anchors",
+    "contract": "JobScopeSearchPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
+  },
+  {
+    "name": "physical pool search",
+    "contract": "JobPoolSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "pool search requires a physical pool",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "pool search rejects target tenant override",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AB_pc-4\",\"targetTenantId\":\"tenant-2\"}"
+  },
+  {
+    "name": "pool search rejects invalid continuation",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":25,\"cursor\":\"AA==\"}"
+  },
+  {
+    "name": "pool search rejects oversized limits",
+    "contract": "JobPoolSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"physicalPool\":\"producer-v2\",\"admittedFrom\":\"2028-02-29T12:00:00Z\",\"admittedBefore\":\"2028-02-29T12:10:00Z\",\"limit\":101,\"cursor\":\"AB_pc-4\"}"
+  },
+  {
+    "name": "empty physical pool results",
+    "contract": "JobPoolSearchPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"physicalPool\":\"producer-v2\",\"items\":[]}"
+  },
+  {
+    "name": "pool search page excludes raw work anchors",
+    "contract": "JobPoolSearchPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"physicalPool\":\"producer-v2\",\"items\":[],\"nextAfterWorkId\":\"440313c6f63a4a45b3f3f95a2b73715f\"}"
+  },
+  {
+    "name": "attempt completion correlates its committed outcome",
+    "contract": "JobAttemptHistoryV2",
+    "valid": true,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "attempt completion excludes lease tokens",
+    "contract": "JobAttemptHistoryV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\",\"leaseToken\":\"not-public\"}]}"
+  },
+  {
+    "name": "attempt completion requires a positive outcome revision",
+    "contract": "JobAttemptHistoryV2",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":0,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "old attempt contract excludes completion entries",
+    "contract": "JobAttemptHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"sequence\":4,\"attempt\":2,\"kind\":\"finished\",\"outcomeRevision\":1,\"recordedAt\":\"2028-02-29T12:06:00Z\"}]}"
+  },
+  {
+    "name": "exact work action audit",
+    "contract": "JobActionAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}"
+  },
+  {
+    "name": "work action audit can omit the reason",
+    "contract": "JobActionAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}"
+  },
+  {
+    "name": "work action audit excludes internal decision evidence",
+    "contract": "JobActionAuditV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\",\"evidence\":\"internal artifact key\"}"
+  },
+  {
+    "name": "work action audit excludes lease credentials",
+    "contract": "JobActionAuditV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\",\"leaseId\":\"hidden-fence\"}"
+  },
+  {
+    "name": "historic supervisor retry can omit both timestamps",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":1,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\"}]}"
+  },
+  {
+    "name": "supervisor history excludes the provider evidence",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":1,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\",\"providerEvidence\":\"private\"}]}"
+  },
+  {
+    "name": "supervisor launch number is positive",
+    "contract": "JobWorkerLaunchHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"f473a85c20fa4633ab9bcff90421548c\",\"number\":0,\"state\":\"closed\",\"outcome\":\"failed\",\"retryAt\":\"2028-02-29T12:06:08Z\"}]}"
+  },
+  {
+    "name": "authorized rerun lineage uses dashed payload IDs",
+    "contract": "JobRerunLineageWireV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"rootWorkId\":\"c9e1f4f9-9e14-4cca-bc83-e43d67b4d3b8\"}"
+  },
+  {
+    "name": "first rerun parent is also its root",
+    "contract": "JobRerunLineageWireV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"rootWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}"
+  },
+  {
+    "name": "rerun lineage rejects compact route IDs in a payload",
+    "contract": "JobRerunLineageWireV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"workId\":\"9c955bafda70469a8183ea5bf9000e89\",\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"rootWorkId\":\"c9e1f4f9-9e14-4cca-bc83-e43d67b4d3b8\"}"
+  },
+  {
+    "name": "rerun lineage rejects omitted root",
+    "contract": "JobRerunLineageWireV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}"
+  },
+  {
+    "name": "rerun lineage rejects unsupported schema versions",
+    "contract": "JobRerunLineageWireV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"rootWorkId\":\"c9e1f4f9-9e14-4cca-bc83-e43d67b4d3b8\"}"
+  },
+  {
+    "name": "authorized rerun command",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": true,
+    "json": "{\"expectedRevision\":1,\"reason\":\"Verified effect-free.\"}"
+  },
+  {
+    "name": "effect-free rerun leaves room for its safe next revision",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": true,
+    "json": "{\"expectedRevision\":9007199254740990,\"reason\":\"Verified effect-free.\"}"
+  },
+  {
+    "name": "effect-free rerun rejects an unsafe next revision",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": false,
+    "json": "{\"expectedRevision\":9007199254740991,\"reason\":\"Verified effect-free.\"}"
+  },
+  {
+    "name": "effect-free rerun rejects an unsafe expected revision",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": false,
+    "json": "{\"expectedRevision\":9007199254740993,\"reason\":\"Verified effect-free.\"}"
+  },
+  {
+    "name": "effect-free rerun rejects a missing reason",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": false,
+    "json": "{\"expectedRevision\":1}"
+  },
+  {
+    "name": "effect-free rerun rejects client-invented authority",
+    "contract": "JobEffectFreeRerunRequestWireV1",
+    "valid": false,
+    "json": "{\"expectedRevision\":1,\"reason\":\"Verified effect-free.\",\"actor\":\"invented\"}"
+  },
+  {
+    "name": "committed effect-free rerun receipt",
+    "contract": "JobEffectFreeRerunReceiptWireV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"childWorkId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"decisionId\":\"13afc79a-fbdb-406a-97fe-61cd6ce3c770\",\"committedParentRevision\":2}"
+  },
+  {
+    "name": "effect-free rerun receipt rejects a zero decision UUID",
+    "contract": "JobEffectFreeRerunReceiptWireV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"childWorkId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"decisionId\":\"00000000-0000-0000-0000-000000000000\",\"committedParentRevision\":2}"
+  },
+  {
+    "name": "effect-free rerun receipt excludes private effect evidence",
+    "contract": "JobEffectFreeRerunReceiptWireV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"parentWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\",\"childWorkId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"decisionId\":\"13afc79a-fbdb-406a-97fe-61cd6ce3c770\",\"committedParentRevision\":2,\"evidence\":\"private\"}"
+  },
+  {
+    "name": "legacy retained status uses original casing and flags",
+    "contract": "LegacyWorkStatusV2",
+    "valid": true,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
+  },
+  {
+    "name": "legacy status rejects numeric cancellation",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":1,\"revision\":1}"
+  },
+  {
+    "name": "legacy status rejects typed outcome vocabulary",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"reviewRequired\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1}"
+  },
+  {
+    "name": "legacy status excludes internal effect identifiers",
+    "contract": "LegacyWorkStatusV2",
+    "valid": false,
+    "json": "{\"workId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"state\":\"NeedsReview\",\"attempts\":1,\"acceptedAt\":\"2028-02-29T12:00:09Z\",\"jobType\":\"send-invoice\",\"cancellationRequested\":true,\"revision\":1,\"providerEvidence\":\"internal\"}"
+  },
+  {
+    "name": "legacy recorded stop audit preserves the original action",
+    "contract": "LegacyWorkStopAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy recorded stop audit can require review",
+    "contract": "LegacyWorkStopAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"NeedsReview\"}}"
+  },
+  {
+    "name": "legacy stop audit excludes unmapped action kinds",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"ResolveReview\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy stop audit excludes internal evidence",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\",\"evidence\":\"internal\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy committed stop audit excludes unsuccessful receipts",
+    "contract": "LegacyWorkStopAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"No longer needed.\"},\"receipt\":{\"outcome\":\"Conflict\",\"revision\":1,\"state\":\"Cancelled\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit retains expected revision and child",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": true,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit refuses stop action",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Cancel\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit requires child work",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\"}}"
+  },
+  {
+    "name": "legacy effect-free rerun audit excludes effect evidence",
+    "contract": "LegacyWorkRerunAudit",
+    "valid": false,
+    "json": "{\"actor\":\"operator\",\"action\":{\"actionId\":\"9c955baf-da70-469a-8183-ea5bf9000e89\",\"kind\":\"Rerun\",\"reason\":\"Verified effect-free.\",\"expectedRevision\":1,\"evidence\":\"private\"},\"receipt\":{\"outcome\":\"Applied\",\"revision\":2,\"state\":\"Failed\",\"childWorkId\":\"6edf0db2-f7b6-43a8-9e9a-afa21fc67b21\"}}"
+  },
+  {
+    "name": "tenant admission counts span reservations and retained work",
+    "contract": "JobTenantCountsV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
+  },
+  {
+    "name": "tenant census distinguishes delayed and due work",
+    "contract": "JobTenantCountsV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0,\"waiting\":2,\"retryScheduled\":3,\"retryDue\":1,\"unclassified\":0}"
+  },
+  {
+    "name": "tenant census rejects negative waiting count",
+    "contract": "JobTenantCountsV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0,\"waiting\":-1}"
+  },
+  {
+    "name": "tenant admission counts reject a negative reservation",
+    "contract": "JobTenantCountsV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"test\",\"job\":\"one\",\"version\":1},\"tenantId\":\"a\",\"physicalPool\":\"pool\",\"reservedPending\":-1,\"admittedPending\":0,\"running\":1,\"reviewRequired\":1,\"succeeded\":3,\"failed\":0,\"cancelled\":0,\"superseded\":0}"
+  },
+  {
+    "name": "original portable wait",
+    "contract": "ArchivedWorkHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_reports\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"workRevision\":5,\"historyExpired\":false,\"events\":[{\"revision\":3,\"kind\":20,\"recordedAt\":\"2028-02-29T12:00:00Z\",\"attempts\":2,\"state\":7,\"external\":{\"failures\":1,\"waits\":2,\"permitHeld\":true,\"reason\":\"processing\"}}]}"
+  },
+  {
+    "name": "invalid original revision",
+    "contract": "ArchivedWorkHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_reports\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"workRevision\":0,\"historyExpired\":false,\"events\":[{\"revision\":3,\"kind\":20,\"recordedAt\":\"2028-02-29T12:00:00Z\",\"attempts\":2,\"state\":7,\"external\":{\"failures\":1,\"waits\":2,\"permitHeld\":true,\"reason\":\"processing\"}}]}"
+  },
+  {
+    "name": "original vendor action",
+    "contract": "ArchivedWorkActionV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"actionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"kind\":1,\"actor\":\"operator\",\"reason\":\"settled\",\"state\":3,\"resultingRevision\":3}"
+  },
+  {
+    "name": "invalid original action id",
+    "contract": "ArchivedWorkActionV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"actionId\":\"different\",\"kind\":1,\"actor\":\"operator\",\"reason\":\"settled\",\"state\":3,\"resultingRevision\":3}"
+  },
+  {
+    "name": "original pool discovery",
+    "contract": "ArchivedWorkSearchV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"acceptedFrom\":\"2028-02-29T12:00:00Z\",\"acceptedBefore\":\"2028-02-29T13:00:00Z\",\"limit\":5,\"state\":7,\"workClass\":2,\"jobType\":\"render\"}"
+  },
+  {
+    "name": "negative original page limit",
+    "contract": "ArchivedWorkSearchV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"acceptedFrom\":\"2028-02-29T12:00:00Z\",\"acceptedBefore\":\"2028-02-29T13:00:00Z\",\"limit\":-1,\"state\":7,\"workClass\":2,\"jobType\":\"render\"}"
+  },
+  {
+    "name": "original pool page",
+    "contract": "ArchivedWorkPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_v3_polls\",\"tenant\":\"tenant-a\",\"pool\":\"pdf\",\"items\":[{\"workId\":\"7fd55bb1-96e7-47e6-83ea-c65e4476dbea\",\"acceptedAt\":\"2028-02-29T12:05:00Z\",\"state\":7,\"workClass\":2,\"jobType\":\"render\",\"revision\":3}]}"
+  },
+  {
+    "name": "effect review with typed result",
+    "contract": "EffectReviewCommandV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"expectedCaseRevision\":1,\"reason\":\"checked\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"completion\":{\"resolution\":\"confirmResult\",\"expectedWorkRevision\":1,\"resultSchema\":\"invoice.v1\",\"result\":{\"amount\":3}}}"
+  },
+  {
+    "name": "effect review schema missing result",
+    "contract": "EffectReviewCommandV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"expectedCaseRevision\":1,\"reason\":\"checked\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"completion\":{\"resolution\":\"confirmResult\",\"expectedWorkRevision\":1,\"resultSchema\":\"invoice.v1\"}}"
+  },
+  {
+    "name": "effect decision receipt",
+    "contract": "EffectReviewReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"tenant\":\"tenant-a\",\"job\":{\"service\":\"export\",\"job\":\"invoice\",\"version\":1},\"workId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"decisionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseRevision\":2,\"workRevision\":2}"
+  },
+  {
+    "name": "effect decision audit",
+    "contract": "EffectReviewAuditV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"tenant\":\"tenant-a\",\"job\":{\"service\":\"export\",\"job\":\"invoice\",\"version\":1},\"workId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"decisionId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"caseRevision\":2,\"workRevision\":2},\"actor\":\"operator\",\"reason\":\"confirmed\",\"observation\":{\"kind\":\"applied\",\"evidence\":\"receipt\"},\"recordedAt\":\"2028-02-29T13:00:00Z\"}"
+  },
+  {
+    "name": "external wait history",
+    "contract": "JobExternalWaitHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"number\":1,\"reason\":\"renderer busy\",\"observations\":17,\"deadline\":\"2028-02-29T13:00:00Z\",\"closed\":false,\"recheckAt\":\"2028-02-29T12:30:00Z\"}]}"
+  },
+  {
+    "name": "external wait has at least one observation",
+    "contract": "JobExternalWaitHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"entries\":[{\"launchId\":\"2f72490b-82eb-4615-8d06-36d7140c710b\",\"number\":1,\"reason\":\"renderer busy\",\"observations\":0,\"deadline\":\"2028-02-29T13:00:00Z\",\"closed\":false,\"recheckAt\":\"2028-02-29T12:30:00Z\"}]}"
+  },
+  {
+    "name": "standalone start with no existing visit",
+    "contract": "JobStartV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\",\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3]}}"
+  },
+  {
+    "name": "standalone start requires stable delivery key",
+    "contract": "JobStartV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"\",\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3]}}"
+  },
+  {
+    "name": "standalone start rejects caller supplied tenant",
+    "contract": "JobStartV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\",\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3]},\"tenantId\":\"foreign\"}"
+  },
+  {
+    "name": "standalone start rejects caller supplied issuance",
+    "contract": "JobStartV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\",\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3]},\"invocationId\":\"old-visit\"}"
+  },
+  {
+    "name": "standalone start requires version one",
+    "contract": "JobStartV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\",\"inputSchema\":\"order.export.v1\",\"input\":{\"ids\":[1,3]}}"
+  },
+  {
+    "name": "standalone receipt recovery after lost response",
+    "contract": "JobStartKeyV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"deliveryKey\":\"delivery-1\"}"
+  },
+  {
+    "name": "read local receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"00:00:06\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "read maximum durable receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":true,\"receiptRetention\":\"10675199.02:48:05.4775807\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "reject negative receipt horizon",
+    "contract": "JobCapabilitiesV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"-00:00:06\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "reject clock overflow",
+    "contract": "JobCapabilitiesV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"durable\":false,\"receiptRetention\":\"00:99:00\",\"dependencyLimits\":false,\"externalWait\":false,\"scheduling\":false,\"management\":false}"
+  },
+  {
+    "name": "retained permit transition",
+    "contract": "JobDependencyHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"permitHeld\":false,\"recordedFromFirstLaunch\":true,\"entries\":[{\"revision\":1,\"launch\":1,\"recordedAt\":\"2028-02-29T12:00:09.1234567Z\",\"state\":\"externalWait\",\"permitHeld\":true,\"waitCount\":1}]}"
+  },
+  {
+    "name": "dependency history rejects an unrecognized wire revision",
+    "contract": "JobDependencyHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":2,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"permitHeld\":false,\"recordedFromFirstLaunch\":true,\"entries\":[{\"revision\":1,\"launch\":1,\"recordedAt\":\"2028-02-29T12:00:09.1234567Z\",\"state\":\"externalWait\",\"permitHeld\":true,\"waitCount\":1}]}"
+  },
+  {
+    "name": "unified native work revision",
+    "contract": "JobWorkHistoryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"recordedFromAdmission\":true,\"entries\":[{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"state\":\"pending\",\"failureCount\":0}]}"
+  },
+  {
+    "name": "reject negative failure count",
+    "contract": "JobWorkHistoryV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"recordedFromAdmission\":true,\"entries\":[{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"state\":\"pending\",\"failureCount\":-1}]}"
+  },
+  {
+    "name": "native work transition",
+    "contract": "JobWorkHistoryEntryV1",
+    "valid": true,
+    "json": "{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"attempts\":0}"
+  },
+  {
+    "name": "invalid native work revision",
+    "contract": "JobWorkHistoryEntryV1",
+    "valid": false,
+    "json": "{\"revision\":1,\"kind\":\"admitted\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"attempts\":-1}"
+  },
+  {
+    "name": "guarded calendar trigger",
+    "contract": "ScheduleOperatorRequestV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"trigger\",\"expectedGeneration\":1,\"expectedRevision\":0,\"requestId\":\"click\"}"
+  },
+  {
+    "name": "schedule actor cannot be injected in wire command",
+    "contract": "ScheduleOperatorRequestV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"trigger\",\"expectedGeneration\":1,\"expectedRevision\":0,\"requestId\":\"click\",\"actor\":\"admin\"}"
+  },
+  {
+    "name": "committed schedule change",
+    "contract": "ScheduleChangeV1",
+    "valid": true,
+    "json": "{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":0,\"occurrenceId\":\"original\"}"
+  },
+  {
+    "name": "invalid schedule change revision",
+    "contract": "ScheduleChangeV1",
+    "valid": false,
+    "json": "{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":-1,\"occurrenceId\":\"original\"}"
+  },
+  {
+    "name": "scoped calendar change page",
+    "contract": "ScheduleOperatorReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"delivery\",\"tenant\":\"blue\",\"schedule\":\"night\",\"action\":\"history\",\"outcome\":\"Found\",\"through\":1,\"changes\":[{\"sequence\":1,\"kind\":\"Triggered\",\"recordedAt\":\"2030-01-01T00:00:00Z\",\"generation\":1,\"revision\":0,\"occurrenceId\":\"original\"}]}"
+  },
+  {
+    "name": "invalid scheduled action",
+    "contract": "ScheduleOperatorActionV1",
+    "valid": false,
+    "json": "\"enableEverything\""
+  },
+  {
+    "name": "supported calendar action",
+    "contract": "ScheduleOperatorActionV1",
+    "valid": true,
+    "json": "\"replace\""
+  },
+  {
+    "name": "approved imported stop receipt",
+    "contract": "ImportedWorkStopReceiptV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-1\",\"pool\":\"p\",\"workId\":\"22222222-2222-4222-8222-222222222222\",\"sourceRevision\":1,\"audit\":{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}}"
+  },
+  {
+    "name": "zero imported source revision",
+    "contract": "ImportedWorkStopReceiptV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"sourceSchema\":\"bifrost_durable\",\"tenant\":\"tenant-1\",\"pool\":\"p\",\"workId\":\"22222222-2222-4222-8222-222222222222\",\"sourceRevision\":0,\"audit\":{\"schemaVersion\":1,\"receipt\":{\"schemaVersion\":1,\"job\":{\"service\":\"order-export\",\"job\":\"send\",\"version\":1},\"tenantId\":\"tenant-1\",\"invocationId\":\"visit-0001\",\"operationKey\":\"orders:west-01\",\"workId\":\"work-1\",\"generation\":1,\"acceptedAt\":\"2028-02-29T12:00:09.1234567Z\",\"admissionDeadline\":\"2028-02-29T12:10:09Z\"},\"decisionId\":\"77d418e686a34f73bafbacf5c8dede5d\",\"actor\":\"operator\",\"decisionReason\":\"Reconciled.\",\"expectedRevision\":1,\"committedRevision\":2,\"outcome\":\"succeeded\",\"recordedAt\":\"2028-02-29T12:05:00Z\"}}"
+  },
+  {
+    "name": "schedule interval cadence",
+    "contract": "ScheduleCadenceV1",
+    "valid": true,
+    "json": "{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"}"
+  },
+  {
+    "name": "schedule descriptor",
+    "contract": "ScheduleDescriptorV1",
+    "valid": true,
+    "json": "{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":0}"
+  },
+  {
+    "name": "schedule discovery lookup",
+    "contract": "ScheduleDiscoveryQueryV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"name\":\"alpha\"}"
+  },
+  {
+    "name": "schedule discovery page",
+    "contract": "ScheduleDiscoveryPageV1",
+    "valid": true,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"items\":[{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":0}]}"
+  },
+  {
+    "name": "schedule discovery invalid revision",
+    "contract": "ScheduleDescriptorV1",
+    "valid": false,
+    "json": "{\"name\":\"alpha\",\"state\":\"Running\",\"cadence\":{\"kind\":\"Interval\",\"timeZone\":\"UTC\",\"interval\":\"00:00:01.0010000\",\"jitterFraction\":\"0.1\",\"minimumSpacing\":\"00:00:00.1000000\"},\"isRunning\":true,\"generation\":1,\"revision\":-1}"
+  },
+  {
+    "name": "schedule discovery invalid items",
+    "contract": "ScheduleDiscoveryPageV1",
+    "valid": false,
+    "json": "{\"schemaVersion\":1,\"service\":\"demo\",\"tenant\":\"owner\",\"items\":{}}"
+  }
+]

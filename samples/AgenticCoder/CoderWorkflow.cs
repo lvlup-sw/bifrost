@@ -34,6 +34,8 @@ using AgenticCoder.Steps;
 /// </remarks>
 public static class CoderWorkflow
 {
+    internal const int MaxRefinementAttempts = 3;
+
     /// <summary>
     /// Creates the AgenticCoder workflow definition.
     /// </summary>
@@ -50,7 +52,7 @@ public static class CoderWorkflow
                     .Then<GenerateCode>()
                     .Then<RunTests>()
                     .Then<ReviewResults>(),
-                maxIterations: 3)
+                maxIterations: MaxRefinementAttempts)
             .AwaitApproval<HumanDeveloper>(approval => approval
                 .WithContext("Please review the generated code before marking as complete.")
                 .WithOption("approve", "Approve", "Accept the implementation")

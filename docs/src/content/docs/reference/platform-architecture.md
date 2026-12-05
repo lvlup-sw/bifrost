@@ -1201,7 +1201,7 @@ The Ontology Layer is a semantic type system for all agentic operations -- runni
 
 While it lives in the [Strategos repository](https://github.com/levelup-software/strategos) and ships as NuGet packages, it is architecturally independent from the workflow DSL. Workflows can declare ontological context (`Consumes<T>`, `Produces<T>`) but the ontology is usable without workflows.
 
-The layer's design is grounded in two theoretical sources: Nirenburg & Raskin's *Ontological Semantics* (MIT Press, 2004) for foundational knowledge representation theory (IS-A hierarchy, frame-based types, property/relation distinction), and Zhou et al.'s "Ontology-to-tools compilation for executable semantic constraint enforcement in LLM agents" (arXiv:2602.03439, 2025) for constraint enforcement and MCP tool integration patterns (hard/soft constraints, structured feedback, tool description enrichment). See the [Nirenburg & Raskin grounding analysis](/strategos/reference/ontology-theoretical-grounding/) and [Zhou et al. grounding analysis](/strategos/reference/ontology-to-tools-grounding/) for detailed alignment analyses.
+The layer's design is grounded in two theoretical sources: Nirenburg & Raskin's *Ontological Semantics* (MIT Press, 2004) for foundational knowledge representation theory (IS-A hierarchy, frame-based types, property/relation distinction), and Zhou et al.'s "Ontology-to-tools compilation for executable semantic constraint enforcement in LLM agents" (arXiv:2602.03439, 2025) for constraint enforcement and MCP tool integration patterns (hard/soft constraints, structured feedback, tool description enrichment). See the [Nirenburg & Raskin grounding analysis](/bifrost/reference/ontology-theoretical-grounding/) and [Zhou et al. grounding analysis](/bifrost/reference/ontology-to-tools-grounding/) for detailed alignment analyses.
 
 #### 4.14.1 Problem
 
@@ -1327,9 +1327,9 @@ Design decisions:
 - `CreatesLinked<TTarget>(string linkName)` declares that executing this action may create new instances of `TTarget` and materialize the specified link.
 - `EmitsEvent<TEvent>()` declares that this action produces the specified event type. The event must be declared on the same object type via `obj.Event<T>()`.
 - All methods are additive. Calling `.Requires()` multiple times adds AND-combined conditions. This mirrors guard clause composition.
-- General hard-precondition enforcement is opt-in via
-  `ActionDispatchOptions.EnforcePreconditions = true`; hard relation formulas
-  are mandatory regardless of that switch.
+- Every hard precondition is enforced at dispatch by default; hosts opt out
+  of general enforcement with `ActionDispatchOptions.EnforcePreconditions =
+  false`. Hard relation formulas are mandatory regardless of that switch.
 - `RequiresSoft()` uses the same `Expression<Func<T, bool>>` pattern as `Requires()`, but sets `ConstraintStrength.Soft`. Soft constraints are advisory -- they appear in constraint reports but do not block `GetValidActions()` results.
 - `RequiresLinkSoft(string linkName)` is the soft variant of `RequiresLink()`. It advises that a link should exist but does not block action availability.
 - `GetCandidateActions()` distinguishes available from indeterminate actions

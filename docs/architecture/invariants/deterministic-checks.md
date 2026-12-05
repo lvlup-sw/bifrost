@@ -4,25 +4,25 @@ Mechanical grep / structural patterns that this skill can run against the diff o
 
 Coverage is limited to invariants where mechanical detection adds value. The remaining invariants are reasoning-driven; their checks live in the corresponding `U-N-*.md` reference files.
 
-Checks 1.1–1.3, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Strategos.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
+Checks 1.1–1.3, 2.1–2.3, 3.2–3.5, 4.1, 5.1, 5.1b, 6.1, 6.2, 7.1, 7.2 and 8.3 run on every CI build as `DeterministicChecksTests` in `tests/Bifrost.Architecture.Tests` (one test per check id, anchored at the repo root so a moved path fails instead of returning zero hits); 3.1, 5.2, 5.3, 8.1 and 8.2 stay manual.
 
 ## U-1: Workflows → Wolverine + Marten via Roslyn SG
 
 ### Check 1.1: Hand-authored sagas outside the emitter
 
-A class declaring `: Saga` (Wolverine's saga base) anywhere except `Strategos.Generators/Emitters/SagaEmitter.cs`'s emitted output is a violation — sagas are exclusively generated.
+A class declaring `: Saga` (Wolverine's saga base) anywhere except `Bifrost.Generators/Emitters/SagaEmitter.cs`'s emitted output is a violation — sagas are exclusively generated.
 
 ```bash
 grep -rnE ':\s*Saga\b' src/ tests/ --include='*.cs' \
-  | grep -vE '^(src|tests)/Strategos.Generators|^tests/Strategos.Architecture.Tests'
+  | grep -vE '^(src|tests)/Strategos.Generators|^tests/Bifrost.Architecture.Tests'
 ```
 
 Expected: empty.
 
 The scan covers every project under `src/` and `tests/`. Three are exempt, because each one
-necessarily contains the pattern: `src/Strategos.Generators` authors the emitted base list,
+necessarily contains the pattern: `src/Bifrost.Generators` authors the emitted base list,
 `tests/Strategos.Generators*` assert on that list as string literals, and
-`tests/Strategos.Architecture.Tests` quotes every pattern it scans for. The exemptions are
+`tests/Bifrost.Architecture.Tests` quotes every pattern it scans for. The exemptions are
 written as a skip list, not as the scan's scope. Naming a handful of projects to scan is how
 this gate goes blind — a saga added to any project outside that list returns zero hits.
 
@@ -32,7 +32,7 @@ this gate goes blind — a saga added to any project outside that list returns z
 
 ```bash
 grep -nE '<PackageReference\s+Include="(Wolverine|Marten)' \
-  src/Strategos/Strategos.csproj
+  src/Bifrost/Strategos.csproj
 ```
 
 Expected: empty.
@@ -50,7 +50,7 @@ Expected: empty.
 ### Check 2.1: Wolverine / Marten coupling in ontology projects
 
 ```bash
-grep -rn 'Wolverine\|Marten' src/Strategos.Ontology*/ \
+grep -rn 'Wolverine\|Marten' src/Bifrost.Ontology*/ \
   --include='*.cs' --include='*.csproj'
 ```
 
@@ -62,7 +62,7 @@ The ontology generators project must remain analyzer-only.
 
 ```bash
 grep -rnE 'IIncrementalGenerator|ISourceGenerator|\[Generator\b' \
-  src/Strategos.Ontology.Generators/ \
+  src/Bifrost.Ontology.Generators/ \
   --include='*.cs'
 ```
 
@@ -72,7 +72,7 @@ Expected: zero matches.
 
 ```bash
 grep -nE '<IsRoslynComponent>|<OutputItemType>|<ReferenceOutputAssembly>' \
-  src/Strategos.Ontology.Generators/Strategos.Ontology.Generators.csproj
+  src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj
 ```
 
 Expected: `IsRoslynComponent=true` with analyzer-style metadata. The presence of generator-specific MSBuild items (`<OutputItemType>Analyzer</OutputItemType>` combined with `[Generator]` attribute classes) flags drift.
@@ -86,7 +86,7 @@ Every public response record under `Strategos.Ontology.MCP` should expose `[Json
 ```bash
 # Find response/result records that don't mention _meta:
 grep -L '_meta' $(grep -rlE 'public\s+sealed\s+record\s+\w*(Result|Response)\b' \
-  src/Strategos.Ontology.MCP/ --include='*.cs')
+  src/Bifrost.Ontology.MCP/ --include='*.cs')
 ```
 
 Expected: empty (every result file mentions `_meta`).
@@ -96,7 +96,7 @@ Expected: empty (every result file mentions `_meta`).
 ```bash
 grep -rL 'OutputSchema' \
   $(grep -rlE 'OntologyToolDescriptor|McpToolDescriptor' \
-    src/Strategos.Ontology.MCP/ --include='*.cs')
+    src/Bifrost.Ontology.MCP/ --include='*.cs')
 ```
 
 Expected: empty.
@@ -105,13 +105,13 @@ Expected: empty.
 
 ```bash
 grep -rn '2024-11-05\|2025-03-26\|2025-06-18\|2025-11-25' \
-  src/Strategos.Ontology.MCP/ src/Strategos.Ontology.MCP.Hosting/ \
-  src/Strategos.Agents.Mcp/ \
+  src/Bifrost.Ontology.MCP/ src/Bifrost.Ontology.MCP.Hosting/ \
+  src/Bifrost.Agents.Mcp/ \
   --include='*.cs' --include='*.md'
 ```
 
 Expected: zero hits. (Modern code targets `2026-07-28` only.) The scope covers
-`src/Strategos.Agents.Mcp/` and `*.md` because the package README carries a
+`src/Bifrost.Agents.Mcp/` and `*.md` because the package README carries a
 protocol pin and ships to the registry. Hosting is included so a pre-2026-07-28
 response shape cannot be reintroduced on the SDK-bound `CallToolResult` bridge.
 
@@ -124,7 +124,7 @@ Absent `resultType` is the pre-2026-07-28 response shape. Every
 ```bash
 # Files that construct CallToolResult must mention ResultType:
 grep -L 'ResultType' $(grep -rlE 'new CallToolResult|CallToolResult' \
-  src/Strategos.Ontology.MCP.Hosting/ --include='*.cs')
+  src/Bifrost.Ontology.MCP.Hosting/ --include='*.cs')
 ```
 
 Expected: empty.
@@ -132,7 +132,7 @@ Expected: empty.
 ### Check 3.5: Tool descriptor missing optional `Icons`
 
 ```bash
-grep -L 'Icons' src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs
+grep -L 'Icons' src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs
 ```
 
 Expected: empty. The property is optional and must stay null when unset —
@@ -146,7 +146,7 @@ Workflow DSL public surface must not contain `Graph`/`Node`/`Edge`/`Vertex` in c
 
 ```bash
 grep -rinE '\b(graph|node|edge|vertex)\w*' \
-  src/Strategos/Builders/ src/Strategos/Abstractions/ src/Strategos/Definitions/ \
+  src/Bifrost/Builders/ src/Bifrost/Abstractions/ src/Bifrost/Definitions/ \
   --include='*.cs' \
   | grep -vE '^[^:]+:[0-9]+:\s*(//|\*)'
 ```
@@ -161,8 +161,8 @@ A duplicate ID is a contract violation — consumers suppress by ID. AGWF identi
 
 ```bash
 grep -rhoE '"(AGWF|AONT)[0-9]{3,}"' \
-  src/Strategos.Contracts/Generated/AgwfCodes.g.cs \
-  src/Strategos.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs \
+  src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs \
+  src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs \
   | sort | uniq -d
 ```
 
@@ -174,7 +174,7 @@ Workflow descriptors must consume `AgwfCodes.*`, not quote `AGWF0xx`. This scan 
 
 ```bash
 grep -rhoE '"(AGWF)[0-9]{3,}"' \
-  src/Strategos.Generators/Diagnostics/ \
+  src/Bifrost.Generators/Diagnostics/ \
   --include='*.cs' \
   | sort -u
 ```
@@ -185,8 +185,8 @@ Expected: empty.
 
 ```bash
 grep -rhoE '"(AGWF|AONT)[0-9]{3,}"' \
-  src/Strategos.Contracts/Generated/AgwfCodes.g.cs \
-  src/Strategos.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs \
+  src/Bifrost.Platform.Contracts/Generated/AgwfCodes.g.cs \
+  src/Bifrost.Ontology.Generators/Diagnostics/OntologyDiagnosticIds.cs \
   | sort -u
 ```
 
@@ -196,8 +196,8 @@ Inspect output for gaps. Gaps are not violations themselves, but reusing one is.
 
 ```bash
 git diff <last-release-tag>..HEAD -- \
-  'src/Strategos.Generators/Diagnostics/' \
-  'src/Strategos.Ontology.Generators/Diagnostics/' \
+  'src/Bifrost.Generators/Diagnostics/' \
+  'src/Bifrost.Ontology.Generators/Diagnostics/' \
   | grep -E '^-.*"(AGWF|AONT)[0-9]{3,}"'
 ```
 
@@ -209,8 +209,8 @@ Each removed ID is a back-compat break — must be gated on a major version bump
 
 ```bash
 grep -rnE '^\s*public class \w' \
-  src/Strategos/Builders/ src/Strategos/Definitions/ src/Strategos/Steps/ \
-  src/Strategos.Ontology/Descriptors/ \
+  src/Bifrost/Builders/ src/Bifrost/Definitions/ src/Bifrost/Steps/ \
+  src/Bifrost.Ontology/Descriptors/ \
   --include='*.cs' \
   | grep -vE '\b(sealed|static|abstract|partial)\b'
 ```
@@ -223,8 +223,8 @@ Expected: empty, or only audited exceptions. Note: `partial` is permitted becaus
 
 ```bash
 grep -rnE '^\s*public virtual ' \
-  src/Strategos/Builders/ src/Strategos/Definitions/ src/Strategos/Steps/ \
-  src/Strategos.Ontology/Descriptors/ \
+  src/Bifrost/Builders/ src/Bifrost/Definitions/ src/Bifrost/Steps/ \
+  src/Bifrost.Ontology/Descriptors/ \
   --include='*.cs'
 ```
 
@@ -237,7 +237,7 @@ Expected: empty unless explicitly justified.
 Any `IWorkflowState` implementation should have `init;` properties, not `set;`.
 
 ```bash
-grep -rlE ':\s*IWorkflowState\b' src/Strategos/ samples/ --include='*.cs' \
+grep -rlE ':\s*IWorkflowState\b' src/Bifrost/ samples/ --include='*.cs' \
   | xargs grep -nE '\{\s*get;\s*set;\s*\}'
 ```
 
@@ -246,7 +246,7 @@ Expected: empty.
 ### Check 7.2: Mutable collection types in state properties
 
 ```bash
-grep -rlE ':\s*IWorkflowState\b' src/Strategos/ samples/ --include='*.cs' \
+grep -rlE ':\s*IWorkflowState\b' src/Bifrost/ samples/ --include='*.cs' \
   | xargs grep -nE '\b(List|Dictionary|HashSet)<'
 ```
 
@@ -257,7 +257,7 @@ Hits should use `ImmutableList<T>`, `ImmutableDictionary<K,V>`, or another truly
 ### Check 8.1: Unconditional `ClrType` dereference
 
 ```bash
-grep -rnE '\bClrType\s*!?\s*\.\w' src/Strategos.Ontology/ --include='*.cs' \
+grep -rnE '\bClrType\s*!?\s*\.\w' src/Bifrost.Ontology/ --include='*.cs' \
   | grep -vE '(is\s+not\s+null|is\s+\{|\?\.)'
 ```
 
@@ -266,7 +266,7 @@ Each hit should have a preceding null check, pattern match, or null-conditional 
 ### Check 8.2: `typeof(...)` reflection in ontology builder paths
 
 ```bash
-grep -rnE '\btypeof\(' src/Strategos.Ontology/Builder/ --include='*.cs'
+grep -rnE '\btypeof\(' src/Bifrost.Ontology/Builder/ --include='*.cs'
 ```
 
 Each hit must be reachable only when `ClrType is not null` (or equivalently gated).
@@ -274,7 +274,7 @@ Each hit must be reachable only when `ClrType is not null` (or equivalently gate
 ### Check 8.3: Test fixture polyglot coverage
 
 ```bash
-grep -rn 'SymbolKey\s*=' tests/Strategos.Ontology.Tests/ --include='*.cs'
+grep -rn 'SymbolKey\s*=' tests/Bifrost.Ontology.Tests/ --include='*.cs'
 ```
 
 Expected: at least one match. Zero means the polyglot path is unexercised by tests.

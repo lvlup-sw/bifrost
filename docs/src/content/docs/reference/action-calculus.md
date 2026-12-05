@@ -453,10 +453,10 @@ remain evaluator-owned.
 
 Discovery facts are planning hints, not authorization evidence. At dispatch,
 Strategos resolves authoritative facts for the target with
-`IActionFactResolver`. With `EnforcePreconditions = true`, every hard predicate
-must evaluate `Satisfied`; both false and indeterminate fail closed. A hard
-predicate containing a relation is mandatory even when general enforcement is
-off, and its complete Boolean formula—not a flattened relation shortcut—is
+`IActionFactResolver`. By default (`EnforcePreconditions = true`, or no
+options), every hard predicate must evaluate `Satisfied`; both false and
+indeterminate fail closed. A hard predicate containing a relation is mandatory
+even when general enforcement is explicitly turned off, and its complete Boolean formula—not a flattened relation shortcut—is
 evaluated. A missing or failing fact resolver (when target facts are needed),
 relation resolver, or custom evaluator yields `Indeterminate` and a structured
 log entry.

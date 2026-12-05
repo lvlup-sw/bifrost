@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Mcp</PackageId>
+    <Title>Bifrost.Mcp</Title>
+    <Description>Inbound ontology tools and outbound worker tools over the shared MCP SDK.</Description>
+    <IncludeBuildOutput>false</IncludeBuildOutput>
+    <IncludeSymbols>false</IncludeSymbols>
+    <NoWarn>$(NoWarn);NU5128</NoWarn>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../../../src/Bifrost.Ontology.MCP.Hosting/Strategos.Ontology.MCP.Hosting.csproj" PrivateAssets="none" />
+    <ProjectReference Include="../../../src/Bifrost.Agents.Mcp/Strategos.Agents.Mcp.csproj" PrivateAssets="none" />
+  </ItemGroup>
+</Project>

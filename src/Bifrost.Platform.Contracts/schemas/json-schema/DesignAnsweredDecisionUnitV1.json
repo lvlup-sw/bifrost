@@ -1,0 +1,117 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignAnsweredDecisionUnitV1.json",
+    "type": "object",
+    "properties": {
+        "kind": {
+            "type": "string",
+            "const": "decision",
+            "description": "The unit is a decision."
+        },
+        "reference": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\s#@]+#[^\\s#@]+@[1-9][0-9]*$",
+            "description": "The identity of the unit: `<feature>#<id>@<design version>`, for example\n`ask-step#DR-3@2`. Always carries the version. A reference with no version\n(\"the newest one\") is a query form of Remit and never a stored value.\n\nIt must agree with `feature`, `id` and `designVersion`. The schema does\nnot check that agreement."
+        },
+        "feature": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The feature (workflow) the design belongs to, for example `ask-step`."
+        },
+        "id": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The id of the unit inside its design, for example `DR-3` or `T-04`."
+        },
+        "designVersion": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "The design version that holds this text: the revision counter of the feature, from 1."
+        },
+        "title": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The heading of a requirement or a section, the title of a task, the\nquestion of a decision. Nobody writes a summary."
+        },
+        "text": {
+            "type": "string",
+            "description": "The text of the unit that the person approved. Can be empty, for a section with only a heading."
+        },
+        "digest": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^sha256:[0-9a-f]{64}$",
+            "description": "Digest of the unit as Remit stores it: `sha256:` and 64 lowercase hex digits."
+        },
+        "status": {
+            "type": "string",
+            "const": "answered",
+            "description": "The person gave an answer."
+        },
+        "question": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The question of the decision. The `title` of a decision holds the same text."
+        },
+        "default": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The option that applies when the person gives no other answer."
+        },
+        "appliesTo": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitReferenceV1.json"
+            },
+            "description": "The requirements or tasks that the decision applies to, as unit\nreferences. The same links are also `appliesTo` links in\n`DesignUnitLinkV1`."
+        },
+        "round": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "1 when the person decided before the build, 2 for a correction after it (DR-9)."
+        },
+        "supersedes": {
+            "type": "array",
+            "items": {
+                "$ref": "DesignUnitReferenceV1.json"
+            },
+            "description": "The units of an earlier workflow that this unit replaces, as unit\nreferences. Omitted when it replaces none. The same links are also\n`supersedes` links in `DesignUnitLinkV1`."
+        },
+        "check": {
+            "$ref": "DesignDecisionCheckV1.json",
+            "description": "The check that can make the decision `verified` (DR-10). Omitted when the decision has none."
+        },
+        "answer": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S",
+            "description": "The answer of the person. Only an `answered` decision has one."
+        }
+    },
+    "required": [
+        "kind",
+        "reference",
+        "feature",
+        "id",
+        "designVersion",
+        "title",
+        "text",
+        "digest",
+        "status",
+        "question",
+        "default",
+        "appliesTo",
+        "round",
+        "answer"
+    ],
+    "description": "A decision that the person answered with a value other than the default.",
+    "additionalProperties": false
+}

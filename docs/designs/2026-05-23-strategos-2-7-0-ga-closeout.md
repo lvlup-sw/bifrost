@@ -1,6 +1,6 @@
 # Strategos 2.7.0 — GA closeout
 
-**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (GA) · **Tracks:** [#85](https://github.com/lvlup-sw/strategos/issues/85), [#92](https://github.com/lvlup-sw/strategos/issues/92), [#84](https://github.com/lvlup-sw/strategos/issues/84), [#83](https://github.com/lvlup-sw/strategos/issues/83), [#86](https://github.com/lvlup-sw/strategos/issues/86), [#87](https://github.com/lvlup-sw/strategos/issues/87), [#70](https://github.com/lvlup-sw/strategos/issues/70); closes-as-superseded [#67](https://github.com/lvlup-sw/strategos/issues/67), [#68](https://github.com/lvlup-sw/strategos/issues/68), [#69](https://github.com/lvlup-sw/strategos/issues/69)
+**Date:** 2026-05-23 · **Milestone:** Strategos 2.7.0 — Agent Capabilities (GA) · **Tracks:** [#85](https://github.com/lvlup-sw/bifrost/issues/85), [#92](https://github.com/lvlup-sw/bifrost/issues/92), [#84](https://github.com/lvlup-sw/bifrost/issues/84), [#83](https://github.com/lvlup-sw/bifrost/issues/83), [#86](https://github.com/lvlup-sw/bifrost/issues/86), [#87](https://github.com/lvlup-sw/bifrost/issues/87), [#70](https://github.com/lvlup-sw/bifrost/issues/70); closes-as-superseded [#67](https://github.com/lvlup-sw/bifrost/issues/67), [#68](https://github.com/lvlup-sw/bifrost/issues/68), [#69](https://github.com/lvlup-sw/bifrost/issues/69)
 
 ## Problem Statement
 

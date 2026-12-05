@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewReceiptV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "tenant": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "job": {
+      "$ref": "#/$defs/JobKeyV1"
+    },
+    "workId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "caseId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "decisionId": {
+      "$ref": "#/$defs/DashedUuid"
+    },
+    "caseRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "workRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "tenant",
+    "job",
+    "workId",
+    "caseId",
+    "decisionId",
+    "caseRevision"
+  ],
+  "description": "The immutable receipt of one committed effect review decision.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

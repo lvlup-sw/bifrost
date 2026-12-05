@@ -25,5 +25,5 @@ else
 fi
 
 mkdir -p "$OUT"
-dotnet run -c Release --project src/Strategos.Benchmarks -- \
+dotnet run -c Release --project src/Bifrost.Benchmarks -- \
   --filter "${filters[@]}" --exporters json markdown --artifacts "$OUT/benchmark-results"

@@ -6,7 +6,7 @@
 # AGWF — Workflow generator diagnostics
 
 The `AGWF` codes are the workflow source-generator diagnostics. They are
-single-sourced from `src/Strategos.Contracts/Diagnostics/AgwfCatalog.tsp`
+single-sourced from `src/Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp`
 (#52). The Roslyn analyzer (`WorkflowDiagnostics`) sources its code identity
 from the generated `AgwfCode` enum; this table is generated from the same source.
 
@@ -56,3 +56,5 @@ from the generated `AgwfCode` enum; this table is generated from the same source
 | AGWF048 | error | Duplicate action identity across proof catalogs | Action '{0}' is declared by both '{1}' and '{2}'. Two assemblies claiming one ordinal action identity is an ambiguity no merge can resolve; give the action one declaring assembly. | 3.0.0 |
 | AGWF049 | error | Closed-enum wire slot carries an unknown value | Import file '{0}' declares {1} at {2}. A closed enum is not an extension point — both runtimes match {3} BY VALUE, so check for a member name used in place of its wire value (PascalCase for snake_case), or a class retired in an earlier contract major. The {3} vocabulary is exactly: {4}. | 3.0.0 |
 | AGWF050 | error | Fork paths have conflicting action frames | Workflow '{0}' fork '{1}' paths {2} and {3} have conflicting action frames: {4}. Split the conflicting resources or move the conflicting actions into sequential steps. | 0.17.0 |
+| AGWF051 | error | Step instance or loop name is not a C# identifier | Workflow '{0}' declares {1} '{2}' at {3}, which is not a valid C# identifier, so no saga is generated. Instance and loop names become generated phase, command, and event names; use letters, digits, and underscores, and do not start with a digit. | 0.19.0 |
+| AGWF052 | error | Retry maxAttempts above limit | Step '{0}' in workflow '{1}' declares a retry maxAttempts of {2}. The maxAttempts value must be at most {3}. | 0.19.0 |

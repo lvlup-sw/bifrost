@@ -17,7 +17,7 @@ We are bundling a VitePress → Starlight migration into the same PR. Starlight 
 
 - Land #23 with a comprehensive Ontology section covering every 2.5.0 surface (polyglot descriptors, `IOntologySource`, AONT200, validation, read-only dispatch, MCP `_meta`, graph versioning).
 - Migrate the docs site from VitePress 1.5.0 to Astro + Starlight in the same PR.
-- Preserve every existing URL under `https://lvlup-sw.github.io/strategos/` modulo trailing-slash policy (see §5).
+- Preserve every existing URL under `https://lvlup-sw.github.io/bifrost/` modulo trailing-slash policy (see §5).
 - Preserve the existing GitHub Pages deployment workflow with the smallest possible diff.
 - Render AONT001 through AONT200-series as a single browsable diagnostics index, the way users actually look them up (search by code).
 
@@ -72,7 +72,7 @@ import starlight from '@astrojs/starlight'
 
 export default defineConfig({
   site: 'https://lvlup-sw.github.io',
-  base: '/strategos/',
+  base: '/bifrost/',
   trailingSlash: 'always',  // see decision below
   integrations: [
     starlight({
@@ -88,7 +88,7 @@ export default defineConfig({
         // Astro project root is `docs/`, so the path it appends is
         // `src/content/docs/<page>.md`). The baseUrl must therefore end
         // at `/docs/` so the final URL is the repo-root path to the file.
-        baseUrl: 'https://github.com/lvlup-sw/strategos/edit/main/docs/',
+        baseUrl: 'https://github.com/lvlup-sw/bifrost/edit/main/docs/',
       },
       pagefind: true,
       sidebar: [
@@ -145,11 +145,11 @@ The Ontology section appears twice — once under Guide (task-oriented walkthrou
 
 | File | Coverage | Sources |
 |---|---|---|
-| `index.md` | Getting started: define types, register via `services.AddOntology(opts => opts.AddDomain<T>())`, query through `IOntologyQuery` (requires `IObjectSetProvider`, `IActionDispatcher`, `IEventStreamProvider` registered) | `src/Strategos.Ontology/README.md`, `platform-architecture.md` §4.14 |
+| `index.md` | Getting started: define types, register via `services.AddOntology(opts => opts.AddDomain<T>())`, query through `IOntologyQuery` (requires `IObjectSetProvider`, `IActionDispatcher`, `IEventStreamProvider` registered) | `src/Bifrost.Ontology/README.md`, `platform-architecture.md` §4.14 |
 | `similarity-search.md` | `ISearchable`, `ObjectSet<T>.SimilarTo` (default `topK: 5, minRelevance: 0.7`), `IEmbeddingProvider` (`Dimensions` + `EmbedAsync` + `EmbedBatchAsync`, `float[]` vector), pgvector setup | Existing `Strategos.Ontology.Npgsql` README + §4.14.7 |
-| `text-chunking.md` | `ITextChunker`, `SentenceBoundaryChunker`, `ChunkOptions`, `IngestionPipelineBuilder.Chunk` overloads | `src/Strategos.Ontology/Chunking/` source + spec §4.14.8 |
+| `text-chunking.md` | `ITextChunker`, `SentenceBoundaryChunker`, `ChunkOptions`, `IngestionPipelineBuilder.Chunk` overloads | `src/Bifrost.Ontology/Chunking/` source + spec §4.14.8 |
 | `polyglot-descriptors.md` | 2.5.0 (#48): optional `ClrType`, `SymbolKey`, `LanguageId`, AONT037 | Design doc `2026-05-10-ontology-2-5-0-polyglot-ingestion.md` |
-| `ontology-sources.md` | 2.5.0 (#37): `IOntologySource` extension (in `namespace Strategos.Ontology`), DI via `OntologyOptions.AddSource<T>` or direct `OntologyGraphBuilder.AddSources(...)`, provenance via `DescriptorSource` enum + `SourceId` | Design doc, source under `src/Strategos.Ontology/Sources/` |
+| `ontology-sources.md` | 2.5.0 (#37): `IOntologySource` extension (in `namespace Strategos.Ontology`), DI via `OntologyOptions.AddSource<T>` or direct `OntologyGraphBuilder.AddSources(...)`, provenance via `DescriptorSource` enum + `SourceId` | Design doc, source under `src/Bifrost.Ontology/Sources/` |
 | `validation.md` | 2.5.0 (#41, #42): `ontology_validate`, `ValidationVerdict`, blast-radius primitives, pattern violations | Design doc `2026-05-08-ontology-2-5-0-dispatch-validation.md` |
 | `read-only-dispatch.md` | 2.5.0 (#39, #38): `DispatchReadOnlyAsync`, `.ReadOnly()` DSL, structured constraint feedback via `ConstraintReportingActionDispatcher` decorator (opt-in `OntologyOptions.AddConstraintReporting()`) carrying `ConstraintViolationReport`, `IActionDispatchObserver` | Same design doc |
 | `mcp-integration.md` | 2.5.0 (#40): `OntologyToolDescriptor` MCP 2025-11-25 upgrade, `_meta` envelope (v1 carries `OntologyVersion`; `Title` lives on the descriptor itself) | Design doc `2026-04-19-mcp-surface-conformance.md` |
@@ -197,7 +197,7 @@ No changes to triggers, permissions, concurrency, or deploy job.
 - [ ] Verify each existing URL resolves after migration (sample: `/strategos/`, `/strategos/learn/`, `/strategos/guide/installation/`, `/strategos/reference/diagnostics/`)
 - [ ] Write Ontology guide pages per §7 (8 pages, derive content from cited sources — do not invent)
 - [ ] Write Ontology reference pages per §7 (8 pages, mostly API skeletons sourced from XML doc comments + spec)
-- [ ] Write diagnostics index pages per §7 (4 files; codes sourced from `src/Strategos.Ontology/Diagnostics/`)
+- [ ] Write diagnostics index pages per §7 (4 files; codes sourced from `src/Bifrost.Ontology/Diagnostics/`)
 - [ ] Update `.github/workflows/docs.yml` per §8
 - [ ] Local build (`npm run build` in `docs/`) succeeds with zero broken-link warnings
 - [ ] Pagefind search returns results for "AONT213", "DispatchReadOnlyAsync", "IOntologySource", "polyglot"
@@ -209,7 +209,7 @@ No changes to triggers, permissions, concurrency, or deploy job.
 
 **`ignoreDeadLinks: true` was enabled in VitePress.** That hid broken internal links during the VitePress era. Starlight will surface them as build warnings. Expect to fix a handful during migration.
 
-**AONT code coverage completeness.** The diagnostics pages need the current code list. The source of truth is the diagnostic analyzers under `src/Strategos.Ontology/Diagnostics/`. The implementation step should grep for `Diagnostic.Create` / `DiagnosticDescriptor` to enumerate codes rather than copying from memory.
+**AONT code coverage completeness.** The diagnostics pages need the current code list. The source of truth is the diagnostic analyzers under `src/Bifrost.Ontology/Diagnostics/`. The implementation step should grep for `Diagnostic.Create` / `DiagnosticDescriptor` to enumerate codes rather than copying from memory.
 
 **README package overview update.** Item 1 of #23 calls for adding `Strategos.Ontology*` to the README package table. It's a three-line change and arguably belongs in this PR, but the user has explicitly scoped this bundle to "Ontology section only." Default: defer to follow-up. Open to revisiting in plan review.
 
@@ -235,4 +235,4 @@ No changes to triggers, permissions, concurrency, or deploy job.
 - Architecture spec: `docs/reference/platform-architecture.md` §4.14
 - Prior ontology design docs: `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`, `docs/designs/2026-05-10-ontology-2-5-0-polyglot-ingestion.md`, `docs/designs/2026-04-19-mcp-surface-conformance.md`
 - Starlight content collection conventions: `https://starlight.astro.build/manual-setup/`
-- Source of AONT codes: `src/Strategos.Ontology/Diagnostics/`
+- Source of AONT codes: `src/Bifrost.Ontology/Diagnostics/`

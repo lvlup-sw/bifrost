@@ -1,0 +1,184 @@
+// =============================================================================
+// <copyright file="ServiceDeclarationTests.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
+using System.Text;
+
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Text;
+
+using Strategos.Builders;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+namespace Strategos.Generators.Tests.Services;
+
+/// <summary>Tests service input convergence through the normal workflow generator.</summary>
+public sealed class ServiceDeclarationTests
+{
+    private const string Declaration = """
+        using Strategos.Services;
+
+        [Service("exports")]
+        internal static class ExportDeclaration
+        {
+            internal static void Define(ServiceBuilder service)
+            {
+                var state = new Schema<int>("exports.state.v1");
+                var input = new Schema<int>("exports.request.v1");
+                var result = new Schema<int>("exports.result.v1");
+                var pool = service.Pool("local");
+                var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
+                service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
+                service.Schedule("daily", 1, write, CadenceDefinition.Every(System.TimeSpan.FromSeconds(30), 0.2, System.TimeSpan.FromSeconds(15)))
+                    .Input("exports.schedule.input", ScheduledRequest);
+                service.Schedule("registered", 1, write,
+                    CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", System.TimeSpan.FromSeconds(10)))
+                    .Input("exports.schedule.input", ScheduledRequest);
+                service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
+                    .Request("exports.project", Request)
+                    .Deadline("exports.deadline", Deadline)
+                    .OnSuccess("exports.apply", Apply));
+            }
+
+            private static int Request(int state) => state;
+
+            private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
+
+            private static System.DateTimeOffset Deadline(int state) => System.DateTimeOffset.UnixEpoch;
+
+            private static int Apply(int state, int result) => state + result;
+        }
+        """;
+
+    /// <summary>Checks byte parity of generated worker artifacts across C# and JSON.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task SameServiceEmitsSameWorkerContract()
+    {
+        var service = Service.Create("exports");
+        var state = new Schema<int>("exports.state.v1");
+        var input = new Schema<int>("exports.request.v1");
+        var result = new Schema<int>("exports.result.v1");
+        var pool = service.Pool("local");
+        var write = service.Job("write", 1, input, result).In(pool).Handler("exports.write");
+        service.Job("copy", 1, input, result).In(pool).Handler("exports.copy");
+        service.Schedule("daily", 1, write, CadenceDefinition.Every(TimeSpan.FromSeconds(30), 0.2, TimeSpan.FromSeconds(15)))
+            .Input("exports.schedule.input", ScheduledRequest);
+        service.Schedule("registered", 1, write,
+            CadenceDefinition.Custom("agenda", 2, "{\"minute\":20}", TimeSpan.FromSeconds(10)))
+            .Input("exports.schedule.input", ScheduledRequest);
+        service.Workflow("export", 1, state).Dispatch("dispatch", write, dispatch => dispatch
+            .Request("exports.project", Request)
+            .Deadline("exports.deadline", Deadline)
+            .OnSuccess("exports.apply", Apply));
+        var compilation = ServiceCompiler.Compile(service.Build());
+        await Assert.That(compilation.Diagnostics).IsEmpty();
+        var compiled = compilation.Service!;
+        var authored = Run(Declaration);
+        var imported = Run(string.Empty, new TestFile("exports.service.json", compiled.PortableJson));
+
+        await Assert.That(authored.Diagnostics).IsEmpty();
+        await Assert.That(imported.Diagnostics).IsEmpty();
+        var emitted = Artifacts(authored);
+        await Assert.That(emitted).IsEqualTo(Artifacts(imported));
+        await Assert.That(emitted).Contains(compiled.Digest);
+        await Assert.That(emitted).Contains("exports.copy");
+        await Assert.That(emitted).Contains("exports.write");
+        await Assert.That(emitted).DoesNotContain("exports.project");
+        await Assert.That(emitted).DoesNotContain("exports.apply");
+    }
+
+    /// <summary>Checks source locations for service files with malformed JSON.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task MalformedServiceReportsItsFile()
+    {
+        var output = Run(string.Empty, new TestFile("bad.service.json", "{"));
+        var diagnostic = output.Diagnostics.Single();
+        await Assert.That(diagnostic.Id).IsEqualTo("BF001");
+        await Assert.That(diagnostic.Location.GetLineSpan().Path).IsEqualTo("bad.service.json");
+        await Assert.That(output.GeneratedTrees).IsEmpty();
+    }
+
+    /// <summary>Checks that a closure is rejected before the generator emits a contract.</summary>
+    /// <returns>A task that completes after the assertions.</returns>
+    [Test]
+    public async Task CapturedReducerIsRejected()
+    {
+        var source = Declaration.Replace("var state", "var increment = 2; var state", StringComparison.Ordinal)
+            .Replace("Apply));", "(s, r) => s + r + increment));", StringComparison.Ordinal);
+        var output = Run(source);
+        await Assert.That(output.Diagnostics.Single().Id).IsEqualTo("BF002");
+        await Assert.That(output.GeneratedTrees).IsEmpty();
+    }
+
+    private static int Request(int state) => state;
+
+    private static int ScheduledRequest(ScheduleOccurrence occurrence) => 1;
+
+    private static DateTimeOffset Deadline(int state) => DateTimeOffset.UnixEpoch;
+
+    private static int Apply(int state, int result) => state + result;
+
+    private static string Artifacts(GeneratorDriverRunResult result) => string.Join("\n",
+        result.GeneratedTrees.OrderBy(tree => tree.FilePath, StringComparer.Ordinal).Select(tree => tree.ToString()));
+
+    private static GeneratorDriverRunResult Run(string source, params AdditionalText[] additionalFiles)
+    {
+        var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
+        var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+            .Append(typeof(Service).Assembly.Location)
+            .Distinct(StringComparer.Ordinal);
+        var compilation = CSharpCompilation.Create(
+            "Strategos.ServiceFixture",
+            [CSharpSyntaxTree.ParseText(source, parse, "AuthoredService.cs")],
+            files.Select(path => MetadataReference.CreateFromFile(path)),
+            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var driver = CSharpGeneratorDriver.Create(
+            [new WorkflowIncrementalGenerator().AsSourceGenerator()],
+            additionalFiles,
+            parse,
+            new WorkerOptions());
+        var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics)
+            .GetRunResult();
+        if (diagnostics.IsEmpty)
+        {
+            var errors = output.GetDiagnostics().Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            if (errors.Any())
+            {
+                throw new InvalidOperationException(string.Join("\n", errors));
+            }
+        }
+
+        return result;
+    }
+
+    private sealed class TestFile(string path, string content) : AdditionalText
+    {
+        public override string Path => path;
+
+        public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(content, Encoding.UTF8);
+    }
+
+    private sealed class WorkerOptions : AnalyzerConfigOptionsProvider
+    {
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(true);
+
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(false);
+
+        public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(false);
+
+        private sealed class Options(bool includeRole) : AnalyzerConfigOptions
+        {
+            public override bool TryGetValue(string key, out string value)
+            {
+                var match = includeRole && key == "build_property.StrategosServiceRole";
+                value = match ? "Worker" : string.Empty;
+                return match;
+            }
+        }
+    }
+}

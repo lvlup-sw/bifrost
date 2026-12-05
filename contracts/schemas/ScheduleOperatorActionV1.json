@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/ScheduleOperatorActionV1.json",
+  "type": "string",
+  "enum": [
+    "register",
+    "replace",
+    "pause",
+    "resume",
+    "remove",
+    "trigger",
+    "state",
+    "occurrence",
+    "history"
+  ],
+  "description": "A schedule operation scoped to the service, authenticated tenant and calendar."
+}

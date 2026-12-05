@@ -1,0 +1,145 @@
+using Bifrost.Contracts;
+
+using Microsoft.Data.Sqlite;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Wolverine;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task WolverineApprovedInvoiceReopensItsOriginalReviewAfterRestart(bool prune)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        var ct = timeout.Token;
+        var compiled = Compile(approvalFirst: true, jobName: "send-invoice");
+        await using var fixture = await Fixture.StartAsync(service: compiled,
+            allocationLimits: new AllocationLimits(1, 1) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
+        var run = fixture.NewRun();
+        await fixture.Coordinator.StartAsync(run, Json(17), Inputs(DateTimeOffset.UtcNow.AddMinutes(5)), ct);
+        var approval = (await fixture.ReadRunAsync(run))!;
+        var decision = new WorkflowApprovalDecision(Guid.NewGuid(), "reviewer", true, new HashSet<string> { "review.accept" });
+        var visit = (await fixture.Coordinator.DecideApprovalAsync(approval.Run, approval.CursorId!.Value, decision, ct)).NextIntent!;
+        var request = ToWire(visit);
+        int submits = 0;
+        await using var app = await StartProducerAdmissionAsync(compiled, fixture, ct, (context, next) =>
+        {
+            if (context.Request.Path == "/bifrost/v1/jobs")
+            {
+                Interlocked.Increment(ref submits);
+            }
+
+            return next(context);
+        });
+        var scratch = Directory.CreateTempSubdirectory("strategos-invoice-cli-");
+        string dbFile = Path.Combine(scratch.FullName, "producer.sqlite");
+        string requestFile = Path.Combine(scratch.FullName, "issued-invoice.json");
+        var sqlite = new SqliteConnectionStringBuilder { DataSource = dbFile, Pooling = false }.ToString();
+        try
+        {
+            await CreateLegacyPreviewDatabaseAsync(sqlite, ct);
+            await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(request), ct);
+            var address = app.Urls.Single();
+            Guid workId;
+            long reviewRevision;
+            long checkNumber;
+            using (var producer = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile, "--foreground"))
+            {
+                try
+                {
+                    await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Waiting, 0, ct);
+                    var receipt = (await fixture.FindReceiptAsync(visit))!;
+                    workId = receipt.WorkId;
+                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
+                        .IsEqualTo(workId.ToString("N"));
+                    var lease = (await fixture.ClaimAsync(run.Tenant, workId))!;
+                    var review = await fixture.Writer.CompleteAsync(visit.Address, workId, lease.LeaseId,
+                        new(AllocationOutcomeKind.ReviewRequired, Reason: "verify invoice provider evidence"), cancellationToken: ct);
+                    reviewRevision = review.Receipt!.Revision;
+                    checkNumber = await WaitForInvoiceAsync(sqlite, ApprovedInvoicePhase.Review, reviewRevision, ct);
+                }
+                finally
+                {
+                    await KillProducerAsync(producer);
+                }
+            }
+
+            var resolved = await fixture.Writer.DecideAsync(visit.Address, workId,
+                new(Guid.NewGuid(), reviewRevision, "operator", "original send confirmed", new(AllocationOutcomeKind.Succeeded)),
+                new(Schema, Json(17)), ct);
+            await Assert.That(resolved.Status).IsEqualTo(OutcomeStatus.Applied);
+            if (prune)
+            {
+                await Assert.That(await fixture.PruneReceiptAsync(run.Tenant, workId)).IsTrue();
+            }
+
+            using (var restarted = StartProducer("producer-fixture", "run", dbFile, address))
+            {
+                try
+                {
+                    var phase = prune ? ApprovedInvoicePhase.Review : ApprovedInvoicePhase.Sent;
+                    long revision = prune ? reviewRevision : resolved.Receipt!.Revision;
+                    await WaitForInvoiceAsync(sqlite, phase, revision, ct, checkNumber + 1);
+                    await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT WorkId FROM ApprovedInvoices", ct))
+                        .IsEqualTo(workId.ToString("N"));
+                }
+                finally
+                {
+                    await KillProducerAsync(restarted);
+                }
+            }
+
+            using var duplicate = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile);
+            await duplicate.WaitForExitAsync(ct);
+            await Assert.That(duplicate.ExitCode).IsEqualTo(0);
+
+            await File.WriteAllBytesAsync(requestFile, WireJson.Serialize(request with { Input = Json(18) }), ct);
+            using var changed = StartProducer("producer-fixture", "approve-invoice", dbFile, address, requestFile);
+            await changed.WaitForExitAsync(ct);
+            await Assert.That(changed.ExitCode).IsNotEqualTo(0);
+            await Assert.That(await changed.StandardError.ReadToEndAsync(ct)).Contains("different immutable request");
+            await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM ApprovedInvoices", ct)).IsEqualTo(1L);
+            await Assert.That(await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM Documents", ct)).IsEqualTo(1L);
+            await Assert.That(Volatile.Read(ref submits)).IsEqualTo(1);
+        }
+        finally
+        {
+            await app.StopAsync(CancellationToken.None);
+            scratch.Delete(recursive: true);
+        }
+    }
+
+    private static async Task<long> WaitForInvoiceAsync(string sqlite, ApprovedInvoicePhase phase, long revision, CancellationToken ct,
+        long minimumCheck = 0)
+    {
+        while (true)
+        {
+            if (await ReadProducerSqliteAsync(sqlite, "SELECT count(*) FROM sqlite_master WHERE name = 'ApprovedInvoices'", ct) is 1L &&
+                await ReadProducerSqliteAsync(sqlite, "SELECT CheckNumber FROM ApprovedInvoices WHERE Phase = " +
+                    FormattableString.Invariant($"{(int)phase} AND Revision = {revision} AND CheckNumber >= {minimumCheck}"), ct)
+                    is long checkNumber)
+            {
+                return checkNumber;
+            }
+
+            await Task.Delay(50, ct);
+        }
+    }
+
+    private static async Task CreateLegacyPreviewDatabaseAsync(string sqlite, CancellationToken ct)
+    {
+        await using var connection = new SqliteConnection(sqlite);
+        await connection.OpenAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE Documents (InvocationId TEXT NOT NULL PRIMARY KEY, Request BLOB NOT NULL, WorkId TEXT);
+            INSERT INTO Documents (InvocationId, Request) VALUES ('existing-preview', X'7B7D');
+            """;
+        await command.ExecuteNonQueryAsync(ct);
+    }
+}

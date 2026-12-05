@@ -48,6 +48,10 @@ Phase 4 sequential (last) ───────┘
 **Implements:** DR-1, DR-5
 **Phase:** Script creation (no TDD — utility script)
 
+The private textbook import completed in commit `1c5c7f4f`. The docs now use the checked-in Markdown chapters. Edit those chapters directly. The original import scripts are available at that commit for a separate re-extraction of the privately held PDF.
+
+The original conversion requirements follow.
+
 Write a Python script `scripts/convert-textbook.py` that:
 1. Opens the PDF using `pymupdf`
 2. Extracts markdown using `pymupdf4llm.to_markdown()` with page-level granularity

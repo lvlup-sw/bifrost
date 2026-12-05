@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkStopAudit.json",
+  "type": "object",
+  "properties": {
+    "actor": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "action": {
+      "$ref": "#/$defs/LegacyWorkStopAction"
+    },
+    "receipt": {
+      "$ref": "#/$defs/LegacyWorkStopReceipt"
+    }
+  },
+  "required": [
+    "actor",
+    "action",
+    "receipt"
+  ],
+  "description": "The historical audit of a retained stop action.",
+  "additionalProperties": false,
+  "$defs": {
+    "DashedUuid": {
+      "type": "string",
+      "pattern": "^(?!00000000-0000-0000-0000-000000000000)[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![\\s\\S])",
+      "description": "A nonzero UUID in the hyphenated hexadecimal payload representation."
+    },
+    "LegacyWorkStopAction": {
+      "type": "object",
+      "properties": {
+        "actionId": {
+          "$ref": "#/$defs/DashedUuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "Cancel"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "actionId",
+        "kind",
+        "reason"
+      ],
+      "description": "The retained operator's original stop action.",
+      "additionalProperties": false
+    },
+    "LegacyWorkStopReceipt": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "type": "string",
+          "const": "Applied"
+        },
+        "revision": {
+          "$ref": "#/$defs/SequenceNumber"
+        },
+        "state": {
+          "$ref": "#/$defs/LegacyWorkStopState"
+        }
+      },
+      "required": [
+        "outcome",
+        "revision",
+        "state"
+      ],
+      "description": "The original receipt of the committed stop action.",
+      "additionalProperties": false
+    },
+    "LegacyWorkStopState": {
+      "type": "string",
+      "enum": [
+        "Cancelled",
+        "NeedsReview"
+      ],
+      "description": "The terminal or review disposition of a committed historical stop audit."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

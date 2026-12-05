@@ -184,7 +184,9 @@ public sealed record RouterState : IWorkflowState
 - `Confidence`: Enables fallback decisions and debugging
 - `Feedback`: The learning signal that updates beliefs
 
-### The Workflow Definition
+### The Legacy Workflow Definition
+
+The test suite continues to check this fluent definition. The executable registers two local jobs. The answer job classifies the query, selects a model, and generates a response. The caller then simulates a user rating and submits it to the feedback job. Both jobs run through the shared typed dispatcher. Each feedback job finishes before the next answer uses the updated beliefs.
 
 ```csharp
 public static WorkflowDefinition<RouterState> Create() =>
@@ -339,5 +341,5 @@ The tests verify:
 ## Learn More
 
 - [Thompson Sampling Pattern](../../docs/examples/thompson-sampling.md) - Detailed algorithm documentation
-- [IAgentSelector Interface](../../src/Strategos/Abstractions/IAgentSelector.cs) - The abstraction this sample implements
+- [IAgentSelector Interface](../../src/Bifrost/Abstractions/IAgentSelector.cs) - The abstraction this sample implements
 - [Multi-Armed Bandits (Wikipedia)](https://en.wikipedia.org/wiki/Multi-armed_bandit) - Mathematical background

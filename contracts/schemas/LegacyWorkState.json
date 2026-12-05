@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/LegacyWorkState.json",
+  "type": "string",
+  "enum": [
+    "Pending",
+    "Running",
+    "Succeeded",
+    "Failed",
+    "NeedsReview",
+    "Cancelled"
+  ],
+  "description": "The state names consumed by the historical Bifrost status client."
+}

@@ -492,6 +492,6 @@ Add a fraud check that can short-circuit any path:
 
 ## Related
 
-- [Basic Workflow](/strategos/examples/basic-workflow/) - Sequential steps without branching
-- [Fork/Join Pattern](/strategos/examples/fork-join/) - Parallel execution (not exclusive like branching)
-- [Approval Flow Pattern](/strategos/examples/approval-flow/) - Human checkpoints within branches
+- [Basic Workflow](/bifrost/examples/basic-workflow/) - Sequential steps without branching
+- [Fork/Join Pattern](/bifrost/examples/fork-join/) - Parallel execution (not exclusive like branching)
+- [Approval Flow Pattern](/bifrost/examples/approval-flow/) - Human checkpoints within branches

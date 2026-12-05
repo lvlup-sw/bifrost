@@ -163,7 +163,7 @@ export default defineConfig({
     },
 
     editLink: {
-      pattern: 'https://github.com/lvlup-sw/strategos/edit/main/docs/:path',
+      pattern: 'https://github.com/lvlup-sw/bifrost/edit/main/docs/:path',
       text: 'Edit this page on GitHub'
     },
 

@@ -1,0 +1,30 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignUnitLifecycleTransitionV1.json",
+    "type": "object",
+    "properties": {
+        "from": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The state before the transition. Absent for the transition into the initial state."
+        },
+        "to": {
+            "$ref": "DesignUnitLifecycleStateV1.json",
+            "description": "The state after the transition."
+        },
+        "trigger": {
+            "$ref": "DesignUnitLifecycleTriggerV1.json",
+            "description": "The type of the ledger row that triggers the transition."
+        },
+        "guard": {
+            "$ref": "ActionPredicateV1.json",
+            "description": "The condition over the facts of the unit at the trigger row that the\ntransition needs, in the closed action-predicate language. The bare\npredicate, with no `expression` text. A guard uses only `all` and\n`property-comparison`. Each comparison compares one fact of `facts` with\na boolean or an integer literal, and its `property` names the fact with\nthe declared `scalarKind`, `isNullable` false and no `enumTypeName`. A\nguard with one comparison is that `property-comparison` itself, not an\n`all` of one, as the runtime model normalizes a conjunction of one\noperand. A guard with more comparisons is one `all` of them."
+        }
+    },
+    "required": [
+        "to",
+        "trigger",
+        "guard"
+    ],
+    "description": "One transition of the design unit lifecycle table, as in an ontology\nlifecycle transition descriptor. Each transition names one trigger event\ntype, so two event types that cause the same change are two transitions\nwith the same `from` and `to`.",
+    "additionalProperties": false
+}

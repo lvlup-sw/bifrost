@@ -18,18 +18,18 @@ The shop's .NET conventions (net10.0/.slnx, central package management, TUnit + 
 
 ```text
 strategos/
-├── strategos.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
+├── bifrost.slnx, Directory.Build.props, Directory.Build.targets, Directory.Packages.props, global.json
 ├── src/                          # 16 product projects, no test projects
-│   ├── Strategos/                     core DSL, abstractions, steps, orchestration
-│   ├── Strategos.Generators/          Roslyn source generator: saga / extensions / state-reducer emitters, JSON import
-│   ├── Strategos.Contracts/           TypeSpec sources, generated records + JSON Schema, fixture corpus
-│   ├── Strategos.Contracts.Codegen/   the TypeSpec -> C# / schema / docs emitter
+│   ├── Bifrost/                     core DSL, abstractions, steps, orchestration
+│   ├── Bifrost.Generators/          Roslyn source generator: saga / extensions / state-reducer emitters, JSON import
+│   ├── Bifrost.Platform.Contracts/           TypeSpec sources, generated records + JSON Schema, fixture corpus
+│   ├── Bifrost.Contracts.Codegen/   the TypeSpec -> C# / schema / docs emitter
 │   ├── Strategos.Ontology*/           descriptor model + analyzers, MCP, MCP.Hosting, Npgsql, Embeddings
 │   ├── Strategos.Agents*, .Infrastructure, .Rag, .Identity.Abstractions, .Benchmarks
 │   └── Shared/                        source-shared helpers
 ├── tests/                        # every test project; one per product project, plus the cross-cutting ones
 │   ├── Strategos.*.Tests/             17 unit and integration projects, named for the project under test
-│   ├── Strategos.Architecture.Tests/  cross-cutting: invariants catalog + its deterministic checks
+│   ├── Bifrost.Architecture.Tests/  cross-cutting: invariants catalog + its deterministic checks
 │   └── basileus-smoke/                PackageReference consumer probe (own .slnx, kept outside the props tree)
 ├── samples/                      # runnable examples building against src/ by ProjectReference
 ├── scripts/                      # codegen, schema diff, packed-artifact probes, drift checks
@@ -43,14 +43,14 @@ strategos/
 ### Build and test
 
 ```bash
-dotnet build strategos.slnx
-dotnet test --solution strategos.slnx        # --solution is required on the .NET 10 SDK
+dotnet build bifrost.slnx
+dotnet test --solution bifrost.slnx        # --solution is required on the .NET 10 SDK
 ```
 
 Tests are **TUnit on Microsoft.Testing.Platform** (pinned in `global.json`). Assertions must be awaited — `await Assert.That(x).IsEqualTo(y);` — an un-awaited assertion silently passes. The build treats warnings as errors through `TreatWarningsAsErrors`. Follow the async continuation policy in [CONTRIBUTING.md](CONTRIBUTING.md). `dotnet test --filter` does **not** select tests in this repo; run one project or one class with the tree-node filter:
 
 ```bash
-dotnet run --project tests/Strategos.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/InMemoryTraversalIdentityTests/*"
+dotnet run --project tests/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/InMemoryTraversalIdentityTests/*"
 ```
 
 Project-specific notes:
@@ -63,26 +63,26 @@ Project-specific notes:
 
 ```bash
 bash scripts/contracts-codegen.sh                                   # TypeSpec -> JSON Schema -> Generated/*.g.cs; CI's codegen guard asserts a clean tree afterwards
-node scripts/contracts-schema-diff.mjs <previous-dir> <current-dir> <previous-version> <candidate-version>   # --allowlist defaults to src/Strategos.Contracts/schemas/breaking-changes.allowlist.json
+node scripts/contracts-schema-diff.mjs <previous-dir> <current-dir> <previous-version> <candidate-version>   # --allowlist defaults to src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json
 ```
 
 `scripts/contracts-codegen.sh` emits three targets from the one TypeSpec source: JSON Schema (`schemas/`), C# records (`Generated/*.g.cs`) and the Zod/TypeScript projection Exarchos pins (`Generated/zod/`, #219). Referential rules JSON Schema cannot express are declared with `@references` in the TypeSpec and lowered by the Zod emitter; the emitter fails closed on any JSON Schema keyword it does not lower.
 
-Every change under `src/Strategos.Contracts/` bumps `<ContractsVersion>` in `Strategos.Contracts.csproj` (pre-1.0: a breaking change advances the minor and needs an allowlist entry; an additive change passes after any increment). Hand-edits to `Generated/` or `schemas/` are rejected by CI. `AGWF` ids are single-sourced from `AgwfCatalog.tsp`; never quote one as a literal in production code.
+Every change under `src/Bifrost.Platform.Contracts/` bumps `<ContractsVersion>` in `Strategos.Contracts.csproj` (pre-1.0: a breaking change advances the minor and needs an allowlist entry; an additive change passes after any increment). Hand-edits to `Generated/` or `schemas/` are rejected by CI. `AGWF` ids are single-sourced from `AgwfCatalog.tsp`; never quote one as a literal in production code.
 
 ### Public API and packed-artifact probes
 
 ```bash
 bash scripts/check-unshipped-against-tag.sh           # PublicAPI.Unshipped.txt vs the last tag
 bash scripts/check-builder-api-stability.sh
-dotnet pack strategos.slnx -c Release -o ./packages && bash scripts/verify-generator-consumer-build.sh ./packages   # packaged analyzers really enforce #167/#169
+dotnet pack bifrost.slnx -c Release -o ./packages && bash scripts/verify-generator-consumer-build.sh ./packages   # packaged analyzers really enforce #167/#169
 bash scripts/pack-to-local-feed.sh ./local-feed && bash scripts/verify-basileus-smoke.sh ./local-feed              # the basileus-consumed surface still compiles from the nupkg
 ```
 
 ### Docs site
 
 ```bash
-cd docs && npm ci && npm run dev     # npm run build for the production build; published at https://lvlup-sw.github.io/strategos/
+cd docs && npm ci && npm run dev     # npm run build for the production build; published at https://lvlup-sw.github.io/bifrost/
 ```
 
 Content lives under `docs/src/content/docs/` (Starlight content collections). `docs/diagnostics/agwf.md` is generated from the AGWF catalog — do not hand-edit it, and do not move it (the codegen guard keys on the path).
@@ -100,7 +100,7 @@ Quick orientation only: the DSL produces *definitions*; only `Strategos.Generato
 
 ## Architectural Constraints (enforced)
 
-The invariants catalog is `docs/architecture/invariants/` (U-1..U-8, one file each, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Strategos.Architecture.Tests` keeps the two paired and runs the mechanical checks in CI.
+The invariants catalog is `docs/architecture/invariants/` (U-1..U-8, one file each, with the deterministic checks) and its machine-readable twin `.exarchos/invariants.md`. `tests/Bifrost.Architecture.Tests` keeps the two paired and runs the mechanical checks in CI.
 
 1. **U-1** Workflows lower into Wolverine + Marten through the source generator; sagas are emitted, never hand-written.
 2. **U-2** The ontology is analyzers + descriptors, self-contained; no Wolverine/Marten dependency, no source generator.
@@ -132,5 +132,5 @@ Two tag trains, contracts first: `contracts-vX.Y.Z` publishes `LevelUp.Strategos
 | Cross-repo handoffs and consumer upgrade notices | `docs/handoffs/` |
 | Generated AGWF catalog and failure-mode enumeration | `docs/diagnostics/` |
 | Published documentation source | `docs/src/content/docs/` (learn, guide, reference, examples) |
-| Contracts package README | `src/Strategos.Contracts/README.md` |
+| Contracts package README | `src/Bifrost.Platform.Contracts/README.md` |
 | Roadmap tracker | lvlup-sw/strategos#153 |

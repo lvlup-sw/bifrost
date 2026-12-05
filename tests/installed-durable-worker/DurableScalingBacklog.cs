@@ -1,0 +1,60 @@
+using Bifrost.Contracts;
+using Bifrost.Durable;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+
+internal static class DurableScalingBacklog
+{
+    internal static async Task VerifyAsync(IServiceProvider services, string database, string pool,
+        JobHandle<int, int> job, Action<string> authenticateTenant, CancellationToken ct)
+    {
+        async Task<Guid> SubmitAsync(string tenant, int value)
+        {
+            authenticateTenant(tenant);
+            await using var actor = services.CreateAsyncScope();
+            var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
+            var accepted = (JobStartResult.Accepted)await client.StartJobAsync(job, value, "backlog-" + value, ct);
+            return Guid.Parse(accepted.Receipt.WorkId);
+        }
+
+        var claims = new List<Guid>();
+        for (int i = 0; i < 4; i++) claims.Add(await SubmitAsync("alice", i));
+        await Parallel.ForEachAsync(Enumerable.Range(4, 1000),
+            new ParallelOptions { MaxDegreeOfParallelism = 8, CancellationToken = ct },
+            async (i, _) => { await SubmitAsync("alice", i); });
+
+        await using var connection = new NpgsqlConnection(database);
+        await connection.OpenAsync(ct);
+        await using var scope = services.CreateAsyncScope();
+        var supervisor = scope.ServiceProvider.GetRequiredService<AttemptSupervisor>();
+        foreach (var id in claims)
+        {
+            await using var lookup = new NpgsqlCommand("SELECT tenant,scope,generation,invocation_id FROM strategos_allocation.intent WHERE work_id=$1", connection);
+            lookup.Parameters.AddWithValue(id);
+            DispatchAddress address;
+            await using (var row = await lookup.ExecuteReaderAsync(ct))
+            {
+                if (!await row.ReadAsync(ct)) throw new InvalidOperationException("Issued work address was lost.");
+                address = new(row.GetString(0), row.GetString(1), row.GetInt64(2), row.GetGuid(3));
+            }
+            if (await supervisor.ClaimAsync(address, id, ct) is null) throw new InvalidOperationException("Issued work could not be claimed.");
+        }
+        var demand = services.GetRequiredService<IWorkerDemandSource>();
+        if (await demand.GetDemandAsync(pool, 4, ct) != new WorkerDemand(4, 0, 1000))
+            throw new InvalidOperationException("A thousand due items for the full tenant contributed phantom demand.");
+        await SubmitAsync("ben", 1004);
+        await SubmitAsync("carla", 1005);
+        var capFour = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingOptions(0, 8, 4, 8,
+            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+        var capSix = new DurableWorkerScaling(pool, demand, 4, new WorkerScalingOptions(0, 8, 6, 8,
+            TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+        if (await demand.GetDemandAsync(pool, 4, ct) != new WorkerDemand(4, 2, 1000) ||
+            await capFour.GetTargetAsync(pool, ct) != 4 || await capSix.GetTargetAsync(pool, ct) != 6)
+            throw new InvalidOperationException("Quiet tenants failed to add two runnable jobs within their caps.");
+        Console.WriteLine("PASS four live claims and 1000 accepted blocked jobs, two runnable quiet tenants, targets capped at four and six.");
+    }
+}

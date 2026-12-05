@@ -1,0 +1,8 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/SequenceNumber.json",
+  "type": "integer",
+  "minimum": 1,
+  "maximum": 9007199254740991,
+  "description": "Positive JSON safe integer, shared with JavaScript consumers."
+}

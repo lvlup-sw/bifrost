@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.AspNetCore</PackageId>
+    <Description>Authenticated ASP.NET Core endpoints for Bifrost service jobs.</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Update="README.md" Pack="true" PackagePath="/" />
+    <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
+    <Compile Include="../Shared/BifrostTransport/JobHttpProtocol.cs" Link="JobHttpProtocol.cs" />
+    <Compile Include="../Shared/BifrostTransport/RerunLineageHttpProtocol.cs" Link="RerunLineageHttpProtocol.cs" />
+    <Compile Include="../Shared/BifrostTransport/WorkActionAuditHttpProtocol.cs" Link="WorkActionAuditHttpProtocol.cs" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.Extensions.Http.Resilience" />
+    <InternalsVisibleTo Include="Strategos.Bifrost.Transport.Tests" />
+    <ProjectReference Include="../Bifrost/Strategos.csproj" />
+  </ItemGroup>
+</Project>

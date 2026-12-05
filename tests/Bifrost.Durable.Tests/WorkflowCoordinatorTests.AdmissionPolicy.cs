@@ -1,0 +1,151 @@
+using System.Net;
+using System.Net.Http.Headers;
+
+using Bifrost.Client;
+using Bifrost.Contracts;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+
+namespace Strategos.Durable.Tests;
+
+public sealed partial class WorkflowCoordinatorTests
+{
+    [Test]
+    public async Task InstalledJobInputAppliesTheSameRulesAtBothAdmissionBoundaries()
+    {
+        var compiled = Compile();
+        var declared = compiled.Dispatcher.Jobs.Single();
+        var key = new JobKeyV1(compiled.Dispatcher.Header.ServiceKey, declared.Key.Name, declared.Key.Version);
+        int minimum = 1;
+        var input = RemoteJobInput.Create(key, declared.InputSchema, FixtureFairnessJson.Default.Int32, value => value >= minimum);
+        await using var fixture = await Fixture.StartAsync(service: compiled, typedInput: input,
+            allocationLimits: new(4, 4) { MaximumAdmissionWindow = TimeSpan.FromMinutes(10), ReceiptRetention = TimeSpan.FromHours(1) });
+        var direct = fixture.TypedAdmission(key);
+        var run = fixture.NewRun();
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var request = ToWire((await fixture.Coordinator.StartAsync(run, Json(27), window))!);
+        var producer = new RemoteJobPrincipal(run.Tenant, "producer");
+        await using var host = await StartProducerAdmissionAsync(compiled, fixture, CancellationToken.None, registeredInput: input);
+        using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
+
+        await CompareAsync(request with { Job = request.Job with { Version = 2 } }, RemoteJobAdmissionDisposition.NotFound, HttpStatusCode.NotFound);
+        await CompareAsync(request with { Input = Json(-1) }, RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
+        await CompareAsync(request with { InputSchema = "wrong" }, RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
+        await CompareAsync(request with { Input = Json(28) }, RemoteJobAdmissionDisposition.Conflict, HttpStatusCode.Conflict);
+        var first = await direct.SubmitAsync(producer, request);
+        await Assert.That(first.Disposition).IsEqualTo(RemoteJobAdmissionDisposition.Admitted);
+        await Assert.That(await new BifrostClient(http).SubmitAsync(request)).IsEqualTo(first.Receipt);
+        minimum = 100;
+        await Assert.That(await new BifrostClient(http).SubmitAsync(request)).IsEqualTo(first.Receipt);
+        await Assert.That((await direct.SubmitAsync(producer, request)).Receipt).IsEqualTo(first.Receipt);
+        await Assert.That((await direct.FindReceiptAsync(producer, request)).Receipt).IsEqualTo(first.Receipt);
+        await Assert.That((await direct.SubmitAsync(producer with { ActorId = "denied" }, request)).Receipt).IsNull();
+        await CompareAsync(request with { Input = Json(28) }, RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
+
+        minimum = 1;
+        var rejected = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(-1), window))!;
+        await CompareAsync(ToWire(rejected), RemoteJobAdmissionDisposition.InvalidPayload, HttpStatusCode.BadRequest);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        minimum = -1;
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "duplicate-subject-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Forbidden);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "mismatched-sub-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Forbidden);
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNull();
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "raw-sub-fixture");
+        await PostAsync(ToWire(rejected), HttpStatusCode.Accepted);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
+        await Assert.That(await fixture.FindReceiptAsync(rejected)).IsNotNull();
+        minimum = 1;
+        var expired = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(9), Inputs(DateTimeOffset.UtcNow.AddMilliseconds(450))))!;
+        await Task.Delay(550);
+        await PostAsync(ToWire(expired), HttpStatusCode.Gone);
+        await Assert.That(await fixture.FindReceiptAsync(expired)).IsNull();
+        var far = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(10), Inputs(DateTimeOffset.UtcNow.AddHours(2))))!;
+        await PostAsync(ToWire(far), HttpStatusCode.UnprocessableEntity);
+        await Assert.That(await fixture.FindReceiptAsync(far)).IsNull();
+
+        async Task CompareAsync(JobRequestV1 candidate, RemoteJobAdmissionDisposition disposition, HttpStatusCode status)
+        {
+            await Assert.That((await direct.SubmitAsync(producer, candidate)).Disposition).IsEqualTo(disposition);
+            await PostAsync(candidate, status);
+        }
+
+        async Task PostAsync(JobRequestV1 candidate, HttpStatusCode status)
+        {
+            using var submit = new HttpRequestMessage(HttpMethod.Post, "bifrost/v1/jobs");
+            submit.Content = new ByteArrayContent(WireJson.Serialize(candidate));
+            submit.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            submit.Headers.Add("Idempotency-Key", candidate.OperationKey);
+            using var response = await http.SendAsync(submit);
+            await Assert.That(response.StatusCode).IsEqualTo(status);
+        }
+    }
+
+    [Test]
+    public async Task PoolCensusCountsOnlyTheAuthorizedTenantAndSeparatesWaitingAdmissionFromRunningWork()
+    {
+        var compiled = Compile();
+        string pool = "census-" + Guid.NewGuid().ToString("N");
+        await using var fixture = await Fixture.StartAsync(service: compiled, physicalPool: pool, countAccess: new FixtureCountAccess(pool));
+        var inputs = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var first = (await fixture.Coordinator.StartAsync(fixture.NewRun(), Json(1), inputs))!;
+        var job = ToWire(first).Job;
+        await using var host = await StartProducerAdmissionAsync(compiled, fixture, CancellationToken.None);
+        using var http = new HttpClient { BaseAddress = new(host.Urls.Single()) };
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "producer-fixture");
+        var client = new BifrostClient(http);
+        async Task<JobTenantCountsV1> ReadAsync() => (await client.ReadTenantCountsAsync(job, first.Run.Tenant, pool))!;
+        await Assert.That((await ReadAsync()).ReservedPending).IsEqualTo(1L);
+        var receipt = (await fixture.Dispatcher.AdmitAsync(new(first.Address))).Receipt!;
+        await fixture.Coordinator.StartAsync(fixture.NewRun("other-tenant"), Json(2), inputs);
+        var unknown = await fixture.TenantCounts!.ReadAsync(new(first.Run.Tenant, "producer"), job with { Version = job.Version + 1 }, pool);
+        await Assert.That(unknown).IsNull();
+        var admitted = await ReadAsync();
+        await Assert.That(admitted.ReservedPending).IsEqualTo(0L);
+        await Assert.That(admitted.AdmittedPending).IsEqualTo(1L);
+        var lease = (await fixture.ClaimAsync(first.Run.Tenant, receipt.WorkId))!;
+        await Assert.That((await ReadAsync()).Running).IsEqualTo(1L);
+        await fixture.Writer.CompleteAsync(first.Address, receipt.WorkId, lease.LeaseId, new(AllocationOutcomeKind.Succeeded), new(Schema, Json(10)));
+        var finished = await ReadAsync();
+        await Assert.That(finished.Running).IsEqualTo(0L);
+        await Assert.That(finished.Succeeded).IsEqualTo(1L);
+        http.DefaultRequestHeaders.Authorization = new("Bearer", "other-actor-fixture");
+        var denied = await Assert.ThrowsAsync<HttpRequestException>(() => client.ReadTenantCountsAsync(job, first.Run.Tenant, pool));
+        await Assert.That(denied!.StatusCode).IsEqualTo(HttpStatusCode.Forbidden);
+    }
+
+    private sealed class FixtureCountAccess(string pool) : IRemoteTenantCountAccess
+    {
+        public ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, JobKeyV1 job, string physicalPool, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(principal.ActorId == "producer" && principal.TenantId == "tenant-test" && physicalPool == pool);
+    }
+
+    [Test]
+    public async Task RouteCeilingCountsAllTenantReservationsAndReplaysAtCapacity()
+    {
+        string pool = "shared-" + Guid.NewGuid().ToString("N");
+        var limits = new WorkflowPendingLimits(6, 4);
+        await using var batch = await Fixture.StartAsync(pending: limits with { RoutePerTenant = 2 }, physicalPool: pool);
+        await using var interactive = await Fixture.StartAsync(pending: limits, physicalPool: pool);
+        var window = Inputs(DateTimeOffset.UtcNow.AddMinutes(5));
+        var firstRun = interactive.NewRun();
+        var first = (await interactive.Coordinator.StartAsync(firstRun, Json(1), window))!;
+        var contenders = await Task.WhenAll(Enumerable.Range(0, 5).Select(index =>
+            batch.Coordinator.StartAsync(batch.NewRun(), Json(index), window)));
+        var observed = await Task.WhenAll(contenders.Select(item => batch.ReadVisitAsync(item!.InvocationId)));
+        await Assert.That(observed.Count(item => item!.PendingReserved)).IsEqualTo(1);
+        await Assert.That(await batch.CountTenantPendingAsync(firstRun.Tenant)).IsEqualTo(2L);
+        await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(12), window);
+        await interactive.Coordinator.StartAsync(interactive.NewRun(), Json(13), window);
+        var replay = await interactive.Coordinator.StartAsync(firstRun, Json(1), window);
+        await Assert.That(replay!.InvocationId).IsEqualTo(first.InvocationId);
+        await Assert.That(await interactive.CountTenantPendingAsync(firstRun.Tenant)).IsEqualTo(4L);
+        await batch.Coordinator.StartAsync(batch.NewRun("other"), Json(14), window);
+        await Assert.That(await batch.CountTenantPendingAsync("other")).IsEqualTo(1L);
+    }
+}

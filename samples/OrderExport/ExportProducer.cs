@@ -1,0 +1,54 @@
+using System.Text;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Microsoft.Extensions.DependencyInjection;
+using Strategos.Durable.Workflow;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+
+namespace Strategos.Samples.OrderExport;
+
+internal sealed class ExportProducer : IDurableWorkflowStartPolicy
+{
+    private WorkflowRunIdentity? run;
+
+    internal RemoteJobPrincipal Principal => new(this.Run.Tenant, "orders-ingress");
+    internal string Delivery => LocalExportWorker.Digest(Encoding.UTF8.GetBytes(
+        FormattableString.Invariant($"{this.Run.Scope}/{this.Run.Generation}")));
+    private WorkflowRunIdentity Run => this.run ?? throw new InvalidOperationException("Order export needs an authorized warehouse generation.");
+
+    internal static void Register(IServiceCollection services)
+    {
+        services.AddScoped<ExportProducer>();
+        services.AddScoped<IDurableWorkflowStartPolicy>(s => s.GetRequiredService<ExportProducer>());
+        services.AddScoped(s => s.GetRequiredService<ExportProducer>().Principal);
+        services.AddDurableWorkflowStarts(ExportJson.Default.Options);
+    }
+
+    internal void AuthorizeRun(WorkflowRunIdentity requested)
+    {
+        if (this.run is not null || requested.Workflow != OrderExportDefinition.Workflow || requested.Generation < 1)
+        {
+            throw new InvalidOperationException("Select one declared export generation per producer scope.");
+        }
+
+        this.run = requested;
+    }
+
+    public ValueTask<DurableWorkflowStartGrant> AuthorizeAsync(RemoteJobPrincipal principal, string service, VersionedKey workflow,
+        string stateSchema, JsonElement state, string delivery, CancellationToken cancellationToken)
+    {
+        var handle = OrderExportDefinition.Workflows.ExportBatchV2;
+        if (principal != this.Principal || service != handle.Service || workflow != this.Run.Workflow ||
+            stateSchema != handle.StateSchema || delivery != this.Delivery ||
+            state.Deserialize(ExportJson.Default.ExportState) is not { } export || export.Generation != this.Run.Generation)
+        {
+            return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Forbidden));
+        }
+
+        using var empty = JsonDocument.Parse("{}");
+        return ValueTask.FromResult(new DurableWorkflowStartGrant(JobStartAccess.Allowed, empty.RootElement.Clone(),
+            this.Run.Scope, this.Run.Generation));
+    }
+}

@@ -1,0 +1,504 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
+using Bifrost.Contracts;
+using Bifrost.Durable;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Npgsql;
+using Strategos.Durable.Workflow;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Durable.Workflow.Scheduling;
+using Strategos.Execution;
+using Strategos.Execution.Continuation;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+using Wolverine;
+
+[Service("dependency-proof")]
+public static partial class DependencyJobs
+{
+    public static int ScheduledInput(ScheduleOccurrence occurrence) => occurrence.Schedule == "scheduled-retry" ? 9100 : 9101;
+
+    public static void Define(ServiceBuilder service)
+    {
+        var pool = service.Pool("work");
+        var number = new Schema<int>("number");
+        service.Job("retained", 1, number, number).In(pool).Handler("retained.execute").RequiresDependency("renderer");
+        service.Job("claim", 1, number, number).In(pool).Handler("claim.execute").RequiresDependency("lookup");
+        var plain = service.Job("plain", 1, number, number).In(pool).Handler("plain.execute").RetryDurableStandaloneAttempts(3, TimeSpan.Zero);
+        service.Schedule("scheduled-retry", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-old", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Schedule("scheduled-reject", 1, plain, CadenceDefinition.Every(TimeSpan.FromHours(24))).Input("test.schedule", ScheduledInput);
+        service.Job("shared", 1, number, number).In(pool).Handler("shared.execute").RequiresDependency("renderer");
+        service.Job("burst", 1, number, number).In(pool).Handler("burst.execute").RequiresDependency("meter");
+    }
+}
+
+internal static class NamedDependencies
+{
+    internal static async Task VerifyAsync(string database, CancellationToken ct)
+    {
+        var compiled = DependencyJobs.CompiledService;
+        var retained = DependencyJobs.Jobs.RetainedV1;
+        var claimOnly = DependencyJobs.Jobs.ClaimV1;
+        var burst = DependencyJobs.Jobs.BurstV1;
+        var plain = DependencyJobs.Jobs.PlainV1;
+        var shared = DependencyJobs.Jobs.SharedV1;
+        var bindings = new EmptyBindings();
+        var executables = compiled.Worker.Jobs.Select(job => new ActivatedJobExecutable(job.Key, job.Handler.Id,
+            EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest, EmptyBindings.Digest)).ToArray();
+        var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest,
+            [], [], executables, JsonSerializer.SerializeToElement(new { }));
+        var seen = new ConcurrentDictionary<int, long>();
+        var handlerEnvelopes = new ConcurrentDictionary<int, DurableSubmittedWork>();
+        var heldByInput = new Dictionary<int, TaskCompletionSource>
+        {
+            [7000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [7001] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [7002] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [6000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [5000] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+            [5001] = new(TaskCreationOptions.RunContinuationsAsynchronously),
+        };
+        var sharedResume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async ValueTask<int> Execute(IServiceProvider services, int input, JobAttemptContext attempt, CancellationToken token)
+        {
+            if (attempt.SubmittedWork is { } original) handlerEnvelopes[input] = original;
+            if (!seen.TryAdd(input, Stopwatch.GetTimestamp()) || attempt.WorkId == Guid.Empty)
+            {
+                throw new InvalidOperationException("The worker started a duplicate or unidentified job.");
+            }
+
+            if (input is >= 5000 and <= 5002 && attempt.DurableProgress is not { Attempt: >= 1, WaitCount: 0, FailureCount: 0, ExternalDeadline: not null })
+                throw new InvalidOperationException("Typed handler lacked its pinned durable counters and original external horizon.");
+            if (input == 5002 && attempt.DurableProgress!.ExternalDeadline < DateTimeOffset.UtcNow.AddSeconds(50))
+                throw new InvalidOperationException("The handler substituted its execution cutoff for the longer external horizon.");
+
+            if (input is 1 or 3)
+            {
+                await resume.Task.WaitAsync(token);
+            }
+
+            if (heldByInput.TryGetValue(input, out var completion)) await completion.Task.WaitAsync(token);
+            if (input == 1000) await sharedResume.Task.WaitAsync(token);
+            return input;
+        }
+
+        var isolated = Host.CreateApplicationBuilder();
+        isolated.Logging.ClearProviders();
+        isolated.Services.AddBifrostDurableWorker(compiled.Worker, activation, executables, WorkerJson.Default.Options)
+            .Bind(retained, Execute).Bind(claimOnly, Execute).Bind(burst, Execute).Bind(plain, Execute).Bind(shared, Execute);
+        using var worker = isolated.Build();
+        await worker.StartAsync(ct);
+        var provider = new TestProvider(worker.Services.GetRequiredService<DurableWorkerHandlers>(), TimeSpan.FromMilliseconds(450));
+        var requirements = RoleArtifacts.Requirements(compiled.Dispatcher);
+        var role = new HostActivationCheck(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings,
+            requirements.SchemaIds, requirements.Header.RequiredCapabilities, requirements.Resources), ServiceRole.Dispatcher,
+            compiled.Digest, HostConfigurationSource.CSharp("NamedDependencies.cs", 1));
+        var partition = "q" + Guid.NewGuid().ToString("N");
+        var routes = compiled.Dispatcher.Jobs.Select(job => new DurableJobRoute(compiled.Digest, job.Key, partition, new(16, 16))
+        {
+            DependencyQuota = job.Dependency is null ? null : job.Dependency == "meter" ? new(4, 2, 0.25m) : new(1, 32, 32),
+            ReleaseDependencyWhileParked = job.Dependency == "lookup",
+        }).ToArray();
+        var restricted = Environment.GetEnvironmentVariable("STRATEGOS_DEPENDENCY_TEST_DML_CONN");
+        var tenant = new AsyncLocal<string?>();
+        IHost Dispatcher(DurableJobRoute[] configured, string? connection = null, bool? scalingPoller = null, DurableExternalWorkBinding? external = null, DurableDependencyBinding? resource = null, IWorkerEffectPlan? effects = null, DurableSubmissionBinding? submission = null, ScheduledVisitProof.HostOptions? schedule = null)
+        {
+            var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
+            {
+                options.UseStrategosDurableWorkflow(connection ?? restricted ?? database, partition + "doc", partition + "msg", partition + "queue", role);
+                options.Services.AddScoped(_ => new RemoteJobPrincipal(tenant.Value ?? "tenant", "producer"));
+                options.Services.AddSingleton<IJobStartPolicy, Grant>();
+                options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
+                    .UseDurableExecution(new(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
+                        new([compiled.Dispatcher], configured, [], external is null ? [] : [external], resource is null ? [] : [resource], submission is null ? [] : [submission]))
+                    .BindInput(retained).BindInput(claimOnly).BindInput(burst).BindInput(plain).BindInput(shared);
+                if (schedule is not null)
+                {
+                    options.Services.AddSingleton<ITransactionObserver>(schedule.Fault);
+                    options.Services.AddStrategosPostgresSchedules();
+                    options.Services.AddStrategosPostgresScheduleDelivery(new(compiled.Dispatcher.Header.ServiceKey)
+                        { PollInterval = schedule.Deliver ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromHours(1), RetryDelay = TimeSpan.FromMilliseconds(80) },
+                        [schedule.Bindings]);
+                }
+                if (effects is not null) options.Services.AddSingleton(effects);
+                options.Services.AddSingleton<IDurableResultReader>(bindings);
+                options.Services.AddSingleton(new SupervisorLimits(partition, 8, 8, 32, 1, 8, TimeSpan.FromSeconds(30),
+                    TimeSpan.FromSeconds(schedule is not null ? 5 : scalingPoller == false ? 30 : 1), TimeSpan.FromSeconds(30)) { IncludeHandlerProgress = true });
+                options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
+                options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
+                options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
+                if (scalingPoller.HasValue)
+                {
+                    options.Services.AddDurableWorkerScaling(partition, 1, new WorkerScalingOptions(0, 8, 4, 8,
+                        TimeSpan.Zero, TimeSpan.Zero, TimeSpan.Zero));
+                }
+                if (scalingPoller == false) options.UseStrategosWorkflowSupervisor();
+                else options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(50), 8, 16));
+            }).Build();
+            provider.Verify = async (claim, launch, token) =>
+            {
+                await using var scope = host.Services.CreateAsyncScope();
+                if (effects is HandlerReentry plan) await plan.RevokeAtAcceptanceAsync(claim, launch, token);
+                return await scope.ServiceProvider.GetRequiredService<AttemptSupervisor>().VerifyLaunchAuthorityAsync(claim, launch, token);
+            };
+            return host;
+        }
+
+        async Task StartedAsync(int value)
+        {
+            while (!seen.ContainsKey(value))
+            {
+                await Task.Delay(40, ct);
+            }
+        }
+
+        var submitted = new List<(JobHandle<int, int> Job, Guid Work, int Input)>();
+        async Task SubmitAsync(IJobClient client, JobHandle<int, int> job, int value)
+        {
+            var result = (JobStartResult.Accepted)await client.StartJobAsync(job, value, "input-" + value, ct);
+            submitted.Add((job, Guid.Parse(result.Receipt.WorkId), value));
+        }
+
+        using (var owner = Dispatcher(routes, database))
+        {
+            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            if (restricted is not null)
+            {
+                await VerifyOwnerUpgradeAsync(owner, database, restricted, partition, () => Dispatcher(routes), ct);
+            }
+        }
+
+        var interruptedWake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Guid interruptedLaunch = Guid.Empty;
+        using (var original = Dispatcher(routes))
+        {
+            await original.StartAsync(ct);
+            await using var scope = original.Services.CreateAsyncScope();
+            var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
+            await SubmitAsync(client, retained, 1);
+            await StartedAsync(1);
+            await SubmitAsync(client, retained, 2);
+            await SubmitAsync(client, claimOnly, 3);
+            await StartedAsync(3);
+            await SubmitAsync(client, claimOnly, 4);
+            await StartedAsync(4);
+            if (seen.ContainsKey(2))
+            {
+                throw new InvalidOperationException("Parked retained dependency admitted its contender.");
+            }
+
+            await SubmitAsync(client, burst, 5);
+            await SubmitAsync(client, burst, 6);
+            await StartedAsync(5);
+            await StartedAsync(6);
+            provider.BeforeLookup = async (request, pollToken) =>
+            {
+                if (request.Input.GetInt32() == 3)
+                {
+                    interruptedLaunch = request.LaunchId;
+                    interruptedWake.TrySetResult();
+                    await Task.Delay(Timeout.InfiniteTimeSpan, pollToken);
+                }
+            };
+            await interruptedWake.Task.WaitAsync(ct);
+            await original.StopAsync(ct);
+        }
+
+        provider.BeforeLookup = null;
+        await using var inspection = new NpgsqlConnection(database);
+        await inspection.OpenAsync(ct);
+        await using var interrupted = new NpgsqlCommand($"""
+            SELECT data->>'DependencyWakeLease', (data->>'DependencyWakeUntil')::timestamptz
+            FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1 AND (data->>'DependencyHeld')::boolean
+            """, inspection);
+        interrupted.Parameters.AddWithValue(interruptedLaunch);
+        string previousLease;
+        await using (var reader = await interrupted.ExecuteReaderAsync(ct))
+        {
+            if (!await reader.ReadAsync(ct) || reader.IsDBNull(0) || reader.IsDBNull(1))
+            {
+                throw new InvalidOperationException("Shutdown did not interrupt a committed claim-only wake.");
+            }
+            previousLease = reader.GetString(0);
+        }
+        var conflicting = routes.Select(route => route.Job.Name == "burst"
+            ? route with { DependencyQuota = new(4, 3, 0.25m) } : route).ToArray();
+        using (var mismatched = Dispatcher(conflicting))
+        {
+            try
+            {
+                await mismatched.StartAsync(ct);
+                throw new InvalidOperationException("Conflicting persisted refill policy was accepted.");
+            }
+            catch (InvalidOperationException error) when (error.Message.Contains("different pinned limits", StringComparison.Ordinal))
+            {
+            }
+        }
+
+        using (var administrator = Dispatcher(conflicting, database))
+        {
+            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+            await administrator.Services.ChangeStrategosDependencyQuotaAsync("meter", new(4, 2, 0.25m), new(4, 3, 0.25m), ct);
+        }
+
+        using var replacement = Dispatcher(conflicting);
+        await replacement.StartAsync(ct);
+        await using var next = replacement.Services.CreateAsyncScope();
+        var recovered = next.ServiceProvider.GetRequiredService<IJobClient>();
+        await SubmitAsync(recovered, burst, 7);
+        await StartedAsync(7);
+        if (Stopwatch.GetElapsedTime(Math.Min(seen[5], seen[6]), seen[7]) < TimeSpan.FromSeconds(3.6) || seen.ContainsKey(2))
+        {
+            throw new InvalidOperationException("Restart replenished the dependency burst or released a retained permit.");
+        }
+
+        await using var takeover = new NpgsqlCommand($"SELECT data->>'DependencyWakeLease' FROM {partition}doc.mt_doc_workflowsupervisorlaunch WHERE id=$1", inspection);
+        takeover.Parameters.AddWithValue(interruptedLaunch);
+        while (await takeover.ExecuteScalarAsync(ct) as string == previousLease)
+        {
+            await Task.Delay(40, ct);
+        }
+        resume.TrySetResult();
+        await StartedAsync(2);
+        // Hold the same named-resource lock used by an administrative transaction. The poller must
+        // yield the busy route before it prevents the unrelated route from obtaining global capacity.
+        await using (var locked = await inspection.BeginTransactionAsync(ct))
+        {
+            await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('renderer', 76332))", inspection, locked);
+            await gate.ExecuteNonQueryAsync(ct);
+            await SubmitAsync(recovered, retained, 8);
+            await using var claimed = new NpgsqlCommand("SELECT EXISTS(SELECT 1 FROM strategos_allocation.intent WHERE work_id=$1 AND lease_id IS NOT NULL)", inspection, locked);
+            claimed.Parameters.AddWithValue(submitted[^1].Work);
+            while (await claimed.ExecuteScalarAsync(ct) is not true) await Task.Delay(30, ct);
+            await SubmitAsync(recovered, claimOnly, 9);
+            await StartedAsync(9);
+            if (seen.ContainsKey(8)) throw new InvalidOperationException("Busy named resource launched before its lock was available.");
+            await locked.RollbackAsync(ct);
+        }
+        foreach (var (job, id, input) in submitted)
+        {
+            while ((await recovered.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded)
+            {
+                await Task.Delay(40, ct);
+            }
+
+            if ((await recovered.GetResultAsync(job, id, ct))?.Value != input)
+            {
+                throw new InvalidOperationException("A named dependency job lost its result.");
+            }
+        }
+        await using var debit = new NpgsqlCommand($"""
+            SELECT (b.data->>'RefilledAt')::timestamptz = (l.data->>'ReservedAt')::timestamptz
+            FROM {partition}doc.mt_doc_workflowdependencybucket AS b
+            JOIN {partition}doc.mt_doc_workflowsupervisorlaunch AS l ON (l.data->>'WorkId')::uuid = $1
+            WHERE b.id = 'renderer'
+            """, inspection);
+        debit.Parameters.AddWithValue(submitted.Single(row => row.Input == 8).Work);
+        if (await debit.ExecuteScalarAsync(ct) is not true)
+        {
+            throw new InvalidOperationException("Dependency debit and launch reservation used different database timestamps.");
+        }
+        await replacement.StopAsync(ct);
+        Console.WriteLine("PASS named dependency independence under lock contention, claim-only parking and abandoned wake takeover, retained permit, burst and database-time refill across quota change and host restart.");
+
+        partition = "s" + Guid.NewGuid().ToString("N");
+        var scalingRoutes = routes.Select(route => route with { Pool = partition, DependencyQuota = route.DependencyQuota is null ? null : new(2, 2, 16) }).ToArray();
+        using (var seed = Dispatcher(scalingRoutes, database, scalingPoller: false))
+        {
+            await seed.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await seed.StartAsync(ct);
+            int index = 100;
+            async Task SubmitForTenantAsync(string who, JobHandle<int, int> job)
+            {
+                tenant.Value = who;
+                await using var scope = seed.Services.CreateAsyncScope();
+                await SubmitAsync(scope.ServiceProvider.GetRequiredService<IJobClient>(), job, ++index);
+            }
+
+            var demand = seed.Services.GetRequiredService<IWorkerDemandSource>();
+            foreach (var who in new[] { "alice", "bob", "cara", "dave" }) await SubmitForTenantAsync(who, retained);
+            await SubmitForTenantAsync("alice", claimOnly);
+            await SubmitForTenantAsync("alice", claimOnly);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 3, 3))
+            {
+                throw new InvalidOperationException("Overlapping tenant and resource capacities double-counted a permit.");
+            }
+            await SubmitForTenantAsync("bob", claimOnly);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 4, 3) ||
+                await seed.Services.GetRequiredKeyedService<IWorkerTarget>(partition).GetTargetAsync(partition, ct) != 4)
+            {
+                throw new InvalidOperationException("Maximum-flow demand failed to assign the flexible tenant to a second resource.");
+            }
+            await seed.StopAsync(ct);
+        }
+
+        using (var scaled = Dispatcher(scalingRoutes, database, scalingPoller: true))
+        {
+            await scaled.StartAsync(ct);
+            for (int input = 101; input <= 107; input++) await StartedAsync(input);
+            var demand = scaled.Services.GetRequiredService<IWorkerDemandSource>();
+            while (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 0, 0)) await Task.Delay(40, ct);
+            if (await scaled.Services.GetRequiredKeyedService<IWorkerTarget>(partition).GetTargetAsync(partition, ct) != 0)
+                throw new InvalidOperationException("The drained pool failed to scale to zero.");
+            await scaled.StopAsync(ct);
+        }
+        partition = "t" + Guid.NewGuid().ToString("N");
+        var crossPoolRoutes = routes.Select(route => route with {
+            Pool = route.Job.Name == "shared" ? partition + "x" : partition, Limits = new(256, 128),
+            DependencyQuota = route.DependencyQuota is null ? null : route.Job.Name == "claim" ? new(10, 1, 0.001m) : new(2, 10, 0.001m),
+        }).ToArray();
+        using (var holder = Dispatcher(crossPoolRoutes, database))
+        {
+            await holder.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await holder.StartAsync(ct);
+            await using var client = holder.Services.CreateAsyncScope();
+            await SubmitAsync(client.ServiceProvider.GetRequiredService<IJobClient>(), shared, 1000);
+            await StartedAsync(1000);
+            await holder.StopAsync(ct);
+        }
+        using (var waiting = Dispatcher(crossPoolRoutes, database, scalingPoller: false))
+        {
+            await waiting.StartAsync(ct);
+            var demand = waiting.Services.GetRequiredService<IWorkerDemandSource>();
+            int input = 2000;
+            async Task QueueAsync(string who, JobHandle<int, int> job)
+            {
+                tenant.Value = who;
+                await using var scope = waiting.Services.CreateAsyncScope();
+                await SubmitAsync(scope.ServiceProvider.GetRequiredService<IJobClient>(), job, ++input);
+            }
+            for (int i = 0; i < 100; i++) await QueueAsync("tenant-" + i, retained);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 1, 99))
+                throw new InvalidOperationException("The retained reservation in another pool was absent from demand.");
+            await QueueAsync("tenant-0", claimOnly);
+            await QueueAsync("tenant-1", claimOnly);
+            await QueueAsync("tenant-1", plain);
+            if (await demand.GetDemandAsync(partition, 1, ct) != new WorkerDemand(0, 3, 100))
+                throw new InvalidOperationException("The alternate resource burst or unkeyed tenant slot was counted twice.");
+            await waiting.StopAsync(ct);
+        }
+        sharedResume.TrySetResult();
+        partition = "v" + Guid.NewGuid().ToString("N");
+        var backlogRoutes = routes.Select(route => route with { Pool = partition, Limits = new(2000, 1500) }).ToArray();
+        using (var backlog = Dispatcher(backlogRoutes, database, scalingPoller: false))
+        {
+            await backlog.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await backlog.StartAsync(ct);
+            await DurableScalingBacklog.VerifyAsync(backlog.Services, database, partition, plain, who => tenant.Value = who, ct);
+            await backlog.StopAsync(ct);
+        }
+        partition = "f" + Guid.NewGuid().ToString("N");
+        var visits = routes.Select(route => route with { Pool = partition }).ToArray();
+        await PerVisitExternalPolicy.VerifyAsync(database, partition, compiled.Digest, retained,
+            (selector, run) => Dispatcher(visits, database, run ? null : false, selector), StartedAsync,
+            seen.ContainsKey, value => heldByInput[value].TrySetResult(), ct);
+        partition = "s" + Guid.NewGuid().ToString("N");
+        await SubmissionPolicyProof.VerifyAsync(database, partition, compiled.Digest, plain,
+            binding => Dispatcher(routes.Select(route => route with { Pool = partition }).ToArray(), database, false, submission: binding),
+            handlerEnvelopes, seen.ContainsKey, ct);
+        partition = "z" + Guid.NewGuid().ToString("N");
+        var scheduledRoutes = routes.Select(route => route with { Pool = partition, Limits = new(1, 1) }).ToArray();
+        await ScheduledVisitProof.VerifyAsync(database, partition, compiled, plain, scheduledRoutes,
+            options => Dispatcher(scheduledRoutes, database, options.Deliver ? null : false, schedule: options),
+            handlerEnvelopes, ct);
+        partition = "k" + Guid.NewGuid().ToString("N");
+        var dynamicRoutes = visits.Select(route => route with { Pool = partition,
+            DependencyQuota = route.Job == new VersionedKey("retained", 1) ? null : route.DependencyQuota }).ToArray();
+        await PerItemResourceProof.VerifyAsync(database, partition, compiled.Digest, retained,
+            (binding, run) => Dispatcher(dynamicRoutes, database, run ? null : false, resource: binding),
+            StartedAsync, seen.ContainsKey, () => heldByInput[6000].TrySetResult(), ct);
+        partition = "n" + Guid.NewGuid().ToString("N");
+        provider = new TestProvider(worker.Services.GetRequiredService<DurableWorkerHandlers>());
+        await KeyedRenewal.VerifyAsync(database, retained, plain,
+            enabled => Dispatcher(routes.Select(route => route with { Pool = partition,
+                SerializeRenewalWithDependency = enabled && route.Job.Name == "retained" }).ToArray(), database, scalingPoller: false),
+            StartedAsync, input => heldByInput[input].TrySetResult(), ct);
+        partition = "y" + Guid.NewGuid().ToString("N");
+        var reentries = routes.Select(route => route with { Pool = partition,
+            DependencyQuota = route.Job.Name is "retained" or "shared" ? new(3, 32, 32) : route.DependencyQuota,
+            HandlerReentryPolicy = route.Job.Name == "retained" ? HandlerReentry.Policy : null }).ToArray();
+        var horizon = DurableExternalWorkBinding.Create(compiled.Digest, retained, WorkerJson.Default.Int32,
+            _ => new Bifrost.Core.DispatchExternalWorkOptions(TimeSpan.FromMinutes(2), true));
+        await HandlerReentry.VerifyAsync(database, retained, activation.Identity, (plan, first, resumeHandler) =>
+        {
+            var isolatedHost = Host.CreateApplicationBuilder();
+            isolatedHost.Logging.ClearProviders();
+            isolatedHost.Services.AddBifrostDurableWorker(compiled.Worker, activation, executables, WorkerJson.Default.Options)
+                .BindResumable(retained, HandlerReentry.Policy, first, resumeHandler)
+                .Bind(claimOnly, Execute).Bind(burst, Execute).Bind(plain, Execute).Bind(shared, Execute);
+            var workerHost = isolatedHost.Build();
+            provider = new TestProvider(workerHost.Services.GetRequiredService<DurableWorkerHandlers>());
+            return (workerHost, Dispatcher(reentries, database, false, horizon, effects: plan));
+        }, ct);
+        await worker.StopAsync(ct);
+        Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
+    }
+
+    private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,
+        Func<IHost> createRuntime, CancellationToken ct)
+    {
+        var role = new NpgsqlConnectionStringBuilder(restricted).Username!;
+        if (!System.Text.RegularExpressions.Regex.IsMatch(role, "^bifrost_schema_dml_[0-9_]+$"))
+        {
+            throw new InvalidOperationException("Use the disposable schema test's restricted identity.");
+        }
+
+        var schemas = new[] { partition + "doc", partition + "msg", partition + "queue", "strategos_allocation" };
+        await using var admin = new NpgsqlConnection(database);
+        await admin.OpenAsync(ct);
+        async Task GrantAsync()
+        {
+            foreach (var schema in schemas)
+            {
+                await using var grant = new NpgsqlCommand($"""
+                    GRANT USAGE ON SCHEMA {schema} TO {role};
+                    GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO {role};
+                    GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA {schema} TO {role};
+                    """, admin);
+                await grant.ExecuteNonQueryAsync(ct);
+            }
+            await using var history = new NpgsqlCommand($"GRANT USAGE ON SCHEMA bifrost_allocator_history TO {role}; GRANT SELECT ON ALL TABLES IN SCHEMA bifrost_allocator_history TO {role}; REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", admin);
+            await history.ExecuteNonQueryAsync(ct);
+        }
+
+        foreach (var table in new[] { partition + "doc.mt_doc_workflowdependencybucket", partition + "doc.mt_doc_workflowdependencytransition" })
+        {
+            // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
+            await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
+            {
+                await remove.ExecuteNonQueryAsync(ct);
+            }
+            await GrantAsync();
+            using (var old = createRuntime())
+            {
+                try
+                {
+                    await old.StartAsync(ct);
+                    throw new InvalidOperationException("Named-resource listeners started without the quota table.");
+                }
+                catch (Exception error) when (MissingTable(error))
+                {
+                }
+            }
+            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await GrantAsync();
+            await using var runtime = new NpgsqlConnection(restricted);
+            await runtime.OpenAsync(ct);
+            await using var check = new NpgsqlCommand($"SELECT has_table_privilege(current_user, '{table}', 'INSERT') AND NOT has_schema_privilege(current_user, '{partition}doc', 'CREATE')", runtime);
+            if (await check.ExecuteScalarAsync(ct) is not true)
+            {
+                throw new InvalidOperationException("Named-resource host lacks its expected DML-only grants.");
+            }
+        }
+        Console.WriteLine("PASS missing quota and transition tables each prevented host startup, migration owner upgraded document storage, and runtime has DML-only grants.");
+    }
+
+    private static bool MissingTable(Exception error) =>
+        error is PostgresException { SqlState: PostgresErrorCodes.UndefinedTable } ||
+        (error.InnerException is { } inner && MissingTable(inner));
+}

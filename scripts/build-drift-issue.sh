@@ -5,7 +5,7 @@
 # #51 builder API-stability gate (PR-B), task T13/T14 — cross-repo auto-issue
 # payload builder.
 #
-# When src/Strategos/PublicAPI/PublicAPI.Shipped.txt diverges from the previous
+# When src/Bifrost/PublicAPI/PublicAPI.Shipped.txt diverges from the previous
 # release tag, this script files a tracking issue on lvlup-sw/exarchos so the
 # downstream strategos-api-mirror.test.ts mirror can re-baseline deliberately.
 #
@@ -59,7 +59,7 @@ Baseline diff: ${DIFF_URL}
 
 The PublicAPI.Shipped.txt baseline that strategos-api-mirror.test.ts mirrors has changed. Re-baseline the mirror against the new signatures and confirm no unintended cross-product break.
 
-Filed automatically by lvlup-sw/strategos .github/workflows/public-api-drift.yml (#51)."
+Filed automatically by lvlup-sw/bifrost .github/workflows/public-api-drift.yml (#51)."
 
 # The fully-formed gh invocation. Kept on a single logical line so the dry-run
 # output and the executed command are byte-identical in their flags.
@@ -85,7 +85,7 @@ fi
 GH_TOKEN="${EXARCHOS_ISSUES_PAT}" gh label create "${LABEL}" \
   --repo "${REPO}" \
   --color "5319e7" \
-  --description "Cross-product drift notifications from lvlup-sw/strategos" \
+  --description "Cross-product drift notifications from lvlup-sw/bifrost" \
   || true
 
 # Real path: invoke gh (the live workflow, or a mocked gh shim on PATH in the

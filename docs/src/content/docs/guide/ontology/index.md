@@ -141,11 +141,11 @@ availability outcomes, per-constraint tri-state detail, and a structured failure
 `.EmitsEvent<T>(...)` declarations so an agent can plan against the effects of
 an action before invoking it.
 
-To materialize the objects themselves, call `_query.GetObjectSet<T>("Position")`. The returned `ObjectSet<T>` is a composable expression tree — `Where`, `TraverseLink`, `SimilarTo`, `Include`, then `ExecuteAsync(ct)`. See [Similarity Search](/strategos/guide/ontology/similarity-search/) for the embedding-aware path.
+To materialize the objects themselves, call `_query.GetObjectSet<T>("Position")`. The returned `ObjectSet<T>` is a composable expression tree — `Where`, `TraverseLink`, `SimilarTo`, `Include`, then `ExecuteAsync(ct)`. See [Similarity Search](/bifrost/guide/ontology/similarity-search/) for the embedding-aware path.
 
 ## Where to go next
 
-- [Similarity Search](/strategos/guide/ontology/similarity-search/) — `ISearchable`, embeddings, and `ExecuteSimilarityAsync`.
-- [Text Chunking](/strategos/guide/ontology/text-chunking/) — `ITextChunker` and `SentenceBoundaryChunker` for ingestion.
-- [Polyglot Descriptors](/strategos/guide/ontology/polyglot-descriptors/) — registering descriptors that have no CLR type.
-- [Platform Architecture §4.14](/strategos/reference/platform-architecture/#414-ontology-layer-strategosontology) for the full design context.
+- [Similarity Search](/bifrost/guide/ontology/similarity-search/) — `ISearchable`, embeddings, and `ExecuteSimilarityAsync`.
+- [Text Chunking](/bifrost/guide/ontology/text-chunking/) — `ITextChunker` and `SentenceBoundaryChunker` for ingestion.
+- [Polyglot Descriptors](/bifrost/guide/ontology/polyglot-descriptors/) — registering descriptors that have no CLR type.
+- [Platform Architecture §4.14](/bifrost/reference/platform-architecture/#414-ontology-layer-strategosontology) for the full design context.

@@ -2,7 +2,7 @@
 # -----------------------------------------------------------------------
 # check-agag-hygiene.sh
 #
-# DR-7 grep gate. Production code in src/Strategos.Agents/ must reference
+# DR-7 grep gate. Production code in src/Bifrost.Agents/ must reference
 # the AgentDiagnostics constants by name (e.g. AgentDiagnostics.AGAG002)
 # rather than inlining the literal string "AGAG###". The only files
 # allowed to carry the raw quoted literals are the constant definitions
@@ -10,8 +10,8 @@
 # their formatted messages).
 #
 # Allowed scopes:
-#   - src/Strategos.Agents/Diagnostics/
-#   - src/Strategos.Agents/Exceptions/
+#   - src/Bifrost.Agents/Diagnostics/
+#   - src/Bifrost.Agents/Exceptions/
 #
 # Detection: matches "AGAG\d+" (quoted string literal). Comments that
 # mention AGAG codes without quotes are NOT flagged — documentation is
@@ -25,7 +25,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET_DIR="$REPO_ROOT/src/Strategos.Agents"
+TARGET_DIR="$REPO_ROOT/src/Bifrost.Agents"
 
 if [[ ! -d "$TARGET_DIR" ]]; then
   echo "check-agag-hygiene: target not found: $TARGET_DIR" >&2

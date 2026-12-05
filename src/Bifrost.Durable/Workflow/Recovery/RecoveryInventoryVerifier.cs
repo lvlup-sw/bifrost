@@ -1,0 +1,210 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography;
+
+namespace Strategos.Durable.Workflow.Recovery;
+
+/// <summary>Catalog evidence from a successful independent backup verification and an isolated, paused restore.</summary>
+/// <param name="BackupId">The immutable base backup used for the restore.</param>
+/// <param name="BackupManifestSha256">The actual base backup manifest digest verified by the restore operator.</param>
+/// <param name="ArchivedThrough">The last continuously archived WAL position verified for that backup's target lineage.</param>
+/// <param name="RestoredAt">The actual position where the isolated standby paused replay.</param>
+/// <param name="NamedPoint">The restore point label used by the recovery target, when applicable.</param>
+/// <param name="References">The complete inventory obtained from the restored database.</param>
+public sealed record IsolatedRecoveryInventory(string BackupId, string BackupManifestSha256, RecoveryPosition ArchivedThrough,
+    RecoveryPosition RestoredAt, string? NamedPoint, ImmutableArray<RecoveryReference> References);
+
+/// <summary>An independent reader for off-site artifact versions and the keys retained with them.</summary>
+public interface IRecoveryArtifactReader
+{
+    /// <summary>Opens the exact location and version using the required recoverable decryption key.</summary>
+    /// <remarks>Never fetch a mutable alias. Supply provider-attested retention for catalog operations.
+    /// The caller disposes an available stream.</remarks>
+    ValueTask<RecoveryArtifactRead> OpenVerifiedVersionAsync(RecoveryReference reference, CancellationToken cancellationToken);
+}
+
+/// <summary>Provider-attested retention for the exact artifact version and its decryption key.</summary>
+/// <remarks>The key horizon is required for an encrypted reference.</remarks>
+public sealed record RecoveryArtifactRetention(RecoveryReference Reference, DateTimeOffset VersionRetainUntil, DateTimeOffset? KeyRetainUntil = null);
+
+/// <summary>The result of opening the exact retained artifact version.</summary>
+public abstract record RecoveryArtifactRead
+{
+    private RecoveryArtifactRead()
+    {
+    }
+
+    /// <summary>The independently restored bytes, decrypted with the requested key if applicable.</summary>
+    public sealed record Available(Stream Content) : RecoveryArtifactRead
+    {
+        /// <summary>Retention independently verified by the reader for the opened version and key.</summary>
+        public RecoveryArtifactRetention? Retention { get; init; }
+    }
+
+    /// <summary>The exact immutable object or executable version cannot be recovered.</summary>
+    public sealed record VersionUnavailable : RecoveryArtifactRead;
+
+    /// <summary>The required immutable decryption key version cannot be recovered.</summary>
+    public sealed record KeyUnavailable : RecoveryArtifactRead;
+}
+
+/// <summary>A failed recovery check, optionally limited to the scope of an artifact reference.</summary>
+public sealed record RecoveryVerificationFailure(string Code, string? Scope = null, RecoveryReferenceKind? Kind = null);
+
+/// <summary>Checks that the isolated restore and independent artifact versions agree at the proposed point.</summary>
+public sealed class RecoveryInventoryVerifier(IRecoveryArtifactReader artifacts)
+{
+    private readonly IRecoveryArtifactReader artifacts = artifacts ?? throw new ArgumentNullException(nameof(artifacts));
+
+    /// <summary>Returns all failures that prevent treating the proposed inventory as recoverable.</summary>
+    public Task<ImmutableArray<RecoveryVerificationFailure>> VerifyAsync(RecoveryInventory proposed,
+        IsolatedRecoveryInventory isolated, CancellationToken cancellationToken = default) =>
+        this.VerifyAsync(proposed, isolated, requiredRetention: null, cancellationToken);
+
+    internal async Task<ImmutableArray<RecoveryVerificationFailure>> VerifyAsync(RecoveryInventory proposed,
+        IsolatedRecoveryInventory isolated, DateTimeOffset? requiredRetention, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(proposed);
+        ArgumentNullException.ThrowIfNull(isolated);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (string.IsNullOrWhiteSpace(proposed.BackupId) || proposed.RecordedAt == default
+            || !RecoveryReference.IsSha256(proposed.BackupManifestSha256) || !RecoveryReference.IsSha256(isolated.BackupManifestSha256)
+            || proposed.Target is null || isolated.ArchivedThrough is null || isolated.RestoredAt is null
+            || proposed.References.IsDefault || isolated.References.IsDefault)
+        {
+            return [new("inventory-incomplete")];
+        }
+
+        if (proposed.BackupId != isolated.BackupId || proposed.NamedPoint != isolated.NamedPoint
+            || proposed.Target != isolated.RestoredAt)
+        {
+            return [new("restore-target-mismatch")];
+        }
+
+        if (proposed.BackupManifestSha256 != isolated.BackupManifestSha256)
+        {
+            return [new("backup-manifest-mismatch")];
+        }
+
+        if (!isolated.ArchivedThrough.IsAtLeast(proposed.Target))
+        {
+            return [new("wal-coverage-incomplete")];
+        }
+
+        var references = isolated.References.ToHashSet();
+        if (references.Contains(null!) || !references.SetEquals(proposed.References))
+        {
+            return [new("restored-references-mismatch")];
+        }
+
+        var failures = ImmutableArray.CreateBuilder<RecoveryVerificationFailure>();
+        var buffer = new byte[64 * 1024];
+        foreach (var reference in references.OrderBy(entry => entry.Scope, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Kind).ThenBy(entry => entry.Location, StringComparer.Ordinal).ThenBy(entry => entry.Version, StringComparer.Ordinal))
+        {
+            var verification = await this.VerifyReferenceAsync(reference, buffer, requiredRetention, cancellationToken).ConfigureAwait(false);
+            if (verification.Failure is { } failure)
+            {
+                failures.Add(failure);
+            }
+        }
+
+        return failures.ToImmutable();
+    }
+
+    internal Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, DateTimeOffset requiredRetention,
+        CancellationToken ct) => this.VerifyReferenceAsync(reference, new byte[64 * 1024], requiredRetention, ct);
+
+    private async Task<(RecoveryVerificationFailure? Failure, DateTimeOffset? RetainedThrough)> VerifyReferenceAsync(RecoveryReference reference, byte[] buffer,
+        DateTimeOffset? requiredRetention, CancellationToken ct)
+    {
+        (RecoveryVerificationFailure, DateTimeOffset?) Failure(string code) => (new(code, reference.Scope, reference.Kind), null);
+
+        try
+        {
+            var read = await this.artifacts.OpenVerifiedVersionAsync(reference, ct).ConfigureAwait(false);
+            switch (read)
+            {
+                case RecoveryArtifactRead.Available { Content: not null } available:
+                    await using (var content = available.Content)
+                    {
+                        DateTimeOffset? retainedThrough = null;
+                        if (requiredRetention is { } horizon)
+                        {
+                            var retention = VerifyRetention(reference, available.Retention, horizon);
+                            if (retention.Code is { } code)
+                            {
+                                return Failure(code);
+                            }
+
+                            retainedThrough = retention.RetainedThrough;
+                        }
+
+                        return await MatchesAsync(content, reference, buffer, ct).ConfigureAwait(false)
+                            ? (null, retainedThrough)
+                            : Failure("artifact-integrity-mismatch");
+                    }
+
+                case RecoveryArtifactRead.VersionUnavailable:
+                    return Failure("artifact-version-unavailable");
+                case RecoveryArtifactRead.KeyUnavailable:
+                    return Failure("artifact-key-unavailable");
+                default:
+                    return Failure("artifact-reader-invalid");
+            }
+        }
+        catch (Exception error) when (error is IOException or CryptographicException)
+        {
+            return Failure("artifact-unreadable");
+        }
+    }
+
+    private static (string? Code, DateTimeOffset? RetainedThrough) VerifyRetention(
+        RecoveryReference reference, RecoveryArtifactRetention? retention, DateTimeOffset horizon)
+    {
+        if (retention is null)
+        {
+            return ("artifact-retention-unverified", null);
+        }
+
+        if (retention.Reference != reference)
+        {
+            return ("artifact-retention-mismatch", null);
+        }
+
+        if (retention.VersionRetainUntil < horizon)
+        {
+            return ("artifact-retention-insufficient", null);
+        }
+
+        if (reference.KeyVersion is null)
+        {
+            return (null, retention.VersionRetainUntil);
+        }
+
+        if (retention.KeyRetainUntil is not { } keyUntil || keyUntil < horizon)
+        {
+            return ("artifact-key-retention-insufficient", null);
+        }
+
+        return (null, keyUntil < retention.VersionRetainUntil ? keyUntil : retention.VersionRetainUntil);
+    }
+
+    private static async Task<bool> MatchesAsync(Stream content, RecoveryReference reference, byte[] buffer, CancellationToken ct)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        long remaining = reference.Size;
+        int count;
+        while ((count = await content.ReadAsync(buffer.AsMemory(), ct).ConfigureAwait(false)) != 0)
+        {
+            if (count > remaining)
+            {
+                return false;
+            }
+
+            hash.AppendData(buffer, 0, count);
+            remaining -= count;
+        }
+
+        return remaining == 0 && Convert.ToHexStringLower(hash.GetHashAndReset()) == reference.Sha256;
+    }
+}

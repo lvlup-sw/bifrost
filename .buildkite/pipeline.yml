@@ -21,13 +21,14 @@ steps:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
     if_changed:
+      - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
@@ -62,21 +63,41 @@ steps:
     agents: { queue: pr-large }
     timeout_in_minutes: 35
     if_changed:
+      - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
       - ".github/workflows/ci.yml"
       - "scripts/verify-*.sh"
+      - "eng/packaging/**"
+      - "eng/release/**"
+      - "eng/Bifrost.Release/**"
+      - "tests/Bifrost.Release.Verification/**"
       - "scripts/pack-to-local-feed.sh"
       - "scripts/ci/package-consumers.sh"
       - "scripts/ci/lib.sh"
+
+  - label: "Repository conventions"
+    key: conventions
+    command: scripts/ci/conventions.sh
+    agents: { queue: pr-small }
+    timeout_in_minutes: 10
+    artifact_paths: artifacts/conventions.json
+    if_changed:
+      - "**/*.cs"
+      - "**/*.csx"
+      - ".config/dotnet-tools.json"
+      - "verification/policy/**"
+      - "scripts/ci/conventions.sh"
+      - "NuGet.Config"
+      - "nuget.config"
 
   - label: "Builder API stability"
     key: builder-api
@@ -90,7 +111,7 @@ steps:
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
-      - "strategos.slnx"
+      - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
@@ -102,14 +123,13 @@ steps:
 
   - label: "DBSF parity"
     key: dbsf
-    command: python3 scripts/regenerate-dbsf-oracle.py --check
+    command: dotnet run -c Release --project eng/Bifrost.DbsfOracle -- --check
     agents: { queue: pr-small }
     timeout_in_minutes: 5
     if_changed:
-      - "src/Strategos.Ontology/**"
-      - "tests/Strategos.Ontology.Tests/**"
-      - "scripts/regenerate-dbsf-oracle.py"
-      - "scripts/requirements.txt"
+      - "src/Bifrost.Ontology/**"
+      - "tests/Bifrost.Ontology.Tests/**"
+      - "eng/Bifrost.DbsfOracle/**"
 
   - label: "Docs site"
     key: docs
@@ -142,15 +162,17 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 18
     if_changed:
-      - "src/Strategos.Contracts/**"
-      - "src/Strategos.Contracts.Codegen/**"
-      - "tests/Strategos.Contracts.Tests/**"
+      - "contracts/**"
+      - "tests/Bifrost.Contracts.Tests/**"
+      - "src/Bifrost.Platform.Contracts/**"
+      - "src/Bifrost.Contracts.Codegen/**"
+      - "tests/Bifrost.Platform.Contracts.Tests/**"
       - "scripts/contracts-*.sh"
       - "scripts/contracts-*.mjs"
       - "global.json"
       - "Directory.*"
       - ".github/workflows/contracts-*.yml"
-      - "src/Strategos.Ontology/Contracts/**"
+      - "src/Bifrost.Ontology/Contracts/**"
       - "docs/diagnostics/**"
       - ".github/workflows/publish-contracts.yml"
       - "scripts/ci/contracts.sh"
@@ -162,15 +184,15 @@ steps:
     agents: { queue: pr-small }
     timeout_in_minutes: 8
     if_changed:
-      - "src/Strategos.Contracts/**"
-      - "src/Strategos.Contracts.Codegen/**"
-      - "tests/Strategos.Contracts.Tests/**"
+      - "src/Bifrost.Platform.Contracts/**"
+      - "src/Bifrost.Contracts.Codegen/**"
+      - "tests/Bifrost.Platform.Contracts.Tests/**"
       - "scripts/contracts-*.sh"
       - "scripts/contracts-*.mjs"
       - "global.json"
       - "Directory.*"
       - ".github/workflows/contracts-*.yml"
-      - "src/Strategos.Ontology/Contracts/**"
+      - "src/Bifrost.Ontology/Contracts/**"
       - "docs/diagnostics/**"
       - "scripts/ci/schema-diff.sh"
       - "scripts/ci/lib.sh"
@@ -182,8 +204,8 @@ steps:
     timeout_in_minutes: 4
     artifact_paths: "ci-out/api-drift.txt"
     if_changed:
-      - "src/Strategos/PublicAPI/PublicAPI.*.txt"
-      - "src/Strategos.Ontology/PublicAPI.*.txt"
+      - "src/Bifrost/PublicAPI/PublicAPI.*.txt"
+      - "src/Bifrost.Ontology/PublicAPI.*.txt"
       - "scripts/ci/api-drift.sh"
       - "scripts/ci/lib.sh"
 
@@ -203,6 +225,6 @@ steps:
       - "**/Ledgers/**"
       - "**/Budget/**"
       - "**/Rag/**"
-      - "src/Strategos.Benchmarks/**"
+      - "src/Bifrost.Benchmarks/**"
       - "scripts/ci/benchmark.sh"
       - "scripts/ci/lib.sh"

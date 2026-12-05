@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/EffectReviewCompletionV1.json",
+  "type": "object",
+  "properties": {
+    "resolution": {
+      "$ref": "#/$defs/EffectReviewResolutionV1"
+    },
+    "expectedWorkRevision": {
+      "$ref": "#/$defs/SequenceNumber"
+    },
+    "resultSchema": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "result": {}
+  },
+  "required": [
+    "resolution",
+    "expectedWorkRevision"
+  ],
+  "dependentRequired": {
+    "result": [
+      "resultSchema"
+    ],
+    "resultSchema": [
+      "result"
+    ]
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "EffectReviewResolutionV1": {
+      "type": "string",
+      "enum": [
+        "confirmResult",
+        "confirmNotApplied"
+      ]
+    },
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}

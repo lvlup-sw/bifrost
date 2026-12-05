@@ -1,0 +1,68 @@
+# Strategos
+
+Fluent DSL for building durable agentic workflows with Wolverine sagas and Marten event sourcing.
+
+## Installation
+
+```bash
+dotnet add package LevelUp.Strategos
+dotnet add package LevelUp.Strategos.Generators
+```
+
+## Quick Start
+
+```csharp
+using Strategos.Builders;
+using Strategos.Attributes;
+
+// Define your workflow state
+public record OrderState : IWorkflowState
+{
+    public Guid WorkflowId { get; init; }
+    public OrderStatus Status { get; init; }
+    public decimal Total { get; init; }
+}
+
+// Define workflow steps
+public class ValidateOrder : IWorkflowStep<OrderState> { /* ... */ }
+public class ProcessPayment : IWorkflowStep<OrderState> { /* ... */ }
+public class FulfillOrder : IWorkflowStep<OrderState> { /* ... */ }
+
+// Build the workflow with fluent DSL
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflow
+{
+    public static WorkflowDefinition<OrderState> Definition => Workflow<OrderState>
+        .Create("process-order")
+        .StartWith<ValidateOrder>()
+        .Then<ProcessPayment>()
+        .Finally<FulfillOrder>();
+}
+```
+
+## Features
+
+- **Fluent DSL**: Intuitive builder pattern for workflow definition
+- **Source Generation**: Wolverine sagas, phase enums, and commands generated at compile time
+- **Branching**: Conditional paths with `.Branch()` and `.Case()`
+- **Loops**: Iterative refinement with `.RepeatUntil()` and `.While()`
+- **Parallelism**: Fork/join patterns with `.Fork()` and `.Join()`
+- **Approvals**: Human-in-the-loop with `.AwaitApproval()` and escalation
+- **Failure Handling**: Recovery paths with `.OnFailure()`
+- **Validation**: Guard clauses with `.Validate()`
+
+## Documentation
+
+- **[Getting Started Guide](https://lvlup-sw.github.io/bifrost/guide/)** - Installation and first workflow
+- **[Workflow API Reference](https://lvlup-sw.github.io/bifrost/reference/api/workflow)** - Complete API documentation
+- **[Examples](https://lvlup-sw.github.io/bifrost/examples/)** - Real-world workflow patterns
+
+## License
+
+MIT
+
+### Local schedule fault recovery
+
+A local host can register a `LocalScheduleRestartPolicy` singleton for its compiled schedule delivery loop. The first fault within a window retries immediately. Later faults use the configured backoff. A zero backoff uses the normal polling interval after the first restart. When the restart budget is exhausted, the schedule loop stops and writes an error. The loaded schedule cursor and delivery receipts remain available for inspection in the journal.
+
+A compiled local schedule host can opt in to `AddStrategosLocalScheduleRetention` for exact service, tenant and schedule scopes. The background sweep moves a bounded batch of confirmed deliveries out of the mutable dispatch index after their admission deadlines. It keeps the configured number of newest automatic records and honors a separate manual retention period. The immutable archive preserves occurrence IDs, work receipts and manual replay markers for the life of the process. Archive storage grows with retained evidence.

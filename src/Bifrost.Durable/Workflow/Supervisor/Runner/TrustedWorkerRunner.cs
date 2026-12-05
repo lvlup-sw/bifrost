@@ -1,0 +1,303 @@
+using Marten;
+
+using Npgsql;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Recovery;
+
+namespace Strategos.Durable.Workflow.Supervisor.Runner;
+
+/// <summary>Accepts exact fenced worker assignments and retains stable provider launch and stop identities.</summary>
+public sealed class TrustedWorkerRunner : IIsolatedWorkerLauncher
+{
+    private readonly NpgsqlDataSource workload;
+    private readonly NpgsqlDataSource runnerDatabase;
+    private readonly WorkerRunnerAuthority authority;
+    private readonly WorkerRunnerLedger ledger;
+    private readonly IWorkerIsolationDeployments deployments;
+    private readonly IWorkerIsolationBackend backend;
+    private readonly RecoveryRuntimeSession? recovery;
+
+    /// <summary>Composes the trusted launch authority, runner ledger, and deployment-owned provider.</summary>
+    public TrustedWorkerRunner(NpgsqlDataSource workload, IDocumentStore documents, PostgresAllocator allocator,
+        NpgsqlDataSource runnerDatabase, IWorkerIsolationDeployments deployments, IWorkerIsolationBackend backend,
+        RecoveryRuntimeSession? recovery = null)
+    {
+        ArgumentNullException.ThrowIfNull(workload);
+        ArgumentNullException.ThrowIfNull(documents);
+        ArgumentNullException.ThrowIfNull(allocator);
+        ArgumentNullException.ThrowIfNull(runnerDatabase);
+        this.deployments = deployments ?? throw new ArgumentNullException(nameof(deployments));
+        this.backend = backend ?? throw new ArgumentNullException(nameof(backend));
+        this.recovery = recovery;
+        this.workload = workload;
+        this.runnerDatabase = runnerDatabase;
+        this.authority = new WorkerRunnerAuthority(workload, documents, allocator);
+        this.ledger = new WorkerRunnerLedger(runnerDatabase);
+        if (recovery is not null && !backend.EnforcesRecoveryEpoch)
+        {
+            throw new RecoveryGateException("The isolated backend must enforce the independent recovery epoch at acceptance.");
+        }
+    }
+
+    /// <summary>Provisions the durable runner ledger before accepting traffic.</summary>
+    public static Task MigrateAsync(NpgsqlDataSource runnerDatabase, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(runnerDatabase);
+        return WorkerRunnerLedger.InitializeAsync(runnerDatabase, cancellationToken);
+    }
+
+    /// <summary>Checks that protected operation uses a ledger outside the workload PostgreSQL lineage.</summary>
+    public async Task VerifyStorageAsync(CancellationToken cancellationToken = default)
+    {
+        if (this.recovery is null)
+        {
+            return;
+        }
+
+        const string systemIdentifier = "SELECT system_identifier::text FROM pg_catalog.pg_control_system()";
+        await using var workload = this.workload.CreateCommand(systemIdentifier);
+        await using var runner = this.runnerDatabase.CreateCommand(systemIdentifier);
+        var workloadSystem = await workload.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        var runnerSystem = await runner.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) as string;
+        if (string.IsNullOrEmpty(workloadSystem) || string.IsNullOrEmpty(runnerSystem) || workloadSystem == runnerSystem)
+        {
+            throw new RecoveryGateException("The protected runner ledger must use a different PostgreSQL cluster from the workload.");
+        }
+    }
+
+    /// <inheritdoc/>
+    public bool EnforcesLaunchAuthority => true;
+
+    /// <inheritdoc/>
+    public bool EnforcesRecoveryEpoch => this.recovery is not null && this.backend.EnforcesRecoveryEpoch;
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> LookupAsync(Guid launchId, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        return this.ledger.LockedAsync<IsolatedWorkerObservation>(launchId, async (_, entry, ct) =>
+        {
+            if (entry is null)
+            {
+                return new(IsolatedWorkerState.Missing);
+            }
+
+            if (entry.Stopping)
+            {
+                return entry.Tombstone ?? Unknown();
+            }
+
+            return await this.backend.LookupAsync(launchId, ct).ConfigureAwait(false);
+        }, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask<IsolatedWorkerObservation> StartAsync(
+        IsolatedWorkerRequest request, SupervisedClaim authority, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(authority);
+        ArgumentOutOfRangeException.ThrowIfEqual(request.LaunchId, Guid.Empty);
+        await this.VerifyStorageAsync(cancellationToken).ConfigureAwait(false);
+        var canonical = await this.authority.ReadAsync(request.LaunchId, cancellationToken).ConfigureAwait(false);
+        if (canonical is null || request.RecoveryEpoch != this.recovery?.Epoch ||
+            !WorkerRunnerAuthority.EqualRequests(canonical.Request, request) ||
+            !await this.authority.ValidateAsync(canonical, authority, start: true, null, cancellationToken).ConfigureAwait(false))
+        {
+            return Unknown();
+        }
+
+        bool reserved = await this.ledger.LockedAsync(request.LaunchId, async (tx, entry, ct) =>
+        {
+            if (entry is not null)
+            {
+                return !entry.Stopping && WorkerRunnerAuthority.EqualRequests(entry.Request, request);
+            }
+
+            var deployment = this.deployments.Resolve(canonical.Request);
+            if (deployment?.IsPinnedTo(canonical.Request.Executable.ArtifactDigest) != true)
+            {
+                return false;
+            }
+
+            await WorkerRunnerLedger.WriteAsync(tx, new WorkerRunnerEntry(canonical.Request, deployment), ct).ConfigureAwait(false);
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+        if (!reserved)
+        {
+            return Unknown();
+        }
+
+        return await this.ledger.LockedAsync(request.LaunchId, async (_, entry, ct) =>
+        {
+            if (entry is not { Stopping: false, Deployment: { } deployment } ||
+                !WorkerRunnerAuthority.EqualRequests(entry.Request, request))
+            {
+                return Unknown();
+            }
+
+            var observed = await this.backend.LookupAsync(request.LaunchId, ct).ConfigureAwait(false);
+            if (observed.State != IsolatedWorkerState.Missing)
+            {
+                return observed;
+            }
+
+            bool DeploymentStillApproved() => this.deployments.Resolve(entry.Request) == deployment;
+
+            if (!DeploymentStillApproved())
+            {
+                return Unknown();
+            }
+
+            return await this.InvokeAsync(canonical, authority, start: true, null,
+                (acceptance, token) => this.backend.StartAsync(new WorkerIsolationLaunch(entry.Request, deployment),
+                    acceptToken => DeploymentStillApproved() ? acceptance(acceptToken) : ValueTask.FromResult(false), token),
+                ct).ConfigureAwait(false);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, SupervisedClaim authority, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        return this.StopCoreAsync(launchId, authority, null, null, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StopAsync(
+        Guid launchId, SupervisedClaim authority, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(authority);
+        ArgumentNullException.ThrowIfNull(epoch);
+        return this.StopCoreAsync(launchId, authority, null, epoch, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(Guid launchId, CancellationToken cancellationToken) =>
+        this.StopCoreAsync(launchId, null, null, null, cancellationToken);
+
+    /// <inheritdoc/>
+    public ValueTask<IsolatedWorkerObservation> StopRetiredAsync(
+        Guid launchId, RecoveryScope scope, RecoveryEpoch epoch, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        ArgumentNullException.ThrowIfNull(epoch);
+        return this.StopCoreAsync(launchId, null, scope, epoch, cancellationToken);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> StopCoreAsync(
+        Guid launchId, SupervisedClaim? claim, RecoveryScope? retirement, RecoveryEpoch? epoch, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfEqual(launchId, Guid.Empty);
+        await this.VerifyStorageAsync(cancellationToken).ConfigureAwait(false);
+        var canonical = await this.authority.ReadAsync(launchId, cancellationToken).ConfigureAwait(false);
+        if (canonical is null || epoch != this.recovery?.Epoch ||
+            (canonical.Request.RecoveryEpoch is not null && this.recovery is null) ||
+            !await this.authority.ValidateAsync(canonical, claim, start: false, retirement, cancellationToken).ConfigureAwait(false))
+        {
+            return Unknown();
+        }
+
+        bool stopping = await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        {
+            if (entry is not null && !WorkerRunnerAuthority.EqualRequests(entry.Request, canonical.Request))
+            {
+                return false;
+            }
+
+            var pinned = entry ?? new WorkerRunnerEntry(canonical.Request, null);
+            if (!pinned.Stopping)
+            {
+                await WorkerRunnerLedger.WriteAsync(tx, pinned with { Stopping = true }, ct).ConfigureAwait(false);
+            }
+
+            return true;
+        }, cancellationToken).ConfigureAwait(false);
+        if (!stopping)
+        {
+            return Unknown();
+        }
+
+        return await this.ledger.LockedAsync(launchId, async (tx, entry, ct) =>
+        {
+            if (entry is not { Stopping: true })
+            {
+                return Unknown();
+            }
+
+            if (entry.Tombstone is { } prior && prior.RecoveryEpoch == epoch)
+            {
+                return prior;
+            }
+
+            var stopped = await this.InvokeAsync(canonical, claim, start: false, retirement,
+                (acceptance, token) => this.backend.StopAsync(launchId, epoch, acceptance, token), ct).ConfigureAwait(false);
+            if (stopped is not { State: IsolatedWorkerState.Stopped, ActualSpend: { } spend } ||
+                spend < 0 || spend > canonical.Request.SpendLimit)
+            {
+                return Unknown();
+            }
+
+            await WorkerRunnerLedger.WriteAsync(tx, entry with { Tombstone = stopped }, ct).ConfigureAwait(false);
+            return stopped;
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async ValueTask<IsolatedWorkerObservation> InvokeAsync(WorkflowSupervisorLaunch launch, SupervisedClaim? claim,
+        bool start, RecoveryScope? retirement,
+        Func<Func<CancellationToken, ValueTask<bool>>, CancellationToken, ValueTask<IsolatedWorkerObservation>> invoke,
+        CancellationToken cancellationToken)
+    {
+        if (!await this.authority.ValidateAsync(launch, claim, start, retirement, cancellationToken).ConfigureAwait(false))
+        {
+            return Unknown();
+        }
+
+        IRecoveryMutationPermit? permit = null;
+        bool accepted = false;
+        int requested = 0;
+        try
+        {
+            var observed = await invoke(async ct =>
+            {
+                if (Interlocked.Exchange(ref requested, 1) != 0 ||
+                    !await this.authority.ValidateAsync(launch, claim, start, retirement, ct).ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                if (this.recovery is { } session)
+                {
+                    permit = await session.EnterAsync(SupervisorStore.Scope(launch.Request.Address), RecoveryMutation.WorkerLaunch,
+                        launch.Id, ct).ConfigureAwait(false);
+                }
+
+                accepted = true;
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+            if (!accepted || observed.RecoveryEpoch != this.recovery?.Epoch ||
+                (start ? observed.State is IsolatedWorkerState.Missing or IsolatedWorkerState.Unknown : observed.State != IsolatedWorkerState.Stopped))
+            {
+                return Unknown();
+            }
+
+            if (permit is not null)
+            {
+                await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return observed;
+        }
+        finally
+        {
+            if (permit is not null)
+            {
+                await permit.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static IsolatedWorkerObservation Unknown() => new(IsolatedWorkerState.Unknown);
+}

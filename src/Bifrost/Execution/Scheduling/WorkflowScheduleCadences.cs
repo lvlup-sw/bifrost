@@ -1,0 +1,129 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+using Strategos.Services;
+using Strategos.Services.Scheduling;
+
+namespace Strategos.Execution.Scheduling;
+
+/// <summary>A repeatable, bounded calendar calculation with one portable payload version.</summary>
+public interface IWorkflowScheduleCadence
+{
+    /// <summary>Gets the exact compiled name and version.</summary>
+    VersionedKey Key { get; }
+
+    /// <summary>Validates the supplied JSON payload and compiled minimum spacing.</summary>
+    void Validate(JsonElement payload, TimeSpan minimumSpacing);
+
+    /// <summary>Returns the next nominal instant strictly after the UTC cursor, or null when exhausted.</summary>
+    DateTimeOffset? Next(JsonElement payload, DateTimeOffset exclusiveAfter);
+}
+
+/// <summary>Resolves versioned calendars within an independent dependency scope per calculation.</summary>
+public sealed class WorkflowScheduleCadences(IServiceScopeFactory scopes)
+{
+    // Like the portable registry, a callback failure belongs to this host and this exact wake.
+    // A peer with a working binding must be able to advance the same durable calendar.
+    private readonly ConcurrentDictionary<ScheduleScope, ScheduleWake> failedWakes = new();
+
+    /// <summary>Indicates whether this host observed a calendar calculation failure at the state's current wake.</summary>
+    public bool IsFaulted(WorkflowScheduleState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        var scope = state.Schedule.Scope;
+        if (!this.failedWakes.TryGetValue(scope, out var failed)) return false;
+        if (failed == state.Wake) return true;
+        if (state.Schedule.Definition.Generation > failed.Generation ||
+            (state.Schedule.Definition.Generation == failed.Generation && (state.Revision > failed.Revision ||
+                (state.Revision == failed.Revision && (state.NextAt is null || state.NextAt > failed.DueAt)))))
+            this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(scope, failed));
+        return false;
+    }
+
+    /// <summary>Checks the exact application calendars required by the compiled manifest.</summary>
+    public void Validate(IEnumerable<ScheduleDefinition> schedules)
+    {
+        ArgumentNullException.ThrowIfNull(schedules);
+        foreach (var schedule in schedules)
+        {
+            if (schedule.Cadence.Registration is { } registration)
+            {
+                this.Use(registration, _ => true);
+            }
+        }
+    }
+
+    /// <summary>Validates the registration and calculates the first due instant.</summary>
+    public WorkflowScheduleState Initialize(WorkflowSchedule schedule) =>
+        schedule?.Definition?.Cadence?.Registration is { } registration
+            ? this.Use(registration, next => ScheduleOccurrenceCalculator.Initialize(schedule, next))
+            : ScheduleOccurrenceCalculator.Initialize(schedule!);
+
+    /// <summary>Calculates a bounded batch from the persisted cursor.</summary>
+    public WorkflowSchedulePlan Reconcile(WorkflowScheduleState state, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        if (state.Wake is not { } wake || wake.DueAt > now || state.Schedule.Definition.Cadence.Registration is not { } registration)
+            return ScheduleOccurrenceCalculator.Reconcile(state, now);
+
+        return this.Use(registration, next =>
+        {
+            try
+            {
+                var plan = ScheduleOccurrenceCalculator.Reconcile(state, now, next);
+                this.failedWakes.TryRemove(new KeyValuePair<ScheduleScope, ScheduleWake>(wake.Scope, wake));
+                return plan;
+            }
+            catch (Exception error) when (error is not (OperationCanceledException or OutOfMemoryException))
+            {
+                this.failedWakes.AddOrUpdate(wake.Scope, wake, (_, prior) =>
+                    (prior.Generation, prior.Revision, prior.DueAt).CompareTo((wake.Generation, wake.Revision, wake.DueAt)) > 0 ? prior : wake);
+                throw;
+            }
+        });
+    }
+
+    private static IWorkflowScheduleCadence Resolve(IServiceProvider provider, VersionedKey key)
+    {
+        using var candidates = provider.GetServices<IWorkflowScheduleCadence>().Where(candidate => candidate.Key == key).GetEnumerator();
+        if (!candidates.MoveNext())
+        {
+            throw new InvalidOperationException($"No custom cadence is registered for '{key.Name}' version {key.Version}.");
+        }
+
+        var cadence = candidates.Current;
+        if (candidates.MoveNext())
+        {
+            throw new InvalidOperationException($"Multiple custom cadences are registered for '{key.Name}' version {key.Version}.");
+        }
+
+        return cadence;
+    }
+
+    private T Use<T>(RegisteredCadence registration, Func<Func<DateTimeOffset, DateTimeOffset?>, T> calculate)
+    {
+        using var scope = scopes.CreateScope();
+        var cadence = Resolve(scope.ServiceProvider, registration.Key);
+        using var payload = JsonDocument.Parse(registration.PayloadJson);
+        cadence.Validate(payload.RootElement, registration.MinimumSpacing);
+        return calculate(after => cadence.Next(payload.RootElement, after));
+    }
+}
+
+/// <summary>Registers the application's portable schedule callbacks.</summary>
+public static class WorkflowScheduleCadenceRegistration
+{
+    /// <summary>Adds a calendar implementation scoped to a single bounded calculation.</summary>
+    public static IServiceCollection AddStrategosScheduleCadence<T>(
+        this IServiceCollection services, Func<IServiceProvider, T> factory)
+        where T : class, IWorkflowScheduleCadence
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(factory);
+        services.TryAddSingleton<WorkflowScheduleCadences>();
+        return services.AddScoped<IWorkflowScheduleCadence>(factory);
+    }
+}

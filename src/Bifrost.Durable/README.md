@@ -1,0 +1,117 @@
+# Strategos Durable
+
+The PostgreSQL allocator records immutable dispatch intents, enforces pool and tenant capacity, retains receipts, and fences revisioned outcomes to the current worker lease or operator decision.
+
+Provision the allocation schema with `PostgresAllocator.InitializeAsync` before starting listeners. Each call accepts the active `NpgsqlTransaction` owned by the host. Commit the intent with workflow state and the request message. Commit admission with the workflow receipt link. Commit outcomes with their continuation notice. An exception leaves the decision to roll back with the transaction owner.
+
+Use PostgreSQL read-committed transactions. Callers adding more than one visit to a transaction must acquire generation scopes and pools in a consistent order and retry the whole transaction after a database deadlock. Retained receipts and decision revisions can be recovered after the admission deadline. Set `AllocationLimits.ReceiptRetention` when admitting a request to give its receipt and payload a finite replay window. After the cutoff, call `PruneReceiptAsync` for closed work. The allocator removes the payload, reports `AdmissionStatus.Pruned` on an exact replay, and keeps a tombstone and outcome history to prevent duplicate allocation. Receipts without a replay window remain available indefinitely.
+
+Use `AdvanceGenerationAsync` for dispatch generation changes when the host must stage outcome notifications. It returns the revisions of any allocations retired by the generation advance. Supersession and operator cancellation release allocation capacity and fence later worker outcomes. The host must separately account for external writes already in progress.
+
+For deterministic fault injection, supply an `ITransactionObserver` from Strategos Testing. The allocator observes named DML statements after their writes have completed, while the caller can still roll back. The host owns the begin/commit checkpoints and the notifications written in the same transaction.
+
+The operator from a host registered with `AddStrategosWorkflowEffects` can read a committed decision with `WorkflowEffectJournal.FindDecisionAuditAsync`. Authorize the operator for the exact visit before calling it. The audit returns the evidence captured at the decision revision and the original receipt.
+
+## Host registration
+
+Call `UseStrategosDurableWorkflow` with the shared PostgreSQL connection and the compiled roles in the host. Register the activation catalog and dispatch routes for a coordinator. Register the pinned result reader for a worker. Select the deployment profile with `AddStrategosHostProfile`.
+
+Pass the compiled dispatcher manifests for the active and retained graphs to `DurableDispatchRoutes`. If a job declares `KeepReceiptsFor`, the route must meet that minimum at PostgreSQL precision. Leave `AllocationLimits.ReceiptRetention` unset to retain the receipt indefinitely. Scheduled routes use the same validation.
+
+Both schedule journals use `WorkflowScheduleLimits` for calendar registration and pending delivery capacity. Register the limits before configuring the schedule role. All PostgreSQL schedule hosts for one service must use the same limits. The first successful write stores them with the journal. When pending capacity is full, automatic reconciliation records a throttled occurrence and advances the calendar. A manual trigger returns `Capacity` and can be retried with the same request ID. Use `ReplaceAsync` to update an installed calendar against its exact generation and control revision. Supply the next compiled generation so the journal can retain the original occurrence receipts and fence its superseded deliveries.
+
+Call `MigrateStrategosWorkflowStorageAsync` before starting listeners. The request, admission, outcome, and resume handlers use a common transaction boundary. Marten saves its changes into the active Npgsql transaction. Wolverine uses that transaction for outgoing envelopes and inbox acknowledgment.
+
+
+### Native allocation pool discovery
+
+Use `AddStrategosDurablePoolWorkSearch<TAccess>` to opt in to in-process discovery for one exact physical allocation pool. The application's separate discovery grant must authorize the authenticated actor, tenant, versioned job and a bounded pool census. Each returned visit also requires its current visit grant. The port checks a one-day admission window, returns at most 100 visible receipts per page and fails closed if the bounded scan cannot finish. Keep its in-process continuation with the original actor and filters. The existing exact-scope HTTP search has its own registration and continuation.
+
+### Inference completion
+
+Register `AddStrategosDurableInference<TAuthority>()` in the trusted completion host. Its authority resolver reads the original authenticated actor from local admission state. Authenticate the publishing worker or verify its immutable artifact before calling `DurableInferenceCompletion.CommitAsync`. Supply the original claim and activation rather than accepting those fields from the candidate.
+
+Pin inference settings in the activation under `workerInference`, keyed by `job@version`. Set `model` to the approved model identity. For Knowledge-backed evidence, also set `indexVersion` and `retrievalProfile`, with `retrievalModel` for embedding-backed search. Evidence references identify immutable revisions and include their SHA-256 digests. The result transaction stores provenance and the typed result under the same work revision and publishes one outcome notification. A job with an inference pin requires evidence through this path. For isolated inference, register `AddStrategosIsolatedInference(source, reader)` with the worker artifact metadata authority and the exact-version reader. Give the reader credentials scoped to the worker result namespace. A host with its own artifact store can use `AddStrategosIsolatedInference<TStore>()`. Call `StartAuthenticatedAsync` with the principal authenticated and authorized by the ingress host. The immutable workflow generation keeps that actor for every visit. The runner receives the actor and launch ID. The trusted supervisor reads the exact immutable candidate artifact, checks its bytes and launch identity, and owns the allocator lease. Missing or inconsistent evidence requires review.
+
+### Schedule history archives
+
+Use the registered `IWorkflowScheduleArchive` to preview a bounded set of exact delivered occurrence IDs from `IWorkflowScheduleHistory`. The calling host supplies the authorized service, tenant and schedule. An explicit archive write moves only a delivered occurrence with a work ID once its original admission deadline has passed. Manual trigger replay, direct receipt reads and paged history return the original occurrence and work ID. Archiving keeps the receipt and its ownership marker.
+
+Run the current journal initialization before exposing its receipt readers. Upgrade every native reader of the same journal, including paused instances and jobs eligible for rollback, before an explicit archive write. Earlier readers expect the full body on the original occurrence row. Include the occurrence and archive tables in the same backup and restore boundary. Archive writes use the existing recovery scope on protected installations.
+
+A host with an independent recovery session can opt in with `AddStrategosPostgresScheduleRetention`. Supply the same approved policy for each exact service, tenant and schedule across every host that sweeps the scope. Each pass moves up to the configured batch size per scope. It keeps the newest configured count of confirmed automatic delivery bodies hot and applies the configured age to confirmed manual deliveries. The PostgreSQL settlement time and original admission deadline control eligibility. Deliveries recorded before settlement timestamps were available require the existing exact-ID archive path. A paused, fenced or uncleared recovery scope leaves its rows intact.
+
+Collect `bifrost.scheduling.settlements`, `bifrost.scheduling.nominal_to_delivery` and `bifrost.scheduling.archived` from the `Bifrost.Scheduling` meter for local execution and the `Bifrost.Dispatch.PostgreSql` meter for durable execution. The settlement outcome is a fixed status, and lag and archive counts have no scope labels. Archive counts reflect applied occurrences. Preview and replay leave the count unchanged.
+
+A coordinator host with an explicit operator policy, a pinned worker effect plan and the durable effect journal can register `AddStrategosEffectFreeWorkReruns<TAccess>`. `DurableWorkReruns.IssueAsync` replaces a reviewed current single-cursor allocation when its closed protected launch recorded an empty plan before execution, the current plan is still empty and the exact visit has no effect case. The replacement preserves the original input, executable and admission deadline. The original closure, new allocation, cursor and parent/root lineage commit together. Replaying the exact authorized decision returns the original child receipt. Work that can write external effects requires a separate application recovery contract before a different work ID may execute it.
+
+The same issuer accepts cancellation before the first worker lease. Allocation migration 14 records whether an intent ever held a lease, including expired and released leases. Earlier rows have unknown lease history and require review. The stop retains the exact cursor state under the generation lock. A replacement uses the source visit’s input, executable, route, fairness key, effect identity and deadline. Its decision commits cancellation revision two and parent/root lineage with the new admission. A live cursor moves to the replacement. When the original cancellation has already ended its root run, the issuer creates a separate reserved scope from the captured cursor and leaves the original run terminal.
+
+An authored cancellation successor owns its transition. Fork arms, completed child calls, advanced cursors, superseded generations and historical cancellations without a retained stop cursor cannot use this path. A caller can inspect the work status, attempt history, cancellation audit and rerun lineage under its current grants.
+
+The worker effect journal gives each tenant, occurrence ID and item key one original visit owner. Claims from a different visit receive a conflict before the journal grants a send or starts a transactional effect. An exact original visit retry keeps the original effect case, first-send time and replay deadline. Historical competing cases remain available for evidence review and prevent further grants for their key. Workflow-terminal publication uses its own original anchor and prior-publication gate.
+
+
+### Original Bifrost work history
+
+Register `AddStrategosRetainedBifrostJournal<TAccess>(readOnlyDataSource, sourceSchema)`
+for the original `bifrost_durable` inbox or an explicitly selected `bifrost_v3_*`
+portable schema. Use a read-only source login. The host owns the persisted source
+binding. Its access policy checks the current actor, tenant, source, pool and work
+identity and grants action-audit reads separately. Use the same bound source
+throughout pagination.
+
+Read `IRetainedBifrostJournal.ReadHistoryAsync` with the original work ID.
+Entries retain their original revision, event kind, state, attempt and timestamp.
+Legacy and portable state codes follow the original schema. Portable rows also
+carry failure and wait counts, the recheck time, deadline and retained permit.
+Pass the last returned revision as the exclusive cursor. `HistoryExpired` reports
+the source retention decision. Missing work and denied scopes return no page.
+Use `ReadActionAsync` with the exact action ID for its committed actor, disposition,
+revision and child receipt. Native allocation and attempt journals use their own
+cursors.
+### Worker-only admission and tenant headroom
+
+Create one versioned input declaration with `RemoteJobInput.Create(jobKey, schemaId, jsonTypeInfo, validate)`. Register it with `AddStrategosTypedJobAdmission(input)` in a worker host. Resolve `GetRequiredKeyedService<IRemoteJobAdmission>(jobKey)` and submit the original request from `IssueWorkflowJobAsync` with a trusted tenant and actor. An HTTP host can pass the same declaration to `AddBifrostHttpJob(input, authorize)`. Both carriers check the input before admitting. When a validator changes, an authorized exact receipt lookup can still recover already committed work.
+
+Set `WorkflowPendingLimits.RoutePerTenant` on a batch job route to reserve admission headroom for interactive routes in the same physical pool. The threshold applies to all pending reservations for this tenant, including interactive work. Local dispatch has the same behavior through `LocalPoolLimits.BatchPendingPerTenant`. The shared pool and tenant ceilings continue to apply.
+
+Register `AddStrategosDurableTenantCounts<TAccess>()` only for principals authorized to read the entire tenant's counts across jobs in that physical pool. The in-process `IRemoteTenantCounts` and HTTP `BifrostClient.ReadTenantCountsAsync` use the same snapshot. `ReservedPending` counts unallocated reservations used by admission. The remaining fields count retained, allocated work once by its current status. Waiting includes provider-polled and timed external waits. A supervised retry moves from scheduled to due using the database clock. After a schema upgrade, unclassified counts unfinished allocations whose prior supervisor state cannot yet be established. An absent breakdown means the producer predates these fields. The producer classifies new work after all supervisor writers are upgraded. A retry of an older launch recovers the earliest recorded wait deadline for the same work and scope. A read does not reserve capacity.
+
+For admitted work with an unresolved effect, register
+`AddStrategosEffectReview<TAccess>()` with the durable effect journal and the current application
+grant. The command checks the retained work, pinned visit and exact effect case inside the journal
+transaction, including decision replay. Use that transaction to serialize mutable grant revocation
+with the decision. An applied receipt can confirm success with the pinned typed result. A verified
+exclusion can confirm failure. An unknown observation keeps the effect open. Each decision binds
+a case revision and an action ID. Audit reads require a separate grant.
+
+### Named dependency quotas
+
+Declare a job dependency with `RequiresDependency("renderer")`. Configure the corresponding `DurableJobRoute.DependencyQuota` with maximum concurrent operations, burst capacity and starts per second. Each dependency shares one PostgreSQL-backed quota across its jobs, pools and tenant scopes within the same workflow document store. Distinct dependency names progress independently within the dispatcher's global CPU, provider, tenant and spend ceilings. The burst starts full and refills on database time. A lost launch response reuses the same reservation.
+
+By default a parked external operation retains its named permit. For a dependency that limits active claims, set `ReleaseDependencyWhileParked` on that route. The next provider observation must reacquire one named permit and rate token. The supervisor continues to track the original external launch and its global spend/provider commitment through a confirmed stop or terminal result. Routes sharing one dependency must agree on capacity, burst and refill rate. Existing registrations that use the supervisor budget name as their single dependency continue to use the deployed supervisor limits.
+
+Before starting a dispatcher that uses named quotas, the migration identity runs `MigrateStrategosWorkflowStorageAsync` for the document, message and queue schemas. Marten owns `mt_doc_workflowdependencybucket` in the deployment's document schema. Grant the runtime its usual table DML privileges on the newly provisioned table. Named-resource startup reads the table before listeners open.
+
+To change a quota, register the replacement policy on a trusted deployment host and call `ChangeStrategosDependencyQuotaAsync(key, expected, replacement)`. The transaction refills the existing balance using the old rate, caps it at the new burst, and preserves live reservations. A retry retains that balance. Active visits adopt the stored limits on their next reservation. New dispatchers must declare the replacement limits. If a dispatcher stops during a claim-only wake, that wake consumes its start token and the temporary named permit expires with the claim. The external operation remains tracked separately until the provider confirms its outcome.
+
+A supervised dispatcher can register `AddDurableWorkerScaling(physicalPool, tenantConcurrency, options)` for each pool that needs an adaptive claim target. The PostgreSQL demand source counts active leases, due work that can start and due work blocked by tenant slots or shared dependency credits in one database snapshot. The target respects the configured resource cap, step size, sustained demand and cooldown. Existing claims continue to settlement when the target falls. The deployment-wide poller limit still bounds pooled claims. Trusted hosts can resolve `IWorkerDemandSource` and the pool's keyed `IWorkerTarget` for the same gauge values.
+
+A trusted host can choose the external policy separately for each work item of the same declared job. Register a `DurableExternalWorkBinding.Create(graphDigest, job, codec, select)` in the route collection's external-work bindings. The selector receives the original typed input and returns `DispatchExternalWorkOptions(lifetime, retainDependencyPermit)` or null to use the route default. A retained dependency requires a declared, configured named quota. The accepted visit stores that choice and fixes its external deadline from the allocator's database receipt. Restart, receipt replay and worker retry use the saved choice. A visit that expires before its first launch fails without reserving a provider or spending a start token.
+
+
+Enable `SupervisorLimits.IncludeHandlerProgress` after every runner serving that budget can deserialize `IsolatedWorkerRequest.DurableProgress`. Each newly issued handler receives its allocator grant ordinal, prior failed launches, committed external observations and original external horizon through `JobAttemptContext.DurableProgress`. An earlier execution cutoff still governs the launch. A reclaimed lease can inspect the same live provider operation. Only a new authorized provider launch invokes the handler again.
+
+The workflow storage migration owner provisions the dependency transition journal before supervisors start. The authenticated `dependency-history` route returns receipt-scoped current ownership and stored transitions in revision order. Old work reports whether recording covered its first launch.
+
+A job can declare a standalone retry limit with `RetryDurableStandaloneAttempts(maxAttempts, delay)`. The limit includes the first attempt. The dispatcher pins it with the invocation. The supervisor requires confirmed termination and application evidence that the previous effect can safely be retried. An unknown effect goes to review. Existing standalone declarations execute once, and workflow dispatch nodes keep their authored policies.
+
+
+Set `DurableJobRoute.SerializeRenewalWithDependency` on a named quota route to use the original work inbox lease-renewal rule. A live keyed supervisor lease waits for the selected physical resource before extending its expiration. Other work can renew while that resource is busy. If the lease expires first, the old owner loses authority. Admission pins this choice to the visit, including its later retries. Routes use independent lease renewal by default.
+
+For a handler that explicitly yields, pin a deployment policy identity in `DurableJobRoute.HandlerReentryPolicy`, bind separate first and resume callbacks with `BindResumable`, and register an `IWorkerHandlerReentryPlan` as the trusted effect plan. The policy interprets a verified, successfully completed typed output as either the final result or a recheck. An in-flight provider observation continues to poll the existing launch. A recheck requires the admitted external horizon.
+
+Before issuing each new isolated launch, the dispatcher checks the original effect identity, current claim and deployment policy. A protected host also revalidates the independent artifact registration. Implement `CanResumeAsync` as a read of authoritative effect evidence. Reject ambiguous or revoked authority. Bind the resume callback to observing the existing external operation. A declaration of a wait does not grant permission to send the first effect again.
+
+An operator can bound the remaining time allowed for a new request with `AllocationLimits.MaximumAdmissionWindow`. Configure the same positive value for all routes sharing the pool. When receipt retention is finite, it must cover the window. The pool checks database time after acquiring its admission lock. An expired new visit returns HTTP 410. A new visit beyond the configured window returns HTTP 422. Authorized repeats of an existing receipt retain their original identity. Pools that omit the bound continue to cover the accepted request deadline.

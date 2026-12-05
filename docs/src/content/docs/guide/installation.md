@@ -6,6 +6,19 @@ title: "Installation"
 
 This guide covers installing Strategos packages and configuring your .NET application for workflow development.
 
+## Bifrost service jobs
+
+For a versioned job service, install `LevelUp.Bifrost` from the candidate archive feed. The root package contains the authoring generator and local execution role. Declare the input and result schemas once, bind the generated job handle using `AddBifrost(...).UseLocalExecution().Bind(...)`, then resolve `IJobClient` in the authenticated caller's scope.
+
+| Application role | Package | Entry point |
+| --- | --- | --- |
+| Local host | `LevelUp.Bifrost` | Bind a scoped handler and start the .NET host. |
+| PostgreSQL dispatcher or worker | `LevelUp.Bifrost.Durable` | Configure durable storage and trusted authorities. Select `UseDurableExecution` for the dispatcher or `AddBifrostDurableWorker` for a worker. |
+| HTTP host | `LevelUp.Bifrost.AspNetCore` | Map the service endpoints with the host's authentication and job policy. |
+| HTTP producer | `LevelUp.Bifrost.Client` | Use `BifrostClient.Jobs(jsonOptions)` with an authenticated `HttpClient`. |
+
+Use the same delivery key to recover a receipt after losing a response. Local receipts share the host process lifetime. The configured durable store can recover a receipt after the host restarts.
+
 ## Package Options
 
 Strategos is distributed as several NuGet packages. Choose the combination that fits your needs:

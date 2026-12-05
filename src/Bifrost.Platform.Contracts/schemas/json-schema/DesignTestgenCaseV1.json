@@ -1,0 +1,19 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignTestgenCaseV1.json",
+    "type": "object",
+    "properties": {
+        "input": {
+            "description": "The input, as a JSON value of the domain."
+        },
+        "expected": {
+            "description": "The value that the person approved for the input, as a JSON value."
+        }
+    },
+    "required": [
+        "input",
+        "expected"
+    ],
+    "description": "One approved case of a `testgen` check: an input and its expected value.",
+    "additionalProperties": false
+}

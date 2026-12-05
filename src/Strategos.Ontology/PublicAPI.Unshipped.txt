@@ -1,7 +1,0 @@
-#nullable enable
-Strategos.Ontology.ObjectSets.PageExpression
-Strategos.Ontology.ObjectSets.PageExpression.Limit.get -> int
-Strategos.Ontology.ObjectSets.PageExpression.Offset.get -> int
-Strategos.Ontology.ObjectSets.PageExpression.PageExpression(Strategos.Ontology.ObjectSets.ObjectSetExpression! source, int offset, int limit) -> void
-Strategos.Ontology.ObjectSets.PageExpression.Source.get -> Strategos.Ontology.ObjectSets.ObjectSetExpression!
-static Strategos.Ontology.Descriptors.ActionCalculus.FindPartitionConflicts(Strategos.Ontology.Descriptors.ActionFrame! leftWrites, Strategos.Ontology.Descriptors.ActionFrame! leftReads, Strategos.Ontology.Descriptors.ActionFrame! rightWrites, Strategos.Ontology.Descriptors.ActionFrame! rightReads) -> Strategos.Ontology.Descriptors.ActionFrame!

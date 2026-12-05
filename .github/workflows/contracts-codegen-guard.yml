@@ -9,9 +9,9 @@ on:
   push:
     branches: [main]
     paths:
-      - 'src/Strategos.Contracts/**'
-      - 'src/Strategos.Contracts.Codegen/**'
-      - 'src/Strategos.Ontology/Contracts/**'
+      - 'src/Bifrost.Platform.Contracts/**'
+      - 'src/Bifrost.Contracts.Codegen/**'
+      - 'src/Bifrost.Ontology/Contracts/**'
       - 'docs/diagnostics/**'
       - 'scripts/contracts-codegen.sh'
 
@@ -35,7 +35,7 @@ jobs:
           node-version: '24'
 
       - name: Restore TypeSpec toolchain
-        working-directory: src/Strategos.Contracts
+        working-directory: src/Bifrost.Platform.Contracts
         run: npm ci
 
       - name: Regenerate schemas + C# records
@@ -48,14 +48,14 @@ jobs:
         # this fails — rejecting hand-edits and stale codegen.
         run: |
           git diff --exit-code -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
+            src/Bifrost.Platform.Contracts/Generated \
+            src/Bifrost.Platform.Contracts/schemas \
+            src/Bifrost.Ontology/Contracts/Generated \
             docs/diagnostics
           unexpected="$(git status --porcelain --untracked-files=all -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
+            src/Bifrost.Platform.Contracts/Generated \
+            src/Bifrost.Platform.Contracts/schemas \
+            src/Bifrost.Ontology/Contracts/Generated \
             docs/diagnostics)"
           if [[ -n "$unexpected" ]]; then
             echo "::error::Regeneration produced untracked contract artifacts:"

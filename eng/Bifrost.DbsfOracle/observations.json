@@ -1,0 +1,283 @@
+{
+  "client": "qdrant-client==1.12.1",
+  "source_sha256": "cadcb3afeed77047a95ccbb514df78e1bb0cebfcaed60309f229f6d413b43f87",
+  "queries": [
+    {
+      "query_id": "q1-2list-balanced",
+      "description": "Two lists of similar scale with partial overlap.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 0.95,
+            "normalized": 0.6936491673103707
+          },
+          {
+            "document_id": "d-B",
+            "score": 0.9,
+            "normalized": 0.5645497224367904
+          },
+          {
+            "document_id": "d-C",
+            "score": 0.85,
+            "normalized": 0.43545027756320964
+          },
+          {
+            "document_id": "d-D",
+            "score": 0.8,
+            "normalized": 0.30635083268962926
+          }
+        ],
+        [
+          {
+            "document_id": "d-B",
+            "score": 0.92,
+            "normalized": 0.6873408279156814
+          },
+          {
+            "document_id": "d-A",
+            "score": 0.88,
+            "normalized": 0.5674426980496452
+          },
+          {
+            "document_id": "d-E",
+            "score": 0.84,
+            "normalized": 0.447544568183609
+          },
+          {
+            "document_id": "d-F",
+            "score": 0.79,
+            "normalized": 0.297671905851064
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    },
+    {
+      "query_id": "q2-single-element",
+      "description": "A list with a single element normalizes to 0.5.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 0.95,
+            "normalized": 0.6178511301977577
+          },
+          {
+            "document_id": "d-B",
+            "score": 0.9,
+            "normalized": 0.3821488698022417
+          }
+        ],
+        [
+          {
+            "document_id": "d-A",
+            "score": 99.0,
+            "normalized": null
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    },
+    {
+      "query_id": "q3-zero-variance",
+      "description": "All scores in one list identical \u2192 normalized to 0.5.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 0.95,
+            "normalized": 0.6698367236950844
+          },
+          {
+            "document_id": "d-B",
+            "score": 0.5,
+            "normalized": 0.4934678183194198
+          },
+          {
+            "document_id": "d-C",
+            "score": 0.1,
+            "normalized": 0.33669545798549566
+          }
+        ],
+        [
+          {
+            "document_id": "d-A",
+            "score": 5.0,
+            "normalized": null
+          },
+          {
+            "document_id": "d-B",
+            "score": 5.0,
+            "normalized": null
+          },
+          {
+            "document_id": "d-C",
+            "score": 5.0,
+            "normalized": null
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    },
+    {
+      "query_id": "q4-outlier-heavy",
+      "description": "One list contains a large outlier.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 1.0,
+            "normalized": 0.693649167310371
+          },
+          {
+            "document_id": "d-B",
+            "score": 0.8,
+            "normalized": 0.5645497224367905
+          },
+          {
+            "document_id": "d-C",
+            "score": 0.6,
+            "normalized": 0.4354502775632098
+          },
+          {
+            "document_id": "d-D",
+            "score": 0.4,
+            "normalized": 0.3063508326896292
+          }
+        ],
+        [
+          {
+            "document_id": "d-A",
+            "score": 100.0,
+            "normalized": 0.7499914113696264
+          },
+          {
+            "document_id": "d-B",
+            "score": 2.0,
+            "normalized": 0.41836151879130645
+          },
+          {
+            "document_id": "d-C",
+            "score": 1.5,
+            "normalized": 0.4166695295434579
+          },
+          {
+            "document_id": "d-D",
+            "score": 1.0,
+            "normalized": 0.4149775402956093
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    },
+    {
+      "query_id": "q5-mixed-pos-neg",
+      "description": "Scores cross zero \u2014 DBSF still normalizes correctly.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 0.7,
+            "normalized": 0.728375069597785
+          },
+          {
+            "document_id": "d-B",
+            "score": -0.1,
+            "normalized": 0.5069204566544783
+          },
+          {
+            "document_id": "d-C",
+            "score": -0.4,
+            "normalized": 0.4238749768007384
+          },
+          {
+            "document_id": "d-D",
+            "score": -0.7,
+            "normalized": 0.34082949694699843
+          }
+        ],
+        [
+          {
+            "document_id": "d-A",
+            "score": 2.1,
+            "normalized": 0.6918812037625803
+          },
+          {
+            "document_id": "d-B",
+            "score": 0.5,
+            "normalized": 0.572654048026608
+          },
+          {
+            "document_id": "d-C",
+            "score": -1.5,
+            "normalized": 0.42362010335664274
+          },
+          {
+            "document_id": "d-D",
+            "score": -3.0,
+            "normalized": 0.3118446448541688
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    },
+    {
+      "query_id": "q6-large-skew",
+      "description": "Lists with very different \u03c3 \u2014 DBSF puts them on the same scale.",
+      "lists": [
+        [
+          {
+            "document_id": "d-A",
+            "score": 0.0001,
+            "normalized": 0.7092080579886385
+          },
+          {
+            "document_id": "d-B",
+            "score": 5e-05,
+            "normalized": 0.5542391261452025
+          },
+          {
+            "document_id": "d-C",
+            "score": 0.0,
+            "normalized": 0.39927019430176663
+          },
+          {
+            "document_id": "d-D",
+            "score": -2e-05,
+            "normalized": 0.3372826215643923
+          }
+        ],
+        [
+          {
+            "document_id": "d-A",
+            "score": 50.0,
+            "normalized": 0.6936491673103709
+          },
+          {
+            "document_id": "d-B",
+            "score": 30.0,
+            "normalized": 0.5645497224367902
+          },
+          {
+            "document_id": "d-C",
+            "score": 10.0,
+            "normalized": 0.4354502775632097
+          },
+          {
+            "document_id": "d-D",
+            "score": -10.0,
+            "normalized": 0.30635083268962915
+          }
+        ]
+      ],
+      "top_k": 10,
+      "weights": null
+    }
+  ]
+}

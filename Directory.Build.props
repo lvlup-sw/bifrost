@@ -16,9 +16,9 @@
     <Authors>Levelup Software</Authors>
     <Company>Levelup Software</Company>
     <Copyright>Copyright (c) 2025-2026 Levelup Software</Copyright>
-    <PackageLicenseExpression>MIT</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/levelup-software/strategos</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/levelup-software/strategos</RepositoryUrl>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/lvlup-sw/bifrost</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/lvlup-sw/bifrost</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>workflow;agent;llm;ai;durable;event-sourcing;wolverine;marten;saga;thompson-sampling;ontology;mcp;domain-modeling</PackageTags>
   </PropertyGroup>

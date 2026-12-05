@@ -1,0 +1,201 @@
+using System.Collections.Immutable;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+
+using Marten;
+
+using Strategos.Durable.Allocation;
+using Strategos.Durable.Workflow.Supervisor;
+using Strategos.Execution.Continuation;
+using Strategos.Services.Compilation;
+using Strategos.Services;
+
+namespace Strategos.Durable.Workflow;
+
+/// <summary>The immutable activation facts and current cursor of one workflow generation.</summary>
+public sealed record WorkflowRunDocument(
+    Guid Id,
+    WorkflowRunIdentity Run,
+    WorkflowActivationInputs Inputs,
+    string ActivationManifest,
+    string InitialState,
+    JsonElement State,
+    long Revision,
+    Guid? FirstInvocation,
+    Guid? CurrentInvocation,
+    string? NextNode,
+    Guid? CursorId,
+    ImmutableDictionary<string, int> LoopIterations)
+{
+    /// <summary>The original authenticated ingress actor, absent on workflows created without authenticated ingress.</summary>
+    public string? IngressActor { get; init; }
+
+    /// <summary>The normalized producer delivery, when this run originated through a workflow handle.</summary>
+    public WorkflowProducerOrigin? ProducerOrigin { get; init; }
+
+    /// <summary>The exact parent call that created this child workflow, when present.</summary>
+    public Guid? ParentCallId { get; init; }
+
+    /// <summary>The final authorized disposition when the workflow has no next cursor.</summary>
+    public EdgeKind? TerminalOutcome { get; init; }
+
+    /// <summary>The last dispatch whose committed outcome ended this workflow.</summary>
+    public Guid? LastTerminalInvocation { get; init; }
+
+    /// <summary>Computes the persistent document key for the original workflow generation.</summary>
+    public static Guid Key(WorkflowRunIdentity run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        var key = FormattableString.Invariant(
+            $"strategos-run-v1:{run.Tenant.Length}:{run.Tenant}{run.Scope.Length}:{run.Scope}{run.Generation}:{run.Workflow.Version}:{run.Workflow.Name}");
+        return new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(key)).AsSpan(0, 16));
+    }
+}
+
+/// <summary>The original request and admission policy for one durable visit.</summary>
+public sealed record WorkflowVisitDocument(
+    Guid Id,
+    DispatchVisit Visit,
+    DurableJobRoute Route,
+    DateTimeOffset? WakeAt = null,
+    WorkflowForkArmAddress? ForkArm = null,
+    Guid? WakeToken = null,
+    bool PendingReserved = false,
+    bool PendingOverloaded = false)
+{
+    /// <summary>The fairness key computed once from this visit's original compiled input.</summary>
+    public string? FairnessKey { get; init; }
+
+    /// <summary>The immutable standalone admission policy supplied by the issuing dispatcher.</summary>
+    public StandaloneSubmissionPolicy? Submission { get; init; }
+
+    /// <summary>The trusted external policy selected for this visit's original input.</summary>
+    public Bifrost.Core.DispatchExternalWorkOptions? ExternalWork { get; init; }
+
+    /// <summary>The database admission time plus the original external lifetime.</summary>
+    public DateTimeOffset? ExternalDeadline { get; init; }
+
+    internal WorkflowVisitDocument LinkReceipt(AllocationReceipt receipt, DateTimeOffset? inheritedDeadline = null)
+    {
+        DateTimeOffset? deadline = ExternalWork is { } policy
+            ? receipt.AdmittedAt.AddTicks(policy.Lifetime.Ticks - (policy.Lifetime.Ticks % TimeSpan.TicksPerMicrosecond)) : null;
+        return this with
+        {
+            Visit = Visit with { Phase = DispatchPhase.AwaitingOutcome, WorkId = receipt.WorkId },
+            ExternalDeadline = deadline < inheritedDeadline ? deadline : inheritedDeadline ?? deadline,
+        };
+    }
+
+    /// <summary>The original parent and root work of this replacement.</summary>
+    public WorkflowWorkLineage? RerunLineage { get; init; }
+
+    /// <summary>The operator admission key for a replacement, committed with its parent decision.</summary>
+    public Guid? RerunDecisionId { get; init; }
+
+    /// <summary>The original journal case authorized for this replacement.</summary>
+    public WorkflowEffectTransfer? EffectTransfer { get; init; }
+
+    /// <summary>The immutable producer delivery that issued this standalone visit.</summary>
+    public StandaloneOrigin? Origin { get; init; }
+
+    /// <summary>The recorded operator review, bound to this producer work and its exact failed revision.</summary>
+    public ProducerRepeatApproval? RepeatApproval { get; init; }
+
+    /// <summary>The worker effect identity inherited from the reviewed parent launch.</summary>
+    public Guid? InheritedEffectId { get; init; }
+
+    /// <summary>The receipt issued when this original work was replaced.</summary>
+    public WorkflowWorkRerunDecision? IssuedRerun { get; init; }
+
+    /// <summary>The exact cursor state captured before an operator cancelled unclaimed work.</summary>
+    public WorkflowStoppedCursor? StoppedCursor { get; init; }
+
+    /// <summary>The operator decision that stopped this exact work item.</summary>
+    public Guid? StopDecisionId { get; init; }
+}
+
+/// <summary>Immutable workflow state and loop positions at the cancelled dispatch.</summary>
+public sealed record WorkflowStoppedCursor(JsonElement State, ImmutableDictionary<string, int> LoopIterations);
+
+/// <summary>The validated result bytes owned by an exact committed outcome revision.</summary>
+public sealed record WorkflowResultDocument(
+    string Id,
+    DispatchAddress Address,
+    string ActivationId,
+    string Schema,
+    string Digest,
+    string Json)
+{
+    internal static string Key(Guid workId, long revision) =>
+        string.Create(CultureInfo.InvariantCulture, $"{workId:N}:{revision}");
+}
+
+/// <summary>The authenticated actor and pinned inference evidence committed for an exact typed result.</summary>
+public sealed record WorkflowInferenceEvidenceDocument(
+    string Id, DispatchAddress Address, string ActivationId, ActivatedJobExecutable Executable,
+    string Digest, WorkerInferenceProvenance Provenance)
+{
+    /// <summary>The original isolated launch whose artifact was verified by the trusted host.</summary>
+    public Guid? IsolatedLaunchId { get; init; }
+
+    /// <summary>The exact versioned artifact verified by the trusted host for an isolated result.</summary>
+    public WorkerResultArtifact? Artifact { get; init; }
+}
+
+/// <summary>A visit or outcome revision requiring reconciliation.</summary>
+public sealed record WorkflowReconciliationDocument(
+    string Id,
+    DispatchAddress Address,
+    long Revision,
+    string Reason,
+    DateTimeOffset OpenedAt)
+{
+    /// <summary>The actor who restored this admission intent to the original queue.</summary>
+    public string? RecoveredBy { get; init; }
+
+    /// <summary>The database time of the authorized recovery.</summary>
+    public DateTimeOffset? RecoveredAt { get; init; }
+
+    internal static string Key(Guid invocation, long revision) =>
+        string.Create(CultureInfo.InvariantCulture, $"{invocation:N}:{revision}");
+}
+
+/// <summary>Registers the documents that share the workflow transaction boundary.</summary>
+public static class DurableWorkflowDocuments
+{
+    /// <summary>Adds the run, visit, result and reconciliation document mappings.</summary>
+    public static void Configure(StoreOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        options.Schema.For<WorkflowRunDocument>();
+        options.Schema.For<WorkflowDeliveryDocument>();
+        options.Schema.For<WorkflowVisitDocument>();
+        options.Schema.For<WorkflowResultDocument>();
+        options.Schema.For<WorkflowInferenceEvidenceDocument>();
+        options.Schema.For<WorkflowReconciliationDocument>();
+        options.Schema.For<WorkflowForkDocument>();
+        options.Schema.For<WorkflowChildCallDocument>();
+        options.Schema.For<WorkflowChildTerminalDocument>();
+        options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowCompensationDocument>();
+        options.Schema.For<WorkflowCompensationDecisionDocument>();
+        options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);
+        options.Schema.For<WorkflowSupervisorBudget>();
+        options.Schema.For<WorkflowDependencyBucket>();
+        options.Schema.For<WorkflowDependencyTransition>().Index([entry => entry.WorkId, entry => entry.Revision]);
+    }
+
+    internal static async Task OpenCaseAsync(
+        WorkflowTransactionContext context, DispatchAddress address, long revision, string reason,
+        DateTimeOffset openedAt, CancellationToken cancellationToken)
+    {
+        string id = WorkflowReconciliationDocument.Key(address.InvocationId, revision);
+        if (await context.Documents.LoadAsync<WorkflowReconciliationDocument>(id, cancellationToken).ConfigureAwait(false) is null)
+        {
+            context.Documents.Insert(new WorkflowReconciliationDocument(id, address, revision, reason, openedAt));
+            await context.ObserveWriteAsync("reconciliation", cancellationToken).ConfigureAwait(false);
+        }
+    }
+}

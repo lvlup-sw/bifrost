@@ -328,6 +328,8 @@ dotnet run --project samples/AgenticCoder
 
 ### What You'll See
 
+The executable compiles the six typed jobs, registers a local dispatcher and worker, and passes each step's result to the next job. The console controls the bounded refinement loop and simulates the approval. The fluent `CoderWorkflow.Create()` example above remains available for callers that use `WorkflowDefinition<CoderState>`.
+
 The demo simulates generating a FizzBuzz function with intentional early failures:
 
 ```text

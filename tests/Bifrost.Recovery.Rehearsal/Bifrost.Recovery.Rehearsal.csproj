@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../eng/Bifrost.Recovery/Bifrost.Recovery.csproj" />
+    <EmbeddedResource Include="Fixtures/*.sql" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

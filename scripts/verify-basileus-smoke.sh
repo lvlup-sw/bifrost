@@ -3,7 +3,8 @@
 # verify-basileus-smoke.sh
 #
 # Restores and runs the Basileus package-consumer smoke test from the local
-# feed produced by pack-to-local-feed.sh. The restore uses a new, empty NuGet
+# feed supplied by the caller. The feed can contain the release archives or
+# the synthetic packages from pack-to-local-feed.sh. The restore uses a new, empty NuGet
 # global-packages directory and isolated build outputs on every invocation. It
 # then compares every restored LevelUp.Strategos nupkg byte-for-byte with the
 # freshly packed local feed artifact, so a runner-wide cache, stale project
@@ -60,6 +61,7 @@ cat > "$SMOKE_NUGET_CONFIG" <<EOF
   </packageSources>
   <packageSourceMapping>
     <packageSource key="strategos-local">
+      <package pattern="LevelUp.Bifrost.Contracts" />
       <package pattern="LevelUp.Strategos" />
       <package pattern="LevelUp.Strategos.*" />
     </packageSource>
@@ -137,6 +139,7 @@ verify_restored_artifact() {
 
 declare -A FEED_PACKAGES
 for package_id in \
+  'LevelUp.Bifrost.Contracts' \
   'LevelUp.Strategos.Contracts' \
   'LevelUp.Strategos.Identity.Abstractions' \
   'LevelUp.Strategos' \
@@ -145,6 +148,12 @@ for package_id in \
     exit 2
   fi
 done
+
+agents_version="$(package_metadata_value "${FEED_PACKAGES[LevelUp.Strategos.Agents]}" version)"
+if [[ -z "$agents_version" ]]; then
+  echo "FAIL: unable to read the Agents version from the local feed." >&2
+  exit 2
+fi
 
 echo "Restore: $SMOKE_PROJECT"
 echo "Isolated global packages: $SMOKE_GLOBAL_PACKAGES"
@@ -155,6 +164,7 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
     --no-http-cache \
     --nologo \
     -v:m \
+    /p:BasileusSmokeAgentsVersion="$agents_version" \
     /p:RestorePackagesPath="$SMOKE_GLOBAL_PACKAGES" \
     /p:NuGetPackageRoot="$SMOKE_GLOBAL_PACKAGES" \
     /p:BaseIntermediateOutputPath="$SMOKE_INTERMEDIATE_OUTPUT" \
@@ -162,6 +172,7 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
 
 echo "Verified restored local artifacts (SHA-256):"
 for package_id in \
+  'LevelUp.Bifrost.Contracts' \
   'LevelUp.Strategos.Contracts' \
   'LevelUp.Strategos.Identity.Abstractions' \
   'LevelUp.Strategos' \
@@ -174,6 +185,7 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
     --project "$SMOKE_PROJECT" \
     --configuration Release \
     --no-restore \
+    /p:BasileusSmokeAgentsVersion="$agents_version" \
     /p:RestorePackagesPath="$SMOKE_GLOBAL_PACKAGES" \
     /p:NuGetPackageRoot="$SMOKE_GLOBAL_PACKAGES" \
     /p:BaseIntermediateOutputPath="$SMOKE_INTERMEDIATE_OUTPUT" \

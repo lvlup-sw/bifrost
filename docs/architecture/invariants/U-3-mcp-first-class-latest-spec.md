@@ -16,13 +16,13 @@ When the MCP spec advances, the project upgrades in full rather than maintaining
 
 ## Repo-grounded checks
 
-- `src/Strategos.Ontology.MCP/ToolAnnotations.cs:4` — version marker comment "MCP 2026-07-28 tool annotations"
-- `src/Strategos.Agents.Mcp/README.md:9` — package README pin; this file ships inside the nupkg, so a stale revision here is the most visible of the three
-- `src/Strategos.Ontology.MCP/OntologyToolDescriptor.cs` — `OutputSchema { get; init; }` and optional `Icons { get; init; }` (null when unset)
-- `src/Strategos.Ontology.MCP/{ActionToolResult,QueryResult,ExploreResult,ValidateResult}.cs` — every result record carries `[JsonPropertyName("_meta")] ResponseMeta Meta`
-- `src/Strategos.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` — every `CallToolResult` construction sets `ResultType = "complete"`
-- `src/Strategos.Ontology.MCP/OntologyServerCapabilitiesProvider.cs:6,21` — populates `capabilities._meta.ontologyVersion`
-- `src/Strategos.Ontology.MCP/OntologyToolDiscovery.cs:54,74,93,110` — generates `OutputSchema` per tool via `JsonSchemaHelper`
+- `src/Bifrost.Ontology.MCP/ToolAnnotations.cs:4` — version marker comment "MCP 2026-07-28 tool annotations"
+- `src/Bifrost.Agents.Mcp/README.md:9` — package README pin; this file ships inside the nupkg, so a stale revision here is the most visible of the three
+- `src/Bifrost.Ontology.MCP/OntologyToolDescriptor.cs` — `OutputSchema { get; init; }` and optional `Icons { get; init; }` (null when unset)
+- `src/Bifrost.Ontology.MCP/{ActionToolResult,QueryResult,ExploreResult,ValidateResult}.cs` — every result record carries `[JsonPropertyName("_meta")] ResponseMeta Meta`
+- `src/Bifrost.Ontology.MCP.Hosting/OntologyServerToolFactory.cs` — every `CallToolResult` construction sets `ResultType = "complete"`
+- `src/Bifrost.Ontology.MCP/OntologyServerCapabilitiesProvider.cs:6,21` — populates `capabilities._meta.ontologyVersion`
+- `src/Bifrost.Ontology.MCP/OntologyToolDiscovery.cs:54,74,93,110` — generates `OutputSchema` per tool via `JsonSchemaHelper`
 
 ## Cross-cutting overlap
 

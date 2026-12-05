@@ -1,0 +1,61 @@
+#nullable enable
+Strategos.Ontology.ObjectSets.PageExpression
+Strategos.Ontology.ObjectSets.PageExpression.Limit.get -> int
+Strategos.Ontology.ObjectSets.PageExpression.Offset.get -> int
+Strategos.Ontology.ObjectSets.PageExpression.PageExpression(Strategos.Ontology.ObjectSets.ObjectSetExpression! source, int offset, int limit) -> void
+Strategos.Ontology.ObjectSets.PageExpression.Source.get -> Strategos.Ontology.ObjectSets.ObjectSetExpression!
+static Strategos.Ontology.Descriptors.ActionCalculus.FindPartitionConflicts(Strategos.Ontology.Descriptors.ActionFrame! leftWrites, Strategos.Ontology.Descriptors.ActionFrame! leftReads, Strategos.Ontology.Descriptors.ActionFrame! rightWrites, Strategos.Ontology.Descriptors.ActionFrame! rightReads) -> Strategos.Ontology.Descriptors.ActionFrame!
+Strategos.Ontology.Knowledge.IKnowledgeAccessPolicy
+Strategos.Ontology.Knowledge.IKnowledgeAccessPolicy.ReadFilter<T>(Strategos.Ontology.Knowledge.KnowledgeScope! scope, Strategos.Ontology.Descriptors.ActionSubject! subject) -> System.Linq.Expressions.Expression<System.Func<T!, bool>!>?
+Strategos.Ontology.Knowledge.IKnowledgeSearchProvider
+Strategos.Ontology.Knowledge.IKnowledgeSearchProvider.SearchLexicalAsync<T>(Strategos.Ontology.ObjectSets.ObjectSetExpression! source, System.Linq.Expressions.Expression<System.Func<T!, string!>!>! field, string! query, int topK, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Strategos.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Strategos.Ontology.Knowledge.IKnowledgeSearchProvider.SearchVectorAsync<T>(Strategos.Ontology.ObjectSets.SimilarityExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Strategos.Ontology.ObjectSets.ScoredObjectSetResult<T!>!>!
+Strategos.Ontology.Knowledge.KnowledgeHit<T>
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.Item.get -> T
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.Item.init -> void
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.KnowledgeHit(string! ObjectId, T Item, double Score) -> void
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.ObjectId.get -> string!
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.ObjectId.init -> void
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.Score.get -> double
+Strategos.Ontology.Knowledge.KnowledgeHit<T>.Score.init -> void
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>.ReadAsync(int limit, int offset = 0, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Strategos.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchAsync(Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, Strategos.Ontology.Knowledge.KnowledgeSearchMode mode, string! query, int topK, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Strategos.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>.SearchByEmbeddingAsync(Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile! profile, string! embeddingModel, System.ReadOnlyMemory<float> queryVector, int topK, string? lexicalQuery = null, System.Linq.Expressions.Expression<System.Func<T!, string!>!>? lexicalField = null, double minimumVectorRelevance = 0.7, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Strategos.Ontology.Knowledge.KnowledgeSearchResult<T!>!>!
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>.TraverseLink<TLinked>(string! name) -> Strategos.Ontology.Knowledge.KnowledgeObjectSet<TLinked!>!
+Strategos.Ontology.Knowledge.KnowledgeObjectSet<T>.Where(System.Linq.Expressions.Expression<System.Func<T!, bool>!>! predicate) -> Strategos.Ontology.Knowledge.KnowledgeObjectSet<T!>!
+Strategos.Ontology.Knowledge.KnowledgeQuery
+Strategos.Ontology.Knowledge.KnowledgeQuery.For<T>(Strategos.Ontology.Knowledge.KnowledgeScope! scope, Strategos.Ontology.Descriptors.ActionSubject! subject) -> Strategos.Ontology.Knowledge.KnowledgeObjectSet<T!>!
+Strategos.Ontology.Knowledge.KnowledgeQuery.KnowledgeQuery(Strategos.Ontology.OntologyGraph! graph, Strategos.Ontology.ObjectSets.IObjectSetProvider! provider, Strategos.Ontology.Knowledge.IKnowledgeAccessPolicy! policy) -> void
+Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile
+Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile.EmbeddingModel.get -> string?
+Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile.IndexVersion.get -> string!
+Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile.KnowledgeRetrievalProfile(string! profileId, string! indexVersion, string? embeddingModel = null) -> void
+Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile.ProfileId.get -> string!
+Strategos.Ontology.Knowledge.KnowledgeScope
+Strategos.Ontology.Knowledge.KnowledgeScope.Actor.get -> Strategos.Ontology.Actions.ActionPrincipal!
+Strategos.Ontology.Knowledge.KnowledgeScope.KnowledgeScope(string! tenantId, Strategos.Ontology.Actions.ActionPrincipal! actor) -> void
+Strategos.Ontology.Knowledge.KnowledgeScope.TenantId.get -> string!
+Strategos.Ontology.Knowledge.KnowledgeSearchMode
+Strategos.Ontology.Knowledge.KnowledgeSearchMode.Hybrid = 2 -> Strategos.Ontology.Knowledge.KnowledgeSearchMode
+Strategos.Ontology.Knowledge.KnowledgeSearchMode.Lexical = 0 -> Strategos.Ontology.Knowledge.KnowledgeSearchMode
+Strategos.Ontology.Knowledge.KnowledgeSearchMode.Vector = 1 -> Strategos.Ontology.Knowledge.KnowledgeSearchMode
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Abstained.get -> bool
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Hits.get -> System.Collections.Immutable.ImmutableArray<Strategos.Ontology.Knowledge.KnowledgeHit<T>!>
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Hits.init -> void
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.KnowledgeSearchResult(Strategos.Ontology.Descriptors.ActionSubject! Subject, Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile! Profile, Strategos.Ontology.Knowledge.KnowledgeSearchMode Mode, System.Collections.Immutable.ImmutableArray<Strategos.Ontology.Knowledge.KnowledgeHit<T>!> Hits) -> void
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Mode.get -> Strategos.Ontology.Knowledge.KnowledgeSearchMode
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Mode.init -> void
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Profile.get -> Strategos.Ontology.Knowledge.KnowledgeRetrievalProfile!
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Profile.init -> void
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Subject.get -> Strategos.Ontology.Descriptors.ActionSubject!
+Strategos.Ontology.Knowledge.KnowledgeSearchResult<T>.Subject.init -> void
+Strategos.Ontology.Knowledge.KnowledgeServiceCollectionExtensions
+static Strategos.Ontology.Knowledge.KnowledgeServiceCollectionExtensions.AddKnowledgeQueries<TPolicy>(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+Strategos.Ontology.Knowledge.IKnowledgeSearchProvider.ReadScopedAsync<T>(Strategos.Ontology.ObjectSets.PageExpression! expression, System.Threading.CancellationToken ct) -> System.Threading.Tasks.Task<Strategos.Ontology.ObjectSets.ObjectSetResult<T!>!>!
+Strategos.Ontology.Actions.IScopedOntologyActionDispatcher
+Strategos.Ontology.Actions.IScopedOntologyActionDispatcher.DispatchAsync(Strategos.Ontology.Knowledge.KnowledgeScope! scope, string! grant, Strategos.Ontology.Actions.ActionContext! context, object! request, System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<Strategos.Ontology.Actions.ActionResult!>!
+const Strategos.Ontology.Embeddings.EmbeddingInput.MaxCharacters = 4096 -> int
+Strategos.Ontology.Embeddings.EmbeddingInput
+static Strategos.Ontology.Embeddings.EmbeddingInput.ThrowIfTooLong(string! text, string? paramName = null) -> void

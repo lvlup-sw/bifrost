@@ -1,0 +1,11 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "$id": "DesignVerificationOutcomeV1.json",
+    "type": "string",
+    "enum": [
+        "verified",
+        "already-complete",
+        "failed"
+    ],
+    "description": "The outcome of the verification of one task, as the settlement trace records it."
+}

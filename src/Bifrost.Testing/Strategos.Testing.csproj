@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Testing</PackageId>
+    <Description>Deterministic time, transaction barriers, and controlled redelivery for testing Strategos workflows.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+    <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
+    <ProjectReference Include="..\Bifrost\Strategos.csproj" />
+  </ItemGroup>
+
+</Project>

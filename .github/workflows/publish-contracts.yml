@@ -1,326 +1,119 @@
 name: Publish Contracts
 
-# Publishes ONLY LevelUp.Strategos.Contracts, decoupled from the product-line
-# release. The contracts package is independently versioned (MinVerSkip + a
-# pinned <ContractsVersion>; see Strategos.Contracts.csproj T32), so its cadence
-# must not be tied to the `v*` product tag that MinVer-versions every sibling.
-#
-# Trigger: a dedicated `contracts-v<version>` tag (e.g. contracts-v0.2.0). This
-# does NOT match the product publish workflow's `v*` trigger, and MinVer ignores
-# it (tag prefix is `v`), so cutting it touches no other package.
-
 on:
-  push:
-    tags:
-      - 'contracts-v*'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: Probe the configured registry authority or publish a certified tag
+        type: choice
+        options: [publish, probe]
+        default: publish
+        required: true
+      tag:
+        description: Certified release tag
+        type: string
+      commit:
+        description: Certified source commit
+        type: string
+      buildkite_build_number:
+        description: Protected release build number
+        type: string
+      buildkite_build_id:
+        description: Protected release build UUID
+        type: string
+      manifest_sha256:
+        description: Certified handoff SHA-256
+        type: string
+
+permissions: {}
+concurrency:
+  group: bifrost-strategos-contracts-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
-  DOTNET_VERSION: '10.0.x'
-  DOTNET_QUALITY: 'preview'
-  CONTRACTS_PROJECT: 'src/Strategos.Contracts/Strategos.Contracts.csproj'
-  CONTRACTS_TESTS_PROJECT: 'tests/Strategos.Contracts.Tests/Strategos.Contracts.Tests.csproj'
-  TESTS_PROJECT: 'tests/Strategos.Tests/Strategos.Tests.csproj'
-
-# Mirrors the product publish workflow's trusted-publishing setup.
-permissions:
-  id-token: write   # OIDC for NuGet and npm trusted publishing
-  contents: write   # Create the GitHub Release
-  packages: write   # Publish the Zod/TypeScript package to GitHub Packages
+  RELEASE_TAG: ${{ inputs.tag }}
+  RELEASE_COMMIT: ${{ inputs.commit }}
 
 jobs:
-  publish-contracts:
-    name: Publish Contracts packages
+  registry-authority-probe:
+    name: registry-authority-probe
+    if: >-
+      inputs.operation == 'probe' && github.repository_id == '1128754495' &&
+      github.repository == 'lvlup-sw/bifrost' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: nuget-publish
+    environment: bifrost-unified-publish
+    permissions:
+      contents: read
+      id-token: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-probe
+        with:
+          profile: strategos-contracts
+          nuget-user: ${{ vars.NUGET_USER }}
+
+  verify:
+    if: >-
+      inputs.operation == 'publish' && github.repository_id == '1128754495' &&
+      github.repository == 'lvlup-sw/bifrost' && github.ref_type == 'tag' &&
+      vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      artifact-id: ${{ steps.proof.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          fetch-tags: true
           persist-credentials: false
-
-      - name: Verify checkout is the tagged revision
-        run: |
-          checked_out="$(git rev-parse HEAD)"
-          tag_commit="$(git rev-list -n 1 "$GITHUB_REF_NAME")"
-          echo "tag=$GITHUB_REF_NAME commit=$tag_commit checkout=$checked_out"
-          if [[ "$checked_out" != "$tag_commit" ]]; then
-            echo "::error::Checkout $checked_out does not match tagged commit $tag_commit."
-            exit 2
-          fi
-
-      - name: Setup .NET
-        uses: actions/setup-dotnet@v6
+      - id: proof
+        uses: ./.github/actions/release-verify
         with:
-          dotnet-version: ${{ env.DOTNET_VERSION }}
-          dotnet-quality: ${{ env.DOTNET_QUALITY }}
-
-      - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-
-      - name: Verify tag matches pinned ContractsVersion
-        # The package version is pinned in the csproj, not derived from the tag.
-        # Fail loudly if the tag and the pinned version disagree, so a mistyped
-        # tag can never publish a mislabeled release.
-        run: |
-          tag_version="${GITHUB_REF_NAME#contracts-v}"
-          pinned="$(grep -oP '(?<=<ContractsVersion>)[^<]+' "$CONTRACTS_PROJECT")"
-          npm_version="$(node -p "require('./src/Strategos.Contracts/package.json').version")"
-          echo "tag=$tag_version pinned=$pinned npm=$npm_version"
-          if [[ "$tag_version" != "$pinned" ]]; then
-            echo "::error::Tag contracts-v$tag_version does not match pinned <ContractsVersion>$pinned. Update the csproj or retag."
-            exit 1
-          fi
-          # One tag publishes the .NET and TypeScript packages. They must carry one version, or a
-          # consumer pinning the npm package gets schemas from a different release
-          # than the C# records were generated from.
-          if [[ "$npm_version" != "$pinned" ]]; then
-            echo "::error::package.json version $npm_version does not match pinned <ContractsVersion>$pinned."
-            exit 1
-          fi
-
-      - name: Restore
-        run: dotnet restore "$CONTRACTS_PROJECT"
-
-      - name: Restore locked TypeSpec toolchain
-        working-directory: src/Strategos.Contracts
-        run: npm ci
-
-      - name: Regenerate TypeSpec schemas and C# contracts
-        run: bash scripts/contracts-codegen.sh
-
-      - name: Run Contracts validation suite
-        run: dotnet run --project "$CONTRACTS_TESTS_PROJECT" --configuration Release
-
-      - name: Require generated artifacts to match the tag
-        run: |
-          git diff --exit-code -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
-            docs/diagnostics
-          unexpected="$(git status --porcelain --untracked-files=all -- \
-            src/Strategos.Contracts/Generated \
-            src/Strategos.Contracts/schemas \
-            src/Strategos.Ontology/Contracts/Generated \
-            docs/diagnostics)"
-          if [[ -n "$unexpected" ]]; then
-            echo "::error::Regeneration produced untracked contract artifacts:"
-            echo "$unexpected"
-            exit 1
-          fi
-
-      - name: Extract latest published Contracts schemas
-        id: published
-        run: |
-          set -euo pipefail
-          package_id=levelup.strategos.contracts
-          package_index="https://api.nuget.org/v3-flatcontainer/$package_id/index.json"
-          candidate_version="${GITHUB_REF_NAME#contracts-v}"
-          baseline_dir="$(mktemp -d)"
-
-          if ! curl --fail --silent --show-error "$package_index" --output "$baseline_dir/index.json"; then
-            echo "::error::Published Contracts package index is unavailable; schema compatibility is indeterminate."
-            exit 2
-          fi
-
-          previous_version="$(jq -r '.versions[]' "$baseline_dir/index.json" \
-            | grep -E '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$' \
-            | sort -V \
-            | tail -1 || true)"
-          if [[ -z "$previous_version" ]]; then
-            echo "::error::No stable published Contracts package exists; schema compatibility is indeterminate."
-            exit 2
-          fi
-
-          # The current source tag is deliberately not a baseline. The baseline
-          # is the latest immutable package that NuGet already serves. A rerun
-          # of an already-published version is rejected by the version gate.
-          if [[ "contracts-v$previous_version" == "$GITHUB_REF_NAME" ]]; then
-            echo "Published package $previous_version matches the current tag; the version gate will reject the non-forward release."
-          fi
-
-          nupkg="$baseline_dir/$package_id.$previous_version.nupkg"
-          if ! curl --fail --silent --show-error \
-            "https://api.nuget.org/v3-flatcontainer/$package_id/$previous_version/$package_id.$previous_version.nupkg" \
-            --output "$nupkg"; then
-            echo "::error::Published Contracts $previous_version package is unavailable; schema compatibility is indeterminate."
-            exit 2
-          fi
-          if ! unzip -q "$nupkg" 'contentFiles/any/any/schemas/*' -d "$baseline_dir/package"; then
-            echo "::error::Published Contracts $previous_version package has no readable schema payload; compatibility is indeterminate."
-            exit 2
-          fi
-
-          published_schemas="$baseline_dir/package/contentFiles/any/any/schemas"
-          if [[ ! -d "$published_schemas" ]]; then
-            echo "::error::Published Contracts $previous_version has no packaged schemas; compatibility is indeterminate."
-            exit 2
-          fi
-
-          nupkg_sha256="$(sha256sum "$nupkg" | cut -d' ' -f1)"
-          {
-            echo "schemas_dir=$published_schemas"
-            echo "version=$previous_version"
-            echo "nupkg_sha256=$nupkg_sha256"
-          } >> "$GITHUB_OUTPUT"
-          echo "candidate $candidate_version is bound to published Contracts $previous_version ($nupkg_sha256)"
-
-      - name: Enforce schema compatibility and version policy
-        # Every BREAKING change must be named by an entry in the allowlist whose
-        # `version` falls inside (published, candidate]. The version increment on
-        # its own does not accept a narrowing.
-        run: |
-          node scripts/contracts-schema-diff.mjs \
-            "${{ steps.published.outputs.schemas_dir }}" \
-            "src/Strategos.Contracts/schemas" \
-            "${{ steps.published.outputs.version }}" \
-            "${GITHUB_REF_NAME#contracts-v}" \
-            --allowlist "src/Strategos.Contracts/schemas/breaking-changes.allowlist.json"
-
-      - name: Generate builder-fixture corpus (T24/#53)
-        # The package embeds the >=100-case WorkflowDefinitionV1 fixture corpus
-        # under contentFiles/ for downstream (Exarchos) consumption. The corpus
-        # lives in artifacts/builder-fixtures/ (gitignored) and is produced by
-        # the fixture-export test; it must exist before pack, or the csproj's
-        # Exists()-guarded Content glob silently ships a corpus-less package.
-        run: |
-          dotnet run --project "$TESTS_PROJECT" --configuration Release \
-            -- --treenode-filter "/*/*/FixtureExportTests/*"
-
-      - name: Verify corpus is present and complete
-        run: |
-          index="artifacts/builder-fixtures/index.json"
-          if [[ ! -f "$index" ]]; then
-            echo "::error::Fixture corpus missing ($index); aborting before pack."
-            exit 1
-          fi
-          count="$(grep -oP '(?<="count":\s)\d+' "$index" | head -1)"
-          echo "fixture count=$count"
-          if [[ -z "$count" || "$count" -lt 100 ]]; then
-            echo "::error::Fixture corpus has <100 cases ($count); aborting before pack."
-            exit 1
-          fi
-
-      - name: Pack
-        # No --no-build: pack builds the contracts project after the tagged
-        # revision's TypeSpec/codegen outputs and Contracts tests were revalidated,
-        # then globs the now-present fixture corpus into the package.
-        run: dotnet pack "$CONTRACTS_PROJECT" --configuration Release --output ./packages
-
-      - name: Record candidate package digest
-        id: candidate
-        run: |
-          set -euo pipefail
-          mapfile -t candidates < <(find ./packages -maxdepth 1 -type f \
-            -name 'LevelUp.Strategos.Contracts.*.nupkg' -print | sort)
-          if [[ "${#candidates[@]}" -ne 1 ]]; then
-            echo "::error::Expected exactly one Contracts nupkg; found ${#candidates[@]}."
-            exit 2
-          fi
-          candidate_sha256="$(sha256sum "${candidates[0]}" | cut -d' ' -f1)"
-          echo "nupkg_sha256=$candidate_sha256" >> "$GITHUB_OUTPUT"
-          echo "candidate Contracts nupkg ${candidates[0]} sha256=$candidate_sha256"
-
-      - name: List packages
-        run: ls -la ./packages/
-
-      - name: Pack the Zod/TypeScript package
-        id: npm-package
-        working-directory: src/Strategos.Contracts
-        run: |
-          pack="$(npm pack --json --pack-destination "$RUNNER_TEMP")"
-          filename="$(jq -er '.[0].filename' <<< "$pack")"
-          integrity="$(jq -er '.[0].integrity' <<< "$pack")"
-          npm_spec="$(node -p "require('./package.json').name + '@' + require('./package.json').version")"
-          {
-            echo "tarball=$RUNNER_TEMP/$filename"
-            echo "integrity=$integrity"
-            echo "spec=$npm_spec"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Publish the Zod/TypeScript package to npm
-        # npm generates provenance automatically for a public package
-        # published via OIDC from this public repository.
-        working-directory: src/Strategos.Contracts
+          profile: strategos-contracts
         env:
-          NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}
-          NPM_INTEGRITY: ${{ steps.npm-package.outputs.integrity }}
-          NPM_SPEC: ${{ steps.npm-package.outputs.spec }}
-        run: |
-          registry=https://registry.npmjs.org
-          # A rerun can resume after npm succeeded and a later registry failed.
-          if published="$(npm view "$NPM_SPEC" dist --json --registry "$registry")"; then
-            if [[ -n "$published" ]]; then
-              if jq -e --arg integrity "$NPM_INTEGRITY" \
-                '.integrity == $integrity and (.attestations.provenance.predicateType | type == "string")' \
-                <<< "$published" >/dev/null; then
-                echo "$NPM_SPEC already exists with matching integrity and provenance."
-                exit 0
-              fi
-              echo "::error::$NPM_SPEC already exists without matching integrity and provenance."
-              exit 1
-            fi
-          elif ! jq -e '.error.code == "E404"' <<< "$published" >/dev/null; then
-            echo "::error::Could not verify the public registry version."
-            exit 1
-          fi
-          npm publish "$NPM_TARBALL" --ignore-scripts --access public --registry "$registry" --provenance
+          RELEASE_BUILD_NUMBER: ${{ inputs.buildkite_build_number }}
+          RELEASE_BUILD_ID: ${{ inputs.buildkite_build_id }}
+          RELEASE_MANIFEST_SHA256: ${{ inputs.manifest_sha256 }}
+          BIFROST_RELEASE_PIPELINE_ID: ${{ vars.BIFROST_RELEASE_PIPELINE_ID }}
+          BUILDKITE_RELEASE_READ_TOKEN: ${{ secrets.BUILDKITE_RELEASE_READ_TOKEN }}
 
-      - name: Publish the transition release to GitHub Packages
-        if: github.ref_name == 'contracts-v0.17.0'
-        working-directory: src/Strategos.Contracts
+  publish:
+    needs: verify
+    if: >-
+      needs.verify.result == 'success' && inputs.operation == 'publish' &&
+      github.repository_id == '1128754495' && github.repository == 'lvlup-sw/bifrost' &&
+      github.ref_type == 'tag' && vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: bifrost-unified-publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-publish
+        with:
+          profile: strategos-contracts
+          artifact-id: ${{ needs.verify.outputs.artifact-id }}
+          nuget-user: ${{ vars.NUGET_USER }}
+
+  release:
+    needs: [verify, publish]
+    if: vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/release-finish
+        with:
+          artifact-id: ${{ needs.verify.outputs.artifact-id }}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TARBALL: ${{ steps.npm-package.outputs.tarball }}
-          NPM_INTEGRITY: ${{ steps.npm-package.outputs.integrity }}
-          NPM_SPEC: ${{ steps.npm-package.outputs.spec }}
-        run: |
-          registry=https://npm.pkg.github.com
-          npmrc="$(mktemp)"
-          trap 'rm -f "$npmrc"' EXIT
-          printf '@lvlup-sw:registry=%s\n//npm.pkg.github.com/:_authToken=%s\n' "$registry" "$NODE_AUTH_TOKEN" > "$npmrc"
-          export NPM_CONFIG_USERCONFIG="$npmrc"
-          if npm publish "$NPM_TARBALL" --ignore-scripts --access restricted --registry "$registry"; then
-            exit 0
-          fi
-          published_integrity="$(npm view "$NPM_SPEC" dist.integrity --registry "$registry")"
-          if [[ "$published_integrity" != "$NPM_INTEGRITY" ]]; then
-            echo "::error::GitHub Packages does not serve $NPM_SPEC with the expected integrity."
-            exit 1
-          fi
-
-      - name: NuGet login (OIDC)
-        id: login
-        # SHA-pinned: this step mints the NuGet push credential from the OIDC
-        # token, so a moved tag would swap the code that handles it. Renovate
-        # tracks the trailing version comment.
-        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
-        with:
-          user: ${{ vars.NUGET_USER }}
-
-      - name: Push to NuGet
-        # One push per nupkg, and no separate symbols step: `dotnet nuget push`
-        # sends the paired .snupkg from the same directory in the same call. A
-        # second PUT of that .snupkg while nuget.org is still validating the
-        # first is a 409 that fails the job after the package is already live
-        # and skips the GitHub Release step (contracts-v0.12.0, run 34430841560).
-        # A duplicate *package* push must stay a hard failure here, so nothing
-        # in this file asks NuGet to skip duplicates (CodegenGuardTests).
-        run: |
-          for package in ./packages/*.nupkg; do
-            echo "Pushing $package..."
-            dotnet nuget push "$package" \
-              --api-key ${{ steps.login.outputs.NUGET_API_KEY }} \
-              --source https://api.nuget.org/v3/index.json
-          done
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: ./packages/*
-          generate_release_notes: true
+          GH_TOKEN: ${{ github.token }}

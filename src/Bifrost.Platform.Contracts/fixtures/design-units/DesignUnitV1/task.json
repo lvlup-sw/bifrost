@@ -1,0 +1,14 @@
+{
+  "kind": "task",
+  "reference": "ask-step#T-04@2",
+  "feature": "ask-step",
+  "id": "T-04",
+  "designVersion": 2,
+  "title": "Bind decisions into task contexts",
+  "text": "Add each approved and answered decision to the bound decisions of each task that the decision reaches.",
+  "digest": "sha256:742961f9ef8d1bf5c9516613e38ecf8902c90042b59b263040a873bf7d088e96",
+  "touches": [
+    "src/verbs/prepare/bind-knowledge.ts",
+    "src/verbs/prepare/schemas.ts"
+  ]
+}

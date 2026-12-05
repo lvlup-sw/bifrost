@@ -1,6 +1,6 @@
 # Strategos.Agents — Microsoft.Extensions.AI 10.5 adoption
 
-**Date:** 2026-05-17 · **Milestone:** [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/strategos/milestone/3) · **Tracks:** [#45](https://github.com/lvlup-sw/strategos/issues/45)
+**Date:** 2026-05-17 · **Milestone:** [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/bifrost/milestone/3) · **Tracks:** [#45](https://github.com/lvlup-sw/bifrost/issues/45)
 
 ## Problem Statement
 
@@ -143,7 +143,7 @@ Each code is a `const string` on a `public static class AgentDiagnostics` in `St
 **Acceptance criteria:**
 - `AgentDiagnostics.AGAG001`–`AGAG006` declared as `const string` literals in the form `"AGAG###"`.
 - Every exception raised by the new agent runtime carries a `Diagnostic` property (`string`) populated with one of these codes — asserted by reflection over `AgentException` subclasses.
-- Grep test: `grep -rn 'AGAG0[0-9]\{2\}' src/Strategos.Agents/ --include='*.cs' | grep -v Generated/` only returns hits in `AgentDiagnostics.cs` and in exception-construction sites (no string-literal proliferation).
+- Grep test: `grep -rn 'AGAG0[0-9]\{2\}' src/Bifrost.Agents/ --include='*.cs' | grep -v Generated/` only returns hits in `AgentDiagnostics.cs` and in exception-construction sites (no string-literal proliferation).
 - README diagnostics section enumerates all six.
 
 ### DR-8 — Bounded tool-iteration enforcement
@@ -161,7 +161,7 @@ Each code is a `const string` on a `public static class AgentDiagnostics` in `St
 A new integration test class `Strategos.Agents.Tests.AgentStepBaseIntegrationTests` constructs the **full** `ChatClientBuilder` chain end-to-end with a fake `IChatClient` at the *bottom* of the pipeline (not substituted at the top). It exercises: typed output, tool invocation (≥1 round-trip), MCP tool resolution (via an in-process `IMcpToolSource` adapter), and middleware ordering. This is the DIM-4 wiring-parity guard.
 
 **Acceptance criteria:**
-- Test class lives at `tests/Strategos.Agents.Tests/AgentStepBaseIntegrationTests.cs`.
+- Test class lives at `tests/Bifrost.Agents.Tests/AgentStepBaseIntegrationTests.cs`.
 - The fake `IChatClient` is composed at the bottom of the chain — verified by the integration test interrogating its received calls *after* middleware layers.
 - Test covers: (i) structured output success, (ii) one tool round-trip via `AIFunction`, (iii) MCP tool resolved through in-process `IMcpToolSource`, (iv) logging middleware actually logged something (asserted via `ITestOutputHelper`-backed logger).
 - CI runs this test in the standard test job — not gated behind an `[Trait("Category","Integration")]` filter — so it cannot be silently skipped.
@@ -172,7 +172,7 @@ Every new error path produces an `AgentException` (or a subclass) with: `Diagnos
 
 **Acceptance criteria:**
 - Reflection: every `public sealed class *Exception : AgentException` declares `Diagnostic` and `Message` with non-default values in every constructor.
-- Grep gate: `grep -rEn 'catch *\(' src/Strategos.Agents/ | grep -v 'catch (Exception' | grep -v Generated/` returns zero hits (catches must be explicit type catches; no parameterless catch).
+- Grep gate: `grep -rEn 'catch *\(' src/Bifrost.Agents/ | grep -v 'catch (Exception' | grep -v Generated/` returns zero hits (catches must be explicit type catches; no parameterless catch).
 - Failure-path tests for each error code (AGAG001 through AGAG006) exist and assert both `Diagnostic` and the absence of partial state mutation (state passed in equals state observable after the throw).
 - Negative test: an `IChatClient` whose `GetResponseAsync<T>` throws `TaskCanceledException` propagates the cancellation — orchestrator does not wrap it as an `AgentException` (cancellation is not a domain failure).
 
@@ -216,9 +216,9 @@ The old `IAgentStep<TState>` and abstract `AgentStepBase<TState>` are deleted in
 
 Three layers, each addressing a distinct DIM-4 concern:
 
-**Unit tests (`Strategos.Agents.Tests/Unit/`):** isolate the orchestrator and the builder. Cover happy-path typed output (DR-3), every failure-path diagnostic AGAG001–AGAG006 (DR-7, DR-10), and builder-validation rejection paths (DR-2). `IChatClient` is faked via a small in-test stub that returns a configured `ChatResponse<TResult>` — no NSubstitute, no Verify. State immutability is asserted by reference equality after the throw (DR-10 acceptance criterion).
+**Unit tests (`Bifrost.Agents.Tests/Unit/`):** isolate the orchestrator and the builder. Cover happy-path typed output (DR-3), every failure-path diagnostic AGAG001–AGAG006 (DR-7, DR-10), and builder-validation rejection paths (DR-2). `IChatClient` is faked via a small in-test stub that returns a configured `ChatResponse<TResult>` — no NSubstitute, no Verify. State immutability is asserted by reference equality after the throw (DR-10 acceptance criterion).
 
-**Integration tests (`Strategos.Agents.Tests/Integration/`):** the DR-9 real-chain gate. Constructs the full `ChatClientBuilder` pipeline with the fake `IChatClient` *at the bottom* of the chain. Covers (i) typed output, (ii) one `AIFunction` round-trip via `UseFunctionInvocation`, (iii) MCP tool resolution via an in-process `IMcpToolSource` adapter, (iv) middleware ordering (logging fires *before* function invocation), (v) tool-iteration bound at 8 (DR-8). Runs in the standard test job — no category filter that could be silently skipped.
+**Integration tests (`Bifrost.Agents.Tests/Integration/`):** the DR-9 real-chain gate. Constructs the full `ChatClientBuilder` pipeline with the fake `IChatClient` *at the bottom* of the chain. Covers (i) typed output, (ii) one `AIFunction` round-trip via `UseFunctionInvocation`, (iii) MCP tool resolution via an in-process `IMcpToolSource` adapter, (iv) middleware ordering (logging fires *before* function invocation), (v) tool-iteration bound at 8 (DR-8). Runs in the standard test job — no category filter that could be silently skipped.
 
 **Cross-product smoke (`tests/basileus-smoke/`):** new csproj that pulls `LevelUp.Strategos.Agents` from the local feed at preview.2 version and asserts the basileus-consumed surface (`IConversationThreadManager`, `IWorkflowAgentFactory`, etc.) still compiles. Catches accidental SemVer breakage in non-`IAgentStep` parts of the package. Runs in CI as part of the release-readiness job.
 
@@ -271,8 +271,8 @@ Estimated 15–18 TDD tasks. Detailed ordering, dependencies, and test-list goes
 
 ## References
 
-- Issue: [#45 — Adopt Microsoft.Extensions.AI 10.5 capabilities in Strategos.Agents](https://github.com/lvlup-sw/strategos/issues/45)
-- Milestone: [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/strategos/milestone/3)
+- Issue: [#45 — Adopt Microsoft.Extensions.AI 10.5 capabilities in Strategos.Agents](https://github.com/lvlup-sw/bifrost/issues/45)
+- Milestone: [Strategos 2.7.0 — Agent Capabilities](https://github.com/lvlup-sw/bifrost/milestone/3)
 - Predecessor design: [G1 agent-identity seam (2026-05-16)](2026-05-16-g1-agent-identity-seam.md) — orthogonal seam at the saga layer
 - MEAI 10.5 release notes: <https://devblogs.microsoft.com/dotnet/announcing-microsoft-extensions-ai-10-5/>
 - Function invocation guidance: <https://learn.microsoft.com/dotnet/ai/quickstarts/use-function-calling>

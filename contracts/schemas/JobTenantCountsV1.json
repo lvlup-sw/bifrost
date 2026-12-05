@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.lvlup.software/bifrost/v1/JobTenantCountsV1.json",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "type": "number",
+      "const": 1
+    },
+    "job": {
+      "$ref": "#/$defs/JobKeyV1"
+    },
+    "tenantId": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "physicalPool": {
+      "$ref": "#/$defs/Identifier"
+    },
+    "reservedPending": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "admittedPending": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "running": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "reviewRequired": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "succeeded": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "failed": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "cancelled": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "superseded": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "waiting": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "retryScheduled": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "retryDue": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    },
+    "unclassified": {
+      "$ref": "#/$defs/NonnegativeInteger"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "job",
+    "tenantId",
+    "physicalPool",
+    "reservedPending",
+    "admittedPending",
+    "running",
+    "reviewRequired",
+    "succeeded",
+    "failed",
+    "cancelled",
+    "superseded"
+  ],
+  "description": "A tenant's shared admission backlog and retained allocation states in one authorized physical pool.",
+  "additionalProperties": false,
+  "$defs": {
+    "Identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}(?![\\s\\S])",
+      "description": "Logical identifier. Opaque and case-sensitive."
+    },
+    "JobKeyV1": {
+      "type": "object",
+      "properties": {
+        "service": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "job": {
+          "$ref": "#/$defs/Identifier"
+        },
+        "version": {
+          "$ref": "#/$defs/SequenceNumber"
+        }
+      },
+      "required": [
+        "service",
+        "job",
+        "version"
+      ],
+      "description": "Names a job independently of CLR and TypeScript type names.",
+      "additionalProperties": false
+    },
+    "NonnegativeInteger": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Nonnegative JSON safe integer."
+    },
+    "SequenceNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991,
+      "description": "Positive JSON safe integer, shared with JavaScript consumers."
+    }
+  }
+}
