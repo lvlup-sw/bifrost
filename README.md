@@ -49,7 +49,7 @@ The [scheduling sample](samples/Bifrost.RuntimeParity/README.md) exercises admis
 
 ## Packages
 
-For a .NET 10 service, start with `LevelUp.Bifrost`. If your app only calls a remote service, start with `LevelUp.Bifrost.Client`.
+The following packages target the next release. For a .NET 10 service, start with `LevelUp.Bifrost`. If your app only calls a remote service, start with `LevelUp.Bifrost.Client`.
 
 | NuGet package | What it does | Use it when… |
 | --- | --- | --- |
@@ -58,43 +58,22 @@ For a .NET 10 service, start with `LevelUp.Bifrost`. If your app only calls a re
 | `LevelUp.Bifrost.AspNetCore` | Exposes authenticated job endpoints. | You host the service over HTTP. |
 | `LevelUp.Bifrost.Client` | Submits jobs and reads their status and results over HTTP. | Your .NET app calls a service in another process. |
 | `LevelUp.Bifrost.Quartz` | Wakes the scheduler and delivers due occurrences. | Your durable service runs scheduled work with Quartz. |
-| `LevelUp.Bifrost.Agents` | Provides inference workers and typed evidence from their runs. | A job needs to call a model and record its output. |
-| `LevelUp.Bifrost.Knowledge` | Provides scoped queries and actions over a domain model. | Your app needs to look up domain objects or act on them. |
+| `LevelUp.Bifrost.Agents` | Runs inference workers and supplies agent selection, budgets, and vector-store adapters. | A job needs to call a model and record its output. |
+| `LevelUp.Bifrost.Knowledge` | Provides scoped queries, actions, and optional compile-time checks for a domain model. | Your app needs to look up domain objects or act on them. |
+| `LevelUp.Bifrost.Knowledge.Npgsql` | Stores domain objects in PostgreSQL with pgvector. | Your domain queries need persistent storage and vector search. |
+| `LevelUp.Bifrost.Knowledge.Embeddings` | Generates vectors through an OpenAI-compatible embeddings endpoint. | Your domain queries use embeddings from that provider. |
 | `LevelUp.Bifrost.Mcp` | Exposes and calls tools through the Model Context Protocol. | Your app serves MCP tools or your workers call an MCP server. |
 | `LevelUp.Bifrost.Testing` | Controls time, transaction boundaries, and redelivery in tests. | You test retries, timing, or recovery deterministically. |
 | `LevelUp.Bifrost.Schema` | Provides versioned EF Core migrations for Bifrost stores. | Your .NET migration host manages the PostgreSQL schema. |
 | `LevelUp.Bifrost.Schema.Tool` | Inspects, plans, and applies schema migrations from the command line. | You manage the schema from a terminal or deployment script. |
 | `LevelUp.Bifrost.Recovery.Tool` | Archives and restores PostgreSQL write-ahead logs. | You operate backups or rehearse a restore. |
 
-**Wire contracts** let other applications read and validate the same messages.
+The same two **wire contract** packages cover jobs, workflow definitions, SDLC events, and domain models.
 
 | Package | What it provides | Use it when… |
 | --- | --- | --- |
-| `LevelUp.Bifrost.Contracts` (NuGet) | C# records and JSON schemas for job requests, receipts, and results. | Your .NET integration reads or writes job messages directly. |
-| `@lvlup-sw/bifrost-contracts` (npm) | TypeScript types, validators, and JSON schemas for the same messages. | Your JavaScript or TypeScript integration handles job messages. |
-| `LevelUp.Strategos.Contracts` (NuGet) | C# records and schemas for workflow definitions, SDLC events, and invariants. | Your .NET tooling exchanges these documents. |
-| `@lvlup-sw/strategos-contracts` (npm) | TypeScript types and validators for those documents. | Your JavaScript or TypeScript tooling validates workflow or platform documents. |
-
-**Packages with Strategos names.** The v4.0.0 Bifrost packages pull in eight of these NuGet packages. Four are optional direct installs. One is deprecated. The two Strategos wire contracts above have a separate release cycle. [Release roster](eng/release/roster.json) · [Consumer projects used to verify the packages](eng/Bifrost.PackageConsumers/Program.cs)
-
-| Included package | What it supplies | What to reference |
-| --- | --- | --- |
-| `LevelUp.Strategos` | Workflow steps, branches, and approvals | `LevelUp.Bifrost` |
-| `LevelUp.Strategos.Identity.Abstractions` | Workflow and agent identity interfaces | `LevelUp.Bifrost` includes these through the workflow runtime. An identity-only integration can reference the smaller package directly. |
-| `LevelUp.Strategos.Generators` | Build-time generation of saga handlers, commands, and events | `LevelUp.Bifrost` brings in the analyzer. Reference the generator directly if you rely on its MSBuild props to expose custom service roles or module metadata to the compiler. |
-| `LevelUp.Strategos.Agents` | Microsoft Agent Framework workflow steps and streaming | `LevelUp.Bifrost.Agents` |
-| `LevelUp.Strategos.Ontology` | Domain objects, links, actions, and queries | `LevelUp.Bifrost.Knowledge` |
-| `LevelUp.Strategos.Agents.Mcp` | MCP client tools for agents | `LevelUp.Bifrost.Mcp` |
-| `LevelUp.Strategos.Ontology.MCP` | MCP tools for domain queries and actions | `LevelUp.Bifrost.Mcp` |
-| `LevelUp.Strategos.Ontology.MCP.Hosting` | Registration of ontology tools on an MCP server | `LevelUp.Bifrost.Mcp` |
-
-| Direct install | When you need it |
-| --- | --- |
-| `LevelUp.Strategos.Infrastructure` | Your host uses the supplied agent selection, loop detection, or budget policies. |
-| `LevelUp.Strategos.Ontology.Generators` | You want compile-time diagnostics for domain model declarations. |
-| `LevelUp.Strategos.Ontology.Npgsql` | Your host stores or queries domain objects using PostgreSQL and pgvector. |
-| `LevelUp.Strategos.Ontology.Embeddings` | Your host generates vectors with an OpenAI-compatible embeddings endpoint. |
-| `LevelUp.Strategos.Rag` (deprecated) | You maintain an integration with its vector-store adapter. For new code, use the ontology object-provider API in `LevelUp.Bifrost.Knowledge`. |
+| `LevelUp.Bifrost.Contracts` (NuGet) | C# records and JSON schemas for both contract families. | Your .NET integration exchanges or validates these documents. |
+| `@lvlup-sw/bifrost-contracts` (npm) | Job types and validators at the package root, workflow and domain validators under `/platform`, and JSON schemas. | Your JavaScript or TypeScript integration exchanges or validates these documents. |
 
 ## Example
 
