@@ -177,7 +177,7 @@ public class UnsafeHttpMethodRetryTests
         bool shortenDelays)
     {
         await using var peer = await LoopbackPeer.StartAsync(behavior, status);
-        await using var provider = CreateProvider(allClients, shortenDelays);
+        await using var provider = CreateProvider(allClients, shortenDelays, behavior == PeerBehavior.Timeout);
         var client = provider.GetRequiredService<IHttpClientFactory>().CreateClient(ClientName);
         using var request = new HttpRequestMessage(new HttpMethod(method), peer.ResourceUri)
         {
@@ -220,7 +220,7 @@ public class UnsafeHttpMethodRetryTests
 
     private readonly record struct DeliveryReport(string Sent, string OneDelivery);
 
-    private static ServiceProvider CreateProvider(bool allClients, bool shortenDelays)
+    private static ServiceProvider CreateProvider(bool allClients, bool shortenDelays, bool shortenAttemptTimeout)
     {
         var services = new ServiceCollection();
         services.AddLogging();
@@ -232,6 +232,13 @@ public class UnsafeHttpMethodRetryTests
                 options.Default.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
                 options.Default.UseExponentialBackoff = false;
                 options.Default.UseJitter = false;
+            });
+        }
+
+        if (shortenAttemptTimeout)
+        {
+            services.Configure<BifrostHttpResilienceOptions>(options =>
+            {
                 options.Default.AttemptTimeout = TimeSpan.FromSeconds(1);
                 options.Default.TotalRequestTimeout = TimeSpan.FromSeconds(15);
             });
