@@ -46,6 +46,8 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
         return results[0];
     }
 
+    // Every text is checked before the first batch is posted, so an oversized text late in
+    // the list cannot let earlier batches reach the endpoint.
     /// <inheritdoc />
     public async Task<IReadOnlyList<float[]>> EmbedBatchAsync(
         IReadOnlyList<string> texts,
@@ -53,8 +55,6 @@ public sealed class OpenAiCompatibleEmbeddingProvider : IEmbeddingProvider
     {
         ArgumentNullException.ThrowIfNull(texts);
 
-        // Every text is checked before the first batch is posted, so an oversized text late in
-        // the list cannot let earlier batches reach the endpoint.
         for (var i = 0; i < texts.Count; i++)
         {
             EmbeddingInput.ThrowIfTooLong(texts[i], nameof(texts));

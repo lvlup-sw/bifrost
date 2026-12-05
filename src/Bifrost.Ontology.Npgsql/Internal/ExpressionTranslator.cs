@@ -93,6 +93,7 @@ internal static class ExpressionTranslator
         return string.Join(" AND ", filters.Select(filter => $"({TranslateLambda(filter, parameters, string.Empty)})"));
     }
 
+    // If the source had a WHERE clause, chain them with AND.
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static TranslationResult TranslateFilter(FilterExpression filter)
     {
@@ -103,7 +104,6 @@ internal static class ExpressionTranslator
         var parameters = new List<SqlParameter>(sourceResult.Parameters);
         var whereClause = TranslateLambda(filter.Predicate, parameters, string.Empty);
 
-        // If the source had a WHERE clause, chain them with AND.
         if (sourceResult.WhereClause is not null)
         {
             whereClause = $"{sourceResult.WhereClause} AND {whereClause}";
@@ -133,6 +133,14 @@ internal static class ExpressionTranslator
         };
     }
 
+    // Handle logical AND/OR
+    // Handle comparison operators
+    // Use JSONB accessor for property access: data->>'PropertyName'
+    // Cast to appropriate type for correct comparison semantics (e.g., numeric ordering).
+    // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable
+    // parameter), so it must be escaped the same way the rest of the generator routes
+    // descriptor-derived keys — single-quote doubling via SqlGenerator.EscapeStringLiteral
+    // (review F4). No-op for legal member names; keeps the SQL safe regardless of caller.
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static string TranslateBinary(
         BinaryExpression binary,
@@ -140,7 +148,6 @@ internal static class ExpressionTranslator
         List<SqlParameter> parameters,
         string columnPrefix)
     {
-        // Handle logical AND/OR
         if (binary.NodeType is ExpressionType.AndAlso or ExpressionType.OrElse)
         {
             var left = TranslateExpression(binary.Left, param, parameters, columnPrefix);
@@ -149,7 +156,6 @@ internal static class ExpressionTranslator
             return $"({left} {op} {right})";
         }
 
-        // Handle comparison operators
         var sqlOp = binary.NodeType switch
         {
             ExpressionType.Equal => "=",
@@ -166,12 +172,6 @@ internal static class ExpressionTranslator
         var paramName = $"@p{parameters.Count}";
         parameters.Add(new SqlParameter(paramName, value));
 
-        // Use JSONB accessor for property access: data->>'PropertyName'
-        // Cast to appropriate type for correct comparison semantics (e.g., numeric ordering).
-        // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable
-        // parameter), so it must be escaped the same way the rest of the generator routes
-        // descriptor-derived keys — single-quote doubling via SqlGenerator.EscapeStringLiteral
-        // (review F4). No-op for legal member names; keeps the SQL safe regardless of caller.
         var jsonbAccessor = $"{columnPrefix}data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}'";
         var cast = GetJsonbCast(value);
         var lhs = cast.Length > 0 ? $"({jsonbAccessor}){cast}" : jsonbAccessor;
@@ -182,6 +182,9 @@ internal static class ExpressionTranslator
     // caller predicates. Existing typed or policy binary expressions keep their SQL.
     // Only ordinal string.Contains(string) is a substring test. Collection
     // membership and comparison overloads cannot be translated with LIKE.
+    // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable
+    // parameter), so escape it via SqlGenerator.EscapeStringLiteral exactly as the
+    // binary-comparison accessor does (review F4).
     [RequiresDynamicCode("Expression translation may compile expressions dynamically.")]
     private static string TranslateMethodCall(
         MethodCallExpression methodCall,
@@ -214,9 +217,6 @@ internal static class ExpressionTranslator
             var escapedValue = value.Replace(@"\", @"\\").Replace("%", @"\%").Replace("_", @"\_");
             parameters.Add(new SqlParameter(paramName, escapedValue));
 
-            // The key is interpolated into a single-quoted JSON-path literal (NOT a bindable
-            // parameter), so escape it via SqlGenerator.EscapeStringLiteral exactly as the
-            // binary-comparison accessor does (review F4).
             return $"{columnPrefix}data->>'{SqlGenerator.EscapeStringLiteral(propertyName)}' LIKE '%' || {paramName} || '%' ESCAPE '\\'";
         }
 

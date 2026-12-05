@@ -12,6 +12,8 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    // The wake cursor advances as soon as positions are recorded. A descriptor still points at the first unacknowledged fire.
+    // Keep this service's other calendars out of the delivery selection.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -77,10 +79,8 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(async () => await client.DiscoverSchedulesAsync(query with { Cursor = "broken" }, ct)).Throws<HttpRequestException>();
         await Assert.That(await client.DiscoverSchedulesAsync(query with { Service = "other" }, ct)).IsNull();
 
-        // The wake cursor advances as soon as positions are recorded. A descriptor still points at the first unacknowledged fire.
         var secondAt = now + interval + interval;
         var wake = (await worker.ReadDueAsync(service, secondAt, 10, ct)).Single(w => w.Scope == alpha.Scope);
-        // Keep this service's other calendars out of the delivery selection.
         await worker.ReconcileAsync(wake, secondAt, ct);
         var firstClaim = (await worker.ClaimAsync(service, secondAt, TimeSpan.FromMinutes(1), ct))!;
         var secondClaim = (await worker.ClaimAsync(service, secondAt, TimeSpan.FromMinutes(1), ct))!;

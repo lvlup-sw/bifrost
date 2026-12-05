@@ -97,6 +97,7 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
     internal bool HasJob(JobKeyV1 job) => bindings.ContainsKey(job);
 
+    // Run application validation and serialization outside the shared ledger lock.
     internal async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal caller, JobStartV1 start, JobStartResult? replayDenied, CancellationToken cancellationToken)
     {
         if (!bindings.TryGetValue(start.Job, out var binding))
@@ -154,7 +155,6 @@ internal sealed class LocalStartLedger(IReadOnlyDictionary<JobKeyV1, LocalStartB
 
         try
         {
-            // Run application validation and serialization outside the shared ledger lock.
             var now = clock.GetUtcNow();
             var deadline = now.Add(options.Lifetime);
             var invocation = Guid.NewGuid();

@@ -115,6 +115,9 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
             .StartAsync();
     }
 
+    // The retry / scheduled-timeout machinery may keep the tracked session
+    // busy past the point the saga has already routed to its terminal phase;
+    // fall through to the saga-absence poll, which is authoritative.
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked
     /// cascaded activity (tolerating detected exceptions from the compensation /
@@ -157,9 +160,6 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
         }
         catch (TimeoutException)
         {
-            // The retry / scheduled-timeout machinery may keep the tracked session
-            // busy past the point the saga has already routed to its terminal phase;
-            // fall through to the saga-absence poll, which is authoritative.
         }
 
         var store = runtime.Services.GetRequiredService<IDocumentStore>();

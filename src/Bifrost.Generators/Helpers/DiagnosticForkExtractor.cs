@@ -137,6 +137,9 @@ internal static class DiagnosticForkExtractor
         return forks;
     }
 
+    // A value that is present but below a model floor (a bound below 1, a whitespace anchor
+    // or seed) is an error, not a throw: a throw here discards every source the generator
+    // produces for the compilation (CS8785).
     private static bool TryParseDiagnosticFork(
         InvocationExpressionSyntax invocation,
         FluentDslParseContext context,
@@ -241,9 +244,6 @@ internal static class DiagnosticForkExtractor
             return false;
         }
 
-        // A value that is present but below a model floor (a bound below 1, a whitespace anchor
-        // or seed) is an error, not a throw: a throw here discards every source the generator
-        // produces for the compilation (CS8785).
         if (!DiagnosticForkModel.TryCreate(anchors, triggers, compensationSeed, maxForks.Value, out var created, out var violation))
         {
             diagnostics?.Add(FloorViolation(invocation, context, violation!));
@@ -265,6 +265,7 @@ internal static class DiagnosticForkExtractor
             "<authored-workflow>",
             "the AllowDiagnosticFork edge cannot be lowered: " + violation);
 
+    // PermitTrigger requires the trigger plus at least one evidence field.
     private static bool TryParsePermitTrigger(
         InvocationExpressionSyntax invocation,
         SemanticModel semanticModel,
@@ -277,7 +278,6 @@ internal static class DiagnosticForkExtractor
         var arguments = invocation.ArgumentList.Arguments;
         if (arguments.Count < 2)
         {
-            // PermitTrigger requires the trigger plus at least one evidence field.
             return false;
         }
 

@@ -19,6 +19,7 @@ namespace Strategos.Durable.Tests;
 [InstalledSchemaFixture]
 public sealed class DmlOnlySchemaHostTests
 {
+    // The operator provisions Marten and Wolverine before their DML identity starts.
     [Test]
     public async Task ProvisionedHostStartsAdmitsAndRecoversWithNoDdlPrivileges()
     {
@@ -39,7 +40,6 @@ public sealed class DmlOnlySchemaHostTests
         await using (var setup = new NpgsqlConnection(source))
         {
             await setup.OpenAsync(ct.Token);
-            // The operator provisions Marten and Wolverine before their DML identity starts.
             foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "strategos_allocation" })
             {
                 await using var grant = new NpgsqlCommand($"""

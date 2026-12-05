@@ -128,6 +128,7 @@ internal static partial class OriginalResults
         }
     }
 
+    // Original receipts use Python Decimal's 28 significant digits for rate * 100.
     private static string Percent(XElement row, string metric, List<string> failures)
     {
         var name = (string)row.Attribute("name")!;
@@ -137,7 +138,6 @@ internal static partial class OriginalResults
             throw new InvalidDataException($"{name}: invalid {metric}-rate '{raw}'");
         }
 
-        // Original receipts use Python Decimal's 28 significant digits for rate * 100.
         var digits = raw.Replace(".", "", StringComparison.Ordinal).TrimStart('0');
         var value = digits.Length == 0 ? BigInteger.Zero : BigInteger.Parse(digits, CultureInfo.InvariantCulture);
         var point = raw.IndexOf('.');

@@ -15,6 +15,10 @@ every breaking change must also be named in
 [`schemas/breaking-changes.allowlist.json`](schemas/breaking-changes.allowlist.json)
 and carry a line here.
 
+## [0.19.1]
+
+The publisher now gives npm the full path to the certified tarball. The wire format matches 0.19.0.
+
 ## [0.19.0]
 
 ### Added

@@ -6,6 +6,7 @@ namespace Strategos.Durable.Tests;
 public sealed partial class ScheduleJournalTests
 {
     // These five histories are the original SystematicRegistryRestartReplayTests checkpoint corpus.
+    // For fault 2 the caller loses the response after the database returned.
     [Test]
     [Arguments(0, "after-run")]
     [Arguments(1, "after-run")]
@@ -37,7 +38,6 @@ public sealed partial class ScheduleJournalTests
             }
             else if (committed)
             {
-                // For fault 2 the caller loses the response after the database returned.
                 bool result = await first.SettleAsync(claim, ScheduleSettlement.Delivered, now);
                 if (fault != 2) await Assert.That(result).IsTrue();
             }

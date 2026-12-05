@@ -420,6 +420,8 @@ public sealed partial class ScheduleJournalTests
         await Assert.That(nextClaim.Occurrence.Id).IsNotEqualTo(old.Occurrence.Id);
     }
 
+    // Pause after the allocation and occurrence have both been written, before either can commit.
+    // A separate retention connection cannot prune work out of their atomic handoff.
     [Test]
     [NotInParallel]
     public async Task FullPoolAndInterruptedSettlementKeepTheOriginalScheduledReceiptIdentity()
@@ -499,8 +501,6 @@ public sealed partial class ScheduleJournalTests
         var invocation = new Guid(Convert.FromHexString(id.AsSpan(0, 32)));
         var barrier = harness.StopAt(new(ExecutionTransaction.Admit, TransactionMoment.AfterWrite, invocation.ToString("N"), "scheduled-settlement"));
         var interrupted = replacement.AdmitAsync(retry, route, payload, now + Lease, Lease);
-        // Pause after the allocation and occurrence have both been written, before either can commit.
-        // A separate retention connection cannot prune work out of their atomic handoff.
         try
         {
             await barrier.Reached.WaitAsync(Timeout);

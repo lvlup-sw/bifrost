@@ -38,6 +38,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
     internal RelaxedDispatchTopology? Topology => topology;
 
+    // Long deadlines may exceed a single platform timer's range.
+    // The host clock can advance between reading the deadline and arming the timer.
+    // Admission uses this pool's clock to resolve the exclusive deadline.
+    // Re-enter admission to record the terminal disposition once.
     internal async ValueTask<LocalAdmission<TResult>> AdmitAsync<TRequest, TResult>(VersionedKey job, LocalDispatchRequest<TRequest> request,
         string fairnessKey, Func<JobAttemptContext, TRequest, CancellationToken, ValueTask<TResult>> handler, CancellationToken cancellationToken,
         LocalObservedPayload payload)
@@ -71,12 +75,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
                 if (remaining > TimeSpan.Zero)
                 {
-                    // Long deadlines may exceed a single platform timer's range.
                     var maximum = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
                     var delay = TimeSpan.FromMilliseconds(Math.Clamp(Math.Ceiling(remaining.TotalMilliseconds), 1, maximum.TotalMilliseconds));
                     using var wake = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var signal = capacity.WaitAsync(delay, clock, wake.Token);
-                    // The host clock can advance between reading the deadline and arming the timer.
                     if (clock.GetUtcNow() >= request.Deadline)
                     {
                         await wake.CancelAsync().ConfigureAwait(false);
@@ -88,11 +90,9 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                     }
                     catch (TimeoutException)
                     {
-                        // Admission uses this pool's clock to resolve the exclusive deadline.
                     }
                     catch (OperationCanceledException) when (wake.IsCancellationRequested)
                     {
-                        // Re-enter admission to record the terminal disposition once.
                     }
                 }
             }
@@ -499,6 +499,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    // CancelAsync dispatches handler callbacks asynchronously, outside the pool lock.
     internal Task AbortAsync()
     {
         lock (this.gate)
@@ -508,7 +509,6 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             this.aborting = true;
             this.stopped = true;
             this.SignalCapacity();
-            // CancelAsync dispatches handler callbacks asynchronously, outside the pool lock.
             this.abortCompletion = this.FinishAbortAsync();
             foreach (var tenant in this.tenants.Values.ToArray())
             {
@@ -526,11 +526,11 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         }
     }
 
+    // SignalDrained completes this asynchronous TCS after the last handler exits; it never needs a caller context.
     private async Task FinishAbortAsync()
     {
         try
         {
-            // SignalDrained completes this asynchronous TCS after the last handler exits; it never needs a caller context.
 #pragma warning disable VSTHRD003
             await Task.WhenAll(this.abortSignal.CancelAsync(), this.drained.Task).ConfigureAwait(false);
 #pragma warning restore VSTHRD003
@@ -565,6 +565,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     }
 
     // The typed handler can execute arbitrary service code. Run it outside the admission lock.
+    // Only ready keys of tenants below their concurrency cap may compete.
     internal void SelectWork()
     {
         if (this.aborting) return;
@@ -575,7 +576,6 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var key = tenant.ReadyKeys.First!.Value;
             if (ordering is PoolOrdering.FirstInFirstOut or PoolOrdering.PoolWidePriority)
             {
-                // Only ready keys of tenants below their concurrency cap may compete.
                 var earliest = this.SelectReady(key).Rank;
                 foreach (var candidateTenant in this.turns)
                 {
@@ -958,6 +958,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
         }
 
+        // Linked-token callbacks may still be queued when an already-canceled source races a retry.
         private async ValueTask<TResult> ExecuteAsync(JobAttemptContext context, CancellationToken signal,
             CancellationToken abort, CancellationToken budget)
         {
@@ -965,7 +966,6 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             var delay = retry?.Delay ?? TimeSpan.Zero;
             while (true)
             {
-                // Linked-token callbacks may still be queued when an already-canceled source races a retry.
                 abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 budget.ThrowIfCancellationRequested();

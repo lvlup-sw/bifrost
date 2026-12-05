@@ -41,6 +41,8 @@ public sealed class WorkflowTransitionTable
     /// <summary>All validated nodes, addressed by their stable key.</summary>
     public ImmutableDictionary<string, NodeDefinition> Nodes { get; }
 
+    // Independently deserialized immutable arrays have different backing storage.
+    // The role artifact includes ordered edges, named bindings, and every node policy.
     internal bool Matches(WorkflowDefinition workflow)
     {
         if (workflow.Key != this.Key || workflow.StateSchema != this.StateSchema || workflow.Entry != this.Entry
@@ -57,8 +59,6 @@ public sealed class WorkflowTransitionTable
                 return false;
             }
 
-            // Independently deserialized immutable arrays have different backing storage.
-            // The role artifact includes ordered edges, named bindings, and every node policy.
             if (compiled != node && JsonSerializer.Serialize(compiled, CompilerJsonContext.Default.NodeDefinition)
                 != JsonSerializer.Serialize(node, CompilerJsonContext.Default.NodeDefinition))
             {

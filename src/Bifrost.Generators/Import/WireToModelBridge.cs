@@ -81,6 +81,14 @@ internal static class WireToModelBridge
         globalNamespaceStyle: SymbolDisplayGlobalNamespaceStyle.Omitted,
         typeQualificationStyle: SymbolDisplayTypeQualificationStyle.NameAndContainingTypesAndNamespaces);
 
+    // Compose the final step graph exactly as the C#-authoring path does. NOTE the deliberate
+    // asymmetry the C# path exhibits:
+    //   * StepNames  = top-level linear steps in document order, then each fork's path steps
+    //                  APPENDED (fork paths are off the top-level phase chain).
+    //   * Steps      = the fork's path step models are woven INLINE at the fork position (the C#
+    //                  ExtractStepModels walk inlines them), which is the order the saga's
+    //                  not-found handlers are emitted in.
+    // Both orders must be reproduced or the generated saga diverges from a C# twin.
     /// <summary>
     /// Bridges <paramref name="definition"/> into a <see cref="WorkflowModel"/> for the importable
     /// subset.
@@ -231,14 +239,6 @@ internal static class WireToModelBridge
             return new BridgeResult(null, diagnostics);
         }
 
-        // Compose the final step graph exactly as the C#-authoring path does. NOTE the deliberate
-        // asymmetry the C# path exhibits:
-        //   * StepNames  = top-level linear steps in document order, then each fork's path steps
-        //                  APPENDED (fork paths are off the top-level phase chain).
-        //   * Steps      = the fork's path step models are woven INLINE at the fork position (the C#
-        //                  ExtractStepModels walk inlines them), which is the order the saga's
-        //                  not-found handlers are emitted in.
-        // Both orders must be reproduced or the generated saga diverges from a C# twin.
         var stepNames = ComposeStepNames(definition, baseStepModels, forkModels);
         var stepModels = ComposeStepModels(definition, baseStepModels, forkModels);
 
@@ -568,6 +568,22 @@ internal static class WireToModelBridge
         fingerprint.Append(';');
     }
 
+    // (3b) ForkModel.Create / ForkPathModel.Create throw on a blank previous or join step and a
+    // negative path index. MapForks resolves fromStepId / joinStepId against the top-level step
+    // ids only, so a reference that is absent or names any other step would reach those throws.
+    // (4) Context-bearing approvals rejected (DR-14): a hasContext marker (task 024), an
+    // escalation handler, or a rejection handler carries behavior the wire IR drops on export.
+    // The remaining DiagnosticForkModel floors: at least one non-blank anchor, at least
+    // one permitted trigger, a non-blank compensation seed and a maxForks bound of at
+    // least 1. The reader stores an absent, non-numeric or out-of-range maxForks as 0,
+    // so the bound check also covers every bound the reader could not bind.
+    // Two PermitTrigger declarations of the same closed trigger on one edge (#156.2).
+    // Reject rather than first-wins-dedup: the twins can carry different evidence
+    // schemas, and MapDiagnosticForks → DiagnosticForkModel.Create would otherwise
+    // throw (CS8785) or the emitter's per-trigger switch would fail closed as CS0152.
+    // The remaining DiagnosticForkModel / PermittedForkTriggerModel invariants. Each one is
+    // enforced by a throw in the model factory, so reject it here for the same reason as the
+    // evidence floor above: a throw faults the generator host for the whole compilation.
     /// <summary>
     /// Walks <paramref name="definition"/> and collects a LOUD, per-case stable rejection diagnostic
     /// for every runtime-bindable carrier (DR-14 rejection half) and every semantic violation
@@ -682,9 +698,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (3b) ForkModel.Create / ForkPathModel.Create throw on a blank previous or join step and a
-        // negative path index. MapForks resolves fromStepId / joinStepId against the top-level step
-        // ids only, so a reference that is absent or names any other step would reach those throws.
         var topLevelStepIds = new HashSet<string>(StringComparer.Ordinal);
         foreach (var step in definition.Steps)
         {
@@ -728,8 +741,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // (4) Context-bearing approvals rejected (DR-14): a hasContext marker (task 024), an
-        // escalation handler, or a rejection handler carries behavior the wire IR drops on export.
         for (var i = 0; i < definition.ApprovalPoints.Count; i++)
         {
             var approval = definition.ApprovalPoints[i];
@@ -797,10 +808,6 @@ internal static class WireToModelBridge
                 }
             }
 
-            // The remaining DiagnosticForkModel floors: at least one non-blank anchor, at least
-            // one permitted trigger, a non-blank compensation seed and a maxForks bound of at
-            // least 1. The reader stores an absent, non-numeric or out-of-range maxForks as 0,
-            // so the bound check also covers every bound the reader could not bind.
             var edge = definition.DiagnosticForks[i];
             if (DiagnosticForkModel.FindEdgeFloorViolation(
                     edge.AnchorStepIds,
@@ -815,10 +822,6 @@ internal static class WireToModelBridge
                     edgeViolation));
             }
 
-            // Two PermitTrigger declarations of the same closed trigger on one edge (#156.2).
-            // Reject rather than first-wins-dedup: the twins can carry different evidence
-            // schemas, and MapDiagnosticForks → DiagnosticForkModel.Create would otherwise
-            // throw (CS8785) or the emitter's per-trigger switch would fail closed as CS0152.
             var triggerNames = new string[permittedTriggers.Count];
             for (var j = 0; j < permittedTriggers.Count; j++)
             {
@@ -851,9 +854,6 @@ internal static class WireToModelBridge
             }
         }
 
-        // The remaining DiagnosticForkModel / PermittedForkTriggerModel invariants. Each one is
-        // enforced by a throw in the model factory, so reject it here for the same reason as the
-        // evidence floor above: a throw faults the generator host for the whole compilation.
         for (var i = 0; i < definition.DiagnosticForks.Count; i++)
         {
             var edge = definition.DiagnosticForks[i];
@@ -1025,6 +1025,10 @@ internal static class WireToModelBridge
         return failures.ToImmutable();
     }
 
+    // The instance name is lowered into generated identifiers, and StepModel.Create throws
+    // on a non-identifier. Reject it here so MapStep never reaches that throw.
+    // A delayed retry lowers to one generated cooldown argument per attempt, so the count
+    // is bounded here, before mapping, and the whole workflow is rejected.
     /// <summary>
     /// Scans one importable step list (and, recursively, each step's low-confidence handler chain)
     /// for a delegate (lambda) step, a non-identifier instance name, a validation predicate, a
@@ -1069,8 +1073,6 @@ internal static class WireToModelBridge
                     $"import file '{jsonFilePath}' declares approval step '{DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)}' at {path}, but approval steps cannot be lowered in an executable step list"));
             }
 
-            // The instance name is lowered into generated identifiers, and StepModel.Create throws
-            // on a non-identifier. Reject it here so MapStep never reaches that throw.
             if (GetInstanceName(step) is { } instanceName
                 && !IdentifierValidator.IsValidIdentifier(instanceName))
             {
@@ -1094,8 +1096,6 @@ internal static class WireToModelBridge
                     DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId)));
             }
 
-            // A delayed retry lowers to one generated cooldown argument per attempt, so the count
-            // is bounded here, before mapping, and the whole workflow is rejected.
             if (step.Configuration?.Retry is { } retry
                 && retry.MaxAttempts > RetryModel.MaxSupportedAttempts)
             {
@@ -1390,6 +1390,10 @@ internal static class WireToModelBridge
     private static string? GetInstanceName(StepDefinition step) =>
         string.IsNullOrEmpty(step.InstanceName) ? null : step.InstanceName;
 
+    // ScanImportableSteps has already rejected this; never let StepModel.Create throw.
+    // An unresolvable compensation moniker (its Error diagnostic already recorded) makes the
+    // whole workflow non-lowerable — matching the fail-closed primary-step path — rather than
+    // silently lowering a saga that references an unregistered compensation step.
     /// <summary>
     /// Maps one importable step definition to a <see cref="StepModel"/>, resolving its moniker and
     /// its retry/timeout/compensation/confidence configuration. Returns null when the moniker does
@@ -1417,7 +1421,6 @@ internal static class WireToModelBridge
         var instanceName = GetInstanceName(step);
         if (instanceName is not null && !IdentifierValidator.IsValidIdentifier(instanceName))
         {
-            // ScanImportableSteps has already rejected this; never let StepModel.Create throw.
             return null;
         }
 
@@ -1453,9 +1456,6 @@ internal static class WireToModelBridge
                 out var compensation,
                 out var confidence))
         {
-            // An unresolvable compensation moniker (its Error diagnostic already recorded) makes the
-            // whole workflow non-lowerable — matching the fail-closed primary-step path — rather than
-            // silently lowering a saga that references an unregistered compensation step.
             return null;
         }
 
@@ -1471,6 +1471,10 @@ internal static class WireToModelBridge
             actionResolution: actionResolution);
     }
 
+    // Fail CLOSED on an unresolvable compensation moniker: ResolveStepSymbol records the
+    // stable Error diagnostic and returns null, and we propagate the failure so no saga is
+    // lowered — the SAME contract the primary step moniker follows (was fail-open: the
+    // resolution diagnostic was discarded and the raw moniker lowered with IsRegisteredStep:false).
     /// <summary>
     /// Maps a wire step configuration tree to the generator's resilience IR
     /// (<see cref="RetryModel"/> / <see cref="TimeoutModel"/> / <see cref="CompensationModel"/> /
@@ -1530,10 +1534,6 @@ internal static class WireToModelBridge
 
         if (config.Compensation is { } c && !string.IsNullOrEmpty(c.CompensationStepType))
         {
-            // Fail CLOSED on an unresolvable compensation moniker: ResolveStepSymbol records the
-            // stable Error diagnostic and returns null, and we propagate the failure so no saga is
-            // lowered — the SAME contract the primary step moniker follows (was fail-open: the
-            // resolution diagnostic was discarded and the raw moniker lowered with IsRegisteredStep:false).
             var compSymbol = ResolveStepSymbol(compilation, c.CompensationStepType!, jsonFilePath, diagnostics);
             if (compSymbol is null)
             {
@@ -1578,6 +1578,9 @@ internal static class WireToModelBridge
             action.ActionName!);
     }
 
+    // A handler step that does not resolve leaves the confidence gate unmappable; the
+    // moniker diagnostic is already recorded. Drop the whole handler so the parent
+    // step still lowers as an ungated step rather than referencing a phantom step.
     /// <summary>
     /// Maps a wire low-confidence handler to a <see cref="ConfidenceModel"/> carrying the ordered
     /// handler chain (G-4). A wire handler that terminates (<c>isTerminal</c>) maps to a
@@ -1603,9 +1606,6 @@ internal static class WireToModelBridge
             var handlerStep = MapStep(handlerStepDef, workflowName, compilation, jsonFilePath, diagnostics);
             if (handlerStep is null)
             {
-                // A handler step that does not resolve leaves the confidence gate unmappable; the
-                // moniker diagnostic is already recorded. Drop the whole handler so the parent
-                // step still lowers as an ungated step rather than referencing a phantom step.
                 return new ConfidenceModel(threshold);
             }
 
@@ -1623,6 +1623,13 @@ internal static class WireToModelBridge
             OnLowConfidenceHandlerChain: chain);
     }
 
+    // The saga emitter indexes forks by origin and by join phase name; two forks sharing
+    // either key would fault the generator host at emission instead of failing this file.
+    // A fork path with no steps or a negative index is unrepresentable; do not lower.
+    // Keep scanning so every bad fork in the file is reported, but never hand a
+    // rejected endpoint or index to the model factories.
+    // A fork with fewer than two paths is not a fork, and one that does not originate
+    // from and join at a resolved step has no place in the step chain; do not lower.
     /// <summary>
     /// Maps the wire fork points to <see cref="ForkModel"/>s. The generator-internal
     /// <see cref="ForkModel.ForkId"/> is derived deterministically as
@@ -1650,8 +1657,6 @@ internal static class WireToModelBridge
         var workflowName = definition.Name!;
         var rejected = false;
 
-        // The saga emitter indexes forks by origin and by join phase name; two forks sharing
-        // either key would fault the generator host at emission instead of failing this file.
         var originForkByStepName = new Dictionary<string, int>(StringComparer.Ordinal);
         var joinForkByStepName = new Dictionary<string, int>(StringComparer.Ordinal);
 
@@ -1726,7 +1731,6 @@ internal static class WireToModelBridge
 
                 if (pathSteps.Count == 0 || pathDef.PathIndex < 0)
                 {
-                    // A fork path with no steps or a negative index is unrepresentable; do not lower.
                     return null;
                 }
 
@@ -1744,16 +1748,12 @@ internal static class WireToModelBridge
 
             if (forkRejected)
             {
-                // Keep scanning so every bad fork in the file is reported, but never hand a
-                // rejected endpoint or index to the model factories.
                 rejected = true;
                 continue;
             }
 
             if (paths.Count < 2)
             {
-                // A fork with fewer than two paths is not a fork, and one that does not originate
-                // from and join at a resolved step has no place in the step chain; do not lower.
                 return null;
             }
 
@@ -1827,6 +1827,15 @@ internal static class WireToModelBridge
             "<imported-workflow>",
             $"import file '{jsonFilePath}' {detail}");
 
+    // The saga emitter indexes approvals by preceding phase name; a shared preceding step
+    // would fault the generator host at emission instead of failing this file.
+    // Context-bearing / escalation / rejection approvals are carriers rejected by task 018.
+    // DERIVE the approval-point name (a valid C# identifier) from the approver type name, via
+    // the SAME shared derivation the C#-authoring path uses (ApprovalPointNaming.Derive), so
+    // the two channels cannot drift. The wire ApprovalPointId is a GUID IDENTITY (e.g.
+    // Guid.NewGuid().ToString("N")), NOT a C# identifier — feeding a digit-leading GUID to
+    // ApprovalModel.Create fails IdentifierValidator and crashes the generator (CS8785). It is
+    // kept for wire identity/lookup only and never used as the generated point name.
     /// <summary>
     /// Maps the wire approval points to context-free <see cref="ApprovalModel"/>s. An approval that
     /// declares context (<c>hasContext</c>), an escalation, or a rejection handler is a rejected
@@ -1848,13 +1857,10 @@ internal static class WireToModelBridge
         var approvals = new List<ApprovalModel>(definition.ApprovalPoints.Count);
         var approvalIndex = 0;
 
-        // The saga emitter indexes approvals by preceding phase name; a shared preceding step
-        // would fault the generator host at emission instead of failing this file.
         var approvalSlotByPrecedingStep = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var approvalSlot = 0; approvalSlot < definition.ApprovalPoints.Count; approvalSlot++)
         {
             var approvalDef = definition.ApprovalPoints[approvalSlot];
-            // Context-bearing / escalation / rejection approvals are carriers rejected by task 018.
             if (approvalDef.HasContext
                 || approvalDef.EscalationHandler is not null
                 || approvalDef.RejectionHandler is not null
@@ -1892,12 +1898,6 @@ internal static class WireToModelBridge
 
             approvalSlotByPrecedingStep[precedingStepName] = approvalSlot;
 
-            // DERIVE the approval-point name (a valid C# identifier) from the approver type name, via
-            // the SAME shared derivation the C#-authoring path uses (ApprovalPointNaming.Derive), so
-            // the two channels cannot drift. The wire ApprovalPointId is a GUID IDENTITY (e.g.
-            // Guid.NewGuid().ToString("N")), NOT a C# identifier — feeding a digit-leading GUID to
-            // ApprovalModel.Create fails IdentifierValidator and crashes the generator (CS8785). It is
-            // kept for wire identity/lookup only and never used as the generated point name.
             var approvalPointName = ApprovalPointNaming.Derive(approverSymbol.Name, approvalIndex);
             approvalIndex++;
 
@@ -1910,6 +1910,8 @@ internal static class WireToModelBridge
         return approvals;
     }
 
+    // TryCreate, never Create: an edge the rejection pass missed must surface as a
+    // diagnostic, not as a throw that discards every source this generator produces (CS8785).
     /// <summary>
     /// Maps the wire diagnostic-fork edges (DR-10) to <see cref="DiagnosticForkModel"/>s. Each edge
     /// is carried onto the model; the saga lowering that consumes them is deferred (#151).
@@ -1924,8 +1926,6 @@ internal static class WireToModelBridge
             return [];
         }
 
-        // TryCreate, never Create: an edge the rejection pass missed must surface as a
-        // diagnostic, not as a throw that discards every source this generator produces (CS8785).
         var edges = new List<DiagnosticForkModel>(definition.DiagnosticForks.Count);
         for (var i = 0; i < definition.DiagnosticForks.Count; i++)
         {

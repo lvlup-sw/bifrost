@@ -43,6 +43,8 @@ internal static partial class RecoveryPostgresSnapshot
         SELECT value FROM entry ORDER BY value COLLATE "C"
         """;
 
+    // Older backups have only the integer histories. Include the EF adoption and
+    // forward-migration identities in the physical snapshot when they are present.
     private static async Task<string> ReadMigrationStateAsync(NpgsqlTransaction snapshot, ImmutableArray<string> schemas, CancellationToken ct)
     {
         await using var command = Command(snapshot, SchemaStateQuery);
@@ -105,8 +107,6 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        // Older backups have only the integer histories. Include the EF adoption and
-        // forward-migration identities in the physical snapshot when they are present.
         foreach (var (legacy, store) in new[] { ("strategos_allocation", "allocator"), ("strategos_effects", "effects"), ("strategos_schedule", "scheduler") })
         {
             if (!installed.Contains(legacy, StringComparer.Ordinal))

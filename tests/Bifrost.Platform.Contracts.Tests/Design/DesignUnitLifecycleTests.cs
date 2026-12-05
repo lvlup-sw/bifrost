@@ -24,6 +24,9 @@ public class DesignUnitLifecycleTests
     private static string SourcePath => Path.Combine(
         RepoLayout.ContractsProjectDir, "Design", "design-unit-lifecycle.json");
 
+    // The guards and the facts, one by one: the C# record holds each
+    // guard as a typed predicate, and each nested predicate and literal
+    // reads the same on the three sides.
     /// <summary>
     /// The C# record reads the table and writes it back unchanged, and the
     /// emitted Zod reads the same values, the nested predicates and literals of
@@ -59,9 +62,6 @@ public class DesignUnitLifecycleTests
             await Assert.That(JsonNode.DeepEquals(JsonNode.Parse(zodTable), JsonNode.Parse(written))).IsTrue()
                 .Because($"the Zod and C# arms read different values. Zod {zodTable}; C# {written}");
 
-            // The guards and the facts, one by one: the C# record holds each
-            // guard as a typed predicate, and each nested predicate and literal
-            // reads the same on the three sides.
             var sourceNode = JsonNode.Parse(source)!;
             var zodNode = JsonNode.Parse(zodTable)!;
             var sourceTransitions = sourceNode["transitions"]!.AsArray();
@@ -188,6 +188,10 @@ public class DesignUnitLifecycleTests
         }
     }
 
+    // The fact table: each fact of the source, in its order, with its kind,
+    // and a meaning that the doc of `facts` gives in the same words.
+    // A guard in the wording of the design table. A kind or an operator
+    // without a wording here fails the test, so the README is extended with it.
     /// <summary>
     /// The README restates the table for the authors of a consumer: its fact
     /// table, its From / To / Trigger / Guard table, the initial and terminal
@@ -230,8 +234,6 @@ public class DesignUnitLifecycleTests
         await Assert.That(restated.Order(StringComparer.Ordinal).ToArray()).IsEquivalentTo(expected)
             .Because($"the README table must hold the transitions of the source: {string.Join("; ", expected)}");
 
-        // The fact table: each fact of the source, in its order, with its kind,
-        // and a meaning that the doc of `facts` gives in the same words.
         var schemaPath = Path.Combine(RepoLayout.ContractsProjectDir, "schemas", "json-schema", "DesignUnitLifecycleV1.json");
         var schema = JsonNode.Parse(await File.ReadAllTextAsync(schemaPath))!;
         var factsDoc = schema["properties"]!["facts"]!["description"]!.GetValue<string>();
@@ -293,8 +295,6 @@ public class DesignUnitLifecycleTests
         static string Transition(string? from, string to, string eventType, string guard) =>
             $"{from ?? "(none)"} -> {to} on {eventType} when {guard}";
 
-        // A guard in the wording of the design table. A kind or an operator
-        // without a wording here fails the test, so the README is extended with it.
         static string Guard(JsonNode guard)
         {
             var comparisons = guard["kind"]!.GetValue<string>() switch

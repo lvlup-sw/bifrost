@@ -42,6 +42,7 @@ internal static class Program
         return 1;
     }
 
+    // Keep the historical upstream identity on the checked-in wire fixture.
     private static byte[] Generate(string? path)
     {
         using var observation = path is null ? typeof(Program).Assembly.GetManifestResourceStream("qdrant-observations")! : File.OpenRead(path);
@@ -58,7 +59,6 @@ internal static class Program
         {
             writer.WriteStartObject();
             writer.WriteString("schema_version", "1");
-            // Keep the historical upstream identity on the checked-in wire fixture.
             writer.WriteString("generator", path is null ? "scripts/regenerate-dbsf-oracle.py" : "Bifrost.DbsfOracle");
             writer.WriteString("algorithm", "Distribution-Based Score Fusion (Qdrant 2024)");
             writer.WriteString("qdrant_client_pin", "1.12.1");

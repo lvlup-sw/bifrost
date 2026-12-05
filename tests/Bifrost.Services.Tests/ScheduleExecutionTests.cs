@@ -19,6 +19,8 @@ public sealed class ScheduleExecutionTests
 {
     private static readonly VersionedKey JobKey = new("report", 1);
 
+    // The original corpus used 100 ns ticks. Two database microseconds represent each logical tick
+    // so the inclusive checkpoint can be placed strictly after the last due time.
     [Test]
     public async Task HistoricalS2CounterexampleCoalescesTheLatestMissedInterval()
     {
@@ -28,8 +30,6 @@ public sealed class ScheduleExecutionTests
         await Assert.That(record.Observation).IsEqualTo(new HistoryObservation("S2.latest-missed", "101", "100"));
         var corrected = record.Replay(history => history.Commands is [{ Kind: "coalesce", Value: > 0 }], (history, _) =>
         {
-            // The original corpus used 100 ns ticks. Two database microseconds represent each logical tick
-            // so the inclusive checkpoint can be placed strictly after the last due time.
             var period = TimeSpan.FromMicroseconds(2 * history.Configuration["intervalTicks"]);
             var anchor = DateTimeOffset.UnixEpoch.AddMicroseconds(2 * history.Configuration["lastTicks"]);
             var checkpoint = anchor + period * history.Commands[0].Value;
@@ -402,6 +402,8 @@ public sealed class ScheduleExecutionTests
         await Assert.That(log.Read(spec.Scope, final).Items).IsEmpty();
     }
 
+    // Reconciliation records the occurrence before the miss. A live reader may
+    // wake between those writes and receive the notices in separate pages.
     [Test]
     public async Task ScopedCalendarStreamsDeliverMissesToIndependentReadersAndReleaseCanceledReaders()
     {
@@ -425,8 +427,6 @@ public sealed class ScheduleExecutionTests
         var wake = (await journal.ReadDueAsync(spec.Scope.Service, now.AddSeconds(5), 1, ct)).Single();
         await journal.ReconcileAsync(wake, now.AddSeconds(5), ct);
         await Assert.That(await fastNext.WaitAsync(ct)).IsTrue();
-        // Reconciliation records the occurrence before the miss. A live reader may
-        // wake between those writes and receive the notices in separate pages.
         var notices = fast.Current.Items.ToList();
         if (notices.All(entry => entry.Change != LocalScheduleChange.Missed))
         {
@@ -454,6 +454,7 @@ public sealed class ScheduleExecutionTests
         await Assert.That(await end.WaitAsync(ct)).IsFalse();
     }
 
+    // Drop the successful return value to simulate a caller losing the acknowledgement.
     [Test]
     public async Task LocalRelayRecoversACanceledLeaseAndIgnoresLostOfferResponses()
     {
@@ -476,7 +477,6 @@ public sealed class ScheduleExecutionTests
         await Assert.That(again.Occurrence.Id).IsEqualTo(first.Occurrence.Id);
         await Assert.That(again.Token).IsNotEqualTo(first.Token);
         await Assert.That(journal.OfferLocal(first, now + lease, lease, Admit)).IsFalse();
-        // Drop the successful return value to simulate a caller losing the acknowledgement.
         _ = journal.OfferLocal(again, now + lease, lease, Admit);
         await Assert.That(journal.OfferLocal(again, now + lease, lease, Admit)).IsFalse();
         await Assert.That(await journal.ClaimAsync(spec.Scope.Service, now + lease + lease, lease)).IsNull();

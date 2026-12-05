@@ -239,6 +239,7 @@ public static partial class LocalExecutionRegistration
             return Task.CompletedTask;
         }
 
+        // The host deadline ends graceful draining. Signal all handlers before returning to the host.
         public async Task StopAsync(CancellationToken cancellationToken)
         {
             if (this.drained is null) return;
@@ -248,7 +249,6 @@ public static partial class LocalExecutionRegistration
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
-                // The host deadline ends graceful draining. Signal all handlers before returning to the host.
                 await this.dispatcher!.AbortAsync(cancellationToken).ConfigureAwait(false);
                 throw;
             }

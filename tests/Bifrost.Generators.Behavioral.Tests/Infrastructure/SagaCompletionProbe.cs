@@ -38,6 +38,8 @@ namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 /// </remarks>
 internal static class SagaCompletionProbe
 {
+    // The tracked session can settle before the saga has routed to its terminal
+    // phase; the document poll below is the authoritative signal.
     /// <summary>
     /// Publishes <paramref name="startCommand"/>, waits for the tracked cascade to
     /// settle, then polls the saga document until the run either completes or the
@@ -80,8 +82,6 @@ internal static class SagaCompletionProbe
         }
         catch (TimeoutException)
         {
-            // The tracked session can settle before the saga has routed to its terminal
-            // phase; the document poll below is the authoritative signal.
         }
 
         var store = host.Services.GetRequiredService<IDocumentStore>();
