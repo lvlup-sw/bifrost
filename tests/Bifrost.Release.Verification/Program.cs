@@ -54,6 +54,8 @@ internal static class Program
                 foreach (var item in profile.Value.EnumerateArray())
                 {
                     var id = item.GetProperty("id").GetString()!;
+                    Require(id.StartsWith("LevelUp.Bifrost", StringComparison.Ordinal) || id == "@lvlup-sw/bifrost-contracts",
+                        "The release roster contains a package outside the Bifrost family.");
                     var kind = item.GetProperty("kind").GetString()!;
                     var path = kind == "npm" ? WriteNpm(temp, id) : WriteNuget(temp, id, kind);
                     if (kind == "nuget")
@@ -67,7 +69,6 @@ internal static class Program
                 var tag = profile.Name switch
                 {
                     "product" => "v" + Version,
-                    "strategos-contracts" => "contracts-v" + Version,
                     "bifrost-contracts" => "bifrost-contracts-v" + Version,
                     _ => throw new InvalidOperationException("Unknown profile."),
                 };

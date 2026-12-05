@@ -95,6 +95,10 @@ jobs:
         working-directory: src/Bifrost.Platform.Contracts
         run: npm ci
 
+      - name: Restore unified contract package tools
+        working-directory: contracts
+        run: npm ci
+
       - name: Run Contracts tests
         # TUnit uses the Microsoft.Testing.Platform exe entrypoint (the project
         # sets OutputType=Exe); invoke via `dotnet run`, mirroring basileus-smoke.
@@ -102,7 +106,7 @@ jobs:
 
       - name: Verify Bifrost TypeSpec output and TypeScript fixtures
         working-directory: contracts
-        run: npm ci && npm test
+        run: npm test
 
       - name: Verify Bifrost .NET fixtures
         run: dotnet run --project tests/Bifrost.Contracts.Tests/Strategos.Bifrost.Contracts.Tests.csproj --configuration Release
@@ -135,7 +139,7 @@ jobs:
   basileus-smoke:
     # DR-11 / T-022 release-readiness gate.
     #
-    # Packs LevelUp.Strategos.Agents at a synthetic 2.7.0-smoke version
+    # Packs LevelUp.Bifrost.Agents at a synthetic 2.7.0-smoke version
     # version into a directory-based local feed, then restores + builds
     # + runs the smoke project at tests/basileus-smoke/. The smoke
     # project's BasileusConsumedSurfaceTests asserts (a) the basileus-

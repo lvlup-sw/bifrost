@@ -2,13 +2,14 @@
 
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
-    <PackageId>LevelUp.Strategos.Ontology</PackageId>
+    <BundleAnalyzerPath>tools/analyzers/</BundleAnalyzerPath>
+    <PackageId>LevelUp.Bifrost.Knowledge</PackageId>
     <Description>Type-safe ontology definition layer for domain modeling. Provides descriptors, builders, and a fluent DSL for defining object types, links, actions, events, and interfaces across domains. Includes embedding abstractions (IEmbeddingProvider), text chunking (ITextChunker with sentence, paragraph, and fixed-size strategies), an ingestion pipeline (IngestionPipeline), and an InMemoryObjectSetProvider for development and testing.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="../../eng/packaging/Bifrost.Knowledge/README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>
@@ -48,4 +49,9 @@
     </PackageReference>
   </ItemGroup>
 
+  <ItemGroup>
+    <None Include="LevelUp.Bifrost.Knowledge.targets" Pack="true" PackagePath="buildTransitive/" />
+    <BundleAnalyzer Include="../Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj" />
+  </ItemGroup>
+  <Import Project="../../eng/packaging/Bundle.targets" />
 </Project>

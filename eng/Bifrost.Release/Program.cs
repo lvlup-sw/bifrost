@@ -107,7 +107,6 @@ internal static partial class Program
         var prefix = profile switch
         {
             "product" => "v",
-            "strategos-contracts" => "contracts-v",
             "bifrost-contracts" => "bifrost-contracts-v",
             _ => throw new InvalidDataException("Unknown release profile."),
         };

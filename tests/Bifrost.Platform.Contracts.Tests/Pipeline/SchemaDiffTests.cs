@@ -912,14 +912,17 @@ public class SchemaDiffTests
             RepoLayout.RepoRoot,
             ".github",
             "workflows",
-            "publish-contracts.yml");
+            "publish-bifrost-contracts.yml");
         var workflow = await File.ReadAllTextAsync(workflowPath);
 
-        await Assert.That(workflow).Contains("profile: strategos-contracts");
+        await Assert.That(workflow).Contains("profile: bifrost-contracts");
         var packScriptPath = Path.Combine(RepoLayout.RepoRoot, "eng", "release", "pack.sh");
         var pack = await File.ReadAllTextAsync(packScriptPath);
-        await Assert.That(pack).Contains("scripts/contracts-schema-diff.mjs");
-        await Assert.That(pack).Contains("--allowlist src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json");
+        await Assert.That(pack).Contains("scripts/ci/schema-diff.sh --published-only");
+        var check = await File.ReadAllTextAsync(Path.Combine(RepoLayout.RepoRoot, "scripts", "ci", "schema-diff.sh"));
+        await Assert.That(check).Contains("scripts/contracts-schema-diff.mjs");
+        await Assert.That(check).Contains("ALLOWLIST=src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json");
+        await Assert.That(check).Contains("--allowlist \"$ALLOWLIST\"");
     }
 
     private const string DefinitionsBaseSchema =

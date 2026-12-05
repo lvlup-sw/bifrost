@@ -4,7 +4,7 @@
     <!-- NativeAOT compatibility - library is AOT-safe when using source-generated patterns -->
     <IsAotCompatible>true</IsAotCompatible>
     <!-- NuGet Package Configuration -->
-    <PackageId>LevelUp.Strategos</PackageId>
+    <PackageId>LevelUp.Bifrost</PackageId>
     <Description>Fluent DSL for building durable agentic workflows with Wolverine sagas and Marten event sourcing. Supports Thompson Sampling agent selection, loop detection, budget enforcement, and fork/join parallelism.</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
@@ -12,7 +12,7 @@
   <ItemGroup>
     <PackageReference Include="Cronos" />
     <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
-    <None Include="README.md" Pack="true" PackagePath="\" />
+    <None Include="../../eng/packaging/Bifrost/README.md" Pack="true" PackagePath="\" />
   </ItemGroup>
 
   <ItemGroup>
@@ -53,26 +53,15 @@
 
   <ItemGroup>
     <PackageReference Include="MemoryPack" />
-    <!--
-      LevelUp.Strategos.Identity.Abstractions ships the IPhaseAwareSaga contract
-      that the Strategos.Generators source generator emits a base-list entry
-      against. We route the runtime/compile dependency through THIS metapackage
-      (not the generator package) because LevelUp.Strategos.Generators is marked
-      <DevelopmentDependency>true</DevelopmentDependency>, which causes NuGet to
-      suppress transitive flow from that package. Every consumer of the Strategos
-      generator is expected to also reference this core metapackage, so the
-      abstractions assembly lands on the consumer's compile + runtime classpath
-      via this single explicit edge. (G1 v2.7.0-preview.1)
-    -->
-    <ProjectReference Include="..\Bifrost.Identity.Abstractions\Strategos.Identity.Abstractions.csproj" />
-    <!--
-      The workflow wire-IR contract (LevelUp.Strategos.Contracts) is the export
-      target of WorkflowDefinitionProjection.ToContract(). The dependency is a
-      one-way fan-in (core DSL → contract); the contract never depends on core.
-      (Strategos.Contracts 0.2.0, #50)
-    -->
+    <ProjectReference Include="../Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj" PrivateAssets="all" />
     <ProjectReference Include="../../contracts/Bifrost.Contracts.csproj" />
-    <ProjectReference Include="..\Bifrost.Platform.Contracts\Strategos.Contracts.csproj" />
+    <ProjectReference Include="..\Bifrost.Platform.Contracts\Strategos.Contracts.csproj" PrivateAssets="all" />
   </ItemGroup>
 
+  <ItemGroup>
+    <BundleProject Include="../Bifrost.Identity.Abstractions/Strategos.Identity.Abstractions.csproj" />
+    <BundleAnalyzer Include="../Bifrost.Generators/Strategos.Generators.csproj" />
+    <None Include="../Bifrost.Generators/LevelUp.Strategos.Generators.props" Pack="true" PackagePath="buildTransitive/LevelUp.Bifrost.props" />
+  </ItemGroup>
+  <Import Project="../../eng/packaging/Bundle.targets" />
 </Project>

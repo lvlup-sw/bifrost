@@ -322,15 +322,15 @@ public sealed class CodegenGuardTests
     public async Task ContractsRelease_RegeneratesAndTestsBeforePack()
     {
         var workflow = Path.Combine(
-            RepoLayout.RepoRoot, ".github", "workflows", "publish-contracts.yml");
+            RepoLayout.RepoRoot, ".github", "workflows", "publish-bifrost-contracts.yml");
         var yaml = await File.ReadAllTextAsync(workflow);
 
         var packPath = Path.Combine(RepoLayout.RepoRoot, "eng", "release", "pack.sh");
         var packScript = await File.ReadAllTextAsync(packPath);
-        var contractsPack = packScript[packScript.IndexOf("  strategos-contracts)", StringComparison.Ordinal)..];
+        var contractsPack = packScript[packScript.IndexOf("  bifrost-contracts)", StringComparison.Ordinal)..];
 
         await Assert.That(yaml).Contains("needs: verify");
-        await Assert.That(yaml).Contains("profile: strategos-contracts");
+        await Assert.That(yaml).Contains("profile: bifrost-contracts");
         await Assert.That(yaml).Contains("needs.verify.outputs.artifact-id");
         await Assert.That(yaml).Contains("permissions: {}");
         await Assert.That(yaml).DoesNotContain("packages: write");
@@ -341,7 +341,7 @@ public sealed class CodegenGuardTests
         var regenerate = contractsPack.IndexOf("contracts-codegen.sh", StringComparison.Ordinal);
         var trackedDiff = contractsPack.IndexOf("git diff --exit-code HEAD", StringComparison.Ordinal);
         var untrackedDiff = contractsPack.IndexOf("git status --porcelain --untracked-files=all", StringComparison.Ordinal);
-        var compatibility = contractsPack.IndexOf("contracts-schema-diff.mjs", StringComparison.Ordinal);
+        var compatibility = contractsPack.IndexOf("schema-diff.sh --published-only", StringComparison.Ordinal);
         var tests = contractsPack.IndexOf("tests/Bifrost.Platform.Contracts.Tests", StringComparison.Ordinal);
         var corpus = contractsPack.IndexOf("FixtureExportTests", StringComparison.Ordinal);
         var dotnetPack = contractsPack.IndexOf("dotnet pack", StringComparison.Ordinal);

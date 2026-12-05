@@ -33,7 +33,7 @@ const expected = {
 
 const root = await mkdtemp(path.join(tmpdir(), "design-unit-npm-consumer-"));
 try {
-  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", root], projectRoot));
+  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", root], path.resolve(projectRoot, "../../contracts")));
   if (packed.length !== 1) throw new Error("Expected exactly one package");
   await writeFile(path.join(root, "package.json"), JSON.stringify({ private: true, type: "module" }));
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(root, packed[0].filename)], root);
@@ -41,12 +41,12 @@ try {
   await writeFile(path.join(root, "probe.mjs"), `
     import assert from "node:assert/strict";
     import { readFile } from "node:fs/promises";
-    import * as contracts from "@lvlup-sw/strategos-contracts";
-    import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/strategos-contracts/DesignUnitLifecycle";
-    import { DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts/DesignUnitLifecycleV1";
-    import imported from "@lvlup-sw/strategos-contracts/design-units/index.json" with { type: "json" };
+    import * as contracts from "@lvlup-sw/bifrost-contracts/platform";
+    import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/bifrost-contracts/platform/DesignUnitLifecycle";
+    import { DesignUnitLifecycleV1Schema } from "@lvlup-sw/bifrost-contracts/platform/DesignUnitLifecycleV1";
+    import imported from "@lvlup-sw/bifrost-contracts/design-units/index.json" with { type: "json" };
 
-    const PACKAGE = "@lvlup-sw/strategos-contracts/design-units/";
+    const PACKAGE = "@lvlup-sw/bifrost-contracts/design-units/";
     const read = async specifier => JSON.parse(await readFile(new URL(import.meta.resolve(specifier)), "utf8"));
     const expected = JSON.parse(await readFile(new URL("./expected.json", import.meta.url), "utf8"));
 

@@ -6,7 +6,7 @@
 # feed supplied by the caller. The feed can contain the release archives or
 # the synthetic packages from pack-to-local-feed.sh. The restore uses a new, empty NuGet
 # global-packages directory and isolated build outputs on every invocation. It
-# then compares every restored LevelUp.Strategos nupkg byte-for-byte with the
+# then compares every restored LevelUp.Bifrost nupkg byte-for-byte with the
 # freshly packed local feed artifact, so a runner-wide cache, stale project
 # assets, or a public package cannot satisfy the release-readiness gate.
 #
@@ -62,8 +62,8 @@ cat > "$SMOKE_NUGET_CONFIG" <<EOF
   <packageSourceMapping>
     <packageSource key="strategos-local">
       <package pattern="LevelUp.Bifrost.Contracts" />
-      <package pattern="LevelUp.Strategos" />
-      <package pattern="LevelUp.Strategos.*" />
+      <package pattern="LevelUp.Bifrost" />
+      <package pattern="LevelUp.Bifrost.*" />
     </packageSource>
     <packageSource key="nuget.org">
       <package pattern="*" />
@@ -140,16 +140,14 @@ verify_restored_artifact() {
 declare -A FEED_PACKAGES
 for package_id in \
   'LevelUp.Bifrost.Contracts' \
-  'LevelUp.Strategos.Contracts' \
-  'LevelUp.Strategos.Identity.Abstractions' \
-  'LevelUp.Strategos' \
-  'LevelUp.Strategos.Agents'; do
+  'LevelUp.Bifrost' \
+  'LevelUp.Bifrost.Agents'; do
   if ! FEED_PACKAGES["$package_id"]="$(find_exact_feed_package "$package_id")"; then
     exit 2
   fi
 done
 
-agents_version="$(package_metadata_value "${FEED_PACKAGES[LevelUp.Strategos.Agents]}" version)"
+agents_version="$(package_metadata_value "${FEED_PACKAGES[LevelUp.Bifrost.Agents]}" version)"
 if [[ -z "$agents_version" ]]; then
   echo "FAIL: unable to read the Agents version from the local feed." >&2
   exit 2
@@ -173,10 +171,8 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
 echo "Verified restored local artifacts (SHA-256):"
 for package_id in \
   'LevelUp.Bifrost.Contracts' \
-  'LevelUp.Strategos.Contracts' \
-  'LevelUp.Strategos.Identity.Abstractions' \
-  'LevelUp.Strategos' \
-  'LevelUp.Strategos.Agents'; do
+  'LevelUp.Bifrost' \
+  'LevelUp.Bifrost.Agents'; do
   verify_restored_artifact "$package_id" "${FEED_PACKAGES[$package_id]}"
 done
 

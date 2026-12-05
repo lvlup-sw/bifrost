@@ -12,7 +12,7 @@ function run(command, args, cwd) {
 }
 const root = await mkdtemp(path.join(tmpdir(), "invariant-npm-consumer-"));
 try {
-  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", root], projectRoot));
+  const packed = JSON.parse(run("npm", ["pack", "--json", "--pack-destination", root], path.resolve(projectRoot, "../../contracts")));
   if (packed.length !== 1) throw new Error("Expected exactly one package");
   await writeFile(path.join(root, "package.json"), JSON.stringify({ private: true, type: "module" }));
   run("npm", ["install", "--ignore-scripts", "--no-audit", "--no-fund", path.join(root, packed[0].filename)], root);
@@ -20,8 +20,8 @@ try {
   await writeFile(path.join(root, "probe.mjs"), `
     import assert from "node:assert/strict";
     import { readFile } from "node:fs/promises";
-    import * as schemas from "@lvlup-sw/strategos-contracts";
-    import { CheckNodeSchema } from "@lvlup-sw/strategos-contracts/CheckNode";
+    import * as schemas from "@lvlup-sw/bifrost-contracts/platform";
+    import { CheckNodeSchema } from "@lvlup-sw/bifrost-contracts/platform/CheckNode";
     assert.equal(CheckNodeSchema, schemas.CheckNodeSchema);
     const cases = JSON.parse(await readFile(new URL("./corpus.json", import.meta.url), "utf8"));
     for (const test of cases) {

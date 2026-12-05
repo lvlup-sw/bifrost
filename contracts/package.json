@@ -1,6 +1,6 @@
 {
   "name": "@lvlup-sw/bifrost-contracts",
-  "version": "0.1.0",
+  "version": "0.20.0",
   "description": "Versioned Bifrost wire contracts, validators, and JSON Schema.",
   "license": "Apache-2.0",
   "repository": {
@@ -14,15 +14,27 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
-    "./schemas/*": "./schemas/*"
+    "./schemas/*": "./schemas/*",
+    "./platform": {
+      "types": "./dist/platform/index.d.ts",
+      "default": "./dist/platform/index.js"
+    },
+    "./platform/*": {
+      "types": "./dist/platform/*.d.ts",
+      "default": "./dist/platform/*.js"
+    },
+    "./design-units/*.json": "./dist/platform/design-units/*.json"
   },
-  "files": ["dist", "schemas"],
+  "files": [
+    "dist",
+    "schemas"
+  ],
   "scripts": {
     "generate": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --write",
     "check:generated": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --check",
-    "build": "tsc --project tsconfig.json",
+    "build": "tsc --project tsconfig.json && npm --prefix ../src/Bifrost.Platform.Contracts run build:package && node scripts/stage-platform.mjs",
     "test": "npm run check:generated && npm run build && node --test tests/wire.test.mjs",
-    "prepack": "npm run check:generated && npm run build"
+    "prepack": "npm run check:generated 1>&2 && npm run build 1>&2"
   },
   "dependencies": {
     "ajv": "8.20.0",
@@ -32,5 +44,8 @@
     "@typespec/compiler": "1.12.0",
     "@typespec/json-schema": "1.12.0",
     "typescript": "5.9.3"
+  },
+  "peerDependencies": {
+    "zod": "^4.4.3"
   }
 }
