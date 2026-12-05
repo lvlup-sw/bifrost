@@ -5,9 +5,7 @@ source "$(dirname "$0")/lib.sh"
 full_history
 packages=$(mktemp -d)
 feed=$(mktemp -d)
-echo '--- Building the full solution'
-dotnet build bifrost.slnx -c Release
-dotnet pack bifrost.slnx -c Release --no-build --no-restore -o "$packages"
+dotnet pack bifrost.slnx -c Release -o "$packages"
 bash scripts/verify-generator-consumer-build.sh "$packages"
 bash scripts/pack-to-local-feed.sh "$feed"
 bash scripts/verify-basileus-smoke.sh "$feed"

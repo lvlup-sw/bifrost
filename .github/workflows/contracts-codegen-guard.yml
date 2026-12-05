@@ -18,7 +18,7 @@ on:
 jobs:
   codegen-guard:
     name: Regenerate + diff (Generated/, schemas/)
-    runs-on: blacksmith-4vcpu-ubuntu-2204
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
