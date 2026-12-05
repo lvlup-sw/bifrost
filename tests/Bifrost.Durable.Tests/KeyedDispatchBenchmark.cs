@@ -12,7 +12,7 @@ using Strategos.Services.Compilation;
 namespace Strategos.Durable.Tests;
 
 /// <summary>Opt-in burst drain measurement using the production dispatcher and workflow allocator.</summary>
-public sealed class KeyedDispatchBenchmark
+public sealed partial class KeyedDispatchBenchmark
 {
     private const int Jobs = 64;
     private const int Workers = 4;

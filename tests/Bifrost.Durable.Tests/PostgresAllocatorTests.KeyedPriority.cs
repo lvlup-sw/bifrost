@@ -6,6 +6,34 @@ namespace Strategos.Durable.Tests;
 public sealed partial class PostgresAllocatorTests
 {
     [Test]
+    public async Task RelaxedStripeUsesBestRankWhenHigherPriorityArrivesLater()
+    {
+        await using var database = await this.StartAsync();
+        await using var connection = await database.OpenConnectionAsync();
+        var batch = NewRequest() with { FairnessKey = "shared", WorkClass = PoolWorkClass.Batch };
+        var interactive = batch with { InvocationId = Guid.NewGuid(), OperationKey = "interactive", WorkClass = PoolWorkClass.Interactive };
+        var limits = new AllocationLimits(1, 1)
+        {
+            FairnessKey = new(2, 1),
+            RelaxedPriority = new(1, 1),
+            VirtualPriority = new(TimeSpan.FromMinutes(1), TimeSpan.Zero),
+        };
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, batch.Tenant, batch.Scope, batch.Generation);
+            foreach (var request in new[] { batch, interactive })
+            {
+                var reserved = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(2, 2), 0, limits, default);
+                await Assert.That(reserved).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            await Assert.That((await this.allocator.AdmitWorkflowAsync(tx, batch, limits, default)).Status).IsEqualTo(AdmissionStatus.Full);
+            await Assert.That((await this.allocator.AdmitWorkflowAsync(tx, interactive, limits, default)).Status).IsEqualTo(AdmissionStatus.Accepted);
+            return true;
+        });
+    }
+
+    [Test]
     [Arguments(false)]
     [Arguments(true)]
     public async Task KeyTurnPrecedesExactOrSampledPriority(bool relaxed)

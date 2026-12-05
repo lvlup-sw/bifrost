@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Text;
 
 using Strategos.Services;
@@ -773,13 +774,32 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         internal PendingAttempts Pending { get; } = new(topology);
     }
 
-    private sealed class PendingAttempts(RelaxedDispatchTopology? topology)
+    private sealed class PendingAttempts
     {
         private static readonly IComparer<QueuedAttempt> Order =
             Comparer<QueuedAttempt>.Create(static (left, right) => left.Rank.CompareTo(right.Rank));
 
-        private readonly SortedSet<QueuedAttempt>? exact = topology is null ? new(Order) : null;
-        private readonly Dictionary<int, SortedSet<QueuedAttempt>>? stripes = topology is null ? null : [];
+        private readonly SortedSet<QueuedAttempt>? exact;
+        private readonly RelaxedDispatchTopology? topology;
+        private readonly Dictionary<int, SortedSet<QueuedAttempt>>? stripes;
+        private readonly ulong[]? occupied;
+        private readonly Func<int, QueuedAttempt?>? head;
+        private readonly Func<int, QueuedAttempt?>? firstFrom;
+
+        internal PendingAttempts(RelaxedDispatchTopology? topology)
+        {
+            this.topology = topology;
+            if (topology is null)
+            {
+                this.exact = new(Order);
+                return;
+            }
+
+            this.stripes = [];
+            this.occupied = new ulong[(topology.StripeCount + 63) / 64];
+            this.head = this.Head;
+            this.firstFrom = this.FirstOccupiedFrom;
+        }
 
         internal int Count { get; private set; }
 
@@ -796,6 +816,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 {
                     bucket = new(Order);
                     this.stripes.Add(stripe, bucket);
+                    this.occupied![stripe >> 6] |= 1UL << (stripe & 63);
                 }
 
                 bucket.Add(attempt);
@@ -824,6 +845,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 if (bucket.Count == 0)
                 {
                     this.stripes.Remove(stripe);
+                    this.occupied![stripe >> 6] &= ~(1UL << (stripe & 63));
                 }
             }
 
@@ -833,7 +855,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         // Pool and tenant authority have already selected an eligible queue.
         internal QueuedAttempt Select() =>
-            (this.exact is { } queue ? queue.Min : topology!.SelectEligible(this.Head, static attempt => attempt.Rank, Random.Shared))
+            (this.exact is { } queue ? queue.Min : topology!.SelectEligible(this.head!, static attempt => attempt.Rank, Random.Shared, this.firstFrom))
             ?? throw new InvalidOperationException("An eligible local queue was empty.");
 
         internal int CountEligible() => this.exact is { } queue
@@ -845,6 +867,30 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
                 : topology!.SelectEligible(stripe => this.stripes!.GetValueOrDefault(stripe)?.FirstOrDefault(static item => item.Eligible),
                     static item => item.Rank, Random.Shared))
             ?? throw new InvalidOperationException("A ready key had no eligible attempt.");
+
+        // Selection and removal share the pool gate. Occupancy is authoritative for the
+        // dependency-free path, so a miss can jump to exactly the same cyclic successor.
+        private QueuedAttempt? FirstOccupiedFrom(int origin)
+        {
+            var words = this.occupied!;
+            int start = origin >> 6;
+            ulong suffix = words[start] & (ulong.MaxValue << (origin & 63));
+            if (suffix != 0)
+            {
+                return this.Head((start << 6) + BitOperations.TrailingZeroCount(suffix));
+            }
+
+            for (int offset = 1; offset <= words.Length; offset++)
+            {
+                int index = (start + offset) & (words.Length - 1);
+                if (words[index] != 0)
+                {
+                    return this.Head((index << 6) + BitOperations.TrailingZeroCount(words[index]));
+                }
+            }
+
+            return null;
+        }
 
         private QueuedAttempt? Head(int stripe) => this.stripes!.GetValueOrDefault(stripe)?.Min;
     }

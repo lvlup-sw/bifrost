@@ -24,6 +24,8 @@ Exact ranking in memory reads the minimum of an ordered queue. Relaxed ranking p
 
 [Per-round measurements](2026-12-05-keyed-dispatch.csv) · [Benchmark harness](../../../tests/Bifrost.Durable.Tests/KeyedDispatchBenchmark.cs)
 
+The follow-up compares the underlying queue implementations directly and reruns dispatch after selector changes. [Contention control and dispatcher rerun](2026-12-05-keyed-dispatch-investigation.md)
+
 ## Method
 
 The opt-in benchmark drains a preloaded burst of 64 jobs from one tenant. Each burst uses either one hot key or eight keys with eight jobs each. One in four jobs is interactive, with a one-minute priority credit. The pool, tenant, and per-key concurrency limits are all four. Both policies see the same input order. Relaxed ranking uses 16 stripes. Handlers do no business work.

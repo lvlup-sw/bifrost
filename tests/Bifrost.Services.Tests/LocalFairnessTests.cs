@@ -20,6 +20,7 @@ public sealed class LocalFairnessTests
     [Arguments(PoolOrdering.TenantRotation, 0)]
     [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 1)]
     [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 8)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, 1024)]
     [NotInParallel]
     public async Task AFullKeyLeavesTheOtherWorkerFreeAndRanksOnlyEligibleWork(PoolOrdering ordering, int stripes)
     {
