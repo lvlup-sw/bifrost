@@ -8,15 +8,23 @@ namespace Strategos.Services.Tests;
 public sealed partial class LocalExecutionTests
 {
     [Test]
-    [Arguments(PoolOrdering.FirstInFirstOut)]
-    [Arguments(PoolOrdering.PoolWidePriority)]
-    [Arguments(PoolOrdering.TenantRotation)]
-    [Arguments(PoolOrdering.TenantRotationRelaxedPriority)]
-    public async Task NamedDependencySkipsBlockedWorkAndWakesTheNextPoolOnHandlerExit(PoolOrdering ordering)
+    [Arguments(PoolOrdering.FirstInFirstOut, false)]
+    [Arguments(PoolOrdering.PoolWidePriority, false)]
+    [Arguments(PoolOrdering.TenantRotation, false)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, false)]
+    [Arguments(PoolOrdering.TenantRotationRelaxedPriority, true)]
+    public async Task NamedDependencySkipsBlockedWorkAndWakesTheNextPoolOnHandlerExit(PoolOrdering ordering, bool concurrent)
     {
         var service = Service.Create("dependencies");
         var a = service.Pool("a").OrderBy(ordering);
         var b = service.Pool("b").OrderBy(ordering);
+        static string Group(string value) => "shared";
+        if (concurrent)
+        {
+            a.FairnessKey("group", ValueSchema, Group);
+            b.FairnessKey("group", ValueSchema, Group);
+        }
+
         var first = service.Job("first", 1, ValueSchema, ValueSchema).In(a).Handler("first").RequiresDependency("renderer");
         var second = service.Job("second", 1, ValueSchema, ValueSchema).In(b).Handler("second").RequiresDependency("renderer");
         var plain = service.Job("plain", 1, ValueSchema, ValueSchema).In(b).Handler("plain");
@@ -41,9 +49,12 @@ public sealed partial class LocalExecutionTests
         var limits = new LocalPoolLimits(4, 4, 1, TimeSpan.Zero)
         {
             DependencyLimits = new Dictionary<string, int> { ["renderer"] = 1 },
+            FairnessKey = concurrent ? new(4, 1) : null,
+            UseConcurrentKeyedDequeue = concurrent,
         };
         var both = new Dictionary<string, LocalPoolLimits> { ["a"] = limits, ["b"] = limits };
-        LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock);
+        LocalDispatcher Open() => new(graph.Dispatcher, worker, graph.Digest, both, clock, null, null,
+            concurrent ? [LocalFairnessBinding.Create("a", "group", ValueSchema, Group), LocalFairnessBinding.Create("b", "group", ValueSchema, Group)] : []);
         both["b"] = limits with { DependencyLimits = null };
         Assert.Throws<ArgumentException>(() => Open());
         both["b"] = limits with { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } };
@@ -75,10 +86,18 @@ public sealed partial class LocalExecutionTests
     }
 
     [Test]
-    public async Task SharedDependencyHonorsCapacityUntilCanceledHandlersActuallyExit()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SharedDependencyHonorsCapacityUntilCanceledHandlersActuallyExit(bool concurrent)
     {
         var service = Service.Create("dependency-capacity");
         var pool = service.Pool("work").PerTenantConcurrency(4);
+        static string Group(string value) => "shared";
+        if (concurrent)
+        {
+            pool.OrderBy(PoolOrdering.TenantRotationRelaxedPriority).FairnessKey("group", ValueSchema, Group);
+        }
+
         var def = service.Job("render", 1, ValueSchema, ValueSchema).In(pool).Handler("render").RequiresDependency("renderer");
         var graph = ServiceCompiler.Compile(service.Build()).Service!;
         var job = TypedJob<string, string>.From(def);
@@ -104,9 +123,15 @@ public sealed partial class LocalExecutionTests
         var clock = new FakeTimeProvider(Start);
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            ["work"] = new(4, 4, 4, TimeSpan.Zero) { DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 } },
+            ["work"] = new(4, 4, 4, TimeSpan.Zero)
+            {
+                DependencyLimits = new Dictionary<string, int> { ["renderer"] = 2 },
+                FairnessKey = concurrent ? new(4, 4) : null,
+                UseConcurrentKeyedDequeue = concurrent,
+            },
         };
-        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock);
+        await using var host = new LocalDispatcher(graph.Dispatcher, worker, graph.Digest, limits, clock, null, null,
+            concurrent ? [LocalFairnessBinding.Create(pool.Key, "group", ValueSchema, Group)] : []);
         var first = host.TryDispatch(job, Request("a", "first", clock), cancel.Token).Ticket!;
         var second = host.TryDispatch(job, Request("b", "second", clock)).Ticket!;
         try

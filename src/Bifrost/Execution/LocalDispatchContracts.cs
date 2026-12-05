@@ -32,6 +32,10 @@ public sealed record LocalPoolLimits(int Pending, int PendingPerTenant, int Conc
     /// Pools sharing a dependency within the dispatcher must declare the same limit.</summary>
     public IReadOnlyDictionary<string, int>? DependencyLimits { get; init; }
 
+    /// <summary>Enables experimental concurrent dequeue within a keyed relaxed pool.
+    /// Turns and permits are reserved before ranking. Pending capacity is released when a worker claims its job.</summary>
+    public bool UseConcurrentKeyedDequeue { get; init; }
+
     /// <summary>Overrides the automatic stripe count for a pool declaring relaxed priority.</summary>
     public int? RelaxedStripeCount { get; init; }
 

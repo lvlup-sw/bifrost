@@ -361,6 +361,11 @@ public sealed class LocalDispatcher : IAsyncDisposable
         }
 
         bool relaxed = pool.Ordering == PoolOrdering.TenantRotationRelaxedPriority;
+        if (configured.UseConcurrentKeyedDequeue && (!relaxed || pool.FairnessKey is null))
+        {
+            throw new ArgumentException("Concurrent keyed dequeue requires a keyed relaxed priority pool.", nameof(limits));
+        }
+
         if (configured.RelaxedStripeCount is not null && !relaxed)
         {
             throw new ArgumentException("Stripe sizing requires a compiled relaxed priority pool.", nameof(limits));

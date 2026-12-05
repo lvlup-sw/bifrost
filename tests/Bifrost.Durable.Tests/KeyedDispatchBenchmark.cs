@@ -70,17 +70,55 @@ public sealed partial class KeyedDispatchBenchmark
         }
     }
 
-    private static async Task<Burst> MeasureLocalAsync(int keys, bool relaxed, CancellationToken ct)
+    [Test]
+    [BenchmarkRequested]
+    public async Task MeasureConcurrentKeyedDispatch()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(10));
+        await using var output = new StreamWriter(Environment.GetEnvironmentVariable("BIFROST_KEYED_BENCHMARK_CSV")!);
+        await output.WriteLineAsync("round,workers,keys,policy,depth,jobs,dispatches_per_s,p50_ms,p95_ms");
+        string[] policies = ["exact", "relaxed", "concurrent-relaxed"];
+        for (int round = 0; round <= 12; round++)
+        {
+            foreach (int workers in round % 2 == 0 ? new[] { 4, 16 } : [16, 4])
+            {
+                foreach (int keys in round % 4 < 2 ? new[] { 1, 8 } : [8, 1])
+                {
+                    for (int i = 0; i < policies.Length; i++)
+                    {
+                        string policy = policies[(round + i) % policies.Length];
+                        foreach (int depth in new[] { 64, 1024 })
+                        {
+                            var samples = new List<double>();
+                            double elapsed = 0;
+                            for (int burst = 0; burst < 2048 / depth; burst++)
+                            {
+                                var result = await MeasureLocalAsync(keys, policy != "exact", timeout.Token, workers, policy == "concurrent-relaxed", depth);
+                                elapsed += result.Latency.Max();
+                                samples.AddRange(result.Latency);
+                            }
+
+                            if (round == 0) continue;
+                            samples.Sort();
+                            await output.WriteLineAsync(FormattableString.Invariant($"{round},{workers},{keys},{policy},{depth},{samples.Count},{1000 * samples.Count / elapsed:F3},{samples[(samples.Count - 1) / 2]:F6},{samples[(int)Math.Ceiling(0.95 * samples.Count) - 1]:F6}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private static async Task<Burst> MeasureLocalAsync(int keys, bool relaxed, CancellationToken ct, int workers = Workers, bool concurrent = false, int depth = Jobs)
     {
         var definition = Service.Create("keyed-benchmark");
         var schema = new Schema<Item>("benchmark.item");
-        var pool = definition.Pool("work").PerTenantConcurrency(Workers)
+        var pool = definition.Pool("work").PendingCapacity(depth, 1, depth).PerTenantConcurrency(workers)
             .OrderBy(relaxed ? PoolOrdering.TenantRotationRelaxedPriority : PoolOrdering.TenantRotation)
             .FairnessKey("item.key", schema, KeyOf);
         var job = TypedJob<Item, int>.From(definition.Job("dispatch", 1, schema, new Schema<int>("benchmark.result")).In(pool).Handler("benchmark.worker"));
         var service = ServiceCompiler.Compile(definition.Build()).Service!;
         long start = 0;
-        var latency = new double[Jobs];
+        var latency = new double[depth];
         var worker = new WorkerBindings(service.Worker, service.Digest).Bind(job, "benchmark.worker", (_, item, _) =>
         {
             latency[item.Index] = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
@@ -88,23 +126,28 @@ public sealed partial class KeyedDispatchBenchmark
         }).Build();
         var limits = new Dictionary<string, LocalPoolLimits>
         {
-            [pool.Key] = new(Jobs, Jobs, Workers, TimeSpan.FromMinutes(1)) { FairnessKey = new(Jobs, Workers), RelaxedStripeCount = relaxed ? Stripes : null },
+            [pool.Key] = new(depth, depth, workers, TimeSpan.FromMinutes(1))
+            {
+                FairnessKey = new(depth, workers),
+                RelaxedStripeCount = relaxed ? Stripes : null,
+                UseConcurrentKeyedDequeue = concurrent,
+            },
         };
         await using var dispatcher = new LocalDispatcher(service.Dispatcher, worker, service.Digest, limits, null, null, null,
             [LocalFairnessBinding.Create(pool.Key, "item.key", schema, KeyOf)]);
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
-        var tasks = new Task<int>[Jobs];
+        var tasks = new Task<int>[depth];
         var deadline = DateTimeOffset.UtcNow.AddMinutes(5);
-        for (int i = 0; i < Jobs; i++)
+        for (int i = 0; i < depth; i++)
         {
             var item = CreateItem(i, keys);
             tasks[i] = dispatcher.TryDispatch(job, new("tenant", Guid.NewGuid(), new($"op-{i}"), deadline, item, ClassOf(i)), ct).Ticket!.Completion;
         }
 
         start = Stopwatch.GetTimestamp();
-        dispatcher.SetPoolConcurrencyTarget(pool.Key, Workers);
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
         await Task.WhenAll(tasks).WaitAsync(ct);
-        return new(latency, Jobs);
+        return new(latency, depth);
     }
 
     private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, bool relaxed, CancellationToken ct)

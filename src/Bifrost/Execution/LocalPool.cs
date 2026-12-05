@@ -5,7 +5,7 @@ using Strategos.Services;
 
 namespace Strategos.Execution;
 
-internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
+internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
     Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies)
 {
     private readonly LocalWorkHistory? history = limits.TerminalHistoryCapacity > 0 ? new(limits.TerminalHistoryCapacity) : null;
@@ -168,10 +168,10 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
             if (!tenant.Keys.TryGetValue(fairnessKey, out var key))
             {
-                key = new(fairnessKey, topology);
+                key = new(fairnessKey, topology, limits.UseConcurrentKeyedDequeue);
                 tenant.Keys.Add(fairnessKey, key);
             }
-            else if (limits.FairnessKey is { } keyLimit && key.Pending.Count >= keyLimit.Pending)
+            else if (limits.FairnessKey is { } keyLimit && key.Count >= keyLimit.Pending)
             {
                 return Reject(LocalAdmissionOutcome.FairnessKeyFull);
             }
@@ -209,7 +209,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             }
 
             this.history?.Admit(attempt.WorkId, job, request, rank.AdmissionSequence, now, lineage);
-            key.Pending.Add(attempt);
+            key.Add(attempt);
             ++tenant.Pending;
             ++this.pending;
             ExecutionTelemetry.ChangePending(1);
@@ -515,9 +515,9 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             {
                 foreach (var key in tenant.Keys.Values.ToArray())
                 {
-                    while (key.Pending.Count != 0)
+                    while (key.Count != 0)
                     {
-                        this.CancelQueued(tenant, key, key.Pending.Select());
+                        this.CancelQueued(tenant, key, key.Any());
                     }
                 }
             }
@@ -546,7 +546,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     {
         lock (this.gate)
         {
-            if (!key.Pending.Remove(attempt))
+            if (!key.Remove(attempt))
             {
                 return;
             }
@@ -597,24 +597,39 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             tenant.Turn = null;
             tenant.ReadyKeys.Remove(key.Turn!);
             key.Turn = null;
-            var attempt = this.SelectReady(key);
-            key.Pending.Remove(attempt);
-            --tenant.Pending;
-            --this.pending;
-            this.SignalCapacity();
             ++this.active;
             ++tenant.Active;
             ++key.Active;
-            ExecutionTelemetry.ChangePending(-1);
             ExecutionTelemetry.ChangeActive(1);
-            this.queuedStops?.Remove(attempt.WorkId);
-            attempt.LeaveQueue();
-            this.UpdateTurn(tenant, key);
 
+            if (key.Concurrent is { } concurrent)
+            {
+                var lane = concurrent.Reserve();
+                var queue = lane.Queue;
+                this.UpdateTurn(tenant, key);
+                lane.Dependency?.Acquire();
+                _ = Task.Run(() => this.DequeueAndRunAsync(tenant, key, lane, queue));
+                continue;
+            }
+
+            var attempt = this.SelectReady(key);
+            key.Remove(attempt);
+            this.CommitStart(tenant, key, attempt);
             attempt.Dependency?.Acquire();
             this.Transition(attempt, LocalWorkState.Running);
             _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
+    }
+
+    private void CommitStart(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
+    {
+        --tenant.Pending;
+        --this.pending;
+        this.SignalCapacity();
+        ExecutionTelemetry.ChangePending(-1);
+        this.queuedStops?.Remove(attempt.WorkId);
+        attempt.LeaveQueue();
+        this.UpdateTurn(tenant, key);
     }
 
     private async Task RunAsync(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
@@ -633,19 +648,24 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         {
             lock (this.gate)
             {
-                --tenant.Active;
-                --key.Active;
-                --this.active;
-                ExecutionTelemetry.ChangeActive(-1);
-                this.UpdateTurn(tenant, key);
-                attempt.Dependency?.Release(this);
-                this.SelectWork();
-                this.SignalDrained();
+                this.ReleaseSlot(tenant, key, attempt.Dependency);
             }
         }
     }
 
-    private QueuedAttempt SelectReady(KeyQueue key) => dependencies.Count == 0 ? key.Pending.Select() : key.Pending.SelectEligible();
+    private void ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency)
+    {
+        --tenant.Active;
+        --key.Active;
+        --this.active;
+        ExecutionTelemetry.ChangeActive(-1);
+        this.UpdateTurn(tenant, key);
+        dependency?.Release(this);
+        this.SelectWork();
+        this.SignalDrained();
+    }
+
+    private QueuedAttempt SelectReady(KeyQueue key) => dependencies.Count == 0 ? key.Ordered!.Select() : key.Ordered!.SelectEligible();
 
     internal void RefreshDependencyEligibility()
     {
@@ -661,7 +681,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
     // Keep the scrape independent of queue topology, without scanning the other keys on each turn.
     private void UpdateTurn(TenantQueue tenant, KeyQueue key)
     {
-        int available = dependencies.Count == 0 ? key.Pending.Count : key.Pending.CountEligible();
+        int available = key.Concurrent?.Available ?? (dependencies.Count == 0 ? key.Count : key.Ordered!.CountEligible());
         bool keyEligible = available > 0 && key.Active < (limits.FairnessKey?.Concurrency ?? perTenantConcurrency);
         key.Turn = UpdateQueue(tenant.ReadyKeys, key, key.Turn, keyEligible);
         bool tenantHasSlot = tenant.Active < perTenantConcurrency;
@@ -679,7 +699,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
             tenant.Blocked = blocked;
         }
 
-        if (key.Active == 0 && key.Pending.Count == 0)
+        if (key.Active == 0 && key.Count == 0)
         {
             tenant.Keys.Remove(key.Name);
         }
@@ -761,7 +781,7 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
         internal LinkedList<KeyQueue> ReadyKeys { get; } = new();
     }
 
-    private sealed class KeyQueue(string name, RelaxedDispatchTopology? topology)
+    private sealed class KeyQueue(string name, RelaxedDispatchTopology? topology, bool concurrent)
     {
         internal string Name { get; } = name;
 
@@ -771,7 +791,21 @@ internal sealed class LocalPool(int perTenantConcurrency, LocalPoolLimits limits
 
         internal LinkedListNode<KeyQueue>? Turn { get; set; }
 
-        internal PendingAttempts Pending { get; } = new(topology);
+        internal PendingAttempts? Ordered { get; } = concurrent ? null : new(topology);
+
+        internal ConcurrentKeyQueue? Concurrent { get; } = concurrent ? new(topology!.StripeCount) : null;
+
+        internal int Count => this.Concurrent?.Count ?? this.Ordered!.Count;
+
+        internal void Add(QueuedAttempt attempt)
+        {
+            if (this.Concurrent is { } queue) queue.Add(attempt);
+            else this.Ordered!.Add(attempt);
+        }
+
+        internal bool Remove(QueuedAttempt attempt) => this.Concurrent?.Cancel(attempt) ?? this.Ordered!.Remove(attempt);
+
+        internal QueuedAttempt Any() => this.Concurrent?.Any() ?? this.Ordered!.Select();
     }
 
     private sealed class PendingAttempts
