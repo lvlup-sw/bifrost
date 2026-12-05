@@ -77,7 +77,8 @@ public sealed class ForkPathConfidenceTests
         var initialState = new ForkPathConfidenceState { WorkflowId = workflowId };
         var startCommand = new StartForkPathConfidenceCommand(workflowId, initialState);
 
-        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(workflowId, startCommand);
+        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(
+            workflowId, startCommand, nameof(ForkConfReviewStep));
 
         // The saga reached its terminal phase: the single-step OnLowConfidence handler
         // calls MarkCompleted(), removing the persisted saga document.
@@ -111,7 +112,8 @@ public sealed class ForkPathConfidenceTests
         var initialState = new ForkPathConfidenceState { WorkflowId = workflowId };
         var startCommand = new StartForkPathConfidenceCommand(workflowId, initialState);
 
-        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(workflowId, startCommand);
+        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(
+            workflowId, startCommand, nameof(ForkConfReviewStep));
 
         await Assert.That(completed).IsTrue();
 
