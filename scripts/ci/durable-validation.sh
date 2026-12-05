@@ -13,7 +13,12 @@ esac
 full_history
 work=$(mktemp -d)
 containers=()
+replay_pid=
 cleanup() {
+  if [[ -n "$replay_pid" ]]; then
+    kill "$replay_pid" 2>/dev/null || true
+    wait "$replay_pid" 2>/dev/null || true
+  fi
   if (( ${#containers[@]} > 0 )); then
     "$engine" rm -f "${containers[@]}" >/dev/null || true
   fi
@@ -84,15 +89,13 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   export STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=allocation"
   export STRATEGOS_PG_TEST_CONN="$workload_conn;Database=ontology"
   export STRATEGOS_BEHAVIORAL_TEST_CONN="$workload_conn;Database=legacy"
-  export STRATEGOS_SAMPLE_POSTGRES="$workload_conn;Database=order_export"
-  export STRATEGOS_ASSURANCE_TEST_CONN="$workload_conn;Database=pr_assurance"
   export STRATEGOS_PARITY_POSTGRES="$workload_conn;Database=runtime_parity"
   scheduler_port=$(service_port "$scheduler" 8080)
   [[ -n "$scheduler_port" ]] || die 'The scheduler emulator did not publish a loopback port'
   export DURABLE_TASK_SCHEDULER_CONNECTION_STRING="Endpoint=http://127.0.0.1:$scheduler_port;TaskHub=default;Authentication=None"
   mkdir -p "$OUT"
 
-  for database in allocation ontology legacy order_export pr_assurance runtime_parity; do
+  for database in allocation ontology legacy runtime_parity; do
     "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
   done
   "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
@@ -103,6 +106,12 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   else
     echo "--- Building the full solution"
     dotnet build bifrost.slnx --configuration Release
+  fi
+
+  # The replay uses SQLite and the emulator, independently of the PostgreSQL migrations.
+  if [[ "$mode" == source-with-coverage ]]; then
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both >"$work/replay.log" 2>&1 &
+    replay_pid=$!
   fi
 
   echo "--- Verifying installed migrations"
@@ -135,9 +144,17 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
   fi
   bash samples/Bifrost.RuntimeParity/verify.sh memory
-  dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
+  if [[ "$mode" == source-with-coverage ]]; then
+    replay_status=0
+    wait "$replay_pid" || replay_status=$?
+    replay_pid=
+    cat "$work/replay.log"
+    (( replay_status == 0 )) || exit "$replay_status"
+  else
+    dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
+  fi
 
-  echo "--- Verifying PostgreSQL and pilot runtimes"
+  echo "--- Verifying PostgreSQL runtimes"
   if [[ "$mode" == source ]]; then
     for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
       parallel=()
@@ -147,9 +164,15 @@ if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
     done
   fi
   bash samples/Bifrost.RuntimeParity/verify.sh postgres
-  dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
-  STRATEGOS_ALLOCATION_TEST_CONN="$STRATEGOS_ASSURANCE_TEST_CONN" \
-    dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+  # The PR installed check runs these same pilots against the actual package artifacts.
+  if [[ "$mode" == source ]]; then
+    "$engine" exec "$workload" createdb -U postgres order_export
+    "$engine" exec "$workload" createdb -U postgres pr_assurance
+    STRATEGOS_SAMPLE_POSTGRES="$workload_conn;Database=order_export" \
+      dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
+    STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=pr_assurance" \
+      dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+  fi
 else
   export STRATEGOS_ALLOCATION_TEST_CONN="$workload_conn;Database=schedule_roles"
   export BIFROST_NATIVE_RID=linux-x64
