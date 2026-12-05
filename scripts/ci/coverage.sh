@@ -70,20 +70,6 @@ check_roster() {
   fi
 }
 
-# Shared build inputs, samples and benchmarks need the whole solution. Other
-# changes build only the coverage projects and their references.
-complete_solution() {
-  local path
-  while IFS= read -r path; do
-    case "$path" in
-      samples/* | src/Bifrost.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
-        return 0
-        ;;
-    esac
-  done <<<"$1"
-  return 1
-}
-
 pg_bindir() {
   local initdb
   initdb=$(find /usr/lib/postgresql -path '*/bin/initdb' 2>/dev/null | sort -V | tail -n 1)
@@ -195,21 +181,19 @@ main() {
   full_history
   check_roster
 
-  local changed results="$OUT/coverage" scope="$SOLUTION"
-  changed=$(changed_files)
+  local results="$OUT/coverage" scope="$OUT/coverage.slnf"
   mkdir -p "$OUT"
   mkdir "$results"
-  if ! complete_solution "$changed"; then
-    scope="$OUT/coverage.slnf"
-    jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
-      --args "${PROJECTS[@]}" >"$scope"
-  fi
+  jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
+    --args "${PROJECTS[@]}" >"$scope"
 
   echo "--- Building $(basename "$scope")"
   dotnet restore "$scope"
-  dotnet build "$scope" -c Release --no-restore --disable-build-servers
-
+  dotnet build "$scope" -c Release --no-restore &
+  local build_pid=$!
   start_postgres
+  wait "$build_pid"
+  dotnet build-server shutdown
 
   local index generators_index=
   for index in "${!PROJECTS[@]}"; do
