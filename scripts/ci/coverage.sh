@@ -155,6 +155,28 @@ reportgenerator() {
   fi
 }
 
+run_project() {
+  local index=$1 results=$2
+  local project=${PROJECTS[$index]} output
+  output=$(printf '%s/project-%02d' "$results" "$index")
+  mkdir "$output" || return
+  echo "--- Testing $project"
+
+  local parallel=() allow_empty=()
+  case "$project" in
+    */Strategos.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
+    */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Strategos.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Strategos.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
+  esac
+  dotnet run --project "$project" -c Release --no-build --no-restore -- \
+    --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
+    --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
+    --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}" || return
+
+  "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+}
+
 main() {
   full_history
   check_roster
@@ -175,26 +197,28 @@ main() {
 
   start_postgres
 
-  local index project output allow_empty parallel
+  local index generators_index=
   for index in "${!PROJECTS[@]}"; do
-    project=${PROJECTS[$index]}
-    output=$(printf '%s/project-%02d' "$results" "$index")
-    mkdir "$output"
-    echo "--- Testing $project"
-    parallel=()
-    case "$project" in
-      */Strategos.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
-      */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
-    esac
-    dotnet run --project "$project" -c Release --no-build --no-restore -- \
-      --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
-      --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
-      --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}"
-    # Architecture tests contain no shipping code, so their report may be empty.
-    allow_empty=()
-    [[ "$project" == */Strategos.Architecture.Tests.csproj ]] && allow_empty=(--allow-empty)
-    "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+    if [[ "${PROJECTS[$index]}" == */Strategos.Generators.Tests.csproj ]]; then
+      generators_index=$index
+      break
+    fi
   done
+  [[ -n "$generators_index" ]] || die 'The Roslyn test project is missing from the coverage roster'
+
+  # Roslyn unit tests use their own binaries and report directory. Keep all
+  # other projects serial so the database suites retain their isolation.
+  echo '--- Starting Roslyn coverage alongside the serial test suites'
+  DOTNET_PROCESSOR_COUNT=2 run_project "$generators_index" "$results" >"$results/generators.log" 2>&1 &
+  local generators_pid=$! test_status=0
+  for index in "${!PROJECTS[@]}"; do
+    [[ "$index" == "$generators_index" ]] && continue
+    run_project "$index" "$results" || { test_status=$?; break; }
+  done
+  wait "$generators_pid" || test_status=$?
+  echo '--- Roslyn coverage results'
+  cat "$results/generators.log"
+  (( test_status == 0 )) || return "$test_status"
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \
