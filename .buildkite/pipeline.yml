@@ -57,45 +57,37 @@ steps:
       - "scripts/ci/samples.sh"
       - "scripts/ci/lib.sh"
 
-  - label: "Package consumers"
-    key: package-consumers
-    command: scripts/ci/package-consumers.sh
-    agents: { queue: pr-large }
-    timeout_in_minutes: 35
+  - group: "Durable runtime and package consumers"
+    key: durable-runtime
     if_changed:
       - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
-      - "Directory.Build.*"
-      - "Directory.Packages.props"
+      - "eng/**"
+      - "scripts/**"
+      - "Directory.*"
       - "global.json"
       - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
+      - ".buildkite/pipeline.yml"
       - ".github/workflows/ci.yml"
-      - "scripts/verify-*.sh"
-      - "eng/packaging/**"
-      - "eng/release/**"
-      - "eng/Bifrost.Release/**"
-      - "tests/Bifrost.Release.Verification/**"
-      - "scripts/pack-to-local-feed.sh"
-      - "scripts/ci/package-consumers.sh"
-      - "scripts/ci/lib.sh"
+      - ".github/workflows/durable-source.yml"
+    steps:
+      - label: "Durable roles and pilots (PostgreSQL)"
+        key: durable-source
+        command: scripts/ci/durable-validation.sh source
+        agents: { queue: pr-large }
+        timeout_in_minutes: 30
+        artifact_paths: "ci-out/queue-mutation-results/**/*"
 
-  - label: "Durable roles and pilots (PostgreSQL)"
-    key: durable-source
-    command: scripts/ci/durable-validation.sh source
-    agents: { queue: pr-large }
-    timeout_in_minutes: 30
-    artifact_paths: "ci-out/queue-mutation-results/**/*"
-
-  - label: "Installed dispatch, scheduling and recovery"
-    key: durable-installed
-    command: scripts/ci/durable-validation.sh installed
-    agents: { queue: pr-large }
-    timeout_in_minutes: 20
+      - label: "Installed dispatch, scheduling, recovery and package consumers"
+        key: durable-installed
+        command: scripts/ci/durable-validation.sh installed
+        agents: { queue: pr-large }
+        timeout_in_minutes: 25
 
   - label: "Repository conventions"
     key: conventions

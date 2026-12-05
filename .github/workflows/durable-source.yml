@@ -1,8 +1,6 @@
 name: Durable source verification
 
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
 
@@ -18,29 +16,6 @@ jobs:
     name: Durable roles and pilots (PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    services:
-      scheduler:
-        image: mcr.microsoft.com/dts/dts-emulator@sha256:82ceb7df2fdfc2e22b0013c7b87b7a8e443bcd220d4fb37c32ced8ee23438719
-        ports:
-          - 8080/tcp
-      workload:
-        image: docker.io/pgvector/pgvector@sha256:018b4a92e634c3a5715f613dd43497e3d8028ae051be7ba6fd127bcffb0e7957
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 3s --health-retries 15
-      recovery:
-        image: docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 3s --health-retries 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -51,104 +26,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
           dotnet-quality: 'preview'
-      - name: Build Strategos
-        run: dotnet build bifrost.slnx --configuration Release
-      - name: Verify installed PostgreSQL schema tool
-        env:
-          SCHEMA_TEST_CONTAINER: ${{ job.services.workload.id }}
-          SCHEMA_TEST_INDEPENDENT_CONTAINER: ${{ job.services.recovery.id }}
-          SCHEMA_TEST_CONNECTION: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Username=postgres
-        run: |
-          set -euo pipefail
-          feed="$RUNNER_TEMP/schema-feed"
-          tools="$RUNNER_TEMP/schema-tools"
-          version="3.0.0-ci.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT"
-          dotnet pack src/Bifrost.Schema.Tool -c Release --no-restore -p:MinVerVersionOverride="$version" -o "$feed"
-          dotnet tool install --tool-path "$tools" --source "$feed" LevelUp.Bifrost.Schema.Tool --version "$version"
-          dotnet tool install --tool-path "$tools" dotnet-ef --version 10.0.4
-          for model in Allocator Effects Scheduler Catalog Control Runner; do
-            "$tools/dotnet-ef" migrations has-pending-model-changes --configuration Release --project src/Bifrost.Schema --context "${model}Context" --no-build
-          done
-          bash scripts/ci/schema-ownership.sh
-          SCHEMA_TEST_TOOL="$tools/bifrost-schema" bash scripts/ci/schema-migrations.sh
-      - name: Verify local dispatch, schedules, search, and samples
-        env:
-          DURABLE_TASK_SCHEDULER_CONNECTION_STRING: Endpoint=http://127.0.0.1:${{ job.services.scheduler.ports['8080'] }};TaskHub=default;Authentication=None
-        run: |
-          set -euo pipefail
-          dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$RUNNER_TEMP/queue-mutation-results"
-          dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
-          # The protected PR coverage and samples jobs run these checks on code changes.
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
-            dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
-            dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
-            dotnet samples/Bifrost.AgentFramework/bin/Release/net10.0/Strategos.AgentFramework.dll
-            dotnet run --project samples/AgenticCoder --configuration Release
-            dotnet run --project samples/MultiModelRouter --configuration Release
-            dotnet run --project samples/ContentPipeline --configuration Release
-            dotnet run --project samples/ContentPipeline --configuration Release -- --reject
-            dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll
-            dotnet samples/Bifrost.RelaxedDispatch/bin/Release/net10.0/Strategos.RelaxedDispatch.dll 16
-          fi
-          bash samples/Bifrost.RuntimeParity/verify.sh memory
-          dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
-      - name: Verify durable source with PostgreSQL and controlled providers
-        env:
-          STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=allocation;Username=postgres
-          STRATEGOS_RECOVERY_CONTROL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.recovery.ports['5432'] }};Database=postgres;Username=postgres
-          STRATEGOS_PG_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=ontology;Username=postgres
-          STRATEGOS_BEHAVIORAL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=legacy;Username=postgres
-          STRATEGOS_SAMPLE_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=order_export;Username=postgres
-          STRATEGOS_ASSURANCE_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=pr_assurance;Username=postgres
-          STRATEGOS_PARITY_POSTGRES: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=runtime_parity;Username=postgres
-          SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
-        run: |
-          set -euo pipefail
-          for database in allocation ontology legacy order_export pr_assurance runtime_parity; do
-            docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
-          done
-          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
-            -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
-          suites=(Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Bifrost.Transport)
-          # The PR coverage job runs the behavioral suite against disposable PostgreSQL.
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            suites+=(Generators.Behavioral)
-          fi
-          for suite in "${suites[@]}"; do
-            parallel=()
-            if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
-            test_folder="Bifrost.${suite#Bifrost.}.Tests"
-            dotnet "tests/$test_folder/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
-          done
-          bash samples/Bifrost.RuntimeParity/verify.sh postgres
-          dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
-          STRATEGOS_ALLOCATION_TEST_CONN="$STRATEGOS_ASSURANCE_TEST_CONN" \
-            dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
+      - name: Verify durable source, migrations and pilots
+        run: scripts/ci/durable-validation.sh source
 
   native-runtime-test:
     name: Installed dispatch, scheduling and pilots
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    services:
-      workload:
-        image: docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 3s --health-retries 15
-      recovery:
-        image: docker.io/library/postgres@sha256:a2f7e20374cd8fd8ed4a588b79549e10589bea7b1686e77922f5ac741b80b8a1
-        env:
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd pg_isready --health-interval 5s
-          --health-timeout 3s --health-retries 15
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -158,33 +42,5 @@ jobs:
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: '10.0.404'
-      - name: Verify release profiles and reject archive substitution
-        run: dotnet run -c Release --project tests/Bifrost.Release.Verification
-      - name: Rehearse physical restore using the installed WAL hook
-        run: bash scripts/ci/recovery-hook.sh docker.io/library/postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
-      - name: Pack and verify installed consumers
-        env:
-          STRATEGOS_ALLOCATION_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=schedule_roles;Username=postgres
-          STRATEGOS_RECOVERY_CONTROL_TEST_CONN: Host=127.0.0.1;Port=${{ job.services.recovery.ports['5432'] }};Database=postgres;Username=postgres
-          BIFROST_NATIVE_RID: linux-x64
-          BIFROST_PACKAGED_ORDER_EXPORT_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=order_export;Username=postgres
-          BIFROST_PACKAGED_PR_ASSURANCE_CONN: Host=127.0.0.1;Port=${{ job.services.workload.ports['5432'] }};Database=pr_assurance;Username=postgres
-          SOURCE_WORKLOAD_CONTAINER: ${{ job.services.workload.id }}
-        run: |
-          set -euo pipefail
-          commit=$(git rev-parse --short=12 HEAD)
-          packages="$RUNNER_TEMP/bifrost-native-packages"
-          dotnet pack bifrost.slnx -c Release -m:1 -p:MinVerVersionOverride="3.0.0-r3.g$commit" -o "$packages"
-          for database in order_export pr_assurance schedule_roles; do
-            docker exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
-          done
-          bash scripts/verify-bifrost-queue.sh "$packages"
-          bash scripts/verify-bifrost-primitive-roles.sh "$packages"
-          bash scripts/verify-bifrost-one-job.sh "$packages"
-          bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
-          STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
-            bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit"
-          role="bifrost_schema_dml_${GITHUB_RUN_ID}_${GITHUB_RUN_ATTEMPT}"
-          docker exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -c "CREATE ROLE $role LOGIN"
-          STRATEGOS_DEPENDENCY_TEST_DML_CONN="$STRATEGOS_ALLOCATION_TEST_CONN;Username=$role" \
-            bash scripts/ci/installed-durable-worker.sh "$packages" "3.0.0-r3.g$commit"
+      - name: Verify release profiles, physical recovery and installed consumers
+        run: scripts/ci/durable-validation.sh installed

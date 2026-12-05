@@ -171,6 +171,9 @@ else
   bash scripts/verify-bifrost-primitive-roles.sh "$packages"
   bash scripts/verify-bifrost-one-job.sh "$packages"
   bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
+  if [[ "$pr" != false ]]; then
+    bash scripts/ci/package-consumers.sh "$packages"
+  fi
   STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
     bash scripts/ci/installed-schema-archives.sh "$packages" "3.0.0-r3.g$commit"
   role="bifrost_schema_dml_$BASHPID"
