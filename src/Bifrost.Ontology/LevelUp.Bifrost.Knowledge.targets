@@ -1,0 +1,5 @@
+<Project>
+  <ItemGroup Condition="'$(BifrostAnalyzeOntology)' == 'true'">
+    <Analyzer Include="$(MSBuildThisFileDirectory)../tools/analyzers/Strategos.Ontology.Generators.dll" />
+  </ItemGroup>
+</Project>

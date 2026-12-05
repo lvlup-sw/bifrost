@@ -9,11 +9,13 @@ namespace Strategos.Durable.Tests;
 public sealed partial class WorkflowCoordinatorTests
 {
     [Test]
-    public async Task ArbitraryKeyCapacityAndReplayPreserveIndependentKeyAndTenantProgress()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ArbitraryKeyCapacityAndReplayPreserveIndependentKeyAndTenantProgress(bool relaxed)
     {
         int projections = 0;
         await using var fixture = await Fixture.StartAsync(pending: new WorkflowPendingLimits(8, 4),
-            allocationLimits: new AllocationLimits(4, 3) { FairnessKey = new(1, 1) },
+            allocationLimits: new AllocationLimits(4, 3) { FairnessKey = new(1, 1), RelaxedPriority = relaxed ? new(2, 8) : null },
             fairnessKey: value =>
             {
                 Interlocked.Increment(ref projections);

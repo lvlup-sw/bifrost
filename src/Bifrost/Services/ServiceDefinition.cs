@@ -73,13 +73,13 @@ public sealed record PoolDefinition(
 /// <summary>Portable pool selection policy.</summary>
 public enum PoolOrdering
 {
-    /// <summary>Rotate eligible tenants and select by priority within the tenant.</summary>
+    /// <summary>Rotate eligible tenants and their ready fairness keys, then select by exact priority within the turn.</summary>
     TenantRotation,
 
     /// <summary>Select eligible items by admission order.</summary>
     FirstInFirstOut,
 
-    /// <summary>Rotate eligible tenants and select from sampled priority stripes within the tenant's turn.</summary>
+    /// <summary>Rotate eligible tenants and their ready fairness keys, then sample priority stripes within the turn.</summary>
     TenantRotationRelaxedPriority,
 
     /// <summary>Select the smallest virtual time across all eligible tenants and fairness keys.</summary>

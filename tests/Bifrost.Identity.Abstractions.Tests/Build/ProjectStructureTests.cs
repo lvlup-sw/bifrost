@@ -47,7 +47,7 @@ public class ProjectStructureTests
 
         var content = File.ReadAllText(csprojPath);
         await Assert.That(content).Contains("<TargetFramework>netstandard2.0</TargetFramework>");
-        await Assert.That(content).Contains("<PackageId>LevelUp.Strategos.Identity.Abstractions</PackageId>");
+        await Assert.That(content).Contains("<IsPackable>false</IsPackable>");
     }
 
     /// <summary>

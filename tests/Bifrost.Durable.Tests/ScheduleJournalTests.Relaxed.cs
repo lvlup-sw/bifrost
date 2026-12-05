@@ -12,7 +12,9 @@ namespace Strategos.Durable.Tests;
 public sealed partial class ScheduleJournalTests
 {
     [Test]
-    public async Task RelaxedScheduleUsesTheSharedReservationAndPreservesItsOccurrenceAfterReplacement()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task RelaxedScheduleUsesTheSharedReservationAndPreservesItsOccurrenceAfterReplacement(bool keyed)
     {
         await using var source = DataSource();
         var allocator = new PostgresAllocator();
@@ -25,13 +27,23 @@ public sealed partial class ScheduleJournalTests
         var definition = Service.Create(service);
         var schema = new Schema<string>("scheduled-text");
         var pool = definition.Pool("reports").OrderBy(PoolOrdering.TenantRotationRelaxedPriority);
+        if (keyed)
+        {
+            pool.FairnessKey("schedule.group", schema, ReadKey);
+        }
+
         var job = definition.Job("deliver", 1, schema, schema).In(pool).Handler("schedule.deliver");
         definition.Schedule("first", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
         definition.Schedule("next", 1, job, CadenceDefinition.Once(now)).Input("schedule.input", Input);
         var compiled = ServiceCompiler.Compile(definition.Build()).Service!;
-        var route = new DurableJobRoute(compiled.Digest, job.Key, service, new(1, 1) { RelaxedPriority = new(4) });
+        var route = new DurableJobRoute(compiled.Digest, job.Key, service, new(1, 1)
+        {
+            RelaxedPriority = new(4),
+            FairnessKey = keyed ? new(1, 1) : null,
+        });
         var bindings = new PostgresScheduleBindings(compiled.Dispatcher, compiled.Digest,
-            [ScheduleProjection.Create("schedule.input", schema, ScheduleFairnessJson.Default.String, Input)], [route]);
+            [ScheduleProjection.Create("schedule.input", schema, ScheduleFairnessJson.Default.String, Input)], [route],
+            keyed ? [DurableFairnessBinding.Create(compiled.Digest, pool.Key, "schedule.group", schema, ScheduleFairnessJson.Default.String, ReadKey)] : []);
 
         var first = await Start("first");
         var admitted = await bindings.DeliverAsync(journal, first, now, Lease);
@@ -69,6 +81,8 @@ public sealed partial class ScheduleJournalTests
         }
 
         Task<object?> Pending() => ReadScalarAsync(source, "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1", route.Pool);
+
+        static string ReadKey(string schedule) => schedule;
 
         static string Input(ScheduleOccurrence occurrence) => occurrence.Schedule;
     }

@@ -17,6 +17,8 @@ internal partial class WorkflowPending
 
     public long? VirtualTime { get; set; }
 
+    public long? KeyTurn { get; set; }
+
     public long Position { get; set; }
 
     public virtual Intent Intent { get; set; } = null!;

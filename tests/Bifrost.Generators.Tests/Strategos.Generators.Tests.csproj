@@ -42,6 +42,7 @@
 
   <ItemGroup>
     <!-- Reference the generator as analyzer AND regular reference for testing -->
+    <ProjectReference Include="../../src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Bifrost.Generators\Strategos.Generators.csproj"
                       OutputItemType="Analyzer"
                       ReferenceOutputAssembly="true" />

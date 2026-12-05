@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
-    <PackageId>LevelUp.Strategos.Ontology.Embeddings</PackageId>
+    <PackageId>LevelUp.Bifrost.Knowledge.Embeddings</PackageId>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <Description>OpenAI-compatible embedding provider for Strategos.Ontology vector search.</Description>
   </PropertyGroup>

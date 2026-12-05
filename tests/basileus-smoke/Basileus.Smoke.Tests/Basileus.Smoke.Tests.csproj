@@ -4,7 +4,7 @@
     DR-11 basileus-consumed surface smoke project (T-022).
 
     Intentionally a PackageReference (not ProjectReference) consumer of
-    LevelUp.Strategos.Agents at the version about to ship to basileus.
+    LevelUp.Bifrost.Agents at the version about to ship to basileus.
     Restored from a sibling local-feed/ directory populated by
     scripts/pack-to-local-feed.sh. CI uses verify-basileus-smoke.sh to restore
     into an empty per-run package directory and verify exact nupkg bytes. Lives
@@ -49,7 +49,7 @@
       passes the version from the supplied feed and compares the restored
       archive bytes to that feed before it runs the tests.
     -->
-    <PackageReference Include="LevelUp.Strategos.Agents" Version="[$(BasileusSmokeAgentsVersion)]" />
+    <PackageReference Include="LevelUp.Bifrost.Agents" Version="[$(BasileusSmokeAgentsVersion)]" />
     <PackageReference Include="TUnit" Version="1.2.11" />
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.5.2" />
   </ItemGroup>

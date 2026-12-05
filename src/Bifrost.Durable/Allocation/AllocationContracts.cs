@@ -36,6 +36,8 @@ public readonly record struct AllocationLimits(int Pool, int PerTenant)
     /// <summary>Dispatch eligible reservations in database insertion order across the physical pool.</summary>
     public bool FirstInFirstOut { get; init; }
 
+    internal bool RotatesFairnessKeys => FairnessKey is not null && !FirstInFirstOut && VirtualPriority?.PoolWide != true;
+
     internal string OrderingIdentity => FirstInFirstOut ? "fifo:1" : VirtualPriority?.Identity ?? string.Empty;
 
     /// <summary>Opt-in virtual time at reservation. Omit to retain the deployed absolute integer priorities.</summary>

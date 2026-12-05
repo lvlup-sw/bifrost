@@ -11,10 +11,10 @@ internal static class Program
 {
     private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents", "Bifrost.Knowledge", "Bifrost.Mcp", "Bifrost.Testing", "Bifrost.Quartz", "Bifrost.AspNetCore"];
     private static readonly string[] Pilots = ["OrderExport", "Bifrost.PrAssurance"];
-    private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts", "LevelUp.Strategos.Generators"];
+    private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts"];
     private static readonly string[] Forbidden =
     [
-        "Npgsql", "Marten", "Wolverine", "Quartz", "LevelUp.Bifrost.Durable", "LevelUp.Strategos.Ontology",
+        "Npgsql", "Marten", "Wolverine", "Quartz", "LevelUp.Bifrost.Durable",
         "LevelUp.Bifrost.Knowledge", "LevelUp.Bifrost.Mcp", "ModelContextProtocol",
     ];
 
@@ -251,6 +251,8 @@ internal static class Program
             }
         }
 
+        Require(!closure.Any(p => p.StartsWith("LevelUp.Strategos", StringComparison.OrdinalIgnoreCase)), $"{role} restored a retired package.");
+
         if (!pilot)
         {
             Require(closure.Contains("LevelUp." + role), $"{role} omitted its own package.");
@@ -262,7 +264,7 @@ internal static class Program
         }
         else if (role is "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore")
         {
-            string[] common = ["LevelUp.Strategos", "LevelUp.Strategos.Contracts", "LevelUp.Strategos.Identity.Abstractions", "LevelUp.Bifrost.Contracts"];
+            string[] common = ["LevelUp.Bifrost", "LevelUp.Bifrost.Contracts"];
             var expected = common.Append("LevelUp." + role).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (role == "Bifrost.Quartz")
             {
