@@ -5,8 +5,8 @@ source "$(dirname "$0")/lib.sh"
 engine=${CONTAINER_ENGINE:-docker}
 mode=${1:-}
 case "$mode" in
-  source|source-with-coverage|installed) ;;
-  *) die 'Usage: durable-validation.sh source|source-with-coverage|installed' ;;
+  source|source-with-coverage|installed|installed-with-consumers) ;;
+  *) die 'Usage: durable-validation.sh source|source-with-coverage|installed|installed-with-consumers' ;;
 esac
 
 "$engine" info >/dev/null || die 'A local container engine is required for durable validation'
@@ -58,8 +58,7 @@ wait_postgres() {
 workload=
 witness=
 scheduler=
-pr=${BUILDKITE_PULL_REQUEST:-false}
-if [[ "$mode" != installed ]]; then
+if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   start_postgres workload "$vector_image"
   start_service scheduler 8080 "$scheduler_image"
 else
@@ -75,7 +74,7 @@ export SOURCE_WORKLOAD_CONTAINER="$workload"
 export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=postgres"
 export SCHEMA_TEST_ENGINE="$engine"
 
-if [[ "$mode" != installed ]]; then
+if [[ "$mode" == source || "$mode" == source-with-coverage ]]; then
   wait_postgres "$workload"
   wait_postgres "$witness"
 
@@ -123,7 +122,7 @@ if [[ "$mode" != installed ]]; then
   dotnet run --project eng/Bifrost.QueueMutationProof -c Release -- "$OUT/queue-mutation-results"
   dotnet tests/Bifrost.Benchmarks.Tests/bin/Release/net10.0/Strategos.Benchmarks.Tests.dll
   # The protected PR coverage and samples jobs run these checks on code changes.
-  if [[ "$pr" == false ]]; then
+  if [[ "$mode" == source ]]; then
     dotnet tests/Bifrost.Concurrency.Tests/bin/Release/net10.0/Bifrost.Concurrency.Tests.dll --maximum-parallel-tests 2
     dotnet tests/Bifrost.Services.Tests/bin/Release/net10.0/Strategos.Services.Tests.dll
     dotnet samples/Bifrost.EntityFrameworkCore/bin/Release/net10.0/Strategos.EntityFrameworkCore.dll
@@ -174,7 +173,7 @@ else
   bash scripts/verify-bifrost-primitive-roles.sh "$packages"
   bash scripts/verify-bifrost-one-job.sh "$packages"
   bash scripts/verify-bifrost-role-packages.sh "$packages" --pilots
-  if [[ "$pr" != false ]]; then
+  if [[ "$mode" == installed-with-consumers ]]; then
     bash scripts/ci/package-consumers.sh "$packages"
   fi
   STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \

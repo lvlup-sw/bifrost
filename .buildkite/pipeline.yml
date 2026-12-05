@@ -62,7 +62,7 @@ steps:
 
   - label: "Installed dispatch, scheduling, recovery and package consumers"
     key: package-consumers
-    command: scripts/ci/durable-validation.sh installed
+    command: scripts/ci/durable-validation.sh installed-with-consumers
     agents: { queue: pr-small }
     timeout_in_minutes: 30
     if_changed:
