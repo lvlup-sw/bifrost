@@ -90,6 +90,10 @@ public sealed class CompensateOnFailureHostFixture : IAsyncInitializer, IAsyncDi
             .StartAsync();
     }
 
+    // The error/dead-letter machinery may keep the tracked session busy past
+    // the point the saga has already routed into the compensation-then-
+    // OnFailure chain; fall through to the saga-absence poll, which is the
+    // authoritative terminal signal.
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked
     /// cascaded activity, then polls until the saga reaches its terminal phase
@@ -131,10 +135,6 @@ public sealed class CompensateOnFailureHostFixture : IAsyncInitializer, IAsyncDi
         }
         catch (TimeoutException)
         {
-            // The error/dead-letter machinery may keep the tracked session busy past
-            // the point the saga has already routed into the compensation-then-
-            // OnFailure chain; fall through to the saga-absence poll, which is the
-            // authoritative terminal signal.
         }
 
         var store = runtime.Services.GetRequiredService<IDocumentStore>();

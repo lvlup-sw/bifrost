@@ -177,6 +177,9 @@ public sealed class EventSourcedHostFixture : IAsyncInitializer, IAsyncDisposabl
         return saga is null;
     }
 
+    // The error/dead-letter machinery may keep the tracked session busy
+    // past the point the saga already routed to its terminal phase; fall
+    // through to the saga-absence poll, the authoritative terminal signal.
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked
     /// cascaded activity, then polls until the saga reaches its terminal phase
@@ -217,9 +220,6 @@ public sealed class EventSourcedHostFixture : IAsyncInitializer, IAsyncDisposabl
         }
         catch (TimeoutException)
         {
-            // The error/dead-letter machinery may keep the tracked session busy
-            // past the point the saga already routed to its terminal phase; fall
-            // through to the saga-absence poll, the authoritative terminal signal.
         }
 
         var store = runtime.Services.GetRequiredService<IDocumentStore>();

@@ -108,6 +108,17 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
         }
     }
 
+    // Publish the start command. The failing step throws; the error chain
+    // publishes the trigger via the outbox. That trigger + the OnFailure handler
+    // worker + completion are released by the durability agent and polled for
+    // below, so the tracked publish is allowed to settle without requiring the
+    // whole OnFailure cascade to be synchronous.
+    // The error/dead-letter machinery may keep the tracked session busy past
+    // the point the saga has already routed to the OnFailure chain; fall
+    // through to the saga-absence poll, which is the authoritative terminal
+    // signal.
+    // MarkCompleted() removed the saga document: terminal Failed reached
+    // after the OnFailure handler step ran.
     /// <summary>
     /// Publishes a generated start command, awaits all synchronously-tracked
     /// cascaded activity, then polls until the saga reaches its terminal phase
@@ -139,11 +150,6 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
         var runtime = this.RequireHost();
         var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
 
-        // Publish the start command. The failing step throws; the error chain
-        // publishes the trigger via the outbox. That trigger + the OnFailure handler
-        // worker + completion are released by the durability agent and polled for
-        // below, so the tracked publish is allowed to settle without requiring the
-        // whole OnFailure cascade to be synchronous.
         try
         {
             await runtime
@@ -154,10 +160,6 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
         }
         catch (TimeoutException)
         {
-            // The error/dead-letter machinery may keep the tracked session busy past
-            // the point the saga has already routed to the OnFailure chain; fall
-            // through to the saga-absence poll, which is the authoritative terminal
-            // signal.
         }
 
         var store = runtime.Services.GetRequiredService<IDocumentStore>();
@@ -169,8 +171,6 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
             var saga = await query.LoadAsync<TSaga>(workflowId);
             if (saga is null)
             {
-                // MarkCompleted() removed the saga document: terminal Failed reached
-                // after the OnFailure handler step ran.
                 return true;
             }
 
