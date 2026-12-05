@@ -23,14 +23,18 @@ If the PDF needs sign-off, make rendering one step in a durable workflow. After 
 
 ## Design
 
-![On-demand and scheduled PDFs share a bounded render pool. A caller can recover its receipt and check the result. A durable workflow can wait for approval, return the PDF for revision, or publish it once approved.](docs/images/execution-ownership.svg)
+![Bifrost dispatches on-demand and scheduled jobs to typed handlers in bounded worker pools. Callers track work by receipt. Durable workflows coordinate steps and resume from PostgreSQL after a restart.](docs/images/execution-ownership.svg)
 
 <a name="core-concepts"></a>
 <a name="priority-dispatch"></a>
 
 ## Choose a dispatch policy
 
-Each in-memory or PostgreSQL pool uses one policy. Delayed or blocked jobs wait. Cancelled jobs are skipped. Full queues reject immediate submissions unless you configure a cancellable wait.
+Choose a policy for each pool based on who should get the next free worker. FIFO serves ready jobs in arrival order. If a busy tenant could monopolize the pool, use keyed dispatch and cap how many of its jobs can run at once. Other tenants can then use a free slot while that tenant waits. Add priority when an interactive request should move ahead of batch work within the same key.
+
+A policy chooses among jobs that can start now. A delayed job becomes eligible when its delay expires. A job waiting on a dependency becomes eligible when that dependency is available. Cancelling a queued job takes it out of contention.
+
+Admission happens before dispatch. When the pending queue fills, an immediate submission gets a full-pool response. In-process callers can use `LocalDispatcher.DispatchAsync` to wait for space until their deadline or cancellation. That wait is bounded, and pools with explicit priority admission return immediately. For a scheduled occurrence, you can choose whether delivery retries until its deadline or records a rejection. [Dispatch sample](samples/Bifrost.RelaxedDispatch/README.md) · [Scheduled admission sample](samples/Bifrost.RuntimeParity/README.md)
 
 | Dispatch | How it chooses the next job |
 | --- | --- |
@@ -53,7 +57,7 @@ Both modes share one scheduling API. Quartz wakes the scheduler, and Bifrost adm
 
 PostgreSQL recovers committed schedules and pending deliveries. Retrying an already admitted occurrence returns its original work ID. In-memory state ends on restart. Start durable deployments in a fresh namespace or empty store.
 
-For the release candidate, see the [dispatch and scheduling guide](docs/runtime-parity.md) and its shared memory and PostgreSQL sample.
+The [scheduling sample](samples/Bifrost.RuntimeParity/README.md) exercises admission, replay, and full-pool rejection in memory and PostgreSQL.
 
 ## Packages
 
@@ -83,23 +87,26 @@ For a .NET 10 service, start with `LevelUp.Bifrost`. If your app only calls a re
 | `LevelUp.Strategos.Contracts` (NuGet) | C# records and schemas for workflow definitions, SDLC events, and invariants. | Your .NET tooling exchanges these documents. |
 | `@lvlup-sw/strategos-contracts` (npm) | TypeScript types and validators for those documents. | Your JavaScript or TypeScript tooling validates workflow or platform documents. |
 
-**Workflow and domain packages** ship under their existing NuGet names. Reference one directly when you use the API or provider it supplies.
+**Packages with Strategos names.** The v4.0.0 Bifrost packages pull in eight of these NuGet packages. Four are optional direct installs. One is deprecated. The two Strategos wire contracts above have a separate release cycle. [Release roster](eng/release/roster.json) · [Consumer projects used to verify the packages](eng/Bifrost.PackageConsumers/Program.cs)
 
-| NuGet package | What it does | Use it when… |
+| Included package | What it supplies | What to reference |
 | --- | --- | --- |
-| `LevelUp.Strategos` | Defines typed workflow steps, branches, and approval gates in C#. | You author a workflow with the fluent API. |
-| `LevelUp.Strategos.Generators` | Generates saga handlers, commands, and events at build time. | Your workflow project needs the generator as a direct analyzer reference. |
-| `LevelUp.Strategos.Infrastructure` | Implements agent selection, loop detection, and budget enforcement. | Your host needs these runtime policies. |
-| `LevelUp.Strategos.Identity.Abstractions` | Defines workflow and agent identities and their propagation interfaces. | You provide or read identities across workflow messages. |
-| `LevelUp.Strategos.Agents` | Integrates Microsoft Agent Framework with workflow steps. | Your steps use agent conversations or streamed responses. |
-| `LevelUp.Strategos.Agents.Mcp` | Adapts an MCP client into an agent tool source. | Your Agent Framework integration consumes tools from an MCP server. |
-| `LevelUp.Strategos.Ontology` | Defines domain objects, links, actions, and object queries. | You model a domain or implement an object provider. |
-| `LevelUp.Strategos.Ontology.Generators` | Checks ontology declarations at compile time. | You want build diagnostics for your domain model. |
-| `LevelUp.Strategos.Ontology.Npgsql` | Stores and queries domain objects with PostgreSQL and pgvector. | Your ontology needs a persistent object store with vector search. |
-| `LevelUp.Strategos.Ontology.Embeddings` | Generates embeddings through an OpenAI-compatible endpoint. | Your domain queries need vectors from that provider. |
-| `LevelUp.Strategos.Ontology.MCP` | Defines MCP tools for exploring, querying, and acting on domain objects. | You need the ontology tool definitions. |
-| `LevelUp.Strategos.Ontology.MCP.Hosting` | Registers ontology tools with an MCP server. | Your host serves those tools over MCP. |
-| `LevelUp.Strategos.Rag` | Provides deprecated vector-store adapters. | You maintain an existing adapter. For new integrations, use an ontology object provider. |
+| `LevelUp.Strategos` | Workflow steps, branches, and approvals | `LevelUp.Bifrost` |
+| `LevelUp.Strategos.Identity.Abstractions` | Workflow and agent identity interfaces | `LevelUp.Bifrost` includes these through the workflow runtime. An identity-only integration can reference the smaller package directly. |
+| `LevelUp.Strategos.Generators` | Build-time generation of saga handlers, commands, and events | `LevelUp.Bifrost` brings in the analyzer. Reference the generator directly if you rely on its MSBuild props to expose custom service roles or module metadata to the compiler. |
+| `LevelUp.Strategos.Agents` | Microsoft Agent Framework workflow steps and streaming | `LevelUp.Bifrost.Agents` |
+| `LevelUp.Strategos.Ontology` | Domain objects, links, actions, and queries | `LevelUp.Bifrost.Knowledge` |
+| `LevelUp.Strategos.Agents.Mcp` | MCP client tools for agents | `LevelUp.Bifrost.Mcp` |
+| `LevelUp.Strategos.Ontology.MCP` | MCP tools for domain queries and actions | `LevelUp.Bifrost.Mcp` |
+| `LevelUp.Strategos.Ontology.MCP.Hosting` | Registration of ontology tools on an MCP server | `LevelUp.Bifrost.Mcp` |
+
+| Direct install | When you need it |
+| --- | --- |
+| `LevelUp.Strategos.Infrastructure` | Your host uses the supplied agent selection, loop detection, or budget policies. |
+| `LevelUp.Strategos.Ontology.Generators` | You want compile-time diagnostics for domain model declarations. |
+| `LevelUp.Strategos.Ontology.Npgsql` | Your host stores or queries domain objects using PostgreSQL and pgvector. |
+| `LevelUp.Strategos.Ontology.Embeddings` | Your host generates vectors with an OpenAI-compatible embeddings endpoint. |
+| `LevelUp.Strategos.Rag` (deprecated) | You maintain an integration with its vector-store adapter. For new code, use the ontology object-provider API in `LevelUp.Bifrost.Knowledge`. |
 
 ## Example
 
