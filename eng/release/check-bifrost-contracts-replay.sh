@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repo=https://github.com/lvlup-sw/bifrost.git
-replay_ref=refs/tags/bifrost-contracts-v-replay-0.1.0
+replay_ref=refs/tags/bifrost-contracts-v-replay-0.1.0-2
 [[ "$GITHUB_REPOSITORY_ID" == 1128754495 && "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
 [[ "$GITHUB_REF" == "$replay_ref" && "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
 [[ "$GITHUB_SHA" == "$(git ls-remote --exit-code "$repo" "$replay_ref" | cut -f1)" ]]
