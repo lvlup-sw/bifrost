@@ -177,6 +177,20 @@ run_project() {
   "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
 }
 
+run_durable_and_generators() {
+  local durable_index=$1 generators_index=$2 results=$3
+  # Roslyn uses private test binaries and no database. Pair it only with the
+  # durable suite, so transport tests with one-second deadlines run alone.
+  echo '--- Starting Roslyn coverage alongside the durable test suite'
+  DOTNET_PROCESSOR_COUNT=2 run_project "$generators_index" "$results" >"$results/generators.log" 2>&1 &
+  local generators_pid=$! test_status=0
+  run_project "$durable_index" "$results" || test_status=$?
+  wait "$generators_pid" || test_status=$?
+  echo '--- Roslyn coverage results'
+  cat "$results/generators.log"
+  return "$test_status"
+}
+
 main() {
   full_history
   check_roster
@@ -206,19 +220,13 @@ main() {
   done
   [[ -n "$generators_index" ]] || die 'The Roslyn test project is missing from the coverage roster'
 
-  # Roslyn unit tests use their own binaries and report directory. Keep all
-  # other projects serial so the database suites retain their isolation.
-  echo '--- Starting Roslyn coverage alongside the serial test suites'
-  DOTNET_PROCESSOR_COUNT=2 run_project "$generators_index" "$results" >"$results/generators.log" 2>&1 &
-  local generators_pid=$! test_status=0
   for index in "${!PROJECTS[@]}"; do
-    [[ "$index" == "$generators_index" ]] && continue
-    run_project "$index" "$results" || { test_status=$?; break; }
+    case "${PROJECTS[$index]}" in
+      */Strategos.Generators.Tests.csproj) continue ;;
+      */Strategos.Durable.Tests.csproj) run_durable_and_generators "$index" "$generators_index" "$results" ;;
+      *) run_project "$index" "$results" ;;
+    esac
   done
-  wait "$generators_pid" || test_status=$?
-  echo '--- Roslyn coverage results'
-  cat "$results/generators.log"
-  (( test_status == 0 )) || return "$test_status"
 
   echo '--- Merging coverage'
   reportgenerator "-reports:$results/project-*/coverage.cobertura.xml" "-targetdir:$results" \
