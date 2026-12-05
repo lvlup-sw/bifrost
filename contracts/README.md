@@ -86,6 +86,8 @@ The enrollment covers the two authored validator files, and treats generated
 TypeScript, TypeSpec and schemas as read-only inputs. The existing contracts
 tests remain responsible for generation and wire compatibility.
 
+`npm test` includes `npm run conventions:comments` on those two validator files. Place explanations above the enclosing declaration. The required repository conventions job checks the pinned C# and TypeScript examples with its installed policy tool and retains the C# repository baseline.
+
 The advisory Buildkite job publishes a summary and, for eligible PR head edits,
 a verified patch. Review three representative PRs before expanding coverage.
 The proposed budget is two additional agent-minutes per affected PR, feedback

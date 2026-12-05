@@ -37,3 +37,20 @@ The first consumer is Health Redaction. Record actual runner results, editor and
 ## Qualify a release
 
 From the shared repository run `python3 standards/typescript/test_ci.py` for the Git and CI contracts, then `node standards/typescript/tests/native.mjs` for a clean fixture install from the qualification lock. Set `npm_config_offline=true` when that lock is already cached. Run both again from an exported snapshot when qualifying a new consumer. Test a real PR in the enrolled image and check the parent seal, artifact download, patch application and required verdict. Capture installation and feedback times separately. Pin a reachable release commit and retain the prior pin for rollback.
+
+## Comment placement in TypeScript and C#
+
+Use `comments/no-function-body`, semantics version 1. Put explanations on the containing declaration. A comment within a callable signature, block, accessor or expression body produces a finding. Documentation on a local function inside an outer function is still inside that outer function. Literal text that resembles a comment is ordinary program data. Keep compiler and bundler directives in their required positions. Repositories with existing exceptions or historical debt own the disposition of those findings.
+
+`comment-placement.json` is the versioned, language-neutral contract. Each case pairs TypeScript and C# source with the expected number of findings. The rule identifier and version are those already emitted by Hierophant's RepositoryPolicy tool. JSON lets the shipped Node and .NET checks consume the same corpus without a schema compiler. The parsers determine where comments occur. Add a paired case and run both implementations when changing a shared expectation. Language-specific grammar cases stay in the parser owners' suites.
+
+For a repository that already runs `lvlup-policy`, retain its source selection, admission rules and baseline. Run `python3 <snapshot>/tests/comment-placement-dotnet.py <installed lvlup-policy command>` to qualify both parsers against the pinned contract. For other consumers, call the adapter from their existing CI job:
+
+```sh
+node tools/conventions/typescript/check-comments.mjs --root . \
+  --enrollment tools/conventions/enrollment.json --project PROJECT
+```
+
+The adapter selects tracked JS and TS files under the project's sources, honors its exclusions and checks the contract examples on each invocation. An isolated job without Git can pass a NUL-delimited list with `--files-from0 PATH`. Use `--typescript` for a separately locked compiler API module when the project uses the native TypeScript CLI. Keep native compiler executables under the project's lock. The adapter returns 0 for a clean scan, 1 for findings and 2 when it cannot complete. Promote advisory placement to required once the consumer has dispositioned existing findings and verified both clean and violating inputs in CI. Remit retains its required documentation, prose, placement and exception checks.
+
+The TypeScript adapter embeds the analyzer from Hierophant's `tools/repository-policy-typescript/scanner.mjs` at `31b23151d74b69399976b018d41a6d0e9484edb1`. Run `python3 scripts/typescript/import-comment-scanner.py PATH_TO_HIEROPHANT` to refresh it from a reviewed revision. The import exposes the analyzer with an injected compiler API for package-manager isolation. Qualify the new parser against the same corpus before updating consumer pins.

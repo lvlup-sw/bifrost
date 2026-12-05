@@ -94,6 +94,8 @@ steps:
       - ".config/dotnet-tools.json"
       - "verification/policy/**"
       - "scripts/ci/conventions.sh"
+      - "tools/conventions/typescript/comment-placement.json"
+      - "tools/conventions/typescript/tests/comment-placement-dotnet.py"
       - "NuGet.Config"
       - "nuget.config"
 
@@ -174,6 +176,7 @@ steps:
       - "docs/diagnostics/**"
       - ".github/workflows/publish-contracts.yml"
       - "scripts/ci/contracts.sh"
+      - "tools/conventions/**"
       - "scripts/ci/lib.sh"
 
   - label: "Contracts schema diff"

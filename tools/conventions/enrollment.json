@@ -1,5 +1,5 @@
 {
-  "revision": "fe8a88e8879d505041312dcf3fd4122aa1a8b54b",
+  "revision": "9f01b3000d4bd6146e91e1cd401e7f0dd2eed40a",
   "projects": [
     {
       "id": "bifrost-wire",
@@ -47,7 +47,12 @@
         "--no-audit",
         "--no-fund"
       ],
-      "formatConfig": "contracts/.oxfmtrc.json"
+      "formatConfig": "contracts/.oxfmtrc.json",
+      "commentPlacement": {
+        "command": "npm --prefix contracts run conventions:comments",
+        "mode": "required",
+        "check": "contracts"
+      }
     }
   ]
 }

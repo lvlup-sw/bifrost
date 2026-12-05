@@ -24,10 +24,11 @@
     "generate": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --write",
     "check:generated": "tsp compile . --output-dir .schema-build && node scripts/generate.mjs --check",
     "build": "tsc --project tsconfig.json",
-    "test": "npm run check:generated && npm run build && node --test tests/wire.test.mjs",
+    "test": "npm run conventions:comments && npm run check:generated && npm run build && node --test tests/wire.test.mjs",
     "prepack": "npm run check:generated && npm run build",
     "conventions:check": "node ../tools/conventions/typescript/run.mjs check --project bifrost-wire",
-    "conventions:fix": "node ../tools/conventions/typescript/run.mjs fix --project bifrost-wire"
+    "conventions:fix": "node ../tools/conventions/typescript/run.mjs fix --project bifrost-wire",
+    "conventions:comments": "node ../tools/conventions/typescript/check-comments.mjs --root .. --typescript ./contracts/node_modules/typescript --enrollment tools/conventions/enrollment.json --project bifrost-wire"
   },
   "dependencies": {
     "ajv": "8.20.0",

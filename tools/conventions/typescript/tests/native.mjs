@@ -26,7 +26,7 @@ function read(file) { return fs.readFileSync(path.join(repo, file), "utf8"); }
 try {
   fs.mkdirSync(source);
   fs.mkdirSync(snapshot, { recursive: true });
-  for (const entry of ["config", "pins.json", "run.mjs"]) {
+  for (const entry of ["config", "pins.json", "run.mjs", "check-comments.mjs", "comment-scanner.mjs", "comment-placement.json"]) {
     fs.cpSync(path.join(tests, "..", entry), path.join(snapshot, entry), { recursive: true });
   }
   for (const file of ["package.json", "package-lock.json"]) fs.copyFileSync(path.join(tests, file), path.join(repo, file));
@@ -55,6 +55,18 @@ try {
   exec("git", ["add", "."]);
   exec("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "fixture"]);
   assert.equal(run("check").status, "clean");
+  const placement = [path.join(snapshot, "check-comments.mjs"), "--root", repo,
+    "--enrollment", "tools/conventions/enrollment.json", "--project", "fixture"];
+  write("src/generated.ts", "function generated() { /* skipped */ }\n");
+  assert.match(exec(process.execPath, placement), /0 findings in 3 files/);
+  const cleanCase = read("src/case.ts");
+  write("src/case.ts", "function read() { /* units */ return 1; }\n");
+  assert.match(exec(process.execPath, placement, 1), /case\.ts.*comments\/no-function-body/);
+  write("src/case.ts", "function broken( {");
+  exec(process.execPath, placement, 2);
+  write("src/case.ts", cleanCase);
+  write("src/generated.ts", "debugger;\n");
+
 
   write("src/case.ts", 'import "./z";\nimport "./a";\nimport { send } from "./api";\nexport async function run(){\nsend();\nawait 42;\ndebugger;\ntry {return 1;}finally{return 2;}\n}\n');
   const seeded = read("src/case.ts");
