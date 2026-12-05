@@ -1,3 +1,6 @@
+// The worker has the worker role, its artifact pins and the application handler. It has no database service.
+// The supervisor checked the compiled dependency before it could poll the physical pool.
+
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -24,7 +27,6 @@ var executable = new ActivatedJobExecutable(worker.Key, worker.Handler.Id, Empty
 var activation = ActivationManifest.Create(compiled.Coordinator, compiled.Worker, bindings.ArtifactDigest, [], [], [executable], JsonSerializer.SerializeToElement(new { }));
 var renderer = new ControlledRenderer();
 
-// The worker has the worker role, its artifact pins and the application handler. It has no database service.
 var isolated = Host.CreateApplicationBuilder();
 isolated.Logging.ClearProviders();
 isolated.Services.AddSingleton(renderer);
@@ -97,7 +99,6 @@ using (var producer = Build(caller, false))
     await producer.StopAsync(ct);
 }
 
-// The supervisor checked the compiled dependency before it could poll the physical pool.
 using (var wrongBudget = Build(caller, true, "unrelated-dependency"))
 {
     try

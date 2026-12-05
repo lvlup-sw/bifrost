@@ -68,7 +68,8 @@ public sealed class CompensateOnFailureInteropTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompensateOnFailureProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(CofNotifyFailure));
 
         // The saga reached its terminal phase: the saga document is deleted by
         // MarkCompleted() on the terminal OnFailure completed handler.

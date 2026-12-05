@@ -124,6 +124,7 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </typeparam>
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command.</param>
+    /// <param name="terminalStep">The expected terminal step, or null for a tracked timeout path.</param>
     /// <param name="terminalBudget">
     /// Total budget to wait for the terminal phase, covering retry exhaustion, the
     /// outbox-released compensation trigger, the scheduled timeout, the rollback
@@ -136,11 +137,23 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
+        string? terminalStep = null,
         TimeSpan? terminalBudget = null)
         where TSaga : class =>
-        SagaCompletionProbe.RunDurableAsync<TSaga>(
+        terminalStep is null
+            ? this.RunTrackedToTerminalAsync<TSaga>(workflowId, startCommand, terminalBudget)
+            : SagaCompletionProbe.RunDurableAsync<TSaga>(
+                this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
+                terminalBudget ?? TimeSpan.FromSeconds(60));
+
+    private async Task<bool> RunTrackedToTerminalAsync<TSaga>(Guid workflowId, object startCommand, TimeSpan? budget)
+        where TSaga : class
+    {
+        var outcome = await SagaCompletionProbe.RunAsync<TSaga>(
             this.RequireHost(), this.Invocations, workflowId, startCommand,
-            terminalBudget ?? TimeSpan.FromSeconds(60));
+            budget ?? TimeSpan.FromSeconds(60), ignoreTrackedExceptions: true);
+        return outcome.Completed;
+    }
 
     /// <summary>
     /// Stops and disposes the host and the shared Postgres container.

@@ -116,6 +116,7 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
     /// </typeparam>
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command.</param>
+    /// <param name="terminalStep">The step that must run on the expected terminal path.</param>
     /// <param name="terminalBudget">
     /// Total budget to wait for the terminal phase, covering the failing step, the
     /// outbox-released failure-handler trigger, the OnFailure handler worker, and
@@ -128,10 +129,11 @@ public sealed class FailureHandlerHostFixture : IAsyncInitializer, IAsyncDisposa
     public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
+        string terminalStep,
         TimeSpan? terminalBudget = null)
         where TSaga : class =>
         SagaCompletionProbe.RunDurableAsync<TSaga>(
-            this.RequireHost(), this.Invocations, workflowId, startCommand,
+            this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
             terminalBudget ?? TimeSpan.FromSeconds(60));
 
     /// <summary>

@@ -71,7 +71,8 @@ public sealed class FailureHandlerChainTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<FailureHandlerProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(NotifyFailure));
 
         // The saga reached its terminal phase: the saga document is deleted by
         // MarkCompleted() on the terminal failure-handler completed handler, so its

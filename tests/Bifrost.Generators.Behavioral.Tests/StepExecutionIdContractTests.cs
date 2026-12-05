@@ -115,7 +115,8 @@ public sealed class StepExecutionIdContractTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<DerivedCompensationProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(DerivedUndoAStep));
 
         await Assert.That(reachedTerminal).IsTrue();
 

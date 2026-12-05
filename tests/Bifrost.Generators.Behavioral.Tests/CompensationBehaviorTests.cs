@@ -72,7 +72,8 @@ public sealed class CompensationBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompensationProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(RollbackStep));
 
         // The saga reached its terminal phase: the saga document is deleted by
         // MarkCompleted() on the compensation completed handler, so its absence is
@@ -109,7 +110,8 @@ public sealed class CompensationBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<DerivedCompensationProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(DerivedUndoAStep));
 
         await Assert.That(reachedTerminal).IsTrue();
         await Assert.That(string.Join(",", this.host.Invocations.Invocations)).IsEqualTo(

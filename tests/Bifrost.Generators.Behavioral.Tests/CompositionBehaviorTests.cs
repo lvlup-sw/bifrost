@@ -90,7 +90,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionTransientSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(TransientFinishStep));
 
         // The saga reached its terminal phase via the primary finish step's
         // MarkCompleted() — it only gets there if retry carried the step through.
@@ -131,7 +132,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionLowConfidenceSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(LowConfReviewStep));
 
         // The saga reached its terminal phase via the OnLowConfidence handler's
         // MarkCompleted().
@@ -172,7 +174,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionFailSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(FailRollbackStep));
 
         // The saga reached its terminal Failed phase: the compensation completed
         // handler calls MarkCompleted(), removing the persisted saga document.
@@ -266,7 +269,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionImmutableSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(ImmutableFinishStep));
 
         // The saga reached its terminal Completed phase (the step eventually
         // succeeded on its third attempt and the finish step completed).
@@ -324,7 +328,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionImmutableSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(ImmutableFinishStep));
 
         await Assert.That(reachedTerminal).IsTrue();
 
