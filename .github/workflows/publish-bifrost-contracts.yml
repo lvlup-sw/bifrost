@@ -121,7 +121,7 @@ jobs:
   replay-publish:
     if: >-
       inputs.operation == 'replay-0.1.0' && github.repository_id == '1128754495' &&
-      github.ref == 'refs/tags/bifrost-contracts-v-replay-0.1.0' && github.ref_protected &&
+      github.ref == 'refs/tags/bifrost-contracts-v-replay-0.1.0-2' && github.ref_protected &&
       vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
     environment: bifrost-unified-publish
     permissions:
@@ -153,6 +153,9 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
+      - name: Publish the certified npm tarball
+        shell: bash
+        run: bash eng/release/publish-bifrost-contracts-replay.sh
       - id: login
         uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
         with:
