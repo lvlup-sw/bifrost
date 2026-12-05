@@ -11,15 +11,13 @@
 
 Bifrost is a .NET library for running background jobs at a pace your app and its dependencies can handle.
 
-Say 100 users request a PDF at once, and your renderer can handle 10 jobs at a time. If every request calls `await RenderAsync()`, all 100 can reach the renderer. With Bifrost, we can easily setup the following capabilities:
+Say 100 users request a PDF just as the nightly batch starts. Your renderer can handle **10 jobs at a time**. If every request calls `await RenderAsync()`, all 100 can reach the renderer.
 
-- Run up to **10 jobs** at a time.
-- Queue up to **50 more**.
-- Ask later callers to try again when the queue is full.
+Register a typed render handler and send both kinds of work to the same pool. Run up to **10 jobs**, queue up to **50 more**, and ask later callers to try again when the queue is full. With keyed priority, tenants take turns. Within each tenant, give a PDF someone is waiting for priority over the nightly batch.
 
-Register a typed handler and set your limits. Bifrost runs the jobs and lets you choose how to share worker capacity. You can give interactive jobs priority over batch work or keep one busy tenant from taking all the worker slots.
+The default queue runs in your app’s memory. Use the PostgreSQL-backed service when accepted work must survive a restart. If the connection drops after Bifrost accepts a request, the caller can submit the same input with the same delivery key to recover the original receipt. The caller can then use the work ID to check the result. [Receipt recovery example](tests/bifrost-one-job-smoke/Program.cs)
 
-The default queue runs in your app’s memory. If accepted jobs need to survive a restart, use the optional PostgreSQL-backed service. Your app can confirm that a job is queued and let callers check its status later. On-demand and scheduled jobs can share the same worker pool.
+If the PDF needs sign-off, make rendering one step in a durable workflow. After rendering, the workflow waits for a reviewer. Approval sends the PDF to publication. Rejection sends it back for revision. If the host restarts while the reviewer is away, the workflow resumes from its saved state. [Document approval walkthrough](docs/src/content/docs/guide/approvals.md)
 
 ## Design
 
