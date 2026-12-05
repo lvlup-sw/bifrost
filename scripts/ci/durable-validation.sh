@@ -5,8 +5,8 @@ source "$(dirname "$0")/lib.sh"
 engine=${CONTAINER_ENGINE:-docker}
 mode=${1:-}
 case "$mode" in
-  source|installed) ;;
-  *) die 'Usage: durable-validation.sh source|installed' ;;
+  source|source-with-coverage|installed) ;;
+  *) die 'Usage: durable-validation.sh source|source-with-coverage|installed' ;;
 esac
 
 "$engine" info >/dev/null || die 'A local container engine is required for durable validation'
@@ -59,7 +59,7 @@ workload=
 witness=
 scheduler=
 pr=${BUILDKITE_PULL_REQUEST:-false}
-if [[ "$mode" == source ]]; then
+if [[ "$mode" != installed ]]; then
   start_postgres workload "$vector_image"
   start_service scheduler 8080 "$scheduler_image"
 else
@@ -75,9 +75,7 @@ export SOURCE_WORKLOAD_CONTAINER="$workload"
 export STRATEGOS_RECOVERY_CONTROL_TEST_CONN="Host=127.0.0.1;Port=$witness_port;Username=postgres;Database=postgres"
 export SCHEMA_TEST_ENGINE="$engine"
 
-if [[ "$mode" == source ]]; then
-  echo "--- Building the full solution"
-  dotnet build bifrost.slnx --configuration Release
+if [[ "$mode" != installed ]]; then
   wait_postgres "$workload"
   wait_postgres "$witness"
 
@@ -94,6 +92,19 @@ if [[ "$mode" == source ]]; then
   [[ -n "$scheduler_port" ]] || die 'The scheduler emulator did not publish a loopback port'
   export DURABLE_TASK_SCHEDULER_CONNECTION_STRING="Endpoint=http://127.0.0.1:$scheduler_port;TaskHub=default;Authentication=None"
   mkdir -p "$OUT"
+
+  for database in allocation ontology legacy order_export pr_assurance runtime_parity; do
+    "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
+  done
+  "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
+    -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
+
+  if [[ "$mode" == source-with-coverage ]]; then
+    bash scripts/ci/coverage.sh --full-solution
+  else
+    echo "--- Building the full solution"
+    dotnet build bifrost.slnx --configuration Release
+  fi
 
   echo "--- Verifying installed migrations"
   feed="$work/schema-feed"
@@ -128,22 +139,14 @@ if [[ "$mode" == source ]]; then
   dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime both
 
   echo "--- Verifying PostgreSQL and pilot runtimes"
-  for database in allocation ontology legacy order_export pr_assurance runtime_parity; do
-    "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" createdb -U postgres "$database"
-  done
-  "$engine" exec "$SOURCE_WORKLOAD_CONTAINER" psql -v ON_ERROR_STOP=1 -U postgres -d ontology \
-    -c 'CREATE EXTENSION IF NOT EXISTS vector' -c 'CREATE EXTENSION IF NOT EXISTS btree_gist'
-  suites=(Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Bifrost.Transport)
-  # The PR coverage job runs the behavioral suite against disposable PostgreSQL.
-  if [[ "$pr" == false ]]; then
-    suites+=(Generators.Behavioral)
+  if [[ "$mode" == source ]]; then
+    for suite in Durable Quartz Ontology.Npgsql Ontology.MCP.Hosting Generators.Behavioral Bifrost.Transport; do
+      parallel=()
+      if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
+      test_folder="Bifrost.${suite#Bifrost.}.Tests"
+      dotnet "tests/$test_folder/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
+    done
   fi
-  for suite in "${suites[@]}"; do
-    parallel=()
-    if [[ "$suite" == Durable ]]; then parallel=(--maximum-parallel-tests 8); fi
-    test_folder="Bifrost.${suite#Bifrost.}.Tests"
-    dotnet "tests/$test_folder/bin/Release/net10.0/Strategos.$suite.Tests.dll" "${parallel[@]}"
-  done
   bash samples/Bifrost.RuntimeParity/verify.sh postgres
   dotnet samples/OrderExport/bin/Release/net10.0/OrderExport.dll --verify
   STRATEGOS_ALLOCATION_TEST_CONN="$STRATEGOS_ASSURANCE_TEST_CONN" \

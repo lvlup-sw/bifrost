@@ -181,11 +181,18 @@ main() {
   full_history
   check_roster
 
-  local results="$OUT/coverage" scope="$OUT/coverage.slnf"
+  local results="$OUT/coverage" scope="$SOLUTION"
   mkdir -p "$OUT"
   mkdir "$results"
-  jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
-    --args "${PROJECTS[@]}" >"$scope"
+  case "${1:-}" in
+    --full-solution) ;;
+    '')
+      scope="$OUT/coverage.slnf"
+      jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
+        --args "${PROJECTS[@]}" >"$scope"
+      ;;
+    *) die 'Usage: coverage.sh [--full-solution]' ;;
+  esac
 
   echo "--- Building $(basename "$scope")"
   dotnet restore "$scope"

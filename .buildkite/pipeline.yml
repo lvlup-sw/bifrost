@@ -12,19 +12,24 @@
 image: ghcr.io/lvlup-sw/ci-worker-validation:stable
 
 steps:
-  - label: "Test and coverage"
+  - label: "Test, coverage and durable PostgreSQL runtime"
     key: coverage
-    command: scripts/ci/coverage.sh
+    command: scripts/ci/durable-validation.sh source-with-coverage
     agents: { queue: pr-large }
     timeout_in_minutes: 45
     artifact_paths:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
+      - "ci-out/queue-mutation-results/**/*"
     if_changed:
       - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
+      - "eng/**"
+      - "scripts/**"
+      - ".buildkite/pipeline.yml"
+      - ".github/workflows/durable-source.yml"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
@@ -36,8 +41,6 @@ steps:
       - "docs/architecture/invariants/**"
       - ".exarchos/**"
       - ".exarchos.yml"
-      - "scripts/ci/coverage*"
-      - "scripts/ci/lib.sh"
 
   - label: "Build and test samples"
     key: samples
@@ -57,8 +60,11 @@ steps:
       - "scripts/ci/samples.sh"
       - "scripts/ci/lib.sh"
 
-  - group: "Durable runtime and package consumers"
-    key: durable-runtime
+  - label: "Installed dispatch, scheduling, recovery and package consumers"
+    key: package-consumers
+    command: scripts/ci/durable-validation.sh installed
+    agents: { queue: pr-small }
+    timeout_in_minutes: 30
     if_changed:
       - "contracts/**"
       - "src/**"
@@ -75,19 +81,6 @@ steps:
       - ".buildkite/pipeline.yml"
       - ".github/workflows/ci.yml"
       - ".github/workflows/durable-source.yml"
-    steps:
-      - label: "Durable roles and pilots (PostgreSQL)"
-        key: durable-source
-        command: scripts/ci/durable-validation.sh source
-        agents: { queue: pr-large }
-        timeout_in_minutes: 30
-        artifact_paths: "ci-out/queue-mutation-results/**/*"
-
-      - label: "Installed dispatch, scheduling, recovery and package consumers"
-        key: durable-installed
-        command: scripts/ci/durable-validation.sh installed
-        agents: { queue: pr-large }
-        timeout_in_minutes: 25
 
   - label: "Repository conventions"
     key: conventions
