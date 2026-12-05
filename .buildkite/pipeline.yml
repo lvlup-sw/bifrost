@@ -12,19 +12,24 @@
 image: ghcr.io/lvlup-sw/ci-worker-validation:stable
 
 steps:
-  - label: "Test and coverage"
+  - label: "Test, coverage and durable PostgreSQL runtime"
     key: coverage
-    command: scripts/ci/coverage.sh
+    command: scripts/ci/durable-validation.sh source-with-coverage
     agents: { queue: pr-large }
     timeout_in_minutes: 45
     artifact_paths:
       - "ci-out/coverage/Cobertura.xml"
       - "ci-out/coverage/project-*/tests.trx"
+      - "ci-out/queue-mutation-results/**/*"
     if_changed:
       - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
+      - "eng/**"
+      - "scripts/**"
+      - ".buildkite/pipeline.yml"
+      - ".github/workflows/durable-source.yml"
       - "Directory.Build.*"
       - "Directory.Packages.props"
       - "global.json"
@@ -36,8 +41,6 @@ steps:
       - "docs/architecture/invariants/**"
       - ".exarchos/**"
       - ".exarchos.yml"
-      - "scripts/ci/coverage*"
-      - "scripts/ci/lib.sh"
 
   - label: "Build and test samples"
     key: samples
@@ -57,32 +60,27 @@ steps:
       - "scripts/ci/samples.sh"
       - "scripts/ci/lib.sh"
 
-  - label: "Package consumers"
+  - label: "Installed dispatch, scheduling, recovery and package consumers"
     key: package-consumers
-    command: scripts/ci/package-consumers.sh
-    agents: { queue: pr-large }
-    timeout_in_minutes: 35
+    command: scripts/ci/durable-validation.sh installed-with-consumers
+    agents: { queue: pr-small }
+    timeout_in_minutes: 30
     if_changed:
       - "contracts/**"
       - "src/**"
       - "tests/**"
       - "samples/**"
-      - "Directory.Build.*"
-      - "Directory.Packages.props"
+      - "eng/**"
+      - "scripts/**"
+      - "Directory.*"
       - "global.json"
       - "bifrost.slnx"
       - "NuGet.Config"
       - "nuget.config"
       - ".editorconfig"
+      - ".buildkite/pipeline.yml"
       - ".github/workflows/ci.yml"
-      - "scripts/verify-*.sh"
-      - "eng/packaging/**"
-      - "eng/release/**"
-      - "eng/Bifrost.Release/**"
-      - "tests/Bifrost.Release.Verification/**"
-      - "scripts/pack-to-local-feed.sh"
-      - "scripts/ci/package-consumers.sh"
-      - "scripts/ci/lib.sh"
+      - ".github/workflows/durable-source.yml"
 
   - label: "Repository conventions"
     key: conventions
@@ -207,24 +205,4 @@ steps:
       - "src/Bifrost/PublicAPI/PublicAPI.*.txt"
       - "src/Bifrost.Ontology/PublicAPI.*.txt"
       - "scripts/ci/api-drift.sh"
-      - "scripts/ci/lib.sh"
-
-  - label: "Benchmarks (advisory)"
-    key: benchmark
-    command: scripts/ci/benchmark.sh
-    agents: { queue: pr-large }
-    timeout_in_minutes: 40
-    soft_fail: true
-    artifact_paths:
-      - "ci-out/benchmark-results/**/*.md"
-      - "ci-out/benchmark-results/**/*.json"
-      - "ci-out/benchmark-results/**/*.csv"
-    if_changed:
-      - "**/Selection/**"
-      - "**/LoopDetection/**"
-      - "**/Ledgers/**"
-      - "**/Budget/**"
-      - "**/Rag/**"
-      - "src/Bifrost.Benchmarks/**"
-      - "scripts/ci/benchmark.sh"
       - "scripts/ci/lib.sh"

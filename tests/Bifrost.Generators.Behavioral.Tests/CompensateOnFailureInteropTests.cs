@@ -49,6 +49,8 @@ public sealed class CompensateOnFailureInteropTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the saga document is deleted by
+    // MarkCompleted() on the terminal OnFailure completed handler.
     /// <summary>
     /// Starts the generated interop workflow saga whose middle step declares
     /// <c>.Compensate&lt;CofRollbackStep&gt;()</c> and always throws, with a
@@ -68,10 +70,9 @@ public sealed class CompensateOnFailureInteropTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompensateOnFailureProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(CofNotifyFailure));
 
-        // The saga reached its terminal phase: the saga document is deleted by
-        // MarkCompleted() on the terminal OnFailure completed handler.
         await Assert.That(reachedTerminal).IsTrue();
 
         // Both the compensation rollback AND the OnFailure handler step ran exactly

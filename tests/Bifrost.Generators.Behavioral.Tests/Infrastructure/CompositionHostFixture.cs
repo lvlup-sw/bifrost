@@ -4,8 +4,6 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Diagnostics;
-
 using JasperFx.Resources;
 
 using Marten;
@@ -17,7 +15,6 @@ using Strategos.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
-using Wolverine.Tracking;
 
 namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 
@@ -115,14 +112,9 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
             .StartAsync();
     }
 
-    // The retry / scheduled-timeout machinery may keep the tracked session
-    // busy past the point the saga has already routed to its terminal phase;
-    // fall through to the saga-absence poll, which is authoritative.
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity (tolerating detected exceptions from the compensation /
-    /// timeout failure paths), then polls until the saga reaches its terminal phase
-    /// (its document is removed by <c>MarkCompleted()</c>) or the budget elapses.
+    /// Publishes a generated start command and waits for persisted saga removal.
+    /// Uses terminal-step evidence when given, or tracked activity for the timeout path.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type whose persistence is polled for terminal
@@ -130,6 +122,7 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     /// </typeparam>
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command.</param>
+    /// <param name="terminalStep">The expected terminal step, or null for a tracked timeout path.</param>
     /// <param name="terminalBudget">
     /// Total budget to wait for the terminal phase, covering retry exhaustion, the
     /// outbox-released compensation trigger, the scheduled timeout, the rollback
@@ -139,45 +132,25 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     /// <see langword="true"/> when the saga reached its terminal phase within the
     /// budget; otherwise <see langword="false"/>.
     /// </returns>
-    public async Task<bool> RunToTerminalAsync<TSaga>(
+    public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
+        string? terminalStep = null,
         TimeSpan? terminalBudget = null)
+        where TSaga : class =>
+        terminalStep is null
+            ? this.RunTrackedToTerminalAsync<TSaga>(workflowId, startCommand, terminalBudget)
+            : SagaCompletionProbe.RunDurableAsync<TSaga>(
+                this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
+                terminalBudget ?? TimeSpan.FromSeconds(60));
+
+    private async Task<bool> RunTrackedToTerminalAsync<TSaga>(Guid workflowId, object startCommand, TimeSpan? budget)
         where TSaga : class
     {
-        ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
-
-        var runtime = this.RequireHost();
-        var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
-
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(budget)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-        }
-
-        var store = runtime.Services.GetRequiredService<IDocumentStore>();
-        var sw = Stopwatch.StartNew();
-
-        while (sw.Elapsed < budget)
-        {
-            await using var query = store.QuerySession();
-            var saga = await query.LoadAsync<TSaga>(workflowId);
-            if (saga is null)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-        }
-
-        return false;
+        var outcome = await SagaCompletionProbe.RunAsync<TSaga>(
+            this.RequireHost(), this.Invocations, workflowId, startCommand,
+            budget ?? TimeSpan.FromSeconds(60), ignoreTrackedExceptions: true);
+        return outcome.Completed;
     }
 
     /// <summary>
