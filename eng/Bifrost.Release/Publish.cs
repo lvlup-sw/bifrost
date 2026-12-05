@@ -69,6 +69,7 @@ internal static partial class Program
 
     internal static void Publish(ReleaseIO io, string profile, string directory)
     {
+        directory = Path.GetFullPath(directory);
         var manifest = ReleaseIO.Json(File.ReadAllBytes(Path.Combine(directory, ManifestFile)));
         var snapshot = Snapshot(directory, profile, io.Env("RELEASE_TAG"), io.Env("RELEASE_COMMIT"));
         var record = ReleaseIO.Json(snapshot);
