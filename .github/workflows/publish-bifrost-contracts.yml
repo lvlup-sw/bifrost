@@ -6,7 +6,7 @@ on:
       operation:
         description: Probe the configured registry authority or publish a certified tag
         type: choice
-        options: [publish, probe]
+        options: [publish, probe, replay-0.1.0]
         default: publish
         required: true
       tag:
@@ -115,5 +115,82 @@ jobs:
       - uses: ./.github/actions/release-finish
         with:
           artifact-id: ${{ needs.verify.outputs.artifact-id }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  replay-publish:
+    if: >-
+      inputs.operation == 'replay-0.1.0' && github.repository_id == '1128754495' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    environment: bifrost-unified-publish
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: bifrost-contracts-v0.1.0
+      RELEASE_COMMIT: 35f0f27d86ff4347f125ec1c60da400281069e49
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: '47562001516'
+          artifact-ids: '15950009974'
+          github-token: ${{ github.token }}
+          path: certified
+          digest-mismatch: error
+      - run: bash eng/release/check-bifrost-contracts-replay.sh
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Publish the certified npm tarball with the package identity
+        shell: bash
+        run: node eng/release/authenticate-bifrost-contracts.mjs
+      - id: login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with:
+          user: ${{ vars.NUGET_USER }}
+      - run: dotnet run --project eng/Bifrost.Release -c Release -- publish bifrost-contracts certified
+        env:
+          NUGET_API_KEY: ${{ steps.login.outputs.NUGET_API_KEY }}
+
+  replay-finish:
+    needs: replay-publish
+    if: vars.BIFROST_UNIFIED_PUBLISH_ENABLED == 'true'
+    permissions:
+      actions: read
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RELEASE_TAG: bifrost-contracts-v0.1.0
+      RELEASE_COMMIT: 35f0f27d86ff4347f125ec1c60da400281069e49
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: '47562001516'
+          artifact-ids: '15950009974'
+          github-token: ${{ github.token }}
+          path: certified
+          digest-mismatch: error
+      - run: bash eng/release/check-bifrost-contracts-replay.sh
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project eng/Bifrost.Release -c Release -- finish certified
         env:
           GH_TOKEN: ${{ github.token }}

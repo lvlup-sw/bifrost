@@ -178,11 +178,8 @@ public sealed class EventSourcedHostFixture : IAsyncInitializer, IAsyncDisposabl
     }
 
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity, then polls until the saga reaches its terminal phase
-    /// (its document removed by <c>MarkCompleted()</c>) or the budget elapses.
-    /// Used for failure-routed sagas whose terminal route is released through the
-    /// durable inbox/outbox (which <c>TrackActivity()</c> does not await).
+    /// Publishes a generated start command and waits for the expected terminal
+    /// step and persisted saga removal, or until the budget elapses.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type polled for terminal completion.

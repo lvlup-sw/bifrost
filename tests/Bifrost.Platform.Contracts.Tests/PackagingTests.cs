@@ -97,7 +97,7 @@ public class PackagingTests
         using var npmMetadata = await JsonDocument.ParseAsync(npmManifest);
         var expectedVersion = npmMetadata.RootElement.GetProperty("version").GetString();
         await Assert.That(expectedVersion).IsNotNullOrWhiteSpace();
-        await Assert.That(expectedVersion).IsEqualTo("0.19.0");
+        await Assert.That(expectedVersion).IsEqualTo("0.19.1");
 
         await EnsureFixturesExportedAsync();
 

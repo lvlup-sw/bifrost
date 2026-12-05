@@ -40,10 +40,10 @@ internal static class SurvivorChecks
             fixture.Corrupt = true;
             Reject(() => Release.Program.Handoff(fixture, profile, target + "-corrupt"));
             fixture.Corrupt = false;
-            Release.Program.Publish(fixture, profile, target);
+            Release.Program.Publish(fixture, profile, Path.GetRelativePath(Environment.CurrentDirectory, target));
             var pushes = fixture.Pushed.Count;
             if (pushes == 0) throw new InvalidDataException("Registry fixture executed no pushes.");
-            Release.Program.Publish(fixture, profile, target);
+            Release.Program.Publish(fixture, profile, Path.GetRelativePath(Environment.CurrentDirectory, target));
             if (fixture.Pushed.Count != pushes) throw new InvalidDataException("Registry replay duplicated a push.");
             Release.Program.Finish(fixture, target);
             if (!fixture.Completed) throw new InvalidDataException("Offline release did not reconcile.");
@@ -141,7 +141,9 @@ internal static class SurvivorChecks
         {
             if (binary == "npm" && args[0] == "publish" || binary == "dotnet" && args is ["nuget", "push", ..])
             {
-                var name = Path.GetFileName(args[binary == "npm" ? 1 : 2]);
+                var archive = args[binary == "npm" ? 1 : 2];
+                if (!Path.IsPathFullyQualified(archive)) throw new InvalidDataException("Expected an absolute package path.");
+                var name = Path.GetFileName(archive);
                 if (!Pushed.Add(name)) throw new InvalidDataException("Duplicate publication.");
                 return (1, "", "lost fixture response after accepting bytes");
             }

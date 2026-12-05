@@ -1,6 +1,5 @@
 // The worker has the worker role, its artifact pins and the application handler. It has no database service.
 // The supervisor checked the compiled dependency before it could poll the physical pool.
-
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization;

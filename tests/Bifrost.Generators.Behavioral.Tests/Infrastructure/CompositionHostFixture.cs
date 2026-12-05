@@ -113,10 +113,8 @@ public sealed class CompositionHostFixture : IAsyncInitializer, IAsyncDisposable
     }
 
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity (tolerating detected exceptions from the compensation /
-    /// timeout failure paths), then polls until the saga reaches its terminal phase
-    /// (its document is removed by <c>MarkCompleted()</c>) or the budget elapses.
+    /// Publishes a generated start command and waits for persisted saga removal.
+    /// Uses terminal-step evidence when given, or tracked activity for the timeout path.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type whose persistence is polled for terminal

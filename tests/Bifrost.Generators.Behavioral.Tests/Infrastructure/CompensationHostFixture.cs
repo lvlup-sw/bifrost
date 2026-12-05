@@ -128,9 +128,8 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
     }
 
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity, then polls until the saga reaches its terminal phase
-    /// (its document is removed by <c>MarkCompleted()</c>) or the budget elapses.
+    /// Publishes a generated start command and waits for the expected terminal
+    /// step and persisted saga removal, or until the budget elapses.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type whose persistence is polled for terminal
