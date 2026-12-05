@@ -1,0 +1,53 @@
+{
+  "revision": "fe8a88e8879d505041312dcf3fd4122aa1a8b54b",
+  "projects": [
+    {
+      "id": "bifrost-wire",
+      "owner": "bifrost maintainers",
+      "root": "contracts",
+      "tsconfig": "contracts/tsconfig.json",
+      "sources": [
+        "contracts/typescript/index.ts",
+        "contracts/typescript/json-value.ts"
+      ],
+      "typedSources": [
+        "contracts/typescript/index.ts",
+        "contracts/typescript/json-value.ts"
+      ],
+      "writable": [
+        "contracts/typescript/index.ts",
+        "contracts/typescript/json-value.ts"
+      ],
+      "excluded": [
+        "contracts/typescript/generated.ts"
+      ],
+      "triggers": [
+        "contracts/typescript",
+        "contracts/main.tsp",
+        "contracts/schemas",
+        "contracts/scripts",
+        "contracts/package-lock.json",
+        "tools/conventions",
+        ".editorconfig",
+        ".buildkite/pipeline.yml",
+        "contracts/.oxfmtrc.json"
+      ],
+      "requiredChecks": [
+        "contracts"
+      ],
+      "capabilities": [
+        "syntax",
+        "typed",
+        "format"
+      ],
+      "install": [
+        "npm",
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund"
+      ],
+      "formatConfig": "contracts/.oxfmtrc.json"
+    }
+  ]
+}

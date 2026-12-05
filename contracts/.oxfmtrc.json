@@ -1,0 +1,10 @@
+{
+  "sortImports": false,
+  "tabWidth": 2,
+  "ignorePatterns": [
+    "*",
+    "!typescript/",
+    "!typescript/index.ts",
+    "!typescript/json-value.ts"
+  ]
+}

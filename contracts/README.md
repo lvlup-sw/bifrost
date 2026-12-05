@@ -77,3 +77,18 @@ A rejected standalone start returns 400 for invalid input, 409 for a conflicting
 A public static partial service declaration generates a companion class named after the declaration with a `Contract` suffix. Its `Jobs` and `Workflows` properties use only the Contracts package and the application's request and result types. Build the declaration project with `EmitCompilerGeneratedFiles=true`. Include its emitted `BifrostProducerContract_*.g.cs` and the application's DTOs in a shared contract library. Remote clients and workers can reference that library independently of the declaration project. The one-job consumer exercises this layout against a fresh local feed.
 
 A local host retains receipts for the lifetime configured in `LocalReceiptOptions`. While the host is running, an expired delivery key returns an expired result and cannot execute again. The host counts expired keys toward its configured capacity. Restarting the host clears this volatile history. A job that requires a longer retention period fails startup.
+
+### TypeScript convention checks
+
+Run `npm ci` in this directory, then `npm run conventions:check`. Use
+`npm run conventions:fix -- typescript/index.ts` to fix a selected file.
+The enrollment covers the two authored validator files, and treats generated
+TypeScript, TypeSpec and schemas as read-only inputs. The existing contracts
+tests remain responsible for generation and wire compatibility.
+
+The advisory Buildkite job publishes a summary and, for eligible PR head edits,
+a verified patch. Review three representative PRs before expanding coverage.
+The proposed budget is two additional agent-minutes per affected PR, feedback
+within five minutes of child build creation, and at most one extra minute to
+the required verdict. Revert the snapshot, enrollment, pipeline step, package
+scripts and lock together to roll back.
