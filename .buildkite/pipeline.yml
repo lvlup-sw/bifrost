@@ -206,3 +206,13 @@ steps:
       - "src/Bifrost.Ontology/PublicAPI.*.txt"
       - "scripts/ci/api-drift.sh"
       - "scripts/ci/lib.sh"
+
+  - label: "TypeScript conventions"
+    key: ts-conventions
+    command: bash tools/conventions/typescript/ci.sh
+    agents: { queue: pr-small }
+    timeout_in_minutes: 15
+    soft_fail: true
+    artifact_paths:
+      - ".lvlup/ts-conventions/summary.json"
+      - ".lvlup/ts-conventions/fixes.patch"
