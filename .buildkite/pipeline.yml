@@ -84,6 +84,19 @@ steps:
       - "scripts/ci/package-consumers.sh"
       - "scripts/ci/lib.sh"
 
+  - label: "Durable roles and pilots (PostgreSQL)"
+    key: durable-source
+    command: scripts/ci/durable-validation.sh source
+    agents: { queue: pr-large }
+    timeout_in_minutes: 30
+    artifact_paths: "ci-out/queue-mutation-results/**/*"
+
+  - label: "Installed dispatch, scheduling and recovery"
+    key: durable-installed
+    command: scripts/ci/durable-validation.sh installed
+    agents: { queue: pr-large }
+    timeout_in_minutes: 20
+
   - label: "Repository conventions"
     key: conventions
     command: scripts/ci/conventions.sh
