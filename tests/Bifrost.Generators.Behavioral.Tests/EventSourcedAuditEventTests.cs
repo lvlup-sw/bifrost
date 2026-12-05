@@ -69,7 +69,8 @@ public sealed class EventSourcedAuditEventTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<EventSourcedFailureProofSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(EventSourcedNotifyFailureStep));
 
         await Assert.That(reachedTerminal).IsTrue();
 

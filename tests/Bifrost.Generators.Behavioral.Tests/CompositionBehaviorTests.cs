@@ -71,6 +71,8 @@ public sealed class CompositionBehaviorTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase via the primary finish step's
+    // MarkCompleted() — it only gets there if retry carried the step through.
     /// <summary>
     /// T019a — composition precedence: a step with all four resilience capabilities
     /// that throws on attempts 1-2 then succeeds on attempt 3 with HIGH confidence
@@ -90,10 +92,9 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionTransientSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(TransientFinishStep));
 
-        // The saga reached its terminal phase via the primary finish step's
-        // MarkCompleted() — it only gets there if retry carried the step through.
         await Assert.That(reachedTerminal).IsTrue();
 
         // Retry precedence: the all-four step ran exactly three times (initial +
@@ -112,6 +113,8 @@ public sealed class CompositionBehaviorTests
         await Assert.That(this.host.Invocations.CountFor(nameof(TransientRollbackStep))).IsEqualTo(0);
     }
 
+    // The saga reached its terminal phase via the OnLowConfidence handler's
+    // MarkCompleted().
     /// <summary>
     /// T019b — composition precedence: a step with all four resilience capabilities
     /// that SUCCEEDS on its first try but returns LOW confidence (0.5 &lt; 0.85).
@@ -131,10 +134,9 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionLowConfidenceSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(LowConfReviewStep));
 
-        // The saga reached its terminal phase via the OnLowConfidence handler's
-        // MarkCompleted().
         await Assert.That(reachedTerminal).IsTrue();
 
         // The step succeeded on its FIRST attempt (no retry needed).
@@ -153,6 +155,8 @@ public sealed class CompositionBehaviorTests
         await Assert.That(this.host.Invocations.CountFor(nameof(LowConfFinishStep))).IsEqualTo(0);
     }
 
+    // The saga reached its terminal Failed phase: the compensation completed
+    // handler calls MarkCompleted(), removing the persisted saga document.
     /// <summary>
     /// T019c — composition precedence: a step with all four resilience capabilities
     /// that throws on EVERY attempt. Asserts the composed retry exhausts (three
@@ -172,10 +176,9 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionFailSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(FailRollbackStep));
 
-        // The saga reached its terminal Failed phase: the compensation completed
-        // handler calls MarkCompleted(), removing the persisted saga document.
         await Assert.That(reachedTerminal).IsTrue();
 
         // Retry precedence: the always-throwing step ran exactly three times
@@ -246,6 +249,8 @@ public sealed class CompositionBehaviorTests
         await Assert.That(this.host.Invocations.CountFor(nameof(RaceNeverReachedStep))).IsEqualTo(0);
     }
 
+    // The saga reached its terminal Completed phase (the step eventually
+    // succeeded on its third attempt and the finish step completed).
     /// <summary>
     /// T021 — INV-7: a retried step (<c>.WithRetry(2)</c>) that throws twice then
     /// succeeds records the input <see cref="CompositionState"/> instance it
@@ -266,10 +271,9 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionImmutableSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(ImmutableFinishStep));
 
-        // The saga reached its terminal Completed phase (the step eventually
-        // succeeded on its third attempt and the finish step completed).
         await Assert.That(reachedTerminal).IsTrue();
 
         // The retried step ran exactly three times (initial + two retries).
@@ -324,7 +328,8 @@ public sealed class CompositionBehaviorTests
 
         var reachedTerminal = await this.host.RunToTerminalAsync<CompositionImmutableSaga>(
             workflowId,
-            startCommand);
+            startCommand,
+            nameof(ImmutableFinishStep));
 
         await Assert.That(reachedTerminal).IsTrue();
 

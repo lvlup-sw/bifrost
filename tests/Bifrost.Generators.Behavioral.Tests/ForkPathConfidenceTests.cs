@@ -61,6 +61,8 @@ public sealed class ForkPathConfidenceTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the single-step OnLowConfidence handler
+    // calls MarkCompleted(), removing the persisted saga document.
     /// <summary>
     /// Runs the fork-path confidence saga whose gated fork-path step returns confidence
     /// 0.5 (below the 0.85 threshold). Asserts the fork path-completed handler routed to
@@ -77,10 +79,9 @@ public sealed class ForkPathConfidenceTests
         var initialState = new ForkPathConfidenceState { WorkflowId = workflowId };
         var startCommand = new StartForkPathConfidenceCommand(workflowId, initialState);
 
-        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(workflowId, startCommand);
+        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(
+            workflowId, startCommand, nameof(ForkConfReviewStep));
 
-        // The saga reached its terminal phase: the single-step OnLowConfidence handler
-        // calls MarkCompleted(), removing the persisted saga document.
         await Assert.That(completed).IsTrue();
 
         // The intake step and the gated fork-path step each ran exactly once.
@@ -111,7 +112,8 @@ public sealed class ForkPathConfidenceTests
         var initialState = new ForkPathConfidenceState { WorkflowId = workflowId };
         var startCommand = new StartForkPathConfidenceCommand(workflowId, initialState);
 
-        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(workflowId, startCommand);
+        var completed = await this.host.RunToTerminalAsync<ForkPathConfidenceSaga>(
+            workflowId, startCommand, nameof(ForkConfReviewStep));
 
         await Assert.That(completed).IsTrue();
 

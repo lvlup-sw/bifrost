@@ -177,21 +177,16 @@ public sealed class EventSourcedHostFixture : IAsyncInitializer, IAsyncDisposabl
         return saga is null;
     }
 
-    // The error/dead-letter machinery may keep the tracked session busy
-    // past the point the saga already routed to its terminal phase; fall
-    // through to the saga-absence poll, the authoritative terminal signal.
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity, then polls until the saga reaches its terminal phase
-    /// (its document removed by <c>MarkCompleted()</c>) or the budget elapses.
-    /// Used for failure-routed sagas whose terminal route is released through the
-    /// durable inbox/outbox (which <c>TrackActivity()</c> does not await).
+    /// Publishes a generated start command and waits for the expected terminal
+    /// step and persisted saga removal, or until the budget elapses.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type polled for terminal completion.
     /// </typeparam>
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command.</param>
+    /// <param name="terminalStep">The step that must run on the expected terminal path.</param>
     /// <param name="terminalBudget">
     /// Total budget to wait for the terminal phase. Defaults to 60 seconds.
     /// </param>
@@ -199,46 +194,15 @@ public sealed class EventSourcedHostFixture : IAsyncInitializer, IAsyncDisposabl
     /// <see langword="true"/> when the saga reached its terminal phase within the
     /// budget; otherwise <see langword="false"/>.
     /// </returns>
-    public async Task<bool> RunToTerminalAsync<TSaga>(
+    public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
+        string terminalStep,
         TimeSpan? terminalBudget = null)
-        where TSaga : class
-    {
-        ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
-
-        var runtime = this.RequireHost();
-        var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
-
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(budget)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-        }
-
-        var store = runtime.Services.GetRequiredService<IDocumentStore>();
-        var sw = Stopwatch.StartNew();
-
-        while (sw.Elapsed < budget)
-        {
-            await using var query = store.QuerySession();
-            var saga = await query.LoadAsync<TSaga>(workflowId);
-            if (saga is null)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-        }
-
-        return false;
-    }
+        where TSaga : class =>
+        SagaCompletionProbe.RunDurableAsync<TSaga>(
+            this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
+            terminalBudget ?? TimeSpan.FromSeconds(60));
 
     /// <summary>
     /// Reads back the raw event payloads appended to a workflow's Marten stream,

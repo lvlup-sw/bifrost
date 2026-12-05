@@ -51,6 +51,7 @@ internal static class SagaCompletionProbe
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command that kicks off the saga.</param>
     /// <param name="budget">The per-phase wait budget.</param>
+    /// <param name="ignoreTrackedExceptions">Whether message failures are expected by the caller.</param>
     /// <returns>The observed outcome of the run.</returns>
     /// <remarks>
     /// The wait runs in two phases, each bounded by <paramref name="budget"/>: first the
@@ -64,7 +65,8 @@ internal static class SagaCompletionProbe
         WorkflowInvocationLog invocations,
         Guid workflowId,
         object startCommand,
-        TimeSpan budget)
+        TimeSpan budget,
+        bool ignoreTrackedExceptions = false)
         where TSaga : class
     {
         ArgumentNullException.ThrowIfNull(host);
@@ -75,15 +77,57 @@ internal static class SagaCompletionProbe
 
         try
         {
-            await host
-                .TrackActivity()
-                .Timeout(budget)
-                .PublishMessageAndWaitAsync(startCommand);
+            var tracking = host.TrackActivity().Timeout(budget);
+            if (ignoreTrackedExceptions)
+            {
+                tracking.DoNotAssertOnExceptionsDetected();
+            }
+
+            await tracking.PublishMessageAndWaitAsync(startCommand);
         }
         catch (TimeoutException)
         {
         }
 
+        return await ObserveAsync<TSaga>(host, invocations, workflowId, invocationsBefore, budget);
+    }
+
+    // Error policies and durable outbox work can keep Wolverine's global tracker open
+    // after this saga has completed. The terminal step distinguishes committed completion
+    // from a poll that sees no document while the start is still in flight.
+    internal static async Task<bool> RunDurableAsync<TSaga>(
+        IHost host,
+        WorkflowInvocationLog invocations,
+        Guid workflowId,
+        object startCommand,
+        string terminalStep,
+        TimeSpan budget)
+        where TSaga : class
+    {
+        var invocationsBefore = invocations.TotalCount;
+        var terminalInvocationsBefore = invocations.CountFor(terminalStep);
+        await PublishAsync(host, startCommand);
+        var outcome = await ObserveAsync<TSaga>(host, invocations, workflowId, invocationsBefore, budget,
+            () => invocations.CountFor(terminalStep) > terminalInvocationsBefore);
+        return outcome.Completed;
+    }
+
+    internal static async Task PublishAsync(IHost host, object startCommand)
+    {
+        ArgumentNullException.ThrowIfNull(startCommand);
+        await using var scope = host.Services.CreateAsyncScope();
+        await scope.ServiceProvider.GetRequiredService<IMessageBus>().PublishAsync(startCommand);
+    }
+
+    private static async Task<WorkflowRunOutcome> ObserveAsync<TSaga>(
+        IHost host,
+        WorkflowInvocationLog invocations,
+        Guid workflowId,
+        int invocationsBefore,
+        TimeSpan budget,
+        Func<bool>? terminalStepObserved = null)
+        where TSaga : class
+    {
         var store = host.Services.GetRequiredService<IDocumentStore>();
         var stopwatch = Stopwatch.StartNew();
 
@@ -97,7 +141,7 @@ internal static class SagaCompletionProbe
 
             var stepInvocations = invocations.TotalCount - invocationsBefore;
 
-            if (documentRemoved && stepInvocations > 0)
+            if (documentRemoved && stepInvocations > 0 && (terminalStepObserved?.Invoke() ?? true))
             {
                 return new WorkflowRunOutcome(
                     Completed: true,

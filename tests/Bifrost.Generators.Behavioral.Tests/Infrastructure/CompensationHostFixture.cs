@@ -17,7 +17,6 @@ using Strategos.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
-using Wolverine.Tracking;
 
 namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
 
@@ -128,21 +127,9 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
             .StartAsync();
     }
 
-    // Publish the start command. The failing step throws and Wolverine retries
-    // it; the error chain's CompensatingAction publishes the trigger via the
-    // outbox once retries are exhausted. That trigger + the rollback worker +
-    // completion are released by the durability agent and polled for below, so
-    // the tracked publish is allowed to settle without requiring the whole
-    // compensation cascade to be synchronous.
-    // The retry/dead-letter machinery may keep the tracked session busy past
-    // the point the saga has already routed to compensation; fall through to
-    // the saga-absence poll, which is the authoritative terminal signal.
-    // MarkCompleted() removed the saga document: terminal Failed reached
-    // after the compensation step ran.
     /// <summary>
-    /// Publishes a generated start command, awaits all synchronously-tracked
-    /// cascaded activity, then polls until the saga reaches its terminal phase
-    /// (its document is removed by <c>MarkCompleted()</c>) or the budget elapses.
+    /// Publishes a generated start command and waits for the expected terminal
+    /// step and persisted saga removal, or until the budget elapses.
     /// </summary>
     /// <typeparam name="TSaga">
     /// The generated saga document type whose persistence is polled for terminal
@@ -150,6 +137,7 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
     /// </typeparam>
     /// <param name="workflowId">The workflow/saga identity to wait on.</param>
     /// <param name="startCommand">The generated start command.</param>
+    /// <param name="terminalStep">The step that must run on the expected terminal path.</param>
     /// <param name="terminalBudget">
     /// Total budget to wait for the terminal phase, covering retry exhaustion, the
     /// outbox-released compensation trigger, the rollback worker, and completion.
@@ -159,46 +147,15 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
     /// <see langword="true"/> when the saga reached its terminal phase within the
     /// budget; otherwise <see langword="false"/>.
     /// </returns>
-    public async Task<bool> RunToTerminalAsync<TSaga>(
+    public Task<bool> RunToTerminalAsync<TSaga>(
         Guid workflowId,
         object startCommand,
+        string terminalStep,
         TimeSpan? terminalBudget = null)
-        where TSaga : class
-    {
-        ArgumentNullException.ThrowIfNull(startCommand, nameof(startCommand));
-
-        var runtime = this.RequireHost();
-        var budget = terminalBudget ?? TimeSpan.FromSeconds(60);
-
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(budget)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-        }
-
-        var store = runtime.Services.GetRequiredService<IDocumentStore>();
-        var sw = Stopwatch.StartNew();
-
-        while (sw.Elapsed < budget)
-        {
-            await using var query = store.QuerySession();
-            var saga = await query.LoadAsync<TSaga>(workflowId);
-            if (saga is null)
-            {
-                return true;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), CancellationToken.None);
-        }
-
-        return false;
-    }
+        where TSaga : class =>
+        SagaCompletionProbe.RunDurableAsync<TSaga>(
+            this.RequireHost(), this.Invocations, workflowId, startCommand, terminalStep,
+            terminalBudget ?? TimeSpan.FromSeconds(60));
 
     /// <summary>
     /// Publishes generated start commands for several workflows at once and then
@@ -280,8 +237,6 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
         return pending;
     }
 
-    // The slow inverse keeps the tracked session busy well past the point the saga
-    // has recorded its outcome; the poll below is the authoritative signal.
     /// <summary>
     /// Publishes a generated start command, then polls the saga document until
     /// <paramref name="isSettled"/> accepts it or the budget elapses. Unlike
@@ -307,17 +262,7 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
         var runtime = this.RequireHost();
         var window = budget ?? TimeSpan.FromSeconds(60);
 
-        try
-        {
-            await runtime
-                .TrackActivity()
-                .Timeout(window)
-                .DoNotAssertOnExceptionsDetected()
-                .PublishMessageAndWaitAsync(startCommand);
-        }
-        catch (TimeoutException)
-        {
-        }
+        await SagaCompletionProbe.PublishAsync(runtime, startCommand);
 
         var store = runtime.Services.GetRequiredService<IDocumentStore>();
         var sw = Stopwatch.StartNew();

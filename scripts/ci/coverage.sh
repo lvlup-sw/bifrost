@@ -70,20 +70,6 @@ check_roster() {
   fi
 }
 
-# Shared build inputs, samples and benchmarks need the whole solution. Other
-# changes build only the coverage projects and their references.
-complete_solution() {
-  local path
-  while IFS= read -r path; do
-    case "$path" in
-      samples/* | src/Bifrost.Benchmarks/* | *.sln | *.slnx | *.props | *.targets | global.json)
-        return 0
-        ;;
-    esac
-  done <<<"$1"
-  return 1
-}
-
 pg_bindir() {
   local initdb
   initdb=$(find /usr/lib/postgresql -path '*/bin/initdb' 2>/dev/null | sort -V | tail -n 1)
@@ -155,42 +141,82 @@ reportgenerator() {
   fi
 }
 
+run_project() {
+  local index=$1 results=$2
+  local project=${PROJECTS[$index]} output
+  output=$(printf '%s/project-%02d' "$results" "$index")
+  mkdir "$output" || return
+  echo "--- Testing $project"
+
+  local parallel=() allow_empty=()
+  case "$project" in
+    */Strategos.Durable.Tests.csproj) parallel=(--maximum-parallel-tests 8) ;;
+    */Bifrost.Concurrency.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Strategos.Generators.Tests.csproj) parallel=(--maximum-parallel-tests 2) ;;
+    */Strategos.Architecture.Tests.csproj) allow_empty=(--allow-empty) ;;
+  esac
+  dotnet run --project "$project" -c Release --no-build --no-restore -- \
+    --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
+    --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
+    --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}" || return
+
+  "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+}
+
+run_durable_and_generators() {
+  local durable_index=$1 generators_index=$2 results=$3
+  # Roslyn uses private test binaries and no database. Pair it only with the
+  # durable suite, so transport tests with one-second deadlines run alone.
+  echo '--- Starting Roslyn coverage alongside the durable test suite'
+  DOTNET_PROCESSOR_COUNT=2 run_project "$generators_index" "$results" >"$results/generators.log" 2>&1 &
+  local generators_pid=$! test_status=0
+  run_project "$durable_index" "$results" || test_status=$?
+  wait "$generators_pid" || test_status=$?
+  echo '--- Roslyn coverage results'
+  cat "$results/generators.log"
+  return "$test_status"
+}
+
 main() {
   full_history
   check_roster
 
-  local changed results="$OUT/coverage" scope="$SOLUTION"
-  changed=$(changed_files)
+  local results="$OUT/coverage" scope="$SOLUTION"
   mkdir -p "$OUT"
   mkdir "$results"
-  if ! complete_solution "$changed"; then
-    scope="$OUT/coverage.slnf"
-    jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
-      --args "${PROJECTS[@]}" >"$scope"
-  fi
+  case "${1:-}" in
+    --full-solution) ;;
+    '')
+      scope="$OUT/coverage.slnf"
+      jq -n --arg path "$PWD/$SOLUTION" '{solution: {path: $path, projects: $ARGS.positional}}' \
+        --args "${PROJECTS[@]}" >"$scope"
+      ;;
+    *) die 'Usage: coverage.sh [--full-solution]' ;;
+  esac
 
   echo "--- Building $(basename "$scope")"
   dotnet restore "$scope"
-  dotnet build "$scope" -c Release --no-restore --disable-build-servers
-
+  dotnet build "$scope" -c Release --no-restore &
+  local build_pid=$!
   start_postgres
+  wait "$build_pid"
+  dotnet build-server shutdown
 
-  local index project output allow_empty parallel
+  local index generators_index=
   for index in "${!PROJECTS[@]}"; do
-    project=${PROJECTS[$index]}
-    output=$(printf '%s/project-%02d' "$results" "$index")
-    mkdir "$output"
-    echo "--- Testing $project"
-    parallel=()
-    [[ "$project" == */Strategos.Durable.Tests.csproj ]] && parallel=(--maximum-parallel-tests 8)
-    dotnet run --project "$project" -c Release --no-build --no-restore -- \
-      --coverage --coverage-settings "$PWD/scripts/ci/coverage-settings.xml" \
-      --coverage-output-format cobertura --coverage-output "$output/coverage.cobertura.xml" \
-      --report-trx --report-trx-filename tests.trx --results-directory "$output" "${parallel[@]}"
-    # Architecture tests contain no shipping code, so their report may be empty.
-    allow_empty=()
-    [[ "$project" == */Strategos.Architecture.Tests.csproj ]] && allow_empty=(--allow-empty)
-    "${coverage_gate[@]}" project "$output/tests.trx" "$output/coverage.cobertura.xml" "${allow_empty[@]}"
+    if [[ "${PROJECTS[$index]}" == */Strategos.Generators.Tests.csproj ]]; then
+      generators_index=$index
+      break
+    fi
+  done
+  [[ -n "$generators_index" ]] || die 'The Roslyn test project is missing from the coverage roster'
+
+  for index in "${!PROJECTS[@]}"; do
+    case "${PROJECTS[$index]}" in
+      */Strategos.Generators.Tests.csproj) continue ;;
+      */Strategos.Durable.Tests.csproj) run_durable_and_generators "$index" "$generators_index" "$results" ;;
+      *) run_project "$index" "$results" ;;
+    esac
   done
 
   echo '--- Merging coverage'
