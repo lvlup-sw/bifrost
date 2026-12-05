@@ -53,6 +53,9 @@ public sealed class CompensationBehaviorTests
         this.host = host;
     }
 
+    // The saga reached its terminal phase: the saga document is deleted by
+    // MarkCompleted() on the compensation completed handler, so its absence is
+    // the terminal-Failed signal.
     /// <summary>
     /// Starts the generated compensation-proof workflow saga whose middle step
     /// declares <c>.WithRetry(2).Compensate&lt;RollbackStep&gt;()</c> and throws on
@@ -75,9 +78,6 @@ public sealed class CompensationBehaviorTests
             startCommand,
             nameof(RollbackStep));
 
-        // The saga reached its terminal phase: the saga document is deleted by
-        // MarkCompleted() on the compensation completed handler, so its absence is
-        // the terminal-Failed signal.
         await Assert.That(reachedTerminal).IsTrue();
 
         // The compensation step ran exactly once: this is the compensation proof.
