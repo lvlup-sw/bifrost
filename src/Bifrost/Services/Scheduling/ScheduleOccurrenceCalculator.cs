@@ -318,11 +318,11 @@ public static class ScheduleOccurrenceCalculator
         return instant;
     }
 
+    // An adopted calendar persisted by a previous release can have a zoned cursor.
     private static WorkflowOccurrence Occurrence(WorkflowSchedule schedule, DateTimeOffset due, DateTimeOffset now,
         string? id = null)
     {
         var definition = schedule.Definition;
-        // An adopted calendar persisted by a previous release can have a zoned cursor.
         due = CanonicalUtc(due);
         var nominal = id is null ? IntervalScheduleJitter.NominalAt(schedule, due) : due;
         return new WorkflowOccurrence(

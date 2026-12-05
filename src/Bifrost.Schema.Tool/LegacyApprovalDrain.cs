@@ -2,6 +2,7 @@ using Npgsql;
 
 internal static class LegacyApprovalDrain
 {
+    // The old approval row does not name its successor. Refuse ambiguous multi-visit lineages.
     internal static async Task<object> VerifyAsync(NpgsqlConnection connection, string schema, Guid run, Guid cursor,
         string graphDigest, CancellationToken cancellationToken)
     {
@@ -17,7 +18,6 @@ internal static class LegacyApprovalDrain
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
         await readOnly.ExecuteNonQueryAsync(cancellationToken);
 
-        // The old approval row does not name its successor. Refuse ambiguous multi-visit lineages.
         await using var query = new NpgsqlCommand($$"""
             SELECT i.tenant, i.generation_scope, i.generation, i.pool, i.operation_key, i.invocation_id,
                    i.work_id, o.revision, coalesce(i.allocation_namespace, 'bifrost_durable'),

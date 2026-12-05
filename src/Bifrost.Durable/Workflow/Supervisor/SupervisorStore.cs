@@ -56,17 +56,22 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         internal string? BusyDependency { get; init; }
     }
 
+    // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
     internal async Task<BeginResult> BeginAsync(SupervisedClaim claim, CancellationToken cancellationToken)
     {
         while (true)
         {
             var result = await this.BeginOnceAsync(claim, cancellationToken).ConfigureAwait(false);
             if (result.BusyDependency is not { } resource) return result;
-            // Release the workload transaction, recovery permit and scope locks before waiting for this resource.
             await DurableDependencyAdministration.WaitForRenewalAsync(transactions.DataSource, resource, claim, cancellationToken).ConfigureAwait(false);
         }
     }
 
+    // A zero-duration fence checks current ownership without extending the lease behind a busy quota.
+    // An existing external launch keeps its reservations until the retirement supervisor confirms termination.
+    // This provider invocation finished and its actual spend was verified. Transfer its slot and any
+    // retained resource reservation atomically to the next authorized invocation.
+    // Releases before the child carried the decision key recorded the same mapping on its parent.
     private Task<BeginResult> BeginOnceAsync(SupervisedClaim claim, CancellationToken cancellationToken) =>
         transactions.ExecuteScopedAsync<BeginResult>(
             ExecutionTransaction.Admit, claim.Address.InvocationId, null, Scope(claim.Address), async (context, ct) =>
@@ -84,7 +89,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (visit.Route.SerializeRenewalWithDependency && visit.Route.Dependency is { } resource &&
                     !await DurableDependencyAdministration.TryLockAsync(context.Transaction, resource, ct).ConfigureAwait(false))
                 {
-                    // A zero-duration fence checks current ownership without extending the lease behind a busy quota.
                     var current = await PostgresAllocator.RenewLockedSupervisedLeaseAsync(context.Transaction, address,
                         claim.WorkId, claim.LeaseId, null, ct).ConfigureAwait(false);
                     return current is null ? new(SupervisorDisposition.LeaseLost, null) :
@@ -119,7 +123,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (visit.Submission is { ReplayExpiredClaims: false } &&
                     await HasExpiredGrantAsync(context.Transaction, claim, ct).ConfigureAwait(false))
                 {
-                    // An existing external launch keeps its reservations until the retirement supervisor confirms termination.
                     return new(SupervisorDisposition.Waiting, null, new(AllocationOutcomeKind.ReviewRequired, Reason: "uncertain-effect"));
                 }
 
@@ -194,8 +197,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 if (resume)
                 {
                     var prior = last!;
-                    // This provider invocation finished and its actual spend was verified. Transfer its slot and any
-                    // retained resource reservation atomically to the next authorized invocation.
                     budget = budget with { Providers = budget.Providers - 1, Waits = budget.Waits - 1,
                         Spend = budget.Spend - prior.Request.SpendLimit + prior.ActualSpend!.Value };
                 }
@@ -245,7 +246,6 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 var rerunDecision = visit.RerunDecisionId;
                 if (rerunDecision is null && visit.Origin is not null && visit.RerunLineage is { } lineage)
                 {
-                    // Releases before the child carried the decision key recorded the same mapping on its parent.
                     var parentId = await PostgresAllocator.FindRetainedInvocationAsync(context.Transaction, claim.Address.Tenant, lineage.ParentWorkId, ct).ConfigureAwait(false);
                     var parent = parentId is { } retained ? await context.Documents.LoadAsync<WorkflowVisitDocument>(retained, ct).ConfigureAwait(false) : null;
                     var issued = parent?.IssuedRerun;
@@ -323,10 +323,11 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
                 return new(SupervisorDisposition.Waiting, launch);
             }, cancellationToken);
 
+    // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
+    // A pre-journal lease has no certified grant ordinal.
     private static async Task<DurableAttemptProgress?> ReadProgressAsync(WorkflowTransactionContext context, SupervisedClaim claim,
         WorkflowSupervisorLaunch? previous, DateTimeOffset? horizon, bool handlerReentry, CancellationToken ct)
     {
-        // Lease grants count independently of provider launches. An externally parked operation may acquire another lease.
         await using var command = new NpgsqlCommand("""
             SELECT attempt FROM strategos_allocation.attempt_event
             WHERE tenant=$1 AND work_id=$2 AND kind=1 AND lease_fingerprint=sha256(uuid_send($3))
@@ -336,7 +337,7 @@ internal sealed class SupervisorStore(WorkflowTransactions transactions, Postgre
         command.Parameters.AddWithValue(claim.WorkId);
         command.Parameters.AddWithValue(claim.LeaseId);
         var grant = await command.ExecuteScalarAsync(ct).ConfigureAwait(false);
-        if (grant is null) return null; // A pre-journal lease has no certified grant ordinal.
+        if (grant is null) return null;
         long attempt = Convert.ToInt64(grant, System.Globalization.CultureInfo.InvariantCulture);
         if (previous is null) return new(handlerReentry ? 1 : attempt, 0, 0, horizon);
         if (previous.Request.DurableProgress is { } prior)

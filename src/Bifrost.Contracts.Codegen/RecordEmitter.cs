@@ -482,6 +482,12 @@ public static class RecordEmitter
         sb.AppendLine("}");
     }
 
+    // A list of strings lowers the same two item constraints that a single
+    // string member does: the non-blank pattern and minLength. The item
+    // schema is inline or a named constrained scalar.
+    // A required member whose schema is empty admits any JSON value,
+    // null included. It must be written even when null, or the
+    // null-omitting canonical options would drop a required key.
     private static string EmitRecord(
         SchemaDoc doc,
         IReadOnlyDictionary<string, SchemaDoc> docs,
@@ -523,9 +529,6 @@ public static class RecordEmitter
                 || (p.MinLength is not null && !(p.MinLength <= 1 && p.Pattern == ContainsNonWhitespacePattern)))
             .ToList();
 
-        // A list of strings lowers the same two item constraints that a single
-        // string member does: the non-blank pattern and minLength. The item
-        // schema is inline or a named constrained scalar.
         var constrainedItemProperties = emitProps
             .Select(property => (Property: property, Item: ItemStringConstraints(property, docs)))
             .Where(item => item.Item.Pattern == ContainsNonWhitespacePattern || item.Item.MinLength is not null)
@@ -577,9 +580,6 @@ public static class RecordEmitter
                 continue;
             }
 
-            // A required member whose schema is empty admits any JSON value,
-            // null included. It must be written even when null, or the
-            // null-omitting canonical options would drop a required key.
             if (prop.Required && prop.IsAnyValue)
             {
                 sb.AppendLine("    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]");
@@ -694,6 +694,8 @@ public static class RecordEmitter
         return sb.ToString();
     }
 
+    // The empty schema `{}` admits every JSON value, null included, so the
+    // member is a nullable payload whether or not the key is required.
     private static string MapType(
         PropertyInfo prop,
         IReadOnlyDictionary<string, SchemaDoc> docs,
@@ -703,8 +705,6 @@ public static class RecordEmitter
         isEnum = false;
         string clr;
 
-        // The empty schema `{}` admits every JSON value, null included, so the
-        // member is a nullable payload whether or not the key is required.
         if (prop.IsAnyValue)
         {
             isReference = false;

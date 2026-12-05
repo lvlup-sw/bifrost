@@ -1138,6 +1138,8 @@ internal static class SqlGenerator
             """;
     }
 
+    // A filtered step admits only the target vertices its predicate
+    // accepts, so the frontier at the next depth is already constrained.
     /// <summary>
     /// Lowers a beyond-budget OR polymorphic plan to a RECURSIVE CTE (DR-12, T7).
     /// The CTE walks the junction edges level by level from the anchor, so a deep
@@ -1177,8 +1179,6 @@ internal static class SqlGenerator
                     + $"FROM traversal tr JOIN {qSchema}.{qJunction} {qJunction} "
                     + $"ON {qJunction}.source_id = tr.node_id AND tr.depth = {i}";
 
-                // A filtered step admits only the target vertices its predicate
-                // accepts, so the frontier at the next depth is already constrained.
                 if (step.TargetPredicate is not null)
                 {
                     var vertexAlias = PgVectorObjectSetProvider.TraversalStep.VertexAlias(i);

@@ -31,6 +31,8 @@ public static class SchemaMigrator
     /// <summary>Gets the migration identity shipped for this store.</summary>
     public static string CurrentTarget(string store) => StoreDefinition.Get(store).History[^1].Id;
 
+    // READ COMMITTED takes a fresh snapshot once any competing operator has committed.
+    // The previous Quartz enrollment transaction had its own lock on this schema.
     private static async Task<SchemaPlan> ExecuteAsync(StoreDefinition store, NpgsqlTransaction tx, string? target, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(tx);
@@ -43,7 +45,6 @@ public static class SchemaMigrator
             throw new InvalidOperationException($"The installed {store.Name} artifact has no migration named {requested}.");
         }
 
-        // READ COMMITTED takes a fresh snapshot once any competing operator has committed.
         if (tx.IsolationLevel != System.Data.IsolationLevel.ReadCommitted)
         {
             throw new InvalidOperationException("Schema inspection requires a read-committed transaction.");
@@ -53,7 +54,6 @@ public static class SchemaMigrator
         await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}({store.LockKey})", ct).ConfigureAwait(false);
         if (store.Name == "control")
         {
-            // The previous Quartz enrollment transaction had its own lock on this schema.
             await ExecuteSqlAsync(tx, $"SELECT pg_catalog.{mutex}(628919204063929531)", ct).ConfigureAwait(false);
         }
 
@@ -155,6 +155,8 @@ public static class SchemaMigrator
         return items.ToArray();
     }
 
+    // PostgreSQL's deparser qualifies names relative to search_path. Normalize it
+    // during inspection, then restore the caller's path before running its DML.
     private static async Task<int> ReadShapeAsync(NpgsqlTransaction tx, StoreDefinition store, CancellationToken ct)
     {
         await using var exists = new NpgsqlCommand("SELECT to_regnamespace($1) IS NOT NULL", tx.Connection, tx);
@@ -164,8 +166,6 @@ public static class SchemaMigrator
             return 0;
         }
 
-        // PostgreSQL's deparser qualifies names relative to search_path. Normalize it
-        // during inspection, then restore the caller's path before running its DML.
         await using var getPath = new NpgsqlCommand("SHOW search_path", tx.Connection, tx);
         var path = (string)(await getPath.ExecuteScalarAsync(ct).ConfigureAwait(false))!;
         await ExecuteSqlAsync(tx, "SET LOCAL search_path = pg_catalog", ct).ConfigureAwait(false);

@@ -185,6 +185,10 @@ internal static class FiniteDomainSolver
             cancellationToken);
     }
 
+    // Existential projection distributes over the conjuncts that do not
+    // mention the forgotten resource, so only the conjuncts that do are
+    // copied once per domain cell. Copies that still compound are charged
+    // against a fixed budget instead of being allocated without bound.
     internal static bool TryForget(
         LogicFormula formula,
         IEnumerable<string> resourceKeys,
@@ -227,10 +231,6 @@ internal static class FiniteDomainSolver
             return false;
         }
 
-        // Existential projection distributes over the conjuncts that do not
-        // mention the forgotten resource, so only the conjuncts that do are
-        // copied once per domain cell. Copies that still compound are charged
-        // against a fixed budget instead of being allocated without bound.
         var pending = new HashSet<string>(orderedKeys, StringComparer.Ordinal);
         var conjuncts = new List<LogicFormula?>();
         var conjunctsByResource = new Dictionary<string, List<int>>(StringComparer.Ordinal);
@@ -689,6 +689,8 @@ internal static class FiniteDomainSolver
         return false;
     }
 
+    // The witness found by the search is already complete; an
+    // exhausted budget only stops it from being made smaller.
     private static void MinimizeWitness(
         LogicFormula formula,
         FormulaDag formulaDag,
@@ -709,8 +711,6 @@ internal static class FiniteDomainSolver
             }
             catch (SolverBudgetExceededException)
             {
-                // The witness found by the search is already complete; an
-                // exhausted budget only stops it from being made smaller.
                 witness[key] = value;
                 return;
             }

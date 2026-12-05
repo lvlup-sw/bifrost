@@ -157,6 +157,7 @@ public sealed class BuilderApiBaselineTests
         }
     }
 
+    // src/Bifrost/.editorconfig).
     [Test]
     public async Task ShippedBaseline_DeclaresOnlyTrackedBuilderAndStepDefinitionTypes_Inv1()
     {
@@ -190,7 +191,6 @@ public sealed class BuilderApiBaselineTests
         // last release: StepDefinition, CompensationConfiguration, StepContext, and
         // WorkflowActionReference (#167's occurrence identity value object, rolled
         // into Shipped for 3.0.0-rc.1 and kept there through 3.0.0; Shipped = present in the last release, see
-        // src/Bifrost/.editorconfig).
         // A type-declaration line is a bare fully-qualified type name with no
         // member ('.' after the type) and no signature arrow ('->').
         var typeDeclarationLines = nonDirectiveLines

@@ -19,10 +19,10 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         return await this.DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken).ConfigureAwait(false);
     }
 
+    // One statement snapshots both registration and checkpoints, including receipts moved to the archive.
     private async ValueTask<IReadOnlyList<ScheduleDescriptorV1>> DiscoverCoreAsync(NpgsqlConnection connection,
         NpgsqlTransaction? transaction, string service, string tenant, string? name, string? afterKey, int limit, CancellationToken cancellationToken)
     {
-        // One statement snapshots both registration and checkpoints, including receipts moved to the archive.
         await using var query = new NpgsqlCommand("""
             WITH page AS MATERIALIZED (
                 SELECT * FROM strategos_schedule.schedule

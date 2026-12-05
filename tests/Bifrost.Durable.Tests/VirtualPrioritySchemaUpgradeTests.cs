@@ -8,6 +8,7 @@ namespace Strategos.Durable.Tests;
 [VirtualPrioritySchemaUpgradeTests.InstalledUpgradeFixture]
 public sealed class VirtualPrioritySchemaUpgradeTests
 {
+    // Seed the historical grant and journal in the EF14 schema before the current allocator opens it.
     [Test]
     public async Task PopulatedEf14HandsOverPendingWorkReceiptAndLiveLeaseToEf15()
     {
@@ -48,7 +49,6 @@ public sealed class VirtualPrioritySchemaUpgradeTests
             admitted.Parameters.AddWithValue(work);
             await admitted.ExecuteNonQueryAsync(ct);
             before = (await allocator.FindReceiptAsync(old, "old-tenant", "handover", "old-pool", "accepted", ct))!;
-            // Seed the historical grant and journal in the EF14 schema before the current allocator opens it.
             await using var grant = new NpgsqlCommand("""
                 WITH tick AS (SELECT clock_timestamp() AS at), claimed AS (
                     UPDATE strategos_allocation.intent SET lease_id=$2, lease_expires_at=tick.at+interval '5 minutes' FROM tick

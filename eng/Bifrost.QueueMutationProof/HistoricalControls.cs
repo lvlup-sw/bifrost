@@ -13,6 +13,7 @@ internal sealed class HistoricalControls(string root, string output)
 {
     private readonly JsonNode plan = LoadPlan();
 
+    // A fault, generated suite or reversed patch can only affect this disposable checkout.
     internal static async Task<int> ExecuteAsync(string action, string original, string destination, string[] options)
     {
         var source = Path.GetFullPath(original);
@@ -23,7 +24,6 @@ internal sealed class HistoricalControls(string root, string output)
             if (action == "suites") return await new HistoricalControls(source, result).SuitesAsync(options);
             if (action is not ("lifecycle" or "worker" or "campaign")) throw new InvalidDataException("Expected suites, lifecycle, worker or campaign.");
             if (action != "lifecycle" && options.Length == 0) throw new InvalidDataException("Supply a testgen executable.");
-            // A fault, generated suite or reversed patch can only affect this disposable checkout.
             scratch = Directory.CreateTempSubdirectory("bifrost-history-control-");
             var repo = Path.Combine(scratch.FullName, "source");
             await Program.CommandAsync(source, "git", ["clone", "--quiet", "--no-hardlinks", "--", source, repo]);

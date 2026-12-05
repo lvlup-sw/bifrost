@@ -28,6 +28,9 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
     internal IDocumentSession Open(NpgsqlTransaction tx) =>
         documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
 
+    // Old scheduled delivery kept its immutable raw request even when capacity prevented admission.
+    // Adopt only a never-issued row belonging to this occurrence. A work ID or unknown prior lease
+    // prevents creating a fresh worker entitlement for a possibly running external effect.
     internal async Task<WorkflowVisitDocument?> PrepareAsync(IDocumentSession session, NpgsqlTransaction tx, WorkflowOccurrence occurrence,
         PostgresScheduleBindings.Binding binding, Guid id, CancellationToken ct)
     {
@@ -43,9 +46,6 @@ internal sealed class ScheduledVisitIssuer(IDocumentStore documents, WorkflowAct
                 prior.Visit.Intent.Run.GraphDigest == occurrence.GraphDigest ? prior : null;
         }
 
-        // Old scheduled delivery kept its immutable raw request even when capacity prevented admission.
-        // Adopt only a never-issued row belonging to this occurrence. A work ID or unknown prior lease
-        // prevents creating a fresh worker entitlement for a possibly running external effect.
         if (await PostgresAllocator.LockGenerationAsync(tx, scope.Tenant, scope.Scope, ct).ConfigureAwait(false) != occurrence.Generation) return null;
         string? oldPayload = null;
         await using (var legacy = new NpgsqlCommand("""

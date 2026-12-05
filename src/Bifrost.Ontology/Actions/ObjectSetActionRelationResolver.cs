@@ -26,6 +26,9 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
         this.provider = provider;
     }
 
+    // The relation holds only when a returned principal IS the caller. A
+    // provider that loses the principal filter would otherwise turn "some
+    // principal is linked" into "the caller is linked".
     /// <inheritdoc />
     public async Task<bool> HoldsAsync(
         ActionContext context,
@@ -111,9 +114,6 @@ public sealed class ObjectSetActionRelationResolver : IActionRelationResolver
             return false;
         }
 
-        // The relation holds only when a returned principal IS the caller. A
-        // provider that loses the principal filter would otherwise turn "some
-        // principal is linked" into "the caller is linked".
         var isCaller = principalIdPredicate.Compile();
         return result.Items.Any(item => IsCaller(principalDescriptor, isCaller, context.Principal.PrincipalId, item));
     }

@@ -30,6 +30,8 @@ internal static class ScheduledVisitProof
         }
     }
 
+    // Public legacy storage-only caller stages a deferred allocation with original JSON and no execution document.
+    // retained issued visit must not call this changed projection
     internal static async Task VerifyAsync(string database, string pool, CompiledService compiled, JobHandle<int,int> job,
         DurableJobRoute[] routes, Func<HostOptions,IHost> host, IReadOnlyDictionary<int,DurableSubmittedWork> invoked, CancellationToken ct)
     {
@@ -88,7 +90,6 @@ internal static class ScheduledVisitProof
         if (await check.ExecuteScalarAsync(ct) is not true) throw new InvalidOperationException("Failed schedule settlement left an issuance or allocation.");
         if ((await installed.DeliverAsync(journal,pending,DateTimeOffset.UtcNow,delay,ct))?.Status != AdmissionStatus.Full)
             throw new InvalidOperationException("Expected reversible schedule capacity rejection.");
-        // Public legacy storage-only caller stages a deferred allocation with original JSON and no execution document.
         var older = await Trigger("scheduled-old", false);
         await using (var legacySource = NpgsqlDataSource.Create(database))
         {
@@ -108,7 +109,7 @@ internal static class ScheduledVisitProof
         var held = await supervisor.ClaimAsync(new(blocker.TenantId,$"standalone-{blockerId:N}",1,blockerId),Guid.Parse(blocker.WorkId),ct);
         await supervisor.AdvanceAsync(held!,ct);
         await first.StopAsync(ct);
-        using var second = host(new(foreign, true, fault)); // retained issued visit must not call this changed projection
+        using var second = host(new(foreign, true, fault));
         await second.StartAsync(ct);
         var recovered = second.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
         await using var restarted = second.Services.CreateAsyncScope();

@@ -20,6 +20,7 @@ using Strategos.Services.Compilation;
 
 internal static class HttpIngress
 {
+    // Receipt lookup below starts with only the authenticated tenant and original delivery.
     public static async Task<ReceiptV1> CommitAndLoseResponseAsync(IServiceProvider services, DispatcherManifest role, VersionedKey key,
         JobHandle<int, int> job, RemoteJobPrincipal principal, ReceiptV1 first, IJobClient direct, CancellationToken ct)
     {
@@ -61,7 +62,6 @@ internal static class HttpIngress
         }
         catch (IOException ex) when (ex.Message == LoseAcceptedResponse.Marker)
         {
-            // Receipt lookup below starts with only the authenticated tenant and original delivery.
         }
 
         var replay = (JobStartResult.Accepted)await client.RecoverAsync(job, "two", ct);

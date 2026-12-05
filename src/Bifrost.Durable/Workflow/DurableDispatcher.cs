@@ -39,6 +39,7 @@ public sealed class DurableDispatcher(
             (context, ct) => this.AdmitCoreAsync(context, message, pausedRetry, ct), cancellationToken));
     }
 
+    // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
     internal async Task<AdmissionResult> AdmitCoreAsync(
         WorkflowTransactionContext context, DurableAdmissionMessage message, TimeSpan? pausedRetry, CancellationToken cancellationToken,
         WorkflowVisitDocument? staged = null)
@@ -59,7 +60,6 @@ public sealed class DurableDispatcher(
 
         if (document.Origin?.Schedule is not null && document.Visit.WorkId is null)
         {
-            // A pending scheduled visit may only be admitted together with settlement of its live occurrence claim.
             return new(AdmissionStatus.UnknownInvocation);
         }
 

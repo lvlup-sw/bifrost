@@ -7,6 +7,7 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
+    // Earlier portable registrations stored the spring cursor in Eastern Daylight Time.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -69,7 +70,6 @@ public sealed partial class ScheduleJournalTests
             await journal.RegisterAsync(spec);
             if (portable && postgres)
             {
-                // Earlier portable registrations stored the spring cursor in Eastern Daylight Time.
                 await using var old = source.CreateCommand("""
                     UPDATE strategos_schedule.schedule
                     SET body=jsonb_set(body,'{NextAt}',to_jsonb($1::text))

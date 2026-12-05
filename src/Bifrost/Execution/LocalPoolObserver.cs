@@ -240,6 +240,7 @@ public sealed class LocalPoolObserver
         }
     }
 
+    // Producer overload cannot evict evidence of an executed handler failure.
     internal void Record(LocalPoolNotification entry)
     {
         lock (this.gate)
@@ -290,7 +291,6 @@ public sealed class LocalPoolObserver
             if (entry is LocalWorkNotification work && this.options.DeadLetterCapacity > 0 &&
                 (work.Admission != LocalAdmissionOutcome.Accepted || work.State == LocalWorkState.Failed))
             {
-                // Producer overload cannot evict evidence of an executed handler failure.
                 var buffer = work.Admission == LocalAdmissionOutcome.Accepted ? this.failures : this.rejections;
                 if (buffer.Count == this.options.DeadLetterCapacity)
                 {

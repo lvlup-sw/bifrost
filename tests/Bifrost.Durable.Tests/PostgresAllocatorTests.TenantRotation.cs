@@ -6,6 +6,7 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
+    // Check the offset produced by real admission before moving its wall clock to the fixture time.
     [Test]
     public async Task SixOriginalAdmissionsPreserveTenantRotationClassCreditAndTies()
     {
@@ -33,7 +34,6 @@ public sealed partial class PostgresAllocatorTests
                 var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(12, 12), 0, limits, default);
                 await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
 
-                // Check the offset produced by real admission before moving its wall clock to the fixture time.
                 long offset = entry.Class == PoolWorkClass.Interactive ? -10_000_000L : 0;
                 var changed = await ExecuteAsync(connection, tx, """
                     UPDATE strategos_allocation.workflow_pending SET virtual_time = $1
