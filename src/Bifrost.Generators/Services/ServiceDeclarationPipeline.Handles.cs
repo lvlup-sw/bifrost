@@ -6,6 +6,7 @@ namespace Strategos.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
+    // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
     private static void EmitTypedHandles(SourceProductionContext output, IMethodSymbol declarationMethod, CompiledService service,
         Dictionary<(string Kind, VersionedKey Key), ImmutableArray<ITypeSymbol>> types)
     {
@@ -27,7 +28,6 @@ internal static partial class ServiceDeclarationPipeline
         var visibility = type.DeclaredAccessibility == Accessibility.Public ? "public" : "internal";
         contract.Append(visibility).Append(" static class @").Append(type.Name).Append("Contract\n{\n");
         source.Append("static partial class @").Append(type.Name).Append("\n{\n");
-        // The compiler's normalized portable graph includes resolved modules and the same bindings used for role emission.
         source.Append("    private static readonly global::System.Lazy<global::Strategos.Services.Compilation.CompiledService> ")
             .Append("__bifrostCompiled = new(() => global::Strategos.Services.Compilation.ServiceCompiler.CompileJson(")
             .Append(Quoted(service.PortableJson)).Append(").Service ?? throw new global::System.InvalidOperationException(")

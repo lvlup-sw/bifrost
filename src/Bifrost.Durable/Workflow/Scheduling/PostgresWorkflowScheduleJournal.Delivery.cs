@@ -141,6 +141,9 @@ public sealed partial class PostgresWorkflowScheduleJournal
         DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken = default) =>
         this.AdmitBoundAsync(claim, route, payload, fairnessKey: null, now, retryDelay, cancellationToken);
 
+    // A typed execution entitlement is issued only under the database's current schedule lease.
+    // Allocation may wait on the pool. Lock the occurrence only after allocation and recheck
+    // the exact lease before committing either the work identity or its delivery settlement.
     internal async Task<AdmissionResult?> AdmitBoundAsync(ScheduleDeliveryClaim claim, DurableJobRoute route, JsonElement payload,
         string? fairnessKey, DateTimeOffset now, TimeSpan retryDelay, CancellationToken cancellationToken,
         PostgresScheduleBindings.Binding? binding = null)
@@ -184,7 +187,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
         AdmissionResult admission;
         if (session is not null)
         {
-            // A typed execution entitlement is issued only under the database's current schedule lease.
             if (!VisitIssuer!.Recognizes(occurrence, binding!) ||
                 !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false))
             {
@@ -237,8 +239,6 @@ public sealed partial class PostgresWorkflowScheduleJournal
                 .ConfigureAwait(false);
         }
 
-        // Allocation may wait on the pool. Lock the occurrence only after allocation and recheck
-        // the exact lease before committing either the work identity or its delivery settlement.
         if (!await CheckClaimAsync(connection, transaction, claim, now, cancellationToken).ConfigureAwait(false) ||
             (session is not null && !await IsLeaseLiveAsync(transaction, claim, cancellationToken).ConfigureAwait(false)))
         {

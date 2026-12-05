@@ -64,6 +64,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.FindOutcomeAsync(claim.Address.Tenant, claim.WorkId, 1))!.Outcome.Kind).IsEqualTo(terminal);
     }
 
+    // Drop the first accepting response, then recover using only the producer's original delivery.
     [Test]
     public async Task StandaloneProducerCommitsOnceAndReadsOnlyItsRetainedFencedResult()
     {
@@ -95,7 +96,6 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
             var missing = await store.RecoverAsync(caller, new(1, key, request.DeliveryKey), default);
             await Assert.That(((JobStartResult.Rejected)missing).Reason).IsEqualTo(JobStartFailure.NotFound);
-            // Drop the first accepting response, then recover using only the producer's original delivery.
             loss.At = TransactionMoment.AfterCommit;
             await Assert.ThrowsAsync<FixtureFault>(() => store.StartAsync(caller, request, default).AsTask());
             var starts = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => store.StartAsync(caller, request, default).AsTask()));

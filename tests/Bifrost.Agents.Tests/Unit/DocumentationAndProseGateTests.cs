@@ -107,11 +107,11 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(section.Contains("WithToolSource", StringComparison.Ordinal)).IsTrue();
     }
 
+    // PRODUCTION source. Scope: src/Bifrost.Agents/ + src/Bifrost.Agents.Mcp/,
     [Test]
     public async Task ProductionSource_HasNoLegacyMcpToolSourceNames()
     {
         // T-017 grep gate: zero IMcpToolSource / WithMcpToolSource literals in
-        // PRODUCTION source. Scope: src/Bifrost.Agents/ + src/Bifrost.Agents.Mcp/,
         // excluding *.Tests projects (whose negative-assertion tests legitimately
         // name the deleted symbols).
         var root = RepoRoot();
@@ -193,11 +193,11 @@ public sealed class DocumentationAndProseGateTests
         await Assert.That(content.Contains("reserved", StringComparison.OrdinalIgnoreCase)).IsTrue();
     }
 
+    // and exception-construction sites under src/Bifrost.Agents/. Comments that
     [Test]
     public async Task AgagLiterals_OnlyInDiagnosticsAndExceptionSites()
     {
         // T-019 grep gate: quoted "AGAG0NN" literals appear ONLY in AgentDiagnostics.cs
-        // and exception-construction sites under src/Bifrost.Agents/. Comments that
         // mention AGAG codes without quotes are fine. Mirrors check-agag-hygiene.sh but
         // expressed in-process so it runs on every platform.
         var targetDir = Path.Combine(RepoRoot(), "src", "Bifrost.Agents");

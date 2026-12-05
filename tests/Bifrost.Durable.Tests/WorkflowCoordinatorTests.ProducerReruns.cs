@@ -16,6 +16,7 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
+    // Previously issued children stored the decision on the parent only.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -132,7 +133,6 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(await fixture.CountIntentsAsync(parent.Visit.Intent.Run)).IsEqualTo(2L);
         if (scheduled)
         {
-            // Previously issued children stored the decision on the parent only.
             var previous = (await fixture.ReadVisitAsync(child.Child.InvocationId))!;
             await using var documents = fixture.Documents.LightweightSession();
             documents.Store(previous with { RerunDecisionId = null });

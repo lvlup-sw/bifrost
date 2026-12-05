@@ -35,6 +35,9 @@ public class DesignUnitCorpusTests
         typeof(DesignUnitResultV1),
     ];
 
+    // A case that C# accepts and then partly drops states, in
+    // csharpDocument, the document that C# must write back.
+    // Each arm of each root is exercised by at least one accepted document.
     /// <summary>
     /// Every case gets the same verdict on both arms, and every accepted case
     /// re-serializes to the same JSON through <see cref="ContractsJson"/> and
@@ -98,8 +101,6 @@ public class DesignUnitCorpusTests
                     continue;
                 }
 
-                // A case that C# accepts and then partly drops states, in
-                // csharpDocument, the document that C# must write back.
                 await Assert.That(value).IsNotNull().Because(name);
                 var expected = test.GetProperty("csharpDocument").GetRawText();
                 var output = JsonSerializer.Serialize(value, type, ContractsJson.Options);
@@ -115,7 +116,6 @@ public class DesignUnitCorpusTests
                 }
             }
 
-            // Each arm of each root is exercised by at least one accepted document.
             var arms = typeof(DesignUnitV1).Assembly.GetTypes()
                 .Where(type => type is { IsSealed: true, IsClass: true }
                     && Roots.Any(root => root.IsAssignableFrom(type)))
@@ -148,6 +148,7 @@ public class DesignUnitCorpusTests
         await Assert.That(result.Output).Contains("read from the installed package; the lifecycle table matches");
     }
 
+    // The row that supersedes a unit is in the stream of the later workflow.
     /// <summary>
     /// The two divergent unit shapes read into their own C# arms with the values
     /// of the example: a task with its files, and an answered decision with its
@@ -182,7 +183,6 @@ public class DesignUnitCorpusTests
         await Assert.That(result.FinalOutcome).IsEqualTo("passed");
         await Assert.That(result.BaseCommit).IsNotEqualTo(result.FinalCommit);
 
-        // The row that supersedes a unit is in the stream of the later workflow.
         var superseded = await ReadExampleAsync<DesignUnitStateV1>("DesignUnitStateV1/superseded.json");
         await Assert.That(superseded.State).IsEqualTo(DesignUnitLifecycleStateV1.Superseded);
         await Assert.That(superseded.Reference).StartsWith("ask-step#");

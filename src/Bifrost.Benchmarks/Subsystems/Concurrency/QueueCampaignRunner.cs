@@ -56,6 +56,7 @@ internal static class QueueCampaignRunner
     private static Round[] Rounds(string[] modes, int[] blocks, string[] variants) =>
         modes.Select((mode, i) => new Round(mode, blocks[i], variants)).ToArray();
 
+    // Merge both streams before copying so the process transcript preserves write order.
     internal static async Task RunAsync(string name, string directory, string[] modes, TextWriter report)
     {
         var root = Path.GetFullPath(directory);
@@ -75,7 +76,6 @@ internal static class QueueCampaignRunner
                     var variant = round.Variants[slot];
                     var file = $"{campaign.FilePrefix}{round.Mode}-{block}-{slot}-{variant}.txt";
                     var dll = Path.Combine(root, campaign.VariantPrefix + variant, "Validation.dll");
-                    // Merge both streams before copying so the process transcript preserves write order.
                     var start = new ProcessStartInfo("bash") { UseShellExecute = false, RedirectStandardOutput = true };
                     foreach (var argument in new[] { "-c", "exec dotnet \"$@\" 2>&1", "queue-campaign", dll })
                     {

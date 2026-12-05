@@ -28,6 +28,8 @@ namespace Strategos.Contracts.Tests.Design;
 /// </remarks>
 internal static partial class LifecycleGuardEvaluator
 {
+    // Each operand is evaluated, so an operand that the evaluator does
+    // not know throws even after an operand that does not hold.
     /// <summary>
     /// True when the guard holds over <paramref name="facts"/>. A fact value is a
     /// <see cref="bool"/> or a <see cref="BigInteger"/>. A comparison of a fact
@@ -40,18 +42,17 @@ internal static partial class LifecycleGuardEvaluator
         ArgumentNullException.ThrowIfNull(facts);
         return guard switch
         {
-            // Each operand is evaluated, so an operand that the evaluator does
-            // not know throws even after an operand that does not hold.
             ActionAllPredicateV1 all => all.Predicates.Select(operand => Holds(operand, facts)).ToArray().All(holds => holds),
             ActionPropertyComparisonPredicateV1 comparison => Compare(comparison, facts),
             _ => throw new NotSupportedException($"A lifecycle guard cannot use the predicate {guard.GetType().Name}."),
         };
     }
 
+    // The literal and the operator are checked before the fact is looked
+    // up, so an unknown one throws whether or not the fact is present.
+    // 0 when the fact equals the literal, 1 when it does not.
     private static bool Compare(ActionPropertyComparisonPredicateV1 comparison, IReadOnlyDictionary<string, object> facts)
     {
-        // The literal and the operator are checked before the fact is looked
-        // up, so an unknown one throws whether or not the fact is present.
         var name = comparison.Property.Name;
         Func<object, int> order;
         switch (comparison.Value)
@@ -62,7 +63,6 @@ internal static partial class LifecycleGuardEvaluator
                     throw new NotSupportedException($"{name}: a boolean cannot be compared with {comparison.Operator}.");
                 }
 
-                // 0 when the fact equals the literal, 1 when it does not.
                 order = fact => fact is bool value
                     ? (value == boolean.Value ? 0 : 1)
                     : throw new InvalidOperationException($"{name} is compared with a boolean, but its value is {fact.GetType().Name}.");

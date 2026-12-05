@@ -7,13 +7,13 @@ namespace Bifrost.Schema.Allocator.Migrations;
 [Migration("20261204000014_LeaseProvenance")]
 internal sealed class LeaseProvenance : Microsoft.EntityFrameworkCore.Migrations.Migration
 {
+    // Leave historical lease provenance unknown and set the default only for new rows.
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.AddColumn<bool>(
             name: "ever_leased", schema: "strategos_allocation", table: "intent",
             type: "boolean", nullable: true);
 
-        // Leave historical lease provenance unknown and set the default only for new rows.
         migrationBuilder.AlterColumn<bool>(
             name: "ever_leased", schema: "strategos_allocation", table: "intent", type: "boolean", nullable: true,
             defaultValue: false, oldClrType: typeof(bool), oldType: "boolean", oldNullable: true);

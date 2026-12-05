@@ -135,6 +135,7 @@ public sealed class LocalScheduleDelivery(
     internal void NotifyHostFault(string errorType) =>
         journal.NotifyHostFault(bindings.Service, errorType, this.clock.GetUtcNow());
 
+    // A finishing handler can trigger another occurrence before it goes idle.
     internal async Task DrainDueAsync(CancellationToken cancellationToken)
     {
         bool more;
@@ -146,7 +147,6 @@ public sealed class LocalScheduleDelivery(
             }
 
             await dispatcher.WaitForIdleAsync(cancellationToken).ConfigureAwait(false);
-            // A finishing handler can trigger another occurrence before it goes idle.
             more = await this.RunDueAsync(64, null, cancellationToken).ConfigureAwait(false);
         }
         while (more);

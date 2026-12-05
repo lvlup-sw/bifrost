@@ -90,13 +90,13 @@ public class ActionDispatcherTests
             .Throws<ArgumentNullException>();
     }
 
+    // Arrange & Act
+    // Assert
     [Test]
     public async Task ActionDispatchOptions_Default_EnforcesPreconditions()
     {
-        // Arrange & Act
         var options = ActionDispatchOptions.Default;
 
-        // Assert
         await Assert.That(options.EnforcePreconditions).IsTrue();
         await Assert.That(new ActionDispatchOptions().EnforcePreconditions).IsTrue();
     }

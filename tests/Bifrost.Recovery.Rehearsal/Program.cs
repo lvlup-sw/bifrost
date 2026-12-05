@@ -11,6 +11,7 @@ internal static class Program
     private const string Hook = "/opt/bifrost/bifrost-recovery";
     private const string Archive = "/tmp/bifrost-wal";
 
+    // Depending on startup timing pg_ctl may observe the recovery process exit directly.
     private static async Task Main(string[] args)
     {
         if (args is ["writer-controller", var verb])
@@ -106,7 +107,6 @@ internal static class Program
             }
             catch (InvalidOperationException) when (File.Exists("missing-wal.log"))
             {
-                // Depending on startup timing pg_ctl may observe the recovery process exit directly.
             }
 
             await WaitAsync(() => File.ReadAllText("missing-wal.log").Contains("recovery ended before configured recovery target was reached", StringComparison.Ordinal));

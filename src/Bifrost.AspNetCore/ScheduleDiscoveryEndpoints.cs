@@ -11,6 +11,7 @@ namespace Bifrost.AspNetCore;
 
 public static partial class JobHttpEndpoints
 {
+    // Keep a normal page within the client's default byte bound. A single large custom declaration remains readable.
     private static async Task RunScheduleDiscoveryAsync(HttpContext context)
     {
         var ct = context.RequestAborted;
@@ -81,7 +82,6 @@ public static partial class JobHttpEndpoints
         else
         {
             const int batch = 64;
-            // Keep a normal page within the client's default byte bound. A single large custom declaration remains readable.
             const int descriptorBudget = 376 * 1024;
             long used = 0;
             while (continuation is null)

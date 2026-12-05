@@ -100,6 +100,7 @@ internal static partial class QueueConfirmationSummary
         }
     }
 
+    // WriteRawValue does not indent array elements; retain the archived JSON layout.
     internal static void WriteNumber(Utf8JsonWriter writer, string? key, double value)
     {
         if (key is not null)
@@ -107,7 +108,6 @@ internal static partial class QueueConfirmationSummary
             writer.WritePropertyName(key);
         }
 
-        // WriteRawValue does not indent array elements; retain the archived JSON layout.
         var indent = key is null ? "\n" + new string(' ', writer.CurrentDepth * 2) : "";
         writer.WriteRawValue(indent + Number(value));
     }

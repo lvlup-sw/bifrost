@@ -33,6 +33,9 @@ public sealed class DurableStandaloneJobStore(
     internal static Guid DeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
         new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
 
+    // A bound immediate submission may have no cutoff. The allocator uses the last finite
+    // PostgreSQL microsecond representable by the .NET carrier for that open interval.
+    // Re-drive the original persisted admission through the durable dispatcher after commit.
     /// <inheritdoc />
     public async ValueTask<JobStartResult> StartAsync(RemoteJobPrincipal principal, JobStartV1 start, CancellationToken cancellationToken)
     {
@@ -105,8 +108,6 @@ public sealed class DurableStandaloneJobStore(
                     {
                         if (!selected.IsValid(retry))
                             throw new AdmissionRejected(JobStartFailure.InvalidRequest);
-                        // A bound immediate submission may have no cutoff. The allocator uses the last finite
-                        // PostgreSQL microsecond representable by the .NET carrier for that open interval.
                         deadline = DateTimeOffset.MaxValue.AddTicks(-9);
                         if (selected.Deadline is { } cutoff)
                         {
@@ -150,7 +151,6 @@ public sealed class DurableStandaloneJobStore(
                         });
                     }
 
-                    // Re-drive the original persisted admission through the durable dispatcher after commit.
                     await context.Outbox.SendAsync(wake).ConfigureAwait(false);
                     await context.ObserveWriteAsync("standalone-admission", ct).ConfigureAwait(false);
                     return new JobStartResult.Accepted(ProducerReceipt(visit, receipt), false);

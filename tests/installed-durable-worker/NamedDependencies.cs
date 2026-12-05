@@ -38,6 +38,8 @@ public static partial class DependencyJobs
 
 internal static class NamedDependencies
 {
+    // Hold the same named-resource lock used by an administrative transaction. The poller must
+    // yield the busy route before it prevents the unrelated route from obtaining global capacity.
     internal static async Task VerifyAsync(string database, CancellationToken ct)
     {
         var compiled = DependencyJobs.CompiledService;
@@ -265,8 +267,6 @@ internal static class NamedDependencies
         }
         resume.TrySetResult();
         await StartedAsync(2);
-        // Hold the same named-resource lock used by an administrative transaction. The poller must
-        // yield the busy route before it prevents the unrelated route from obtaining global capacity.
         await using (var locked = await inspection.BeginTransactionAsync(ct))
         {
             await using var gate = new NpgsqlCommand("SELECT pg_advisory_xact_lock(hashtextextended('renderer', 76332))", inspection, locked);
@@ -439,6 +439,7 @@ internal static class NamedDependencies
         Console.WriteLine("PASS durable worker demand (0,3,3) and (0,4,3), overlapping quotas, cross-pool (0,1,99) and (0,3,100), capped target, supervised pool drain and scale to zero.");
     }
 
+    // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
     private static async Task VerifyOwnerUpgradeAsync(IHost owner, string database, string restricted, string partition,
         Func<IHost> createRuntime, CancellationToken ct)
     {
@@ -468,7 +469,6 @@ internal static class NamedDependencies
 
         foreach (var table in new[] { partition + "doc.mt_doc_workflowdependencybucket", partition + "doc.mt_doc_workflowdependencytransition" })
         {
-            // The randomly allocated fixture has no work yet. Recreate the pre-quota Marten roster.
             await using (var remove = new NpgsqlCommand($"DROP TABLE {table}", admin))
             {
                 await remove.ExecuteNonQueryAsync(ct);

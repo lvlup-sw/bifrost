@@ -19,13 +19,13 @@ internal sealed class LocalDependency(int capacity)
         }
     }
 
+    // Resume the next pool first so a busy pool cannot repeatedly reclaim the only permit.
     internal void Release(LocalPool releasingPool)
     {
         if (this.active-- != capacity) return;
 
         foreach (var pool in this.pools) pool.RefreshDependencyEligibility();
 
-        // Resume the next pool first so a busy pool cannot repeatedly reclaim the only permit.
         int start = this.pools.IndexOf(releasingPool);
         for (int offset = 1; offset <= this.pools.Count && this.IsAvailable; ++offset)
         {

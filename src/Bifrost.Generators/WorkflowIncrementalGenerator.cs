@@ -391,6 +391,14 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     // Use HashSet for O(1) Contains lookups instead of O(n) List.Contains
     //
     //
+    // Every extractor below builds StepModels, whose factory throws on a non-identifier
+    // instance or loop name. Reject those names first so the extraction never runs on them.
+    // Convert kebab-case to PascalCase for enum name
+    // Termination reachability (#155). The model now carries both the declared terminal and
+    // every construct that contributes an appended step name, so whether the main flow ends
+    // where the author said it does is decidable right here — the earliest tier that can
+    // answer it, and the only one most contributors can run. The classification is passed in
+    // rather than read inside the guard so the counterfactual is testable.
     private static WorkflowGeneratorResult TransformToResult(
         GeneratorAttributeSyntaxContext context,
         CancellationToken ct)
@@ -466,8 +474,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         // Safe: IsNullOrEmpty guard above ensures ns is non-null
         var validNs = ns!;
 
-        // Every extractor below builds StepModels, whose factory throws on a non-identifier
-        // instance or loop name. Reject those names first so the extraction never runs on them.
         var identifierDiagnostics = FluentDslParser.FindInvalidStepIdentifiers(
             context.TargetNode,
             context.SemanticModel,
@@ -479,7 +485,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Convert kebab-case to PascalCase for enum name
         var pascalName = ToPascalCase(validName);
 
         // Parse step names from the DSL definition
@@ -1160,11 +1165,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return new WorkflowGeneratorResult(null, diagnostics);
         }
 
-        // Termination reachability (#155). The model now carries both the declared terminal and
-        // every construct that contributes an appended step name, so whether the main flow ends
-        // where the author said it does is decidable right here — the earliest tier that can
-        // answer it, and the only one most contributors can run. The classification is passed in
-        // rather than read inside the guard so the counterfactual is testable.
         TerminalReachabilityGuard.Report(
             model,
             MainFlowClassification.For(model).OffMainFlowStepNames,

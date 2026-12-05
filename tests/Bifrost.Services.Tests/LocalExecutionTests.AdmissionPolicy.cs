@@ -101,6 +101,7 @@ public sealed partial class LocalExecutionTests
         }
     }
 
+    // The last registered callback runs before the attempt's linked callback.
     [Test]
     public async Task CancellationStopsRetryBeforeLinkedCallbacksReachTheHandler()
     {
@@ -129,7 +130,6 @@ public sealed partial class LocalExecutionTests
         var ticket = dispatcher.TryDispatch(typed, Request("tenant", "work", TimeProvider.System), caller.Token).Ticket!;
         await entered.Task.WaitAsync(Timeout);
 
-        // The last registered callback runs before the attempt's linked callback.
         using var resumeCallbacks = new ManualResetEventSlim();
         using var registration = caller.Token.Register(() => resumeCallbacks.Wait(Timeout));
         Task cancellation = caller.CancelAsync();

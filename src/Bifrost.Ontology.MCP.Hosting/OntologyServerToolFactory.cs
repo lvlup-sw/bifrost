@@ -179,6 +179,9 @@ public static class OntologyServerToolFactory
         (string scope, string? domain = null, string? objectType = null, string? traverseFrom = null, int maxDepth = 2) =>
             new OntologyExploreTool(graph).Explore(scope, domain, objectType, traverseFrom, maxDepth);
 
+    // Continuation cursor from a previous page's nextCursor; structural results
+    // are returned at most OntologyQueryTool.MaxPageSize items at a time, for at
+    // most OntologyQueryTool.MaxPageCount pages.
     private static Delegate QueryHandler(OntologyGraph graph) =>
         (RequestContext<CallToolRequestParams> context,
             string objectType,
@@ -188,9 +191,6 @@ public static class OntologyServerToolFactory
             string? interfaceName = null,
             string? include = null,
             string? semanticQuery = null,
-            // Continuation cursor from a previous page's nextCursor; structural results
-            // are returned at most OntologyQueryTool.MaxPageSize items at a time, for at
-            // most OntologyQueryTool.MaxPageCount pages.
             string? cursor = null,
             CancellationToken ct = default) =>
             ExecuteQueryAsync(graph, context, objectType, domain, filter, traverseLink, interfaceName, include, semanticQuery, cursor, null, null, null, null, ct);

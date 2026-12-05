@@ -15,6 +15,7 @@ internal static class PairedQueueSummary
         internal double? MaxBytesPerPair { get; set; }
     }
 
+    // One process contributes one median even if its repetition count differs.
     internal static void Write(string directory, TextWriter output)
     {
         var host = File.ReadLines(Path.Combine(directory, "host.txt")).LastOrDefault();
@@ -26,7 +27,6 @@ internal static class PairedQueueSummary
         var groups = new Dictionary<Group, Measurements>();
         foreach (var run in BenchmarkCsv.Rows(Path.Combine(directory, "order.csv")))
         {
-            // One process contributes one median even if its repetition count differs.
             var processes = new Dictionary<Group, List<double>>();
             foreach (var row in BenchmarkCsv.Rows(Path.Combine(directory, run["file"])))
             {

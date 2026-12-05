@@ -9,6 +9,7 @@ namespace Strategos.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
+    // NOWAIT makes the pre-fix lock inversion a deterministic PostgreSQL 55P03.
     [Test]
     public async Task BlockedPoolDoesNotHoldTheOccurrenceAndAStolenLeaseRollsBackAdmission()
     {
@@ -50,7 +51,6 @@ public sealed partial class ScheduleJournalTests
         ScheduleDeliveryClaim next;
         try
         {
-            // NOWAIT makes the pre-fix lock inversion a deterministic PostgreSQL 55P03.
             await using (var probe = new NpgsqlCommand("SELECT id FROM strategos_schedule.occurrence WHERE id=$1 FOR UPDATE NOWAIT", observer))
             {
                 probe.Parameters.AddWithValue(claim.Occurrence.Id);

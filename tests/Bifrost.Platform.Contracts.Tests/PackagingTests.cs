@@ -80,6 +80,10 @@ public class PackagingTests
     // present in TypeSpec and absent from the artifact consumers actually read.
     // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
     // The compiled contracts assembly ships under lib/.
+    // 0.19.0 — the four design unit roots (DR-3) and the lifecycle table
+    // root ship with the other schemas. The corpus and the table itself
+    // ship in the npm package only (NpmPackageParityTests).
+    // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
     /// <summary>
     /// Verifies that the NuGet package matches the npm version and includes the
     /// contracts assembly, schemas, and fixtures used by downstream consumers.
@@ -198,9 +202,6 @@ public class PackagingTests
                 && e.EndsWith("/ProofCatalogV1.json", StringComparison.Ordinal))
                 .Because("the #204 portable proof manifest root must be embedded.");
 
-            // 0.19.0 — the four design unit roots (DR-3) and the lifecycle table
-            // root ship with the other schemas. The corpus and the table itself
-            // ship in the npm package only (NpmPackageParityTests).
             foreach (var root in new[]
             {
                 "DesignUnitV1", "DesignUnitLinkV1", "DesignUnitStateV1", "DesignUnitResultV1", "DesignUnitLifecycleV1",
@@ -210,7 +211,6 @@ public class PackagingTests
                     .Because($"the design unit root {root} must be embedded.");
             }
 
-            // The #53 builder fixtures embedded under contentFiles/.../fixtures/.
             var fixtureEntries = entries
                 .Where(e => e.StartsWith("contentFiles/any/any/fixtures/", StringComparison.Ordinal)
                     && e.EndsWith(".json", StringComparison.Ordinal))

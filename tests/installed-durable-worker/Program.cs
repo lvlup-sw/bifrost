@@ -97,6 +97,7 @@ using (var producer = Build(caller, false))
     await producer.StopAsync(ct);
 }
 
+// The supervisor checked the compiled dependency before it could poll the physical pool.
 using (var wrongBudget = Build(caller, true, "unrelated-dependency"))
 {
     try
@@ -106,7 +107,6 @@ using (var wrongBudget = Build(caller, true, "unrelated-dependency"))
     }
     catch (InvalidOperationException ex) when (ex.Message.Contains("supervisor budget", StringComparison.Ordinal))
     {
-        // The supervisor checked the compiled dependency before it could poll the physical pool.
     }
 }
 
