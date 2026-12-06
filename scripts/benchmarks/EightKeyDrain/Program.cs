@@ -1,0 +1,121 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Runtime;
+using System.Runtime.InteropServices;
+
+using Strategos.Builders;
+using Strategos.Execution;
+using Strategos.Services;
+using Strategos.Services.Compilation;
+
+CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+int block = int.Parse(args[0]);
+bool smoke = args.Contains("smoke");
+if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
+    throw new InvalidOperationException("Use normal workstation GC");
+int count = smoke ? 512 : 65_536;
+using var output = new StreamWriter(args[1]);
+output.WriteLine("block,round,workers,keys,policy,count,drain_ms,total_ms,entry_p95_ms,interactive_entry_p95_ms");
+Console.WriteLine($"{RuntimeInformation.FrameworkDescription}, cpu={Environment.ProcessorCount}, serverGC={GCSettings.IsServerGC}, process={block}");
+const int keys = 8;
+var cells = from workers in new[] { 4, 16 } from policy in Enum.GetValues<Policy>() select (workers, policy);
+for (int round = 0; round < (smoke ? 1 : 7); ++round)
+{
+    var random = new Random(block * 1009 + round * 997);
+    foreach (var (w, p) in cells.OrderBy(_ => random.Next()))
+    {
+        var result = await Trial.Run(count, w, keys, p, (11 * block + round * 7) & 63);
+        output.WriteLine($"{block},{round},{w},{keys},{p},{count},{result.Drain:F6},{result.Total:F6},{result.Entry:F6},{result.InteractiveEntry:F6}");
+    }
+
+    output.Flush();
+}
+
+enum Policy
+{
+    Exact,
+    RelaxedConcurrent,
+}
+
+sealed record Work(int Id, string Key);
+sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry);
+static class Trial
+{
+    public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset)
+    {
+        var keyNames = Enumerable.Range(0, keys).Select(i => $"key-{i}").ToArray();
+        var input = new LocalDispatchRequest<Work>[count];
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        for (int i = 0; i < count; i++)
+        {
+            var kind = (i % 7) switch { 0 => PoolWorkClass.Interactive, 1 => PoolWorkClass.Default, _ => PoolWorkClass.Batch };
+            input[i] = new("tenant", Guid.NewGuid(), new($"op-{i}"), deadline, new(i, keyNames[i % keyNames.Length]), kind);
+        }
+
+        var service = Service.Create("policy-comparison");
+        var schema = new Schema<Work>("bench.item");
+        var pool = service.Pool("work").PendingCapacity(count, 1, count).PerTenantConcurrency(workers)
+            .OrderBy(policy != Policy.Exact ? PoolOrdering.TenantRotationRelaxedPriority :
+                PoolOrdering.TenantRotation);
+        static string SelectKey(Work item) => item.Key;
+        pool.FairnessKey("item.key", schema, SelectKey);
+        var job = TypedJob<Work, int>.From(service.Job("dispatch", 1, schema, new Schema<int>("bench.result")).In(pool).Handler("bench.worker"));
+        var compiled = ServiceCompiler.Compile(service.Build()).Service!;
+        long release = 0;
+        var stamps = new long[count];
+        ValueTask<int> Handle(JobAttemptContext ctx, Work work, CancellationToken token)
+        {
+            if (((work.Id >> 3) & 63) == offset) stamps[work.Id] = Stopwatch.GetTimestamp();
+            return ValueTask.FromResult(work.Id + 17);
+        }
+
+        var binding = new WorkerBindings(compiled.Worker, compiled.Digest).Bind(job, "bench.worker", Handle).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            [pool.Key] = new(count, count, workers, TimeSpan.FromMinutes(1))
+            {
+                FairnessKey = new(count, workers),
+                RelaxedStripeCount = policy == Policy.Exact ? null : 256,
+                UseConcurrentKeyedDequeue = policy == Policy.RelaxedConcurrent
+            }
+        };
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null,
+            [LocalFairnessBinding.Create(pool.Key, "item.key", schema, SelectKey)]);
+        using var caller = new CancellationTokenSource();
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, 0);
+        var receipts = new Task<int>[count];
+        long start = Stopwatch.GetTimestamp();
+        for (int i = 0; i < count; i++)
+        {
+            var a = dispatcher.TryDispatch(job, input[i], caller.Token);
+            if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Admission {i}: {a.Outcome}");
+            receipts[i] = a.Ticket!.Completion;
+        }
+
+        var all = Task.WhenAll(receipts);
+        release = Stopwatch.GetTimestamp();
+        dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
+        var result = await all.WaitAsync(TimeSpan.FromMinutes(2));
+        long end = Stopwatch.GetTimestamp();
+        var latencies = new List<double>();
+        var interactive = new List<double>();
+        for (int i = 0; i < count; i++)
+        {
+            if (result[i] != i + 17) throw new InvalidOperationException("Incorrect individual result.");
+            if (((i >> 3) & 63) != offset) continue;
+            if (stamps[i] < release || stamps[i] > end) throw new InvalidOperationException("Invalid sampled entry.");
+            double ms = Stopwatch.GetElapsedTime(release, stamps[i]).TotalMilliseconds;
+            latencies.Add(ms);
+            if (input[i].Class == PoolWorkClass.Interactive) interactive.Add(ms);
+        }
+
+        static double P95(List<double> values)
+        {
+            values.Sort();
+            return values[(int)Math.Ceiling(values.Count * .95) - 1];
+        }
+
+        return new(Stopwatch.GetElapsedTime(release, end).TotalMilliseconds, Stopwatch.GetElapsedTime(start, end).TotalMilliseconds,
+            P95(latencies), P95(interactive));
+    }
+}

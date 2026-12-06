@@ -72,8 +72,15 @@ internal sealed partial class LocalPool
                 int previous = Interlocked.CompareExchange(ref this.references, count + 1, count);
                 if (previous == count)
                 {
-                    try { this.signal.Cancel(); }
-                    finally { this.Release(); }
+                    try
+                    {
+                        this.signal.Cancel();
+                    }
+                    finally
+                    {
+                        this.Release();
+                    }
+
                     return;
                 }
 
