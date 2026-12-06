@@ -12,14 +12,22 @@ using BenchmarkDotNet.Attributes;
 namespace Strategos.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
-/// Multi-step state replay and parallel fork fan-in benchmarks for <c>StateReducerEmitter</c>.
+/// Multi-step state replay, batch reduction, periodic snapshot checkpointing, and parallel fork fan-in
+/// benchmarks for <c>StateReducerEmitter</c>.
 /// </summary>
 [MemoryDiagnoser]
 public class StateReplayBenchmarks
 {
+    private const int PeriodicCheckpointInterval = 64;
+
     private Func<StateReductionAppendState, StateReductionAppendState, StateReductionAppendState> reduceAppend = null!;
     private Func<StateReductionMergeState, StateReductionMergeState, StateReductionMergeState> reduceMerge = null!;
     private Func<StateReductionMixedState, StateReductionMixedState, StateReductionMixedState> reduceMixed = null!;
+
+    private ReduceBatchSpanDelegate<StateReductionAppendState> reduceBatchAppend = null!;
+    private ReduceBatchSpanDelegate<StateReductionMergeState> reduceBatchMerge = null!;
+    private ReduceBatchSpanDelegate<StateReductionMixedState> reduceBatchMixed = null!;
+    private ReplayFromCheckpointDelegate<StateReductionMixedState> replayFromCheckpointMixed = null!;
 
     private StateReductionAppendState initialAppend = null!;
     private StateReductionAppendState[] appendUpdates = null!;
@@ -29,6 +37,9 @@ public class StateReplayBenchmarks
 
     private StateReductionMixedState initialMixed = null!;
     private StateReductionMixedState[] mixedAlternatingUpdates = null!;
+    private StateReductionMixedState[] mixedDenseUpdates = null!;
+    private int mixedCheckpointIndex;
+    private StateReductionMixedState mixedCheckpointState = null!;
 
     private StateReductionMixedState forkPrePopulatedBase = null!;
     private StateReductionMixedState forkKickoffEmptyDelta = null!;
@@ -43,7 +54,7 @@ public class StateReplayBenchmarks
     public int StepCount { get; set; }
 
     /// <summary>
-    /// Pre-allocates deterministic step update sequences so benchmark timings isolate reducer execution.
+    /// Pre-allocates deterministic step update sequences and periodic checkpoints so benchmark timings isolate reducer execution.
     /// </summary>
     [GlobalSetup]
     public void Setup()
@@ -51,6 +62,10 @@ public class StateReplayBenchmarks
         reduceAppend = LiveStateReducerCompiler.ReduceAppend;
         reduceMerge = LiveStateReducerCompiler.ReduceMerge;
         reduceMixed = LiveStateReducerCompiler.ReduceMixed;
+        reduceBatchAppend = LiveStateReducerCompiler.ReduceBatchAppend;
+        reduceBatchMerge = LiveStateReducerCompiler.ReduceBatchMerge;
+        reduceBatchMixed = LiveStateReducerCompiler.ReduceBatchMixed;
+        replayFromCheckpointMixed = LiveStateReducerCompiler.ReplayFromCheckpointMixed;
 
         var workflowId = Guid.NewGuid();
         initialAppend = new StateReductionAppendState
@@ -99,23 +114,43 @@ public class StateReplayBenchmarks
             Metrics = ImmutableDictionary<string, int>.Empty,
         };
         mixedAlternatingUpdates = new StateReductionMixedState[StepCount];
+        mixedDenseUpdates = new StateReductionMixedState[StepCount];
         for (var i = 0; i < StepCount; i++)
         {
             var isEmptyCollectionTurn = (i & 1) == 1;
+            var indexText = i.ToString(CultureInfo.InvariantCulture);
             mixedAlternatingUpdates[i] = new StateReductionMixedState
             {
                 WorkflowId = workflowId,
                 Iteration = i + 1,
                 LastStep = isEmptyCollectionTurn ? "EvaluateGuard" : "ExecuteWork",
-                AuditTrail = isEmptyCollectionTurn ? [] : [$"audit-{i.ToString(CultureInfo.InvariantCulture)}"],
+                AuditTrail = isEmptyCollectionTurn ? [] : [$"audit-{indexText}"],
                 Metrics = isEmptyCollectionTurn
                     ? ImmutableDictionary<string, int>.Empty
                     : new Dictionary<string, int>(1, StringComparer.Ordinal)
                     {
-                        [$"turn-{i.ToString(CultureInfo.InvariantCulture)}"] = i,
+                        [$"turn-{indexText}"] = i,
                     },
             };
+            mixedDenseUpdates[i] = new StateReductionMixedState
+            {
+                WorkflowId = workflowId,
+                Iteration = i + 1,
+                LastStep = "RepeatBody",
+                AuditTrail = [$"repeat-{indexText}"],
+                Metrics = new Dictionary<string, int>(1, StringComparer.Ordinal)
+                {
+                    [$"iter-{indexText}"] = i,
+                },
+            };
         }
+
+        var (_, checkpointIdx, checkpointSnapshot) = LiveStateReducerCompiler.ReduceWithCheckpointsMixed(
+            initialMixed,
+            mixedDenseUpdates,
+            PeriodicCheckpointInterval);
+        mixedCheckpointIndex = checkpointIdx;
+        mixedCheckpointState = checkpointSnapshot;
 
         var baseState = initialMixed;
         for (var i = 0; i < StepCount; i++)
@@ -195,6 +230,13 @@ public class StateReplayBenchmarks
     }
 
     /// <summary>
+    /// Folds <see cref="StepCount"/> <c>[Append]</c> updates using generated <c>ReduceBatch</c>.
+    /// </summary>
+    [Benchmark]
+    public StateReductionAppendState Replay_Append_Batch() =>
+        reduceBatchAppend(initialAppend, appendUpdates);
+
+    /// <summary>
     /// Folds <see cref="StepCount"/> sequential <c>[Merge]</c> dictionary updates from an empty state.
     /// </summary>
     [Benchmark]
@@ -211,6 +253,13 @@ public class StateReplayBenchmarks
     }
 
     /// <summary>
+    /// Folds <see cref="StepCount"/> <c>[Merge]</c> dictionary updates using generated <c>ReduceBatch</c>.
+    /// </summary>
+    [Benchmark]
+    public StateReductionMergeState Replay_Merge_Batch() =>
+        reduceBatchMerge(initialMerge, mergeUpdates);
+
+    /// <summary>
     /// Folds <see cref="StepCount"/> mixed <c>[Append]</c> + <c>[Merge]</c> updates where alternating steps carry empty deltas.
     /// </summary>
     [Benchmark]
@@ -225,6 +274,20 @@ public class StateReplayBenchmarks
 
         return state;
     }
+
+    /// <summary>
+    /// Folds <see cref="StepCount"/> mixed <c>[Append]</c> + <c>[Merge]</c> updates using generated <c>ReduceBatch</c>.
+    /// </summary>
+    [Benchmark]
+    public StateReductionMixedState Replay_Mixed_Batch() =>
+        reduceBatchMixed(initialMixed, mixedAlternatingUpdates);
+
+    /// <summary>
+    /// Cold-rehydrates a <see cref="StepCount"/>-step <c>RepeatUntil</c> stream from its periodic snapshot checkpoint.
+    /// </summary>
+    [Benchmark]
+    public StateReductionMixedState Replay_Mixed_CheckpointedRehydration() =>
+        replayFromCheckpointMixed(mixedCheckpointState, mixedCheckpointIndex, mixedDenseUpdates);
 
     /// <summary>
     /// Folds a 4-way fork/join fan-in (kickoff + 4 arm completions + join + terminal) onto a state of size <see cref="StepCount"/>.
