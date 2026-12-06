@@ -15,6 +15,8 @@ public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
 
 internal readonly record struct ScheduledPendingIdentity(string Tenant, string Scope, long Generation, Guid InvocationId, string OperationKey);
 
+internal readonly record struct WorkflowGrantAuthorization(AllocationLimits Limits, DateTimeOffset Cutoff);
+
 public sealed partial class PostgresAllocator
 {
     /// <summary>Counts the exact pending reservations used by workflow admission for the trusted tenant and physical pool.</summary>
@@ -143,14 +145,25 @@ public sealed partial class PostgresAllocator
             : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
     }
 
-    // An allocator experiment for a configured pool. The owner authorizes the selected visit and
+    internal static async ValueTask<bool> MatchesPendingRequestAsync(
+        NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken) =>
+        await FindIntentAsync(transaction, request, Fingerprint(request), cancellationToken).ConfigureAwait(false)
+            is { Matches: true, Pruned: false, Receipt: null };
+
+    // The owner authorizes the selected visit and
     // supplies its external admission cutoff, or returns null to defer it (e.g. a scheduled claim).
     // The owner must commit its workflow link and grant in this transaction.
-    // Named admissions lock generation before pool. Never wait for a generation while holding
-    // the pool, and never grant a runner-up when the winning generation is busy.
-    internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextWorkflowAsync(
+    internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<DateTimeOffset?>> authorize, CancellationToken cancellationToken)
+        => this.GrantAuthorizedWorkflowAsync(transaction, pool, limits, async (address, ct) =>
+            await authorize(address, ct).ConfigureAwait(false) is { } cutoff ? new(limits, cutoff) : null, cancellationToken);
+
+    // Named admissions lock generation before pool. Never wait for a generation while holding
+    // the pool, and never grant a runner-up when the winning generation is busy.
+    internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
+        NpgsqlTransaction transaction, string pool, AllocationLimits limits,
+        Func<DispatchAddress, CancellationToken, ValueTask<WorkflowGrantAuthorization?>> authorize, CancellationToken cancellationToken)
     {
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
@@ -176,10 +189,21 @@ public sealed partial class PostgresAllocator
             key = await row.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : row.GetString(1);
         }
 
-        var cutoff = await authorize(winner, cancellationToken).ConfigureAwait(false);
-        if (cutoff is null) return (winner, new(AdmissionStatus.Full));
-        var target = new GrantTarget(winner.Tenant, winner.InvocationId, pool, key, deadline, cutoff.Value);
-        var result = await this.GrantUnderLocksAsync(transaction, target, limits,
+        var authorization = await authorize(winner, cancellationToken).ConfigureAwait(false);
+        if (authorization is not { } owner) return (winner, new(AdmissionStatus.Full));
+        if (owner.Limits != limits)
+        {
+            // Routes can share ordering while retaining different caps and receipt retention.
+            ValidateLimits(owner.Limits);
+            if (owner.Limits.OrderingIdentity != limits.OrderingIdentity || owner.Limits.RelaxedPriority != limits.RelaxedPriority ||
+                owner.Limits.FairnessKey != limits.FairnessKey) return (winner, new(AdmissionStatus.Full));
+            if (owner.Limits.PerTenant != limits.PerTenant &&
+                await SelectNextWorkflowAsync(transaction, pool, owner.Limits, topology, position, cancellationToken).ConfigureAwait(false) != winner)
+                return (winner, new(AdmissionStatus.Full));
+        }
+
+        var target = new GrantTarget(winner.Tenant, winner.InvocationId, pool, key, deadline, owner.Cutoff);
+        var result = await this.GrantUnderLocksAsync(transaction, target, owner.Limits,
             AdmissionTurn.SelectedWorkflow, allowNewAllocation: true, topology, position, cancellationToken).ConfigureAwait(false);
         return (winner, result);
     }
