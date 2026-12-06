@@ -6,47 +6,42 @@ namespace Strategos.Execution;
 
 internal sealed partial class LocalPool
 {
+    private readonly record struct DequeueTurn(TenantQueue Tenant, KeyQueue Key, DequeueLane Lane, ConcurrentPriorityQueue<long, DispatchRank> Queue);
+
     private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
     {
-        WorkerGrant? worker = null;
+        WorkerGrant? worker;
         QueuedAttempt? attempt;
         while (true)
         {
-            // The CPQ contains sequence numbers only. Cancellation can settle a ticket while
-            // a worker is here. Ownership is transferred only by removing the live entry below.
-            bool found = queue.TryDequeue(out long id, out _);
-            using (this.EnterPool())
+            (attempt, worker) = this.ClaimReservedTurn(tenant, key, lane, queue);
+            if (attempt is null) return;
+            if (worker is not null) break;
+            if (this.workerReuse is null)
             {
-                if (found && queue == lane.Queue && lane.Live.TryRemove(id, out attempt))
-                {
-                    key.Concurrent!.Claim(lane);
-                    this.CommitStart(tenant, key, attempt);
-                    this.Transition(attempt, LocalWorkState.Running);
-                    if (this.workerReuse is { } reuse && this.tenants.Count == 1 && tenant.Keys.Count == 1)
-                    {
-                        worker = new();
-                        reuse.Workers.Add(worker);
-                    }
-
-                    break;
-                }
-
-                if (lane.Count > 0 && (found || queue != lane.Queue))
-                {
-                    queue = lane.Queue;
-                    continue;
-                }
-
-                key.Concurrent!.ReturnReservation(lane);
-                this.ReleaseSlot(tenant, key, lane.Dependency);
+                await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
                 return;
             }
-        }
 
-        if (worker is null)
-        {
-            await this.RunAsync(tenant, key, attempt).ConfigureAwait(false);
-            return;
+            // A competing key always gets a fresh fair turn. Its worker can run that
+            // turn directly after release instead of queuing another ThreadPool item.
+            DequeueTurn? next;
+            bool completed = false;
+            try
+            {
+                await attempt.RunAsync(this.abortSignal.Token, null).ConfigureAwait(false);
+                completed = true;
+            }
+            finally
+            {
+                using (this.EnterPool())
+                {
+                    next = this.ReleaseSlot(tenant, key, lane.Dependency, handoff: completed);
+                }
+            }
+
+            if (next is not { } turn) return;
+            (tenant, key, lane, queue) = turn;
         }
 
         try
@@ -63,6 +58,44 @@ internal sealed partial class LocalPool
             {
                 this.workerReuse!.Workers.Remove(worker);
                 this.ReleaseSlot(tenant, key, lane.Dependency);
+            }
+        }
+    }
+
+    private (QueuedAttempt? Attempt, WorkerGrant? Worker) ClaimReservedTurn(TenantQueue tenant, KeyQueue key,
+        DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
+    {
+        while (true)
+        {
+            // CPQ holds only sequence numbers. A worker must win removal of the
+            // live entry before the attempt can leave queued cancellation behind.
+            bool found = queue.TryDequeue(out long id, out _);
+            using (this.EnterPool())
+            {
+                if (found && queue == lane.Queue && lane.Live.TryRemove(id, out var attempt))
+                {
+                    key.Concurrent!.Claim(lane);
+                    this.CommitStart(tenant, key, attempt);
+                    this.Transition(attempt, LocalWorkState.Running);
+                    WorkerGrant? worker = null;
+                    if (this.workerReuse is { } reuse && this.tenants.Count == 1 && tenant.Keys.Count == 1)
+                    {
+                        worker = new();
+                        reuse.Workers.Add(worker);
+                    }
+
+                    return (attempt, worker);
+                }
+
+                if (lane.Count > 0 && (found || queue != lane.Queue))
+                {
+                    queue = lane.Queue;
+                    continue;
+                }
+
+                key.Concurrent!.ReturnReservation(lane);
+                this.ReleaseSlot(tenant, key, lane.Dependency);
+                return default;
             }
         }
     }

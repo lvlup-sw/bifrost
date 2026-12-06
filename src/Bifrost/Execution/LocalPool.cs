@@ -567,9 +567,12 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
     // The typed handler can execute arbitrary service code. Run it outside the admission lock.
     // Only ready keys of tenants below their concurrency cap may compete.
-    internal void SelectWork()
+    internal void SelectWork() => this.SelectWork(handoff: false);
+
+    private DequeueTurn? SelectWork(bool handoff)
     {
-        if (this.aborting) return;
+        if (this.aborting) return null;
+        DequeueTurn? next = null;
         int available = this.stopped ? Math.Max(1, this.concurrencyTarget) : this.concurrencyTarget;
         while (this.active < available && this.turns.First is { } first)
         {
@@ -608,7 +611,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 var queue = lane.Queue;
                 this.UpdateTurn(tenant, key);
                 lane.Dependency?.Acquire();
-                _ = Task.Run(() => this.DequeueAndRunAsync(tenant, key, lane, queue));
+                if (handoff && next is null)
+                {
+                    next = new(tenant, key, lane, queue);
+                }
+                else
+                {
+                    _ = Task.Run(() => this.DequeueAndRunAsync(tenant, key, lane, queue));
+                }
                 continue;
             }
 
@@ -619,6 +629,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
             this.Transition(attempt, LocalWorkState.Running);
             _ = Task.Run(() => this.RunAsync(tenant, key, attempt));
         }
+
+        return next;
     }
 
     private void CommitStart(TenantQueue tenant, KeyQueue key, QueuedAttempt attempt)
@@ -653,7 +665,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         }
     }
 
-    private void ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency)
+    private DequeueTurn? ReleaseSlot(TenantQueue tenant, KeyQueue key, LocalDependency? dependency, bool handoff = false)
     {
         --tenant.Active;
         --key.Active;
@@ -661,8 +673,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         ExecutionTelemetry.ChangeActive(-1);
         this.UpdateTurn(tenant, key);
         dependency?.Release(this);
-        this.SelectWork();
+        var next = this.SelectWork(handoff);
         this.SignalDrained();
+        return next;
     }
 
     private QueuedAttempt SelectReady(KeyQueue key) => dependencies.Count == 0 ? key.Ordered!.Select() : key.Ordered!.SelectEligible();
