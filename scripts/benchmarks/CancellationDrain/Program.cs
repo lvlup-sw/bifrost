@@ -11,7 +11,9 @@ const int count = 65_536;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 int block = int.Parse(args[0]), rounds = int.Parse(args[1]);
 string label = args[2];
-Console.WriteLine("build,block,round,mode,workers,jobs,drain_ms,total_ms,gc0,gc1,gc2");
+bool profileGc = args.Length == 4 && args[3] == "--profile-gc";
+string profileHeader = profileGc ? ",gc_pause_ms,allocated_bytes" : "";
+Console.WriteLine($"build,block,round,mode,workers,jobs,drain_ms,total_ms,gc0,gc1,gc2{profileHeader}");
 var cases = from mode in new[] { "bare", "shared", "private", "none" }
             from workers in new[] { 4, 16 }
             select (mode, workers);
@@ -22,8 +24,9 @@ for (int round = 0; round < rounds; ++round)
     var random = new Random(block * 1987 + round * 113);
     foreach (var (mode, workers) in cases.OrderBy(_ => random.Next()))
     {
-        var row = mode == "bare" ? await Bare(workers) : await Dispatch(mode, workers);
-        Console.WriteLine($"{label},{block},{round},{mode},{workers},{count},{row.Drain:F6},{row.Total:F6},{row.Gen0},{row.Gen1},{row.Gen2}");
+        var row = mode == "bare" ? await Bare(workers, profileGc) : await Dispatch(mode, workers, profileGc);
+        string profile = profileGc ? $",{row.PauseMs:F6},{row.Bytes}" : "";
+        Console.WriteLine($"{label},{block},{round},{mode},{workers},{count},{row.Drain:F6},{row.Total:F6},{row.Gen0},{row.Gen1},{row.Gen2}{profile}");
     }
 }
 
@@ -34,7 +37,7 @@ static PoolWorkClass ClassFor(int i) => (i % 7) switch
     _ => PoolWorkClass.Batch,
 };
 
-static async Task<Timing> Bare(int workers)
+static async Task<Timing> Bare(int workers, bool profileGc)
 {
     var queue = ConcurrentPriorityQueue<long, DispatchRank>.Create(new() { SubQueueCount = 256 });
     for (int i = 0; i < count; ++i) queue.Enqueue(i + 1L, DispatchRank.Create(i, i + 1L, ClassFor(i), TimeSpan.FromMinutes(1)));
@@ -54,18 +57,16 @@ static async Task<Timing> Bare(int workers)
         return (End: Stopwatch.GetTimestamp(), Sum: sum);
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
     ready.Wait();
-    var gc = Collections();
+    var gc = GcSnapshot.Capture(profileGc);
     long release = Stopwatch.GetTimestamp();
     start.Set();
     var results = await Task.WhenAll(jobs);
     long end = results.Max(r => r.End);
     if (queue.Count != 0 || results.Sum(r => r.Sum) != count * (count + 1L) / 2) throw new InvalidOperationException("Wrong drain");
-    return Timing.Measure(release, release, end, gc);
+    return Timing.Measure(release, release, end, gc, profileGc);
 }
 
-static (int, int, int) Collections() => (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
-
-static async Task<Timing> Dispatch(string mode, int workers)
+static async Task<Timing> Dispatch(string mode, int workers, bool profileGc)
 {
     using var caller = new CancellationTokenSource();
     var privateCallers = mode == "private" ? Enumerable.Range(0, count).Select(_ => new CancellationTokenSource()).ToArray() : null;
@@ -96,11 +97,11 @@ static async Task<Timing> Dispatch(string mode, int workers)
     }
 
     var observed = Task.WhenAll(tickets);
-    var gc = Collections();
+    var gc = GcSnapshot.Capture(profileGc);
     long release = Stopwatch.GetTimestamp();
     dispatcher.SetPoolConcurrencyTarget(pool.Key, workers);
     var results = await observed.ConfigureAwait(false);
-    var timing = Timing.Measure(first, release, Stopwatch.GetTimestamp(), gc);
+    var timing = Timing.Measure(first, release, Stopwatch.GetTimestamp(), gc, profileGc);
     for (int i = 0; i < count; ++i)
     {
         if (results[i] != i + 17) throw new InvalidOperationException("Wrong result");
@@ -114,9 +115,21 @@ static async Task<Timing> Dispatch(string mode, int workers)
     return timing;
 }
 
-sealed record Timing(double Drain, double Total, int Gen0, int Gen1, int Gen2)
+readonly record struct GcSnapshot(int Gen0, int Gen1, int Gen2, TimeSpan Paused, long Allocated)
 {
-    internal static Timing Measure(long first, long release, long end, (int A, int B, int C) gc) => new(
-        Stopwatch.GetElapsedTime(release, end).TotalMilliseconds, Stopwatch.GetElapsedTime(first, end).TotalMilliseconds,
-        GC.CollectionCount(0) - gc.A, GC.CollectionCount(1) - gc.B, GC.CollectionCount(2) - gc.C);
+    internal static GcSnapshot Capture(bool detailed) => new(
+        GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
+        detailed ? GC.GetTotalPauseDuration() : default,
+        detailed ? GC.GetTotalAllocatedBytes(precise: true) : 0);
+}
+
+sealed record Timing(double Drain, double Total, int Gen0, int Gen1, int Gen2, double PauseMs, long Bytes)
+{
+    internal static Timing Measure(long first, long release, long end, GcSnapshot start, bool detailed)
+    {
+        var finish = GcSnapshot.Capture(detailed);
+        return new(Stopwatch.GetElapsedTime(release, end).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(first, end).TotalMilliseconds, finish.Gen0 - start.Gen0, finish.Gen1 - start.Gen1,
+            finish.Gen2 - start.Gen2, (finish.Paused - start.Paused).TotalMilliseconds, finish.Allocated - start.Allocated);
+    }
 }

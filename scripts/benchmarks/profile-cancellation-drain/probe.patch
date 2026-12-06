@@ -1,0 +1,538 @@
+diff --git a/experiments/DrainProfile/DrainProfile.csproj b/experiments/DrainProfile/DrainProfile.csproj
+new file mode 100644
+index 00000000..d4a4c0ec
+--- /dev/null
++++ b/experiments/DrainProfile/DrainProfile.csproj
+@@ -0,0 +1,8 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup>
++    <OutputType>Exe</OutputType>
++    <AssemblyName>Strategos.Testing</AssemblyName>
++    <IsPackable>false</IsPackable>
++  </PropertyGroup>
++  <ItemGroup><ProjectReference Include="../../src/Bifrost/Strategos.csproj" /></ItemGroup>
++</Project>
+diff --git a/experiments/DrainProfile/Program.cs b/experiments/DrainProfile/Program.cs
+new file mode 100644
+index 00000000..215d28db
+--- /dev/null
++++ b/experiments/DrainProfile/Program.cs
+@@ -0,0 +1,113 @@
++using System.Diagnostics;
++using System.Globalization;
++using System.Runtime;
++using System.Runtime.InteropServices;
++using Strategos.Builders;
++using Strategos.Execution;
++using Strategos.Services;
++using Strategos.Services.Compilation;
++
++CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
++var block = int.Parse(args[0]);
++string mode = args[1];
++int rounds = int.Parse(args[2]);
++string dir = args[3];
++const int count = 65_536, workers = 16;
++if (Stopwatch.Frequency != 1_000_000_000 || GCSettings.IsServerGC || Environment.ProcessorCount != workers)
++    throw new InvalidOperationException("Unexpected clock or host configuration");
++Console.WriteLine($"{mode} {block} {RuntimeInformation.FrameworkDescription} {RuntimeInformation.OSDescription}");
++using var trials = new StreamWriter(Path.Combine(dir, $"{mode}-{block}.csv"));
++using var windows = new StreamWriter(Path.Combine(dir, $"windows-{mode}-{block}.csv"));
++using var phases = new StreamWriter(Path.Combine(dir, $"phases-{mode}-{block}.csv"));
++trials.WriteLine("block,round,token,watch,release,receipt,idle,process_cpu_ns,gc_pause_ms,nworkers,allocated_bytes,gen0,gen1,gen2");
++windows.WriteLine("block,round,token,watch,worker,tid,start,end,cpu_ns,ready_ns,voluntary,involuntary,gate_count,gate_ns");
++phases.WriteLine("block,round,token,watch,n,unregister,link,dispose,publish,execute,context,clock_floor,relay_release,start_instruments,finish_instruments");
++var cells = (from token in new[] { "shared","private","none" } from watch in new[] { "all","late" } select (token,watch)).ToArray();
++for (int round=0; round<rounds; ++round)
++{
++    var order = new Random(1109 * block + 97 * round);
++    foreach (var cell in cells.OrderBy(_ => order.Next()))
++        await Run(cell.token, cell.watch, round);
++    trials.Flush(); windows.Flush(); phases.Flush();
++}
++
++async Task Run(string tokenMode, string watch, int round)
++{
++    using var caller = new CancellationTokenSource();
++    var privateSources = tokenMode == "private" ? new CancellationTokenSource[count] : null;
++    var input = new LocalDispatchRequest<int>[count];
++    var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
++    for (int i=0; i<count; ++i)
++    {
++        if (privateSources is not null) privateSources[i] = new();
++        var kind = (i % 7) switch { 0=>PoolWorkClass.Interactive, 1=>PoolWorkClass.Default, _=>PoolWorkClass.Batch };
++        input[i] = new("hot", Guid.NewGuid(), new($"op-{i}"), deadline, i, kind);
++    }
++    var svc = Service.Create("grant-trial");
++    var pool = svc.Pool("work").PendingCapacity(count,1,count).PerTenantConcurrency(workers)
++        .OrderBy(PoolOrdering.TenantRotationRelaxedPriority);
++    var job = TypedJob<int,int>.From(svc.Job("dispatch",1,new Schema<int>("bench.int"),new Schema<int>("bench.result"))
++        .In(pool).Handler("bench.worker"));
++    var compiled = ServiceCompiler.Compile(svc.Build()).Service!;
++    var bindings = new WorkerBindings(compiled.Worker,compiled.Digest)
++        .Bind(job,"bench.worker",static (_,i,_)=>ValueTask.FromResult(i+17)).Build();
++    var limits = new Dictionary<string,LocalPoolLimits>{[pool.Key]=new(count,count,workers,TimeSpan.FromMinutes(1))
++        {RelaxedStripeCount=256, UseConcurrentKeyedDequeue=true}};
++    await using var dispatcher = new LocalDispatcher(compiled.Dispatcher,bindings,compiled.Digest,limits,null,null,null,[]);
++    dispatcher.SetPoolConcurrencyTarget(pool.Key,0);
++    var tickets = new Task<int>[count];
++    for (int i=0; i<count; ++i)
++    {
++        var token = privateSources is not null ? privateSources[i].Token : tokenMode=="shared" ? caller.Token : default;
++        var admission = dispatcher.TryDispatch(job,input[i],token);
++        if (admission.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException("Rejected");
++        tickets[i] = admission.Ticket!.Completion;
++    }
++    Task? observer = watch switch {
++        "all" => Task.WhenAll(tickets),
++        "groups" => Task.WhenAll(tickets.Chunk(256).Select(static chunk => Task.WhenAll(chunk)).ToArray()),
++        _ => null
++    };
++    var idle = dispatcher.WaitForIdleAsync(default);
++    if (idle.IsCompleted) throw new InvalidOperationException("No pending work");
++    DrainTrace.Reset((block*11+round*7)&63);
++    bool guard = mode.StartsWith("nogc", StringComparison.Ordinal);
++    if (guard && !GC.TryStartNoGCRegion(192L << 20)) throw new InvalidOperationException("Could not enter no-GC region");
++    long alloc = GC.GetTotalAllocatedBytes(true);
++    int g0 = GC.CollectionCount(0), g1 = GC.CollectionCount(1), g2 = GC.CollectionCount(2);
++    var pause = GC.GetTotalPauseDuration();
++    long cpu = DrainTrace.process_ns();
++    long release = Stopwatch.GetTimestamp();
++    dispatcher.SetPoolConcurrencyTarget(pool.Key,workers);
++    long receipt = 0;
++    if (observer is not null) { await observer.ConfigureAwait(false); receipt = Stopwatch.GetTimestamp(); }
++    await idle.ConfigureAwait(false);
++    var paused = (GC.GetTotalPauseDuration()-pause).TotalMilliseconds;
++    if (!SpinWait.SpinUntil(() => Volatile.Read(ref DrainTrace.Finished)==Volatile.Read(ref DrainTrace.Scheduled), TimeSpan.FromSeconds(5)))
++        throw new TimeoutException("Worker join");
++    var allocated = GC.GetTotalAllocatedBytes(true) - alloc;
++    g0 = GC.CollectionCount(0) - g0; g1 = GC.CollectionCount(1) - g1; g2 = GC.CollectionCount(2) - g2;
++    if (guard)
++    {
++        GC.EndNoGCRegion();
++        if (g0 != 0 || g1 != 0 || g2 != 0 || paused != 0) throw new InvalidOperationException("GC inside drain");
++    }
++    var key = $"{block},{round},{tokenMode},{watch}";
++    if (DrainTrace.IdleAt < release) throw new InvalidOperationException("Idle timestamp");
++    for (int i=0; i<count; ++i)
++        if (!tickets[i].IsCompletedSuccessfully || tickets[i].Result != i+17) throw new InvalidOperationException("Ticket outcome");
++    trials.WriteLine($"{key},{release},{receipt},{DrainTrace.IdleAt},{DrainTrace.IdleCpu-cpu},{paused:F6},{DrainTrace.Finished},{allocated},{g0},{g1},{g2}");
++    for (int i=0; i<DrainTrace.Finished; ++i)
++    {
++        var w = DrainTrace.Windows[i]; var a = w.Begin; var b = w.End;
++        windows.WriteLine($"{key},{i},{b.Tid},{a.Wall},{b.Wall},{b.Cpu-a.Cpu},{b.Ready-a.Ready},{b.Voluntary-a.Voluntary},{b.Forced-a.Forced},{w.Gates},{w.GateTicks}");
++    }
++    if (mode == "stages" || mode == "allocs")
++    {
++        var samples = DrainTrace.Samples.Where(s=>s.Context>0).ToArray();
++        if (samples.Length != count/64) throw new InvalidOperationException($"Missing phase samples {samples.Length}");
++        foreach (var s in samples)
++            phases.WriteLine($"{key},1,{s.Unregister},{s.Link},{s.Dispose},{s.Publish},{s.Execute},{s.Context},{s.Floor},{s.RelayRelease},{s.StartTelemetry},{s.FinishTelemetry}");
++    }
++    if (privateSources is not null) foreach (var source in privateSources) source.Dispose();
++}
+diff --git a/experiments/DrainProfile/drainclock.c b/experiments/DrainProfile/drainclock.c
+new file mode 100644
+index 00000000..89a4a723
+--- /dev/null
++++ b/experiments/DrainProfile/drainclock.c
+@@ -0,0 +1,40 @@
++#define _GNU_SOURCE
++#include <fcntl.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <time.h>
++#include <sys/resource.h>
++#include <unistd.h>
++
++struct sample { int64_t wall, cpu, ready, voluntary, forced, tid; };
++
++static int64_t ns(clockid_t clock)
++{
++    struct timespec t;
++    if (clock_gettime(clock, &t)) abort();
++    return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
++}
++
++int64_t process_ns(void) { return ns(CLOCK_PROCESS_CPUTIME_ID); }
++
++void take_sample(struct sample *s)
++{
++    char buf[128];
++    int fd = open("/proc/thread-self/schedstat", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) abort();
++    ssize_t n = read(fd, buf, sizeof(buf) - 1);
++    close(fd);
++    if (n < 1) abort();
++    buf[n] = 0;
++    unsigned long long on, ready;
++    if (sscanf(buf, "%llu %llu", &on, &ready) != 2) abort();
++    struct rusage ru;
++    if (getrusage(RUSAGE_THREAD, &ru)) abort();
++    s->ready = ready;
++    s->voluntary = ru.ru_nvcsw;
++    s->forced = ru.ru_nivcsw;
++    s->tid = gettid();
++    s->cpu = ns(CLOCK_THREAD_CPUTIME_ID);
++    s->wall = ns(CLOCK_MONOTONIC);
++}
+diff --git a/experiments/DrainStacks/DrainStacks.csproj b/experiments/DrainStacks/DrainStacks.csproj
+new file mode 100644
+index 00000000..69aca047
+--- /dev/null
++++ b/experiments/DrainStacks/DrainStacks.csproj
+@@ -0,0 +1,7 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup><OutputType>Exe</OutputType></PropertyGroup>
++  <ItemGroup>
++    <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" VersionOverride="3.1.21" />
++    <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" VersionOverride="0.2.510501" />
++  </ItemGroup>
++</Project>
+diff --git a/experiments/DrainStacks/Program.cs b/experiments/DrainStacks/Program.cs
+new file mode 100644
+index 00000000..6422c538
+--- /dev/null
++++ b/experiments/DrainStacks/Program.cs
+@@ -0,0 +1,40 @@
++#pragma warning disable CS0618 // Join EventPipe to absolute CLOCK_MONOTONIC worker intervals.
++using Microsoft.Diagnostics.Tracing.Etlx;
++
++var etlx = TraceLog.CreateFromEventPipeDataFile(args[0]);
++using var trace = new TraceLog(etlx);
++var intervals = File.ReadLines(args[1]).Skip(1).Select(line => line.Split(','))
++    .GroupBy(a => int.Parse(a[5])).ToDictionary(g => g.Key, g => g.Select(a => (
++        Start: long.Parse(a[6]), End: long.Parse(a[7]), Key: string.Join(",",a.Take(4)))).ToArray());
++var drains = File.ReadLines(args[4]).Skip(1).Select(line => line.Split(','))
++    .Select(a => (Start: long.Parse(a[4]), End: Math.Max(long.Parse(a[5]), long.Parse(a[6])), Key: string.Join(",",a.Take(4)))).ToArray();
++using var allocations = new StreamWriter(args[5]);
++allocations.WriteLine("block,round,token,watch,bytes,type");
++using var stacks = new StreamWriter(args[2]);
++using var pauses = new StreamWriter(args[3]);
++stacks.WriteLine("block,round,token,watch,tid,qpc,stack");
++pauses.WriteLine("event,qpc,reason,tid");
++var names = new Dictionary<string,int>();
++foreach (var ev in trace.Events)
++{
++    if (ev.EventName.Contains("SuspendEE") || ev.EventName.Contains("RestartEE"))
++        pauses.WriteLine($"{ev.EventName},{ev.TimeStampQPC},{ev.PayloadByName("Reason")},{ev.ThreadID}");
++    if (ev.EventName == "GC/AllocationTick")
++    {
++        var drain = drains.FirstOrDefault(r => r.Start <= ev.TimeStampQPC && ev.TimeStampQPC <= r.End);
++        if (drain.Key != null)
++        {
++            var type = (ev.PayloadByName("TypeName")?.ToString() ?? "unknown").Replace(',', '|');
++            allocations.WriteLine($"{drain.Key},{ev.PayloadByName("AllocationAmount64")},{type}");
++        }
++    }
++    if (!ev.ProviderName.Contains("SampleProfiler")) continue;
++    names[ev.EventName] = names.GetValueOrDefault(ev.EventName)+1;
++    if (!intervals.TryGetValue(ev.ThreadID,out var ranges)) continue;
++    var range = ranges.FirstOrDefault(r => r.Start <= ev.TimeStampQPC && ev.TimeStampQPC <= r.End);
++    if (range.Key == null) continue;
++    var calls = new List<string>();
++    for (var stack = ev.CallStack(); stack != null; stack = stack.Caller) calls.Add(stack.CodeAddress.FullMethodName.Replace(',', '|'));
++    stacks.WriteLine($"{range.Key},{ev.ThreadID},{ev.TimeStampQPC},{string.Join(";",calls)}");
++}
++Console.WriteLine(string.Join(" ",names));
+diff --git a/src/Bifrost/Execution/DrainTrace.cs b/src/Bifrost/Execution/DrainTrace.cs
+new file mode 100644
+index 00000000..68471edf
+--- /dev/null
++++ b/src/Bifrost/Execution/DrainTrace.cs
+@@ -0,0 +1,76 @@
++using System.Diagnostics;
++using System.Runtime.InteropServices;
++
++namespace Strategos.Execution;
++
++internal static class DrainTrace
++{
++    [StructLayout(LayoutKind.Sequential)]
++    internal struct Stamp { internal long Wall, Cpu, Ready, Voluntary, Forced, Tid; }
++    internal struct Window { internal Stamp Begin, End; internal int Gates; internal long GateTicks; }
++    internal struct Phases { internal long Unregister, Link, Dispose, Publish, Execute, Context, Floor, RelayRelease, StartTelemetry, FinishTelemetry; }
++
++    [DllImport("drainclock")] internal static extern long process_ns();
++    [DllImport("drainclock")] private static extern void take_sample(out Stamp sample);
++    internal static long IdleAt, IdleCpu;
++    internal static int Scheduled, Finished, Offset;
++    internal static readonly Window[] Windows = new Window[4096];
++    internal static readonly Phases[] Samples = new Phases[1025];
++    [ThreadStatic] internal static bool InWorker;
++    [ThreadStatic] internal static int GateCount;
++    [ThreadStatic] internal static long GateTicks;
++
++    internal static void Reset(int offset)
++    {
++        IdleAt = IdleCpu = Finished = Scheduled = 0;
++        Offset = offset;
++        Array.Clear(Windows);
++        Array.Clear(Samples);
++    }
++
++    internal static void Idle()
++    {
++        IdleAt = Stopwatch.GetTimestamp();
++        IdleCpu = process_ns();
++    }
++
++    internal static Lifetime Start()
++    {
++        if (InWorker) throw new InvalidOperationException("Nested worker");
++        InWorker = true;
++        GateCount = 0;
++        GateTicks = 0;
++        take_sample(out var begin);
++        return new(begin);
++    }
++
++    internal readonly struct Lifetime(Stamp begin) : IDisposable
++    {
++        public void Dispose()
++        {
++            take_sample(out var end);
++            if (!InWorker || end.Tid != begin.Tid) throw new InvalidOperationException("Worker changed OS thread");
++            var row = new Window { Begin = begin, End = end, Gates = GateCount, GateTicks = GateTicks };
++            lock (Windows) Windows[Finished++] = row;
++            InWorker = false;
++        }
++    }
++
++    internal readonly struct SignalCleanup(CancellationTokenSource? source, int index, bool sampled) : IDisposable
++    {
++        public void Dispose()
++        {
++            long start = sampled ? Now() : 0;
++            source?.Dispose();
++            if (sampled) Samples[index].Dispose = Now() - start;
++        }
++    }
++
++    internal static bool Sample(long id) => (id & 63) == Offset;
++    internal static long Now() =>
++#if ALLOCS
++        GC.GetAllocatedBytesForCurrentThread();
++#else
++        Stopwatch.GetTimestamp();
++#endif
++}
+diff --git a/src/Bifrost/Execution/ExecutionTelemetry.cs b/src/Bifrost/Execution/ExecutionTelemetry.cs
+index 9b091209..898cfa56 100644
+--- a/src/Bifrost/Execution/ExecutionTelemetry.cs
++++ b/src/Bifrost/Execution/ExecutionTelemetry.cs
+@@ -93,6 +93,9 @@ internal static class ExecutionTelemetry
+     internal static void StartHandler(PoolWorkClass workClass, TimeSpan wait)
+     {
+         Interlocked.Increment(ref attempts);
++#if QUIET_HISTOGRAM
++        if (!QueueWait.Enabled) return;
++#endif
+         try
+         {
+             QueueWait.Record(Math.Max(0, wait.TotalMilliseconds), new KeyValuePair<string, object?>("work.class", workClass.ToString()));
+@@ -121,7 +124,11 @@ internal static class ExecutionTelemetry
+                 break;
+         }
+
++#if QUIET_HISTOGRAM
++        if (duration is { } elapsed && HandlerDuration.Enabled)
++#else
+         if (duration is { } elapsed)
++#endif
+         {
+             try
+             {
+diff --git a/src/Bifrost/Execution/LocalPool.ConcurrentDequeue.cs b/src/Bifrost/Execution/LocalPool.ConcurrentDequeue.cs
+index 3e5649c2..79dc08d0 100644
+--- a/src/Bifrost/Execution/LocalPool.ConcurrentDequeue.cs
++++ b/src/Bifrost/Execution/LocalPool.ConcurrentDequeue.cs
+@@ -10,6 +10,9 @@ internal sealed partial class LocalPool
+
+     private async Task DequeueAndRunAsync(TenantQueue tenant, KeyQueue key, DequeueLane lane, ConcurrentPriorityQueue<long, DispatchRank> queue)
+     {
++#if WORKERS || STAGES
++        using var lifetime = DrainTrace.Start();
++#endif
+         var abort = this.abortSignal.Token;
+         using var shutdown = this.workerReuse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(abort);
+         var workerShutdown = shutdown?.Token ?? abort;
+@@ -51,7 +54,11 @@ internal sealed partial class LocalPool
+         {
+             do
+             {
+-                await attempt.RunAsync(abort, null, workerShutdown).ConfigureAwait(false);
++                var task = attempt.RunAsync(abort, null, workerShutdown);
++#if WORKERS || STAGES
++                if (!task.IsCompletedSuccessfully) throw new InvalidOperationException("Suspended or failed immediate handler");
++#endif
++                await task.ConfigureAwait(false);
+             }
+             while ((attempt = this.TryReuseSlot(lane, worker) ?? this.RevalidateWorkerSlot(lane, worker)) is not null);
+         }
+diff --git a/src/Bifrost/Execution/LocalPool.WorkerReuse.cs b/src/Bifrost/Execution/LocalPool.WorkerReuse.cs
+index 3c5a52e1..3a7fe17c 100644
+--- a/src/Bifrost/Execution/LocalPool.WorkerReuse.cs
++++ b/src/Bifrost/Execution/LocalPool.WorkerReuse.cs
+@@ -32,7 +32,13 @@ internal sealed partial class LocalPool
+     // the pool gate closes the current grant window before observing any pending counts.
+     private PoolScope EnterPool()
+     {
++#if STAGES
++        long gateStart = DrainTrace.InWorker ? DrainTrace.Now() : 0;
++#endif
+         this.gate.Enter();
++#if STAGES
++        if (gateStart != 0) { ++DrainTrace.GateCount; DrainTrace.GateTicks += DrainTrace.Now() - gateStart; }
++#endif
+         if (this.workerReuse is { } reuse && reuse.Depth++ == 0 && Interlocked.Exchange(ref reuse.Lane, null) is not null)
+         {
+             int unused = 0;
+@@ -116,8 +122,14 @@ internal sealed partial class LocalPool
+         // A first-turn commit or another writer can briefly close a valid lane. Wait
+         // for the writer to finish without closing its newly published grant.
+         bool published;
++#if STAGES
++        long gateStart = DrainTrace.InWorker ? DrainTrace.Now() : 0;
++#endif
+         using (this.gate.EnterScope())
+         {
++#if STAGES
++            if (gateStart != 0) { ++DrainTrace.GateCount; DrainTrace.GateTicks += DrainTrace.Now() - gateStart; }
++#endif
+             published = Volatile.Read(ref this.workerReuse!.Lane) == lane;
+         }
+
+diff --git a/src/Bifrost/Execution/LocalPool.cs b/src/Bifrost/Execution/LocalPool.cs
+index de211df1..523007f9 100644
+--- a/src/Bifrost/Execution/LocalPool.cs
++++ b/src/Bifrost/Execution/LocalPool.cs
+@@ -619,6 +619,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+                 }
+                 else
+                 {
++#if WORKERS || STAGES
++                    Interlocked.Increment(ref DrainTrace.Scheduled);
++#endif
+                     _ = Task.Run(() => this.DequeueAndRunAsync(tenant, key, lane, queue));
+                 }
+
+@@ -768,6 +771,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+         if (this.active == 0 && this.pending == 0)
+         {
+             this.ClearCallerRelays();
++            if (this.idle is not null) DrainTrace.Idle();
+             this.idle?.TrySetResult();
+             this.idle = null;
+             if (this.stopped)
+@@ -978,6 +982,15 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+         internal void LeaveQueue()
+         {
+             this.queued = false;
++#if STAGES
++            if (DrainTrace.Sample(this.Rank.AdmissionSequence))
++            {
++                long start = DrainTrace.Now();
++                this.cancellation.Unregister();
++                DrainTrace.Samples[this.Rank.AdmissionSequence >> 6].Unregister = DrainTrace.Now() - start;
++                return;
++            }
++#endif
+             this.cancellation.Unregister();
+         }
+
+@@ -1005,12 +1018,21 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+
+         internal override async ValueTask RunAsync(CancellationToken abort, Action<LocalWorkState>? finish, CancellationToken workerShutdown = default)
+         {
++#if STAGES
++            bool sample = DrainTrace.Sample(this.Rank.AdmissionSequence);
++            int index = (int)(this.Rank.AdmissionSequence >> 6);
++            long phase = 0;
++            if (sample) { phase = DrainTrace.Now(); DrainTrace.Samples[index].Floor = DrainTrace.Now() - phase; }
++#endif
+             long? started = null;
+             CancellationTokenSource? timeout = null;
+             try
+             {
+                 abort.ThrowIfCancellationRequested();
+                 cancellationToken.ThrowIfCancellationRequested();
++#if STAGES
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 var context = new JobAttemptContext(
+                     request.Tenant, request.InvocationId, Guid.NewGuid(), request.EffectId ?? request.InvocationId, request.Operation)
+                 {
+@@ -1019,22 +1041,56 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+                     Executable = request.Executable,
+                     ResultSnapshot = request.ResultSnapshot,
+                 };
++#if STAGES
++                if (sample) DrainTrace.Samples[index].Context = DrainTrace.Now() - phase;
++#endif
+                 started = clock.GetTimestamp();
++#if ALLOCS
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 ExecutionTelemetry.StartHandler(request.Class, clock.GetElapsedTime(queuedAt, started.Value));
++#if ALLOCS
++                if (sample) DrainTrace.Samples[index].StartTelemetry = DrainTrace.Now() - phase;
++#endif
+                 timeout = request.AttemptTimeout is { } duration ? new CancellationTokenSource(duration, clock) : null;
+                 var callerSignal = this.CallerRelay?.Token ?? cancellationToken;
+                 var shutdownSignal = workerShutdown.CanBeCanceled ? workerShutdown : abort;
++#if STAGES
++                if (sample) phase = DrainTrace.Now();
++                var signal = timeout is not null
++#else
+                 using var signal = timeout is not null
++#endif
+                     ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal, timeout.Token)
+                     : cancellationToken.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal) : null;
++#if STAGES
++                if (sample) DrainTrace.Samples[index].Link = DrainTrace.Now() - phase;
++                using var cleanup = new DrainTrace.SignalCleanup(signal, index, sample);
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 var result = await this.ExecuteAsync(context, signal?.Token ?? abort, abort, timeout?.Token ?? default).ConfigureAwait(false);
++#if STAGES
++                if (sample) DrainTrace.Samples[index].Execute = DrainTrace.Now() - phase;
++#endif
+                 abort.ThrowIfCancellationRequested();
+                 cancellationToken.ThrowIfCancellationRequested();
+                 timeout?.Token.ThrowIfCancellationRequested();
+                 this.Duration = clock.GetElapsedTime(started.Value);
++#if ALLOCS
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 ExecutionTelemetry.Finish(ExecutionTelemetry.Terminal.Succeeded, this.Duration);
++#if ALLOCS
++                if (sample) DrainTrace.Samples[index].FinishTelemetry = DrainTrace.Now() - phase;
++#endif
+                 finish?.Invoke(LocalWorkState.Succeeded);
++#if STAGES
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 this.completion.TrySetResult(result);
++#if STAGES
++                if (sample) DrainTrace.Samples[index].Publish = DrainTrace.Now() - phase;
++#endif
+             }
+             catch (Exception) when (cancellationToken.IsCancellationRequested || abort.IsCancellationRequested)
+             {
+@@ -1056,7 +1112,13 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
+             finally
+             {
+                 timeout?.Dispose();
++#if STAGES
++                if (sample) phase = DrainTrace.Now();
++#endif
+                 this.CallerRelay?.Release();
++#if STAGES
++                if (sample) DrainTrace.Samples[index].RelayRelease = DrainTrace.Now() - phase;
++#endif
+             }
+         }
+
+# End of benchmark-only instrumentation.
