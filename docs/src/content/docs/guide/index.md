@@ -4,55 +4,41 @@ title: "Getting Started"
 
 # Getting Started
 
-Welcome to Strategos! This guide walks you through building deterministic, auditable AI agent workflows in .NET. By the end, you will understand how to create workflows that are reliable, testable, and production-ready.
+Start with the declaration that matches the workflow you want to run.
 
-## What You Will Learn
+| When the host runs | Declare | Guide |
+| --- | --- | --- |
+| A Wolverine saga whose steps implement `IWorkflowStep<TState>` | A static `StepPlan<TState>` property on a `[Workflow]` class | [Typed step plans](./typed-step-plans/) |
+| A versioned service with Bifrost jobs, workers and approval gates | A `[Service]` catalog and named node properties connected in `Define` | [Portable workflow routes](./workflow-routes/) |
 
-- **Installation** - Add Strategos packages to your project
-- **Basic Workflows** - Create your first workflow with state and steps
-- **Branching** - Route execution based on conditions
-- **Parallel Execution** - Run independent tasks concurrently
-- **Loops** - Iterate until quality thresholds are met
-- **Approvals** - Pause workflows for human review
-- **Agent Selection** - Choose the best agent for each task
+## A typed workflow
 
-For versioned Bifrost services, see [Declare a service workflow with named routes](./workflow-routes/).
-
-## Prerequisites
-
-Before starting, ensure you have:
-
-- **.NET 10 SDK** or later
-- **PostgreSQL 14+** for workflow persistence
-- Basic familiarity with C# and async/await
-
-## Quick Start
-
-If you prefer to jump straight into code, here is the minimal setup:
+With the order state and its three step classes in scope, this is the complete declaration.
 
 ```csharp
-// 1. Install packages
-// dotnet add package LevelUp.Strategos
-// dotnet add package LevelUp.Strategos.Marten
+using Strategos.Attributes;
+using Strategos.Steps.Declarations;
 
-// 2. Configure services
-services.AddStrategos()
-    .AddMartenPersistence(connectionString);
-
-// 3. Define a workflow
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Finally<SendConfirmation>();
-
-// 4. Start the workflow
-await workflowStarter.StartAsync("process-order", initialState);
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflowDefinition
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
 ```
+
+The generator supplies the `Definition` property and emits the Wolverine saga and messages. To build the typed definition from steps selected at runtime, construct a plan and call `plan.Compile("process-order")`. A generated saga requires a workflow topology known at build time.
 
 ## Guide Contents
 
-Work through these tutorials in order for the best learning experience:
+The first-workflow tutorial introduces the property syntax. The branching, parallel, loop and approval tutorials also illustrate the fluent API for existing applications.
 
 | Tutorial | Description |
 |----------|-------------|

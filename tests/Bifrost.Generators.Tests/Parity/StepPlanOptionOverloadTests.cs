@@ -61,15 +61,16 @@ public sealed class StepPlanOptionOverloadTests
         var fluent = new StepPlanLowerer(model, owner, default).Lower(descriptor, "claims");
         var oracle = owner.Members.OfType<PropertyDeclarationSyntax>().Single(p => p.Identifier.ValueText == "Oracle");
         var rewritten = tree.GetRoot().ReplaceNode(oracle.ExpressionBody!.Expression, SyntaxFactory.ParseExpression(fluent));
-        var generated = tree.WithRootAndOptions(rewritten, tree.Options);
-        var lowered = compilation.ReplaceSyntaxTree(tree, generated).GetSemanticModel(generated);
-        var expected = BoundMethods(model);
-        var actual = BoundMethods(lowered);
+        var generated = StepAnalysisGrammar.Attach(tree.WithRootAndOptions(rewritten, tree.Options));
+        var lowered = compilation.ReplaceSyntaxTree(tree, generated)
+            .GetSemanticModel(generated);
+        var expected = BoundMethods(model, "Strategos.Builders");
+        var actual = BoundMethods(lowered, "BifrostStepAnalysis");
         await Assert.That(actual.SequenceEqual(expected)).IsTrue()
             .Because($"Expected [{string.Join(", ", expected)}], generated [{string.Join(", ", actual)}]");
     }
 
-    private static string[] BoundMethods(SemanticModel model)
+    private static string[] BoundMethods(SemanticModel model, string operationNamespace)
     {
         var errors = model.GetDiagnostics().Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
         if (errors.Length != 0) throw new InvalidOperationException(string.Join("\n", errors.Select(e => e.ToString())));
@@ -77,8 +78,8 @@ public sealed class StepPlanOptionOverloadTests
         var oracle = model.SyntaxTree.GetRoot().DescendantNodes().OfType<PropertyDeclarationSyntax>().Single(p => p.Identifier.Text == "Oracle");
         return oracle.DescendantNodes().OfType<InvocationExpressionSyntax>()
             .Select(call => model.GetSymbolInfo(call).Symbol as IMethodSymbol)
-            .Where(method => method?.ContainingNamespace.ToDisplayString() == "Strategos.Builders")
-            .Select(method => method!.ToDisplayString())
+            .Where(method => method?.ContainingNamespace.ToDisplayString() == operationNamespace)
+            .Select(method => method!.ToDisplayString().Replace(operationNamespace + ".", "", StringComparison.Ordinal))
             .Order(StringComparer.Ordinal).ToArray();
     }
 }

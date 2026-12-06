@@ -44,12 +44,23 @@ This means every decision, every context, and every output is captured as a perm
 - **Debuggability** - Time-travel to any point in workflow execution
 
 ```csharp
-var workflow = Workflow<OrderState>
-    .Create("process-order")
-    .StartWith<ValidateOrder>()
-    .Then<ProcessPayment>()
-    .Then<FulfillOrder>()
-    .Finally<SendConfirmation>();
+using Strategos.Attributes;
+using Strategos.Steps.Declarations;
+
+[Workflow("process-order")]
+public static partial class ProcessOrderWorkflowDefinition
+{
+    public static StepPlan<OrderState> Plan => new()
+    {
+        Steps =
+        [
+            new RunStep<OrderState, ValidateOrder>(),
+            new RunStep<OrderState, ProcessPayment>(),
+            new RunStep<OrderState, FulfillOrder>(),
+            new RunStep<OrderState, SendConfirmation>(),
+        ],
+    };
+}
 ```
 
 The workflow definition is simple and declarative. Behind the scenes, the library captures every state transition, every agent response, and every routing decision as immutable events.
@@ -62,11 +73,11 @@ Rather than reinventing durability primitives, Strategos builds on proven .NET i
 
 **[Marten](https://martendb.io/)** provides event sourcing. Every step completion, branch decision, and approval is captured as an immutable event in PostgreSQL. This enables time-travel debugging and complete audit trails.
 
-**[Roslyn Source Generators](https://learn.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/source-generators-overview)** transform fluent DSL definitions into type-safe artifacts at compile time: phase enums, commands, events, saga handlers, and state reducers. Invalid workflows fail at build time with clear diagnostics, not at runtime with cryptic exceptions.
+**[Roslyn Source Generators](https://learn.microsoft.com/en-us/dotnet/csharp/roslyn-sdk/source-generators-overview)** transform workflow declarations into type-safe artifacts at compile time: phase enums, commands, events, saga handlers, and state reducers. Invalid workflows fail at build time with clear diagnostics, not at runtime with cryptic exceptions.
 
 ## Key Features
 
-- **Fluent DSL** - Intuitive workflow definitions that read like natural language
+- **Property-based C#** - Ordered step plans for Wolverine sagas and named routes for portable services
 - **Compile-time Validation** - Invalid workflows fail at build time, not runtime
 - **Thompson Sampling** - Intelligent agent selection using contextual multi-armed bandits
 - **Confidence Routing** - Automatic escalation to human review for low-confidence decisions

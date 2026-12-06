@@ -30,54 +30,46 @@ public sealed class StepOptions<TState> where TState : class, IWorkflowState
     /// <summary>Lists the context sources in assembly order.</summary>
     public ImmutableArray<StepContextSource<TState>> Context { get; init; }
 
-    internal void Apply(IStepConfiguration<TState> configuration, StepPlanCompiler<TState> compiler)
+    internal StepDefinition Apply(StepDefinition step, StepPlanCompiler<TState> compiler)
     {
-        if (Action is { } action)
-        {
-            configuration.Performs(action);
-        }
-
-        if (RequiredConfidence is { } confidence)
-        {
-            configuration.RequireConfidence(confidence);
-        }
-
+        var configuration = RequiredConfidence is { } confidence
+            ? StepConfigurationDefinition.WithConfidence(confidence)
+            : StepConfigurationDefinition.Empty;
         if (!OnLowConfidence.IsDefault)
         {
-            configuration.OnLowConfidence(path => compiler.Path(OnLowConfidence, path));
+            var path = compiler.Path(OnLowConfidence, StepPathKind.Branch);
+            configuration = configuration.WithLowConfidenceHandler(LowConfidenceHandlerDefinition.Create(path.Steps));
         }
 
-        Compensation?.Apply(configuration);
-
-        if (Retry is { InitialDelay: { } delay } retry)
+        if (Compensation is { } compensation)
         {
-            configuration.WithRetry(retry.MaxAttempts, delay);
+            configuration = configuration.WithCompensation(compensation.Compile());
         }
-        else if (Retry is { } immediate)
+
+        if (Retry is { } retry)
         {
-            configuration.WithRetry(immediate.MaxAttempts);
+            configuration = configuration.WithRetry(retry.InitialDelay is { } delay
+                ? RetryConfiguration.WithExponentialBackoff(retry.MaxAttempts, delay)
+                : RetryConfiguration.Create(retry.MaxAttempts));
         }
 
         if (Timeout is { } timeout)
         {
-            configuration.WithTimeout(timeout);
+            configuration = configuration.WithTimeout(timeout);
         }
 
         if (Validation is { } guard)
         {
-            configuration.ValidateState(guard.Predicate, guard.ErrorMessage);
+            ArgumentNullException.ThrowIfNull(guard.Predicate);
+            configuration = configuration.WithValidation(ValidationDefinition.Create(guard.Predicate.Body.ToString(), guard.ErrorMessage));
         }
 
         if (!Context.IsDefault)
         {
-            configuration.WithContext(context =>
-            {
-                foreach (var source in Context)
-                {
-                    source.Apply(context);
-                }
-            });
+            configuration = configuration.WithContext(new ContextDefinition { Sources = Context.Select(source => source.Compile()).ToArray() });
         }
+
+        return step with { Action = Action, Configuration = configuration };
     }
 }
 
@@ -90,34 +82,19 @@ public abstract class StepCompensation<TState> where TState : class, IWorkflowSt
     /// <summary>Sets the execution timeout.</summary>
     public TimeSpan? Timeout { get; init; }
 
-    internal abstract void Apply(IStepConfiguration<TState> configuration);
+    internal abstract CompensationConfiguration Compile();
 }
 
 /// <summary>Runs a typed compensation step, optionally with an inverse action and a deadline.</summary>
 public sealed class StepCompensation<TState, TStep> : StepCompensation<TState>
     where TState : class, IWorkflowState where TStep : class, IWorkflowStep<TState>
 {
-    internal override void Apply(IStepConfiguration<TState> configuration)
+    internal override CompensationConfiguration Compile()
     {
-        if (InverseAction is { } action)
-        {
-            if (Timeout is { } timeout)
-            {
-                configuration.Compensate<TStep>(action, timeout);
-            }
-            else
-            {
-                configuration.Compensate<TStep>(action);
-            }
-        }
-        else if (Timeout is { } limit)
-        {
-            configuration.Compensate<TStep>(limit);
-        }
-        else
-        {
-            configuration.Compensate<TStep>();
-        }
+        var configuration = InverseAction is { } action
+            ? CompensationConfiguration.Create<TStep>(action)
+            : CompensationConfiguration.Create<TStep>();
+        return Timeout is { } timeout ? configuration.WithTimeout(timeout) : configuration;
     }
 }
 
@@ -144,7 +121,7 @@ public sealed class StepValidation<TState> where TState : class, IWorkflowState
 /// <summary>One source of context for a workflow step.</summary>
 public abstract class StepContextSource<TState> where TState : class, IWorkflowState
 {
-    internal abstract void Apply(IContextBuilder<TState> context);
+    internal abstract ContextSourceDefinition Compile();
 }
 
 /// <summary>Contributes fixed text to the assembled context.</summary>
@@ -153,7 +130,7 @@ public sealed class LiteralContext<TState> : StepContextSource<TState> where TSt
     /// <summary>Provides the text.</summary>
     public required string Text { get; init; }
 
-    internal override void Apply(IContextBuilder<TState> context) => context.FromLiteral(Text);
+    internal override ContextSourceDefinition Compile() => LiteralContextSource.Create(Text);
 }
 
 /// <summary>Projects a typed value from the current state.</summary>
@@ -162,7 +139,11 @@ public sealed class StateContext<TState, TValue> : StepContextSource<TState> whe
     /// <summary>Selects the state value.</summary>
     public required Expression<Func<TState, TValue>> Selector { get; init; }
 
-    internal override void Apply(IContextBuilder<TState> context) => context.FromState(Selector);
+    internal override ContextSourceDefinition Compile()
+    {
+        ArgumentNullException.ThrowIfNull(Selector);
+        return new StateContextSource { PropertyPath = Selector.Body.ToString(), Selector = Selector.Compile(), ValueType = typeof(TValue) };
+    }
 }
 
 /// <summary>Queries a typed collection using a fixed or state-derived query.</summary>
@@ -183,38 +164,35 @@ public sealed class RetrievalContext<TState, TCollection> : StepContextSource<TS
     /// <summary>Lists query filters in application order.</summary>
     public ImmutableArray<RetrievalFilter<TState>> Filters { get; init; } = [];
 
-    internal override void Apply(IContextBuilder<TState> context) => context.FromRetrieval<TCollection>(retrieval =>
+    internal override ContextSourceDefinition Compile()
     {
         if (Query is not null && QueryFrom is not null)
         {
             throw new InvalidOperationException("Use one of Query and QueryFrom for a retrieval source.");
         }
 
-        if (Query is { } query)
+        var retrieval = new RetrievalDefinition
         {
-            retrieval.Query(query);
-        }
-
-        if (QueryFrom is { } factory)
-        {
-            retrieval.Query(factory);
-        }
+            LiteralQuery = Query,
+            QueryFactory = QueryFrom,
+            Filters = Filters.Select(filter => filter.Compile()).ToArray(),
+        };
 
         if (TopK is { } count)
         {
-            retrieval.TopK(count);
+            ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
+            retrieval = retrieval with { TopK = count };
         }
 
         if (MinRelevance is { } threshold)
         {
-            retrieval.MinRelevance(threshold);
+            ArgumentOutOfRangeException.ThrowIfLessThan(threshold, 0m);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(threshold, 1m);
+            retrieval = retrieval with { MinRelevance = threshold };
         }
 
-        foreach (var filter in Filters)
-        {
-            filter.Apply(retrieval);
-        }
-    });
+        return new RetrievalContextSource { CollectionType = typeof(TCollection), Retrieval = retrieval };
+    }
 }
 
 /// <summary>A named filter applied to a retrieval query.</summary>
@@ -223,7 +201,7 @@ public abstract class RetrievalFilter<TState> where TState : class, IWorkflowSta
     /// <summary>Identifies the filter field.</summary>
     public required string Key { get; init; }
 
-    internal abstract void Apply<TCollection>(IRetrievalBuilder<TState, TCollection> retrieval);
+    internal abstract Definitions.RetrievalFilter Compile();
 }
 
 /// <summary>Filters a collection by a fixed value.</summary>
@@ -232,7 +210,7 @@ public sealed class FixedFilter<TState> : RetrievalFilter<TState> where TState :
     /// <summary>Supplies the fixed comparison value.</summary>
     public required object Value { get; init; }
 
-    internal override void Apply<TCollection>(IRetrievalBuilder<TState, TCollection> retrieval) => retrieval.Filter(Key, Value);
+    internal override Definitions.RetrievalFilter Compile() => Definitions.RetrievalFilter.Static(Key, Value);
 }
 
 /// <summary>Filters a collection by a value selected from state.</summary>
@@ -241,5 +219,5 @@ public sealed class StateFilter<TState, TValue> : RetrievalFilter<TState> where 
     /// <summary>Selects the comparison value when the query runs.</summary>
     public required Func<TState, TValue> Selector { get; init; }
 
-    internal override void Apply<TCollection>(IRetrievalBuilder<TState, TCollection> retrieval) => retrieval.Filter(Key, Selector);
+    internal override Definitions.RetrievalFilter Compile() => Definitions.RetrievalFilter.Dynamic(Key, Selector);
 }

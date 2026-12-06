@@ -6,7 +6,7 @@ The package includes the workflow runtime, identity interfaces, and source gener
 
 ## Declare, bind and submit
 
-Declare the job once with `[Service]` and `ServiceBuilder.Job`. The generator emits a versioned handle, such as `Echo.Jobs.EchoV1`, and a compiled service catalog. Register an application `IJobStartPolicy`, the trusted caller in its DI scope, and the handler. This example uses source-generated JSON metadata for the request and result.
+Declare a job as a get-only `Strategos.Services.Routes.Job<TRequest, TResult>` property on a static partial `[Service]` catalog. The generator emits a versioned handle, such as `Echo.Jobs.EchoV1`, and a compiled service catalog. Register an application `IJobStartPolicy`, the trusted caller in its DI scope, and the handler. This example uses source-generated JSON metadata for the request and result.
 
 ```csharp
 builder.Services.AddScoped<EchoHandler>();
@@ -29,6 +29,10 @@ if (started is JobStartResult.Accepted accepted)
 ```
 
 Call `RecoverAsync` with the same handle and delivery key after a lost reply. When status is terminal, `GetResultAsync` returns the typed outcome. Local receipts belong to the process and honor the configured retention limit. `LevelUp.Bifrost.Durable` provides PostgreSQL-backed execution and recovery across restarts.
+
+## Declare a workflow
+
+For a portable workflow, add the workflow type to the catalog with `[IncludesWorkflow]`. Declare nodes as properties and connect them in `Define`. For a typed Wolverine saga, put a static `StepPlan<TState>` property on a partial `[Workflow]` class. Applications using fluent builders can keep their declarations. [Portable workflow routes](https://lvlup-sw.github.io/bifrost/guide/workflow-routes/) · [Typed step plans](https://lvlup-sw.github.io/bifrost/guide/typed-step-plans/)
 
 ## Observe a local pool
 

@@ -1,11 +1,11 @@
 ---
 title: Strategos
-description: Deterministic AI agent workflows for .NET — a fluent DSL for building auditable, reproducible workflows
+description: Deterministic AI agent workflows for .NET — property-based C# declarations for typed and portable workflows
 ---
 
 # Strategos
 
-**Deterministic AI Agent Workflows.** A fluent DSL for building auditable, reproducible AI agent workflows in .NET.
+Declare a typed Wolverine saga or a portable Bifrost job workflow in C#. Start with [typed step plans](/bifrost/guide/typed-step-plans/) or [portable workflow routes](/bifrost/guide/workflow-routes/).
 
 [Get Started](/bifrost/guide/) · [Why Agentic?](/bifrost/learn/)
 

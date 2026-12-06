@@ -28,64 +28,41 @@ public sealed class StepReview<TState, TApprover> : StepPlanNode<TState>
     public ImmutableArray<StepPlanNode<TState>> OnTimeout { get; init; }
 
     /// <summary>Builds an independent approval definition anchored to the supplied step occurrence.</summary>
-    public ApprovalDefinition Compile(string precedingStepId)
-    {
-        var builder = new ApprovalBuilder<TState, TApprover>(precedingStepId);
-        Configure(builder, new StepPlanCompiler<TState>());
-        return builder.Build();
-    }
+    public ApprovalDefinition Compile(string precedingStepId) => Build(precedingStepId, new StepPlanCompiler<TState>());
 
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
     {
-        void ApplyReview(IApprovalBuilder<TState, TApprover> review) => Configure(review, compiler);
-
-        switch (builder)
+        switch (path.Kind)
         {
-            case IWorkflowBuilder<TState> workflow:
-                workflow.AwaitApproval<TApprover>(ApplyReview);
+            case StepPathKind.Workflow:
+                compiler.Graph.Approval(Build(compiler.Graph.Last!.StepId, compiler));
                 break;
-            case IBranchBuilder<TState> branch:
-                branch.AwaitApproval<TApprover>(ApplyReview);
+            case StepPathKind.Branch:
+                var preceding = path.Steps.LastOrDefault()?.StepId ?? $"branch-entry-{Guid.NewGuid():N}";
+                path.Reviews.Add(Build(preceding, compiler));
                 break;
-            case IApprovalEscalationBuilder<TState> escalation:
-                escalation.EscalateTo<TApprover>(ApplyReview);
+            case StepPathKind.Escalation:
+                path.Reviews.Add(Build("escalation-nested", compiler));
                 break;
             default:
-                throw UnsupportedScope(builder);
+                throw UnsupportedScope(path);
         }
     }
 
-    private void Configure(IApprovalBuilder<TState, TApprover> review, StepPlanCompiler<TState> compiler)
+    private ApprovalDefinition Build(string precedingStepId, StepPlanCompiler<TState> compiler)
     {
-        if (Prompt is { } prompt)
-        {
-            review.WithContext(prompt);
-        }
-
-        if (PromptFrom is { } factory)
-        {
-            review.WithContextFrom(factory);
-        }
-
-        if (Timeout is { } timeout)
-        {
-            review.WithTimeout(timeout);
-        }
-
-        foreach (var option in Options)
-        {
-            review.WithOption(option.Id, option.Label, option.Description, option.IsDefault);
-        }
-
+        ArgumentNullException.ThrowIfNull(precedingStepId);
+        var fixedMetadata = new Dictionary<string, object>();
+        var dynamicMetadata = new Dictionary<string, string>();
         foreach (var metadata in Metadata)
         {
-            if (metadata.ValueFrom is { } valueFactory && !metadata.HasValue)
+            if (metadata.ValueFrom is { } factory && !metadata.HasValue)
             {
-                review.WithMetadataFrom(metadata.Key, valueFactory);
+                dynamicMetadata[metadata.Key] = factory.ToString() ?? "state => [dynamic]";
             }
             else if (metadata.HasValue && metadata.ValueFrom is null)
             {
-                review.WithMetadata(metadata.Key, metadata.Value!);
+                fixedMetadata[metadata.Key] = metadata.Value!;
             }
             else
             {
@@ -93,15 +70,21 @@ public sealed class StepReview<TState, TApprover> : StepPlanNode<TState>
             }
         }
 
-        if (!OnTimeout.IsDefault)
+        var configuration = new ApprovalConfiguration
         {
-            review.OnTimeout(path => compiler.Path(OnTimeout, path));
-        }
-
-        if (!OnRejection.IsDefault)
+            StaticContext = Prompt,
+            ContextFactoryExpression = PromptFrom is { } prompt ? prompt.ToString() ?? "state => [dynamic]" : null,
+            Timeout = Timeout ?? ApprovalConfiguration.Default.Timeout,
+            Options = Options.Select(option => new ApprovalOptionDefinition(option.Id, option.Label, option.Description, option.IsDefault)).ToArray(),
+            StaticMetadata = fixedMetadata,
+            DynamicMetadataExpressions = dynamicMetadata,
+        };
+        var approval = ApprovalDefinition.Create(typeof(TApprover), configuration, precedingStepId);
+        return approval with
         {
-            review.OnRejection(path => compiler.Path(OnRejection, path));
-        }
+            EscalationHandler = OnTimeout.IsDefault ? null : compiler.Escalation(OnTimeout),
+            RejectionHandler = OnRejection.IsDefault ? null : compiler.Rejection(OnRejection),
+        };
     }
 }
 

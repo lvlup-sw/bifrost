@@ -3,7 +3,7 @@ title: "Declare a service workflow with named routes"
 description: "Use C# properties to declare a portable service, then connect its nodes with typed routes."
 ---
 
-A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by the existing `ServiceBuilder`, local execution and durable hosts.
+Start a new portable workflow with a property-authored catalog. Existing `ServiceBuilder` catalogs can run alongside migrated catalogs. A property-authored workflow has two parts. The node properties describe the work. One `Define` method connects them. The Bifrost service generator compiles both into the versioned service graph used by the existing `ServiceBuilder`, local execution and durable hosts.
 
 ## Read a repair route
 

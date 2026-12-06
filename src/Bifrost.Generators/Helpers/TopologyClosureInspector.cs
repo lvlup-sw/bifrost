@@ -352,8 +352,7 @@ internal static class TopologyClosureInspector
 
     private static bool IsBuilderCallbackParameter(IParameterSymbol parameter) =>
         parameter.Type is INamedTypeSymbol type
-        && string.Equals(type.ContainingNamespace.ToDisplayString(), BuildersNamespace, StringComparison.Ordinal)
-        && string.Equals(type.ContainingAssembly.Name, "Strategos", StringComparison.Ordinal)
+        && StepAnalysisGrammar.IsOperationType(type, BuildersNamespace)
         && type.OriginalDefinition.Name is
             "IApprovalBuilder"
             or "IApprovalEscalationBuilder"
@@ -407,11 +406,7 @@ internal static class TopologyClosureInspector
                 operation.TargetMethod.ContainingType.OriginalDefinition.Name,
                 "BranchCase",
                 StringComparison.Ordinal)
-            && string.Equals(
-                operation.TargetMethod.ContainingNamespace.ToDisplayString(),
-                DefinitionsNamespace,
-                StringComparison.Ordinal)
-            && string.Equals(operation.TargetMethod.ContainingAssembly.Name, "Strategos", StringComparison.Ordinal);
+            && StepAnalysisGrammar.IsOperationType(operation.TargetMethod.ContainingType, DefinitionsNamespace);
     }
 
     private static void InspectWorkflowChain(
@@ -807,10 +802,7 @@ internal static class TopologyClosureInspector
         if (expression is not InvocationExpressionSyntax invocation
             || context.SemanticModel.GetOperation(invocation, context.CancellationToken) is not IInvocationOperation operation
             || operation.TargetMethod.Name is not ("When" or "Otherwise")
-            || !string.Equals(
-                operation.TargetMethod.ContainingNamespace.ToDisplayString(),
-                DefinitionsNamespace,
-                StringComparison.Ordinal)
+            || !StepAnalysisGrammar.IsOperationType(operation.TargetMethod.ContainingType, DefinitionsNamespace)
             || !string.Equals(
                 operation.TargetMethod.ContainingType.OriginalDefinition.Name,
                 "BranchCase",
@@ -1073,14 +1065,7 @@ internal static class TopologyClosureInspector
         operation = null!;
         if (context.SemanticModel.GetOperation(invocation, context.CancellationToken)
             is not IInvocationOperation candidate
-            || !string.Equals(
-                candidate.TargetMethod.ContainingNamespace.ToDisplayString(),
-                BuildersNamespace,
-                StringComparison.Ordinal)
-            || !string.Equals(
-                candidate.TargetMethod.ContainingAssembly.Name,
-                "Strategos",
-                StringComparison.Ordinal))
+            || !StepAnalysisGrammar.IsOperationType(candidate.TargetMethod.ContainingType, BuildersNamespace))
         {
             return false;
         }

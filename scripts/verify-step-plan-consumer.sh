@@ -2,13 +2,15 @@
 # Build and execute the same external package consumer before and after migration.
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
-packages=$(realpath "${1:?Usage: verify-step-plan-consumer.sh packed-feed [external-package-source]}")
+packages=$(realpath "${1:?Usage: verify-step-plan-consumer.sh packed-feed [external-package-source] [baseline-packed-feed]}")
 external=${2:-https://api.nuget.org/v3/index.json}
+baseline=$(realpath "${3:-$packages}")
 probe=$(mktemp -d)
 trap 'rm -rf "$probe"' EXIT
 
 # Read the identity from the actual archive, and map product packages to this feed exclusively.
-version=$(python3 - "$packages" "$probe/NuGet.Config" "$external" <<'PY'
+write_config() {
+  python3 - "$1" "$2" "$external" <<'PY'
 from pathlib import Path
 import sys
 import xml.etree.ElementTree as ET
@@ -34,20 +36,28 @@ for key, source, pattern in [('product', feed, 'LevelUp.Bifrost*'), ('external',
 ET.ElementTree(config).write(output, encoding='utf-8', xml_declaration=True)
 print(versions[0])
 PY
-)
+}
 cp "$repo/Directory.Packages.props" "$probe/"
-export NUGET_PACKAGES="$probe/packages"
 for style in fluent property; do
   cp -R "$repo/tests/package-consumers/step-migration" "$probe/$style"
   project="$probe/$style/Consumer.csproj"
-  options=("-p:BifrostProbeVersion=$version")
-  if [[ "$style" == fluent ]]; then options+=(-p:DefineConstants=FLUENT); fi
-  dotnet restore "$project" --configfile "$probe/NuGet.Config" "${options[@]}"
+  feed=$packages
+  options=()
+  if [[ "$style" == fluent ]]; then
+    feed=$baseline
+    options+=(-p:DefineConstants=FLUENT)
+  fi
+  # Isolate restores even when both feeds use the same package version.
+  export NUGET_PACKAGES="$probe/packages-$style"
+  config="$probe/$style/NuGet.Config"
+  version=$(write_config "$feed" "$config")
+  options+=("-p:BifrostProbeVersion=$version")
+  dotnet restore "$project" --configfile "$config" "${options[@]}"
   dotnet build "$project" --no-restore -warnaserror -c Release "${options[@]}"
   dotnet "$probe/$style/bin/Release/net10.0/Consumer.dll" > "$probe/$style/contract.json"
 done
 
-python3 - "$probe" <<'PY'
+python3 - "$probe" "$baseline" "$packages" <<'PY'
 import difflib
 import json
 from pathlib import Path
@@ -65,7 +75,12 @@ def contract(style):
     return re.sub(r'(?<=")[0-9a-f]{32}(?=")', replace, json.dumps(document, indent=2, sort_keys=True))
 
 def artifacts(style):
-    return {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
+    files = {p.name: p.read_bytes() for p in (probe/style/'obj/generated').rglob('*.cs')}
+    if sys.argv[2] != sys.argv[3]:
+        # Separate generator builds stamp their own informational version on each type.
+        stamp = re.compile(rb'(?m)^(\s*\[global::System\.CodeDom\.Compiler\.GeneratedCode\("LevelUp\.Strategos", ")[^"\r\n]+("\)\])$')
+        return {name: stamp.sub(rb'\g<1>@version\2', data) for name, data in files.items()}
+    return files
 
 def equal(name, before, after):
     if before != after:

@@ -19,122 +19,18 @@ For a versioned job service, install `LevelUp.Bifrost` from the candidate archiv
 
 Use the same delivery key to recover a receipt after losing a response. Local receipts share the host process lifetime. The configured durable store can recover a receipt after the host restarts.
 
-## Package Options
+## Typed Wolverine workflows
 
-Strategos is distributed as several NuGet packages. Choose the combination that fits your needs:
-
-### Minimal Setup
-
-For basic workflow functionality without persistence:
+Use a .NET 10 project. Add the core package for the step interfaces, property declarations and generator. Generated worker handlers use telemetry from the Agents package. In the host, reference Wolverine and the Marten integration used by the generated saga.
 
 ```bash
-dotnet add package LevelUp.Strategos
+dotnet add package LevelUp.Bifrost
+dotnet add package LevelUp.Bifrost.Agents
+dotnet add package WolverineFx
+dotnet add package WolverineFx.Marten
 ```
 
-This includes the core workflow DSL, step interfaces, and in-memory execution. Suitable for prototyping and testing.
-
-### Standard Setup (Recommended)
-
-For production workflows with durable persistence:
-
-```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Marten
-```
-
-This adds PostgreSQL persistence via [Marten](https://martendb.io/) and [Wolverine](https://wolverinefx.net/), enabling workflows that survive process restarts.
-
-### Full Setup with RAG
-
-For AI agent workflows with retrieval-augmented generation:
-
-```bash
-dotnet add package LevelUp.Strategos
-dotnet add package LevelUp.Strategos.Marten
-dotnet add package LevelUp.Strategos.Agents
-dotnet add package LevelUp.Strategos.RAG
-```
-
-This adds Thompson Sampling agent selection and vector-based document retrieval.
-
-## Dependencies
-
-### Required
-
-- **.NET 10 SDK** - Strategos targets .NET 10
-- **PostgreSQL 14+** - Required for Marten persistence
-
-### Included Automatically
-
-The following packages are pulled in as transitive dependencies:
-
-- **Wolverine** - Message-based workflow orchestration
-- **Marten** - Document database and event sourcing on PostgreSQL
-- **JasperFx** - Core runtime components
-
-## Service Registration
-
-Configure Strategos in your `Program.cs` or startup class.
-
-### Minimal Configuration
-
-```csharp
-var builder = WebApplication.CreateBuilder(args);
-
-// Add workflow services with in-memory execution
-builder.Services.AddStrategos();
-
-var app = builder.Build();
-app.Run();
-```
-
-### Standard Configuration with Persistence
-
-```csharp
-var builder = WebApplication.CreateBuilder(args);
-
-var connectionString = builder.Configuration.GetConnectionString("PostgreSQL");
-
-// Add workflow services with Marten persistence
-builder.Services.AddStrategos()
-    .AddMartenPersistence(connectionString);
-
-// Optional: Configure Wolverine for advanced scenarios
-builder.Host.UseWolverine(opts =>
-{
-    opts.Durability.Mode = DurabilityMode.Solo;
-});
-
-var app = builder.Build();
-app.Run();
-```
-
-### Full Configuration with Agents
-
-```csharp
-var builder = WebApplication.CreateBuilder(args);
-
-var connectionString = builder.Configuration.GetConnectionString("PostgreSQL");
-
-builder.Services.AddStrategos()
-    .AddMartenPersistence(connectionString)
-    .AddAgentSelection(options => options
-        .WithPrior(alpha: 2, beta: 2)
-        .WithCategories(
-            TaskCategory.Analysis,
-            TaskCategory.Coding,
-            TaskCategory.Research));
-
-// Register agents
-builder.Services.AddAgent("analyst", new AgentConfig
-{
-    Name = "Data Analyst",
-    Capabilities = ["data-analysis", "visualization"]
-});
-
-var app = builder.Build();
-app.Run();
-```
+Use versions compatible with your host. The [package-consumer project](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Consumer.csproj) shows the references used in this repository. Its [workflow declarations](https://github.com/lvlup-sw/bifrost/blob/main/tests/package-consumers/step-migration/Workflow.cs) include both property and fluent versions of a claim approval.
 
 ## PostgreSQL Setup
 
@@ -178,123 +74,8 @@ var store = app.Services.GetRequiredService<IDocumentStore>();
 await store.Storage.ApplyAllConfiguredChangesToDatabaseAsync();
 ```
 
-## Verify Installation
+## Verify the declaration
 
-Create a simple workflow to verify your setup works correctly.
+Declare an order workflow using the [first workflow tutorial](../first-workflow/) and run `dotnet build`. The build generates the workflow definition, saga, handlers and commands for the steps in the plan. A durable host also needs message routing, persistence, and registered step dependencies. See the [Wolverine and Marten host fixture](https://github.com/lvlup-sw/bifrost/tree/main/tests/Bifrost.Generators.Behavioral.Tests/Infrastructure) for running examples.
 
-### 1. Define State
-
-```csharp
-[WorkflowState]
-public record HelloState : IWorkflowState
-{
-    public Guid WorkflowId { get; init; }
-    public string Message { get; init; } = string.Empty;
-}
-```
-
-### 2. Create a Step
-
-```csharp
-public class SayHello : IWorkflowStep<HelloState>
-{
-    public Task<StepResult<HelloState>> ExecuteAsync(
-        HelloState state,
-        StepContext context,
-        CancellationToken ct)
-    {
-        var result = state
-            .With(s => s.Message, "Hello, Strategos!")
-            .AsResult();
-
-        return Task.FromResult(result);
-    }
-}
-```
-
-### 3. Define the Workflow
-
-```csharp
-var workflow = Workflow<HelloState>
-    .Create("hello-world")
-    .StartWith<SayHello>();
-```
-
-### 4. Register and Run
-
-```csharp
-// In Program.cs
-builder.Services.AddStrategos()
-    .AddWorkflow<HelloWorldWorkflow>();
-
-// In a controller or service
-public class TestController : ControllerBase
-{
-    private readonly IWorkflowStarter _starter;
-
-    public TestController(IWorkflowStarter starter)
-    {
-        _starter = starter;
-    }
-
-    [HttpPost("test")]
-    public async Task<IActionResult> Test()
-    {
-        var state = new HelloState { WorkflowId = Guid.NewGuid() };
-        await _starter.StartAsync("hello-world", state);
-        return Ok("Workflow started");
-    }
-}
-```
-
-### 5. Verify Output
-
-Start your application and call the test endpoint. Check your logs for:
-
-```plaintext
-info: Strategos[0]
-      Workflow hello-world started with ID: a1b2c3d4-...
-      Executing step: SayHello
-      Step completed: SayHello
-      Workflow hello-world completed
-```
-
-## Troubleshooting
-
-### Common Issues
-
-#### Missing package reference
-
-```plaintext
-error CS0246: The type or namespace name 'IWorkflowState' could not be found
-```
-
-Ensure `Strategos` is referenced and you have `using Strategos;`
-
-#### PostgreSQL connection failed
-
-```plaintext
-Npgsql.NpgsqlException: Failed to connect to host
-```
-
-Verify PostgreSQL is running and the connection string is correct.
-
-#### Schema creation failed
-
-```plaintext
-42501: permission denied for schema public
-```
-
-Grant your database user permission to create tables, or run migrations as a superuser.
-
-## Key Points
-
-- Start with the **minimal setup** for prototyping, add persistence for production
-- **Marten** handles schema management automatically
-- **Wolverine** provides durable message processing
-- Verify installation with a simple hello-world workflow
-- Connection strings go in `appsettings.json`
-
-## Next Steps
-
-Now that you have Strategos installed, continue to [Your First Workflow](./first-workflow) to build a complete order processing example.
+For a portable service with workers, follow the [named routes guide](../workflow-routes/). For a typed Wolverine saga with branches or approvals, continue to [typed step plans](../typed-step-plans/).

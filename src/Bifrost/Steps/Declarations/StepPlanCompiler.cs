@@ -4,42 +4,105 @@ namespace Strategos.Steps.Declarations;
 
 internal interface IRunStep<TState> where TState : class, IWorkflowState
 {
-    void Start(IWorkflowBuilder<TState> builder, StepPlanCompiler<TState> compiler);
+    StepDefinition Build(StepPlanCompiler<TState> compiler);
 
-    WorkflowDefinition<TState> Finish(IWorkflowBuilder<TState> builder, StepPlanCompiler<TState> compiler);
+    string? InstanceName { get; }
+}
+
+internal enum StepPathKind
+{
+    Workflow,
+    Loop,
+    Branch,
+    ForkArm,
+    Failure,
+    Rejection,
+    Escalation,
+}
+
+/// <summary>Holds the definitions produced while visiting one lexical path.</summary>
+internal sealed class StepPlanPath<TState>(StepPathKind kind) where TState : class, IWorkflowState
+{
+    internal StepPathKind Kind { get; } = kind;
+
+    internal List<StepDefinition> Steps { get; } = [];
+
+    internal List<ApprovalDefinition> Reviews { get; } = [];
+
+    internal FailureHandlerDefinition? Failure { get; set; }
+
+    internal bool IsTerminal { get; set; }
+
+    internal bool Rejoins { get; set; }
+
+    // Nested loops and forks belong to their enclosing loop until it is attached to the graph.
+    internal string? LoopId { get; } = kind == StepPathKind.Loop ? Guid.NewGuid().ToString("N") : null;
+
+    internal List<LoopDefinition> Loops { get; } = [];
+
+    internal List<ForkPointDefinition> Forks { get; } = [];
+
+    internal void AddStep(StepDefinition step) => Steps.Add(LoopId is null ? step : step.AsLoopBodyStep(LoopId));
 }
 
 internal sealed class StepPlanCompiler<TState> where TState : class, IWorkflowState
 {
     private readonly HashSet<StepPlanNode<TState>> ancestors = new(ReferenceEqualityComparer.Instance);
 
+    internal TypedWorkflowGraph<TState> Graph { get; private set; } = null!;
+
+    internal string WorkflowName { get; private set; } = string.Empty;
+
     internal WorkflowDefinition<TState> Compile(string name, ImmutableArray<StepPlanNode<TState>> steps)
     {
-        var builder = Workflow<TState>.Create(name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
         if (steps.IsDefaultOrEmpty || steps.Length < 2
             || steps[0] is not IRunStep<TState> start || steps[^1] is not IRunStep<TState> finish)
         {
             throw new InvalidOperationException("Declare an entry and a terminal RunStep.");
         }
 
-        start.Start(builder, this);
+        WorkflowName = name;
+        Graph = new(name);
+        Graph.Start(start.Build(this));
+        var path = new StepPlanPath<TState>(StepPathKind.Workflow);
         for (var index = 1; index < steps.Length - 1; index++)
         {
-            Apply(steps[index], builder);
+            Apply(steps[index], path);
         }
 
-        return finish.Finish(builder, this);
+        if (finish.InstanceName is not null)
+        {
+            throw new InvalidOperationException("The terminal step cannot declare an instance name.");
+        }
+
+        return Graph.Finish(finish.Build(this).AsTerminal());
     }
 
-    internal void Path(ImmutableArray<StepPlanNode<TState>> steps, object builder)
+    internal StepPlanPath<TState> Path(ImmutableArray<StepPlanNode<TState>> steps, StepPathKind kind)
     {
+        var path = new StepPlanPath<TState>(kind);
         foreach (var step in steps)
         {
-            Apply(step, builder);
+            Apply(step, path);
         }
+
+        return path;
     }
 
-    private void Apply(StepPlanNode<TState> step, object builder)
+    internal ApprovalRejectionDefinition Rejection(ImmutableArray<StepPlanNode<TState>> nodes)
+    {
+        var path = Path(nodes, StepPathKind.Rejection);
+        return ApprovalRejectionDefinition.Create(path.Steps, path.IsTerminal);
+    }
+
+    internal ApprovalEscalationDefinition Escalation(ImmutableArray<StepPlanNode<TState>> nodes)
+    {
+        var path = Path(nodes, StepPathKind.Escalation);
+        return ApprovalEscalationDefinition.Create(path.Steps, path.Reviews, path.IsTerminal);
+    }
+
+    private void Apply(StepPlanNode<TState> step, StepPlanPath<TState> path)
     {
         ArgumentNullException.ThrowIfNull(step);
         if (!ancestors.Add(step))
@@ -49,7 +112,7 @@ internal sealed class StepPlanCompiler<TState> where TState : class, IWorkflowSt
 
         try
         {
-            step.Apply(builder, this);
+            step.Apply(path, this);
         }
         finally
         {
@@ -60,77 +123,29 @@ internal sealed class StepPlanCompiler<TState> where TState : class, IWorkflowSt
 
 public sealed partial class RunStep<TState, TStep> : IRunStep<TState>
 {
-    void IRunStep<TState>.Start(IWorkflowBuilder<TState> builder, StepPlanCompiler<TState> compiler)
+    StepDefinition IRunStep<TState>.Build(StepPlanCompiler<TState> compiler) => Build(compiler);
+
+    private StepDefinition Build(StepPlanCompiler<TState> compiler)
     {
-        if (InstanceName is not null && Options is not null)
+        var step = StepDefinition.Create(typeof(TStep), instanceName: InstanceName);
+        return Options?.Apply(step, compiler) ?? step;
+    }
+
+    internal override void Apply(StepPlanPath<TState> path, StepPlanCompiler<TState> compiler)
+    {
+        if (InstanceName is not null && (Options is not null || path.Kind is StepPathKind.Rejection or StepPathKind.Escalation))
         {
-            builder.StartWith<TStep>(InstanceName, options => Options.Apply(options, compiler));
+            throw new InvalidOperationException("This step cannot combine the declared path, instance name and options.");
+        }
+
+        var step = Build(compiler);
+        if (path.Kind == StepPathKind.Workflow)
+        {
+            compiler.Graph.Append(step);
         }
         else
         {
-            Append(builder.StartWith<TStep>, builder.StartWith<TStep>, builder.StartWith<TStep>, compiler);
-        }
-    }
-
-    WorkflowDefinition<TState> IRunStep<TState>.Finish(IWorkflowBuilder<TState> builder, StepPlanCompiler<TState> compiler)
-    {
-        if (InstanceName is not null)
-        {
-            throw new InvalidOperationException("The terminal step cannot declare an instance name.");
-        }
-
-        return Options is null ? builder.Finally<TStep>() : builder.Finally<TStep>(options => Options.Apply(options, compiler));
-    }
-
-    internal override void Apply(object builder, StepPlanCompiler<TState> compiler)
-    {
-        switch (builder)
-        {
-            case IWorkflowBuilder<TState> path:
-                Append(path.Then<TStep>, path.Then<TStep>, path.Then<TStep>, compiler);
-                break;
-            case ILoopBuilder<TState> path:
-                Append(path.Then<TStep>, path.Then<TStep>, path.Then<TStep>, compiler);
-                break;
-            case IBranchBuilder<TState> path:
-                Append(path.Then<TStep>, path.Then<TStep>, path.Then<TStep>, compiler);
-                break;
-            case IForkPathBuilder<TState> path:
-                Append(path.Then<TStep>, path.Then<TStep>, path.Then<TStep>, compiler);
-                break;
-            case IFailureBuilder<TState> path:
-                Append(path.Then<TStep>, path.Then<TStep>, path.Then<TStep>, compiler);
-                break;
-            case IApprovalRejectionBuilder<TState> path:
-                Append(path.Then<TStep>, null, path.Then<TStep>, compiler);
-                break;
-            case IApprovalEscalationBuilder<TState> path:
-                Append(path.Then<TStep>, null, path.Then<TStep>, compiler);
-                break;
-            default:
-                throw UnsupportedScope(builder);
-        }
-    }
-
-    private void Append<TPath>(Func<TPath> plain, Func<string, TPath>? named, Func<Action<IStepConfiguration<TState>>, TPath> configured,
-        StepPlanCompiler<TState> compiler)
-    {
-        if (InstanceName is not null)
-        {
-            if (named is null || Options is not null)
-            {
-                throw new InvalidOperationException("This step cannot combine the declared path, instance name and options.");
-            }
-
-            named(InstanceName);
-        }
-        else if (Options is not null)
-        {
-            configured(options => Options.Apply(options, compiler));
-        }
-        else
-        {
-            plain();
+            path.AddStep(step);
         }
     }
 }
