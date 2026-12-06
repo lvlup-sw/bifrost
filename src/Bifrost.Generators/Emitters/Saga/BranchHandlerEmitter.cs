@@ -155,15 +155,24 @@ internal sealed class BranchHandlerEmitter
             EmitReducedFailureGuard(sb, model, compensationOccurrence, stepName);
         }
 
-        sb.AppendLine($"        logger.LogDebug(");
-        sb.AppendLine($"            \"Branch routing for workflow {{WorkflowId}}, discriminator: {{Discriminator}}\",");
-        sb.AppendLine($"            WorkflowId,");
-        sb.AppendLine($"            {discriminatorAccess});");
+        if (branch.IsMethodDiscriminator)
+        {
+            sb.AppendLine($"        var branchDiscriminator = {discriminatorAccess};");
+            discriminatorAccess = "branchDiscriminator";
+        }
+
+        sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            logger.LogDebug(");
+        sb.AppendLine("                \"Branch routing for workflow {WorkflowId}, discriminator: {Discriminator}\",");
+        sb.AppendLine("                WorkflowId,");
+        sb.AppendLine($"                {discriminatorAccess});");
+        sb.AppendLine("        }");
         sb.AppendLine();
 
         sb.AppendLine($"        // Branch routing based on {branch.DiscriminatorPropertyPath}");
         sb.Append(needsReducedFailureRouting ? "        yield return " : "        return ");
-        EmitSwitchExpression(sb, branch, "        ");
+        EmitSwitchExpression(sb, branch, "        ", branch.IsMethodDiscriminator ? discriminatorAccess : null);
         sb.AppendLine(";");
         if (needsReducedFailureRouting)
         {
@@ -222,11 +231,15 @@ internal sealed class BranchHandlerEmitter
     /// </code>
     /// </para>
     /// </remarks>
-    internal static void EmitSwitchExpression(StringBuilder sb, BranchModel branch, string baseIndent)
+    internal static void EmitSwitchExpression(
+        StringBuilder sb,
+        BranchModel branch,
+        string baseIndent,
+        string? discriminatorOverride = null)
     {
-        var discriminatorAccess = branch.IsMethodDiscriminator
+        var discriminatorAccess = discriminatorOverride ?? (branch.IsMethodDiscriminator
             ? $"{branch.DiscriminatorPropertyPath}(State)"
-            : $"State.{branch.DiscriminatorPropertyPath}";
+            : $"State.{branch.DiscriminatorPropertyPath}");
 
         sb.AppendLine($"{discriminatorAccess} switch");
         sb.AppendLine($"{baseIndent}{{");
@@ -411,11 +424,14 @@ internal sealed class BranchHandlerEmitter
                     PathRoutingKey.ForBranch(branch.BranchId, branchCase.BranchPathPrefix, stepName));
             }
 
-            sb.AppendLine($"        logger.LogDebug(");
-            sb.AppendLine($"            \"Branch path {{BranchPath}} completed for workflow {{WorkflowId}}, rejoining at {{RejoinStep}}\",");
-            sb.AppendLine($"            \"{branchCase.BranchPathPrefix}\",");
-            sb.AppendLine("            WorkflowId,");
-            sb.AppendLine($"            \"{branch.RejoinStepName}\");");
+            sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+            sb.AppendLine("        {");
+            sb.AppendLine("            logger.LogDebug(");
+            sb.AppendLine("                \"Branch path {BranchPath} completed for workflow {WorkflowId}, rejoining at {RejoinStep}\",");
+            sb.AppendLine($"                \"{branchCase.BranchPathPrefix}\",");
+            sb.AppendLine("                WorkflowId,");
+            sb.AppendLine($"                \"{branch.RejoinStepName}\");");
+            sb.AppendLine("        }");
             sb.AppendLine();
 
             sb.AppendLine(needsReducedFailureRouting
@@ -628,11 +644,14 @@ internal sealed class BranchHandlerEmitter
 
         if (routesToRejoin)
         {
-            sb.AppendLine("        logger.LogDebug(");
-            sb.AppendLine("            \"Branch path {BranchPath} completed for workflow {WorkflowId}, rejoining at {RejoinStep}\",");
-            sb.AppendLine($"            \"{branchCase.BranchPathPrefix}\",");
-            sb.AppendLine("            WorkflowId,");
-            sb.AppendLine($"            \"{branch.RejoinStepName}\");");
+            sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
+            sb.AppendLine("        {");
+            sb.AppendLine("            logger.LogDebug(");
+            sb.AppendLine("                \"Branch path {BranchPath} completed for workflow {WorkflowId}, rejoining at {RejoinStep}\",");
+            sb.AppendLine($"                \"{branchCase.BranchPathPrefix}\",");
+            sb.AppendLine("                WorkflowId,");
+            sb.AppendLine($"                \"{branch.RejoinStepName}\");");
+            sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine($"        yield return {StepDispatchBinding.Dispatch($"Start{branch.RejoinStepName}Command")};");
         }
@@ -1085,11 +1104,14 @@ internal sealed class BranchHandlerEmitter
         if (occurrence.SuccessorPhaseName is not null)
         {
             var command = $"Start{occurrence.SuccessorPhaseName}Command";
-            sb.AppendLine($"{indent}logger.LogDebug(");
-            sb.AppendLine($"{indent}    \"Live branch case {{BranchPath}} chaining to {{NextStep}} for workflow {{WorkflowId}}\",");
-            sb.AppendLine($"{indent}    \"{occurrence.Case.BranchPathPrefix}\",");
-            sb.AppendLine($"{indent}    nameof({command}),");
-            sb.AppendLine($"{indent}    WorkflowId);");
+            sb.AppendLine($"{indent}if (logger.IsEnabled(LogLevel.Debug))");
+            sb.AppendLine($"{indent}{{");
+            sb.AppendLine($"{indent}    logger.LogDebug(");
+            sb.AppendLine($"{indent}        \"Live branch case {{BranchPath}} chaining to {{NextStep}} for workflow {{WorkflowId}}\",");
+            sb.AppendLine($"{indent}        \"{occurrence.Case.BranchPathPrefix}\",");
+            sb.AppendLine($"{indent}        nameof({command}),");
+            sb.AppendLine($"{indent}        WorkflowId);");
+            sb.AppendLine($"{indent}}}");
             sb.AppendLine();
             sb.AppendLine($"{indent}yield return {StepDispatchBinding.Dispatch(command)};");
             sb.AppendLine($"{indent}yield break;");
