@@ -1,11 +1,8 @@
-using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
-using Microsoft.Extensions.DependencyInjection;
 using Strategos.Durable.Workflow;
 using Strategos.Execution;
 using Strategos.Services;
 using Wolverine;
-using Wolverine.Postgresql;
 
 namespace Strategos.PrAssurance;
 
@@ -32,15 +29,6 @@ public static class AssuranceCaseHandler
     internal const string Closed = "assurance.repair-closed.v1";
     internal const string Authorized = "assurance.patch-authorized.v1";
 
-    internal static void Register(WolverineOptions options)
-    {
-        Register<ReviewAssessed>(options, Assessed);
-        Register<RepairClosed>(options, Closed);
-        Register<PatchAuthorized>(options, Authorized);
-        options.ListenToPostgresqlQueue("assurance_case").UseDurableInbox();
-        options.Discovery.IncludeType(typeof(AssuranceCaseHandler));
-    }
-
     /// <summary>Records the assessment and its evidence.</summary>
     public static Task Handle(ReviewAssessed message, Envelope envelope, WorkflowTransactions transactions, CancellationToken ct) =>
         RecordAsync(message, Assessed, envelope, transactions, ct);
@@ -52,13 +40,6 @@ public static class AssuranceCaseHandler
     /// <summary>Records the exact candidate authorized for publication.</summary>
     public static Task Handle(PatchAuthorized message, Envelope envelope, WorkflowTransactions transactions, CancellationToken ct) =>
         RecordAsync(message, Authorized, envelope, transactions, ct);
-
-    private static void Register<T>(WolverineOptions options, string schema) where T : class, IWorkflowTerminalMessage
-    {
-        options.Services.AddWorkflowTerminalMessage(schema, 1, AssuranceDefinition.ComponentDigest(schema),
-            (JsonTypeInfo<T>)AssuranceJson.Options.GetTypeInfo(typeof(T)));
-        options.PublishMessage<T>().ToPostgresqlQueue("assurance_case").UseDurableOutbox();
-    }
 
     private static Task RecordAsync(IWorkflowTerminalMessage message, string schema, Envelope envelope, WorkflowTransactions transactions, CancellationToken ct) =>
         transactions.ExecuteAsync(ExecutionTransaction.Resume, message.EmissionId, envelope, async (context, token) =>

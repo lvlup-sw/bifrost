@@ -21,7 +21,7 @@ internal sealed class ReviewGeneration : Services.Routes.WorkflowDefinition<Revi
     };
 
     [Node("done")]
-    public End<ReviewState, ReviewAssessed> Done { get; } = new(AssuranceCaseHandler.Assessed, 1)
+    public End<ReviewState, ReviewAssessed> Done { get; } = new(AssuranceMessages.Assessed)
     {
         Emit = Assess,
     };

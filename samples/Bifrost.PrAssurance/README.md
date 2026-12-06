@@ -32,6 +32,34 @@ The verification also retries each decision with the same ID, tries each gate wi
 
 The public terminal regression suite exercises a winning approval, a durable case handler and a publisher command across process crashes. Its decision record includes the versioned review and repair graphs and the commands to reproduce the proof. [Durable terminal emission](../../docs/adrs/2026-12-06-durable-terminal-emission.md)
 
+## Open a run in Aspire
+
+Use a **dedicated local PostgreSQL database**. The interactive demo migrates that database and runs the coordinator, dispatcher and an isolated worker. It writes real review, approval and emission records. The terminal projection records a publication intent; the demonstration does not publish to GitHub.
+
+Set these environment variables in both terminals.
+
+| Setting | Example or purpose |
+| --- | --- |
+| `STRATEGOS_ASSURANCE_POSTGRES` | Connection string for the sample database |
+| `STRATEGOS_ASSURANCE_TENANT` | `fixture-team` |
+| `STRATEGOS_ASSURANCE_INSTALLATION` | `107` |
+| `STRATEGOS_ASSURANCE_REPOSITORY` | `fixture/notes` |
+| `STRATEGOS_ASSURANCE_VIEWER_PASSWORD` | A locally generated password for the read-only viewer |
+
+Start the AppHost in one terminal and the interactive demonstration in the other.
+
+```sh
+dotnet run --project samples/Bifrost.PrAssurance.AppHost
+
+dotnet run --project samples/Bifrost.PrAssurance -c Release -- --viewer-demo
+```
+
+From the Aspire dashboard open **pr-assurance-viewer → Workflow history**. Sign in as `viewer` with the configured password. The demo prints the pull number and generation in its two run paths. Open **Repair finding** while the terminal is waiting at `authorize-repair`. Enter `approve` at that gate to see the isolated worker attempt and the next gate, `approve-patch`. Enter `approve` again to see the terminal message committed. A `reject` at either prompt closes the repair. **Review generation** shows the preceding review worker and assessment emission for the same pull and generation.
+
+Bookmark the run or save its pull number and generation. Restart the AppHost with the same settings and open that run again. The viewer reads its ordered history from PostgreSQL; it reconnects live streams after the last received sequence. A committed terminal emission records the outbox transaction. The case handler separately verifies and processes delivery. The graph is rendered from compiled transitions when the run's stored digest matches the available definition. Runs created before history capture can have incomplete histories.
+
+The viewer also runs without Aspire via `dotnet run --project samples/Bifrost.PrAssurance -- --viewer`. It listens only on loopback and defaults to port 5088. `STRATEGOS_ASSURANCE_VIEWER_PORT` overrides the port. Grant a deployed viewer's database account read access to the sample's workflow tables. Each viewer instance serves one configured tenant, installation and repository. The executable `--verify` fixture checks live events as the gates advance, restarts the viewer process and compares its persisted entries to the live stream.
+
 ## Run the roles
 
 | Command | Purpose |

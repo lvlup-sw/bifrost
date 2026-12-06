@@ -10,8 +10,11 @@ namespace Bifrost.PackageConsumers;
 internal static class Program
 {
     private static readonly string[] Roles = ["Bifrost", "Bifrost.Client", "Bifrost.Durable", "Bifrost.Agents", "Bifrost.Knowledge", "Bifrost.Mcp", "Bifrost.Testing", "Bifrost.Quartz", "Bifrost.AspNetCore"];
-    private static readonly string[] Pilots = ["OrderExport", "Bifrost.PrAssurance"];
-    private static readonly string[] PilotPackages = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Contracts"];
+    private static readonly Dictionary<string, string[]> PilotReferences = new(StringComparer.Ordinal)
+    {
+        ["OrderExport"] = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable"],
+        ["Bifrost.PrAssurance"] = ["LevelUp.Bifrost", "LevelUp.Bifrost.Durable", "LevelUp.Bifrost.Knowledge"],
+    };
     private static readonly string[] Forbidden =
     [
         "Npgsql", "Marten", "Wolverine", "Quartz", "LevelUp.Bifrost.Durable",
@@ -127,7 +130,7 @@ internal static class Program
 
             if (pilotCommit.Length > 0)
             {
-                foreach (var pilot in Pilots)
+                foreach (var pilot in PilotReferences.Keys)
                 {
                     Check(pilot, Path.Combine(probe, "samples", pilot), packages, pilot: true);
                 }
@@ -182,12 +185,12 @@ internal static class Program
 
         if (pilotCommit.Length > 0)
         {
-            foreach (var package in PilotPackages)
+            foreach (var package in PilotReferences.Values.SelectMany(references => references).Append("LevelUp.Bifrost.Contracts").Distinct())
             {
                 Require(packages[package].Commit == pilotCommit, $"{package} has the wrong pilot commit.");
             }
 
-            foreach (var pilot in Pilots)
+            foreach (var pilot in PilotReferences.Keys)
             {
                 var path = Directory.EnumerateFiles(Path.Combine(probe, "samples", pilot), "*.csproj").Single();
                 var project = XElement.Load(path);
@@ -199,7 +202,7 @@ internal static class Program
                     reference.SetAttributeValue("Version", "[" + Version("Microsoft.Extensions.Hosting") + "]");
                 }
 
-                project.Add(new XElement("ItemGroup", PilotPackages.Take(2).Select(p => Reference(p, packages[p].Version))));
+                project.Add(new XElement("ItemGroup", PilotReferences[pilot].Select(p => Reference(p, packages[p].Version))));
                 project.Save(path);
             }
         }
@@ -260,7 +263,7 @@ internal static class Program
 
         if (pilot)
         {
-            Require(closure.IsSupersetOf(PilotPackages), $"{role} omitted required packages.");
+            Require(closure.IsSupersetOf(PilotReferences[role].Append("LevelUp.Bifrost.Contracts")), $"{role} omitted required packages.");
         }
         else if (role is "Bifrost.Testing" or "Bifrost.Quartz" or "Bifrost.AspNetCore")
         {

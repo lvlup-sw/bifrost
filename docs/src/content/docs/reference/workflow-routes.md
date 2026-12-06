@@ -121,3 +121,48 @@ The coordinator stages the final run, the Marten receipt and the outgoing messag
 The [portable fluent API inventory](../portable-fluent-inventory/) maps the published builder methods to properties and routes and explains how to migrate runtime-composed catalogs.
 
 For a Wolverine saga built from CLR step types, see [Declare a typed Wolverine workflow](../../guide/typed-step-plans/).
+
+### Share a terminal contract with the host
+
+Declare a `MessageContract<T>` as a static get-only auto-property with a direct initializer. Pass that property to `End<TState, T>` and to the coordinator’s terminal route. The generator reads the schema and version from the declaration in the same compilation. A static constructor on the contract’s containing type prevents static verification. Existing `End<TState, T>(schema, version)` declarations continue to work.
+
+```csharp
+internal static class Messages
+{
+    internal static MessageContract<PatchAuthorized> Authorized { get; } =
+        new("assurance.patch-authorized.v1", 1);
+}
+
+// On the workflow declaration:
+[Node("publication-authorized")]
+public End<RepairState, PatchAuthorized> Authorized { get; } =
+    new(Messages.Authorized) { Emit = AuthorizePatch };
+```
+
+The `Strategos.Durable.Hosting` namespace in `LevelUp.Bifrost.Durable` supplies host declarations. Apply a `WolverineRole` to the shared host, or select it inside an existing coordinator or dispatcher role check. `Publish<T>` and `Listener` use the named PostgreSQL queue and opt in to the durable outbox and inbox independently. `TerminalRoutes` always uses a durable outbox. Its declared codecs and reader digests participate in the same coordinator startup checks as a native terminal registration.
+
+```csharp
+internal static PostgresQueue Cases { get; } = new("assurance_case");
+
+internal static WolverineRole Coordinator { get; } = new()
+{
+    Listen = [new(Cases) { DurableInbox = true }],
+    Handlers = [typeof(AssuranceCaseHandler)],
+    TerminalMessages = new(Cases)
+    {
+        Contracts = [TerminalRoute.For(Messages.Authorized)],
+        ReaderDigest = AssuranceDefinition.ComponentDigest,
+        Json = AssuranceJson.Options,
+    },
+};
+
+internal static MartenDefinition Documents { get; } = new("assurance_docs")
+{
+    Include = [DurableWorkflowDocuments.Configure],
+    Documents = [new Document<AssuranceCaseUpdate>(), new Document<PatchPublicationIntent>()],
+};
+```
+
+At startup pass `Documents.Schema` and `Documents.Apply` to `UseStrategosWorkflowPostgresql`. A document uses Marten’s identity conventions. Supply a typed callback such as `new Document<AssuranceCaseUpdate>(doc => doc.Index(update => update.RunId))` when that mapping needs a native refinement. Queue names, listener ownership, store schemas, and mappings are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
+
+See [Durable workflow history](../workflow-history/) to observe approval decisions, isolated worker attempts, and terminal emissions across host restarts.

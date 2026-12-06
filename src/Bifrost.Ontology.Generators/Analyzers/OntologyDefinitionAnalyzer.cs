@@ -165,8 +165,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     {
         if (context.Node is not InvocationExpressionSyntax invocation ||
             invocation.Expression is not MemberAccessExpressionSyntax memberAccess ||
-            memberAccess.Name is not GenericNameSyntax genericName ||
-            genericName.TypeArgumentList.Arguments.Count != 1)
+            memberAccess.Name.Identifier.ValueText is not ("Object" or "TraverseLink"))
         {
             return;
         }
@@ -183,7 +182,7 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
         var typeArgName = typeArg.Name;
         var args = invocation.ArgumentList.Arguments;
 
-        switch (genericName.Identifier.Text)
+        switch (memberAccess.Name.Identifier.ValueText)
         {
             case "Object"
                 when IsOntologyBuilderType(symbol.ContainingType?.Name ?? string.Empty):
@@ -899,7 +898,8 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
     // descriptor name. With a custom descriptor name the two diverge,
     // and a link by CLR type would otherwise lose the registration.
     //
-    // Parse the configure lambda for interface actions
+    // Parse the configure lambda for interface actions. Named object declarations can
+    // live in another partial class file and need that file's semantic model.
     private static void CollectDomainInfo(SyntaxNode body, SemanticModel model, DomainAnalysisInfo info)
     {
         var invocations = body.DescendantNodes().OfType<InvocationExpressionSyntax>();
@@ -931,9 +931,16 @@ public sealed class OntologyDefinitionAnalyzer : DiagnosticAnalyzer
                 }
 
                 var args = invocation.ArgumentList.Arguments;
-                if (args.Count > 0 && args[0].Expression is LambdaExpressionSyntax lambda)
+                var configure = (args.FirstOrDefault(argument => argument.NameColon?.Name.Identifier.ValueText == "configure")
+                    ?? args.LastOrDefault(argument => argument.NameColon is null))?.Expression;
+                var lambda = configure as LambdaExpressionSyntax
+                    ?? Strategos.Analyzers.Proof.OntologyActionCatalog.ResolveObjectProperty(configure, model, default);
+                if (lambda is not null)
                 {
-                    CollectObjectTypeInfo(lambda, model, objectInfo);
+#pragma warning disable RS1030
+                    var objectModel = lambda.SyntaxTree == model.SyntaxTree ? model : model.Compilation.GetSemanticModel(lambda.SyntaxTree);
+#pragma warning restore RS1030
+                    CollectObjectTypeInfo(lambda, objectModel, objectInfo);
                 }
             }
 

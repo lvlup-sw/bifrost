@@ -107,6 +107,12 @@ internal sealed class DurableTerminalMessages(IEnumerable<TerminalMessageCodec> 
         var bytes = JsonSerializer.SerializeToUtf8Bytes(message, codec.Json);
         context.Documents.Insert(new WorkflowEmissionReceipt(id, completion, codec.Schema, codec.Version, codec.Digest,
             Convert.ToHexStringLower(SHA256.HashData(bytes)), Encoding.UTF8.GetString(bytes)));
+        if (context.RecordHistory)
+        {
+            var at = await DurableCoordinator.DatabaseNowAsync(context, ct).ConfigureAwait(false);
+            context.Record(run.Run, "TerminalEmitted", arrival.End, at, id, detail: codec.Schema);
+        }
+
         await context.ObserveWriteAsync("terminal-receipt", ct).ConfigureAwait(false);
         await context.Outbox.SendAsync(message, new DeliveryOptions()).ConfigureAwait(false);
         var envelope = context.Outbox.Outstanding.Single(sent => ReferenceEquals(sent.Message, message));

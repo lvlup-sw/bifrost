@@ -39,13 +39,27 @@ public sealed class WorkflowBindingProofAnalyzerTests
     }
 
     [Test]
-    [Arguments(1)]
-    [Arguments(99)]
-    public async Task StepPlanPreservesBindingProofAndRefutation(int secondRequirement)
+    [Arguments(1, false)]
+    [Arguments(99, false)]
+    [Arguments(1, true)]
+    [Arguments(99, true)]
+    public async Task StepPlanPreservesBindingProofAndRefutation(int secondRequirement, bool usePropertyOntology)
     {
         var fluent = Source("fulfill-order", Action("receive", 0, 1), Action("complete", secondRequirement, 2),
             Performs("receive"), Performs("complete"));
         var source = CSharpSyntaxTree.ParseText(fluent).GetCompilationUnitRoot();
+        if (usePropertyOntology)
+        {
+            var domain = source.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.ClassDeclarationSyntax>()
+                .Single(type => type.Identifier.ValueText == "OrdersOntology");
+            var registration = domain.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.InvocationExpressionSyntax>()
+                .Single(call => call.Expression.ToString() == "builder.Object<Order>");
+            var configure = registration.ArgumentList.Arguments[1].Expression;
+            var property = SyntaxFactory.ParseMemberDeclaration($"public static ObjectType<Order> Orders {{ get; }} = new({configure});")!;
+            source = source.ReplaceNode(domain, domain.ReplaceNode(configure, SyntaxFactory.ParseExpression("Orders.Configure"))
+                .AddMembers(property));
+        }
+
         var definition = source.DescendantNodes().OfType<Microsoft.CodeAnalysis.CSharp.Syntax.PropertyDeclarationSyntax>()
             .Single(property => property.Identifier.ValueText == "Definition");
         const string declaration = """

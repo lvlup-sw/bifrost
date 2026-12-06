@@ -72,6 +72,30 @@ formulas. See [Typed action calculus](/reference/action-calculus/) and the
 
 `Object<T>` / `Interface<T>` stay CLR-generic. The first-class CLR-free path is `ObjectTypeFromDescriptor` / `ApplyDelta` — see [Polyglot Descriptors](/guide/ontology/polyglot-descriptors/).
 
+### Declare a named object as a property
+
+Use a get-only static `ObjectType<T>` to give a domain object a C# name. Its lambda receives the native `IObjectTypeBuilder<T>`, so selectors, keys, links and action contracts use the same types as an inline declaration. In `Define`, pass each property's `Configure` delegate to `builder.Object`. Explicit registration preserves order across files and works without reflection.
+
+```csharp
+public sealed class AssuranceOntology : DomainOntology
+{
+    public override string DomainName => "pr-assurance";
+
+    public static ObjectType<AssuranceCaseUpdate> CaseUpdate { get; } = new(type =>
+    {
+        type.Key(update => update.Id);
+        type.Property(update => update.RunId);
+        type.Property(update => update.Schema);
+        type.Property(update => update.PayloadDigest);
+    });
+
+    protected override void Define(IOntologyBuilder builder) =>
+        builder.Object(CaseUpdate.Configure);
+}
+```
+
+For compile-time checks, initialize the property directly with the typed lambda and keep it immutable. The same domain can also contain ordinary inline registrations. At runtime both forms produce the same frozen ontology graph through `AddOntology`.
+
 ## 2. Register the domain
 
 Call `services.AddOntology(...)` once during DI setup. The extension method instantiates each registered `DomainOntology`, drives its `Define` callback through an internal `OntologyGraphBuilder`, freezes the graph, and registers `IOntologyQuery` along with whichever provider/dispatcher you select.

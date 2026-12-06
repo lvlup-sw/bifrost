@@ -187,8 +187,9 @@ public sealed partial class WorkflowCoordinatorTests
     }
 
     private static Task<Fixture> StartEmissionFixtureAsync(string schema, bool consume = false, ITransactionObserver? observer = null,
-        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false, WorkflowActivation? retained = null, bool incompatibleCodec = false) =>
+        bool route = true, TimeSpan? deadline = null, string? connection = null, bool projection = true, bool spendFirst = false, WorkflowActivation? retained = null, bool incompatibleCodec = false, bool history = false) =>
         Fixture.StartAsync(connectionString: connection, retained: retained, coordinatorArtifact: TerminalEmissionProbe.ArtifactDigest,
+            configureProducer: history ? services => services.AddWorkflowHistory() : null,
             service: CompileEmissionProbe(deadline, spendFirst), providerSchema: schema, transactionObserver: observer,
             configureDocuments: store =>
             {

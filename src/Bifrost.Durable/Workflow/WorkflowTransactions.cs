@@ -31,6 +31,7 @@ public sealed partial class WorkflowTransactions
 
     internal NpgsqlDataSource DataSource => this.dataSource;
     private readonly IDocumentStore documents;
+    private readonly bool recordHistory;
     private readonly IWolverineRuntime runtime;
     private readonly ILogger<WorkflowTransactions> logger;
     private readonly TimeProvider clock;
@@ -61,6 +62,7 @@ public sealed partial class WorkflowTransactions
         this.dataSource = dataSource;
         this.documents = documents;
         this.runtime = runtime;
+        this.recordHistory = runtime.Services.GetService<WorkflowHistoryRecorder>() is not null;
         this.logger = logger;
         this.clock = clock ?? TimeProvider.System;
         this.observer = observer;
@@ -147,9 +149,10 @@ public sealed partial class WorkflowTransactions
         var outbox = new MessageContext(this.runtime);
         await outbox.EnlistInOutboxAsync(new DatabaseEnvelopeTransaction(database, transaction)).ConfigureAwait(false);
         await using var context = new WorkflowTransactionContext(
-            transaction, session, outbox, step, invocationId, this.observer, this.recovery);
+            transaction, session, outbox, step, invocationId, this.observer, this.recovery, this.recordHistory);
 
         T result = await work(context, cancellationToken).ConfigureAwait(false);
+        await context.WriteHistoryAsync(cancellationToken).ConfigureAwait(false);
         await session.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("documents", cancellationToken).ConfigureAwait(false);
         if (incoming is not null)
