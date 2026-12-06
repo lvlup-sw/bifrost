@@ -183,6 +183,25 @@ public sealed class ActionCalculusProofKernelTests
         await Assert.That(inverseAnalysis.Failures[0].Message).Contains("search budget");
     }
 
+    [Test]
+    public async Task AnalyzeAction_SingleComparisonExceedingSearchBudget_ReturnsInvalid()
+    {
+        var oversizedLiteral = new string('z', 4_500_000);
+        var oversizedPrecondition = StringProp("Payload", PredicateComparisonOperator.Equal, oversizedLiteral);
+
+        var action = new ActionDescriptor(Subject, "oversized-single-comparison", "oversized-single-comparison")
+        {
+            Preconditions = [new ActionPrecondition(oversizedPrecondition, "Payload == <oversized>")],
+            Ensures = [],
+            TouchedResources = [],
+        };
+
+        var analysis = ActionCalculus.AnalyzeSequential(EmptyLattice, action);
+
+        await Assert.That(analysis.Status).IsEqualTo(ActionCompositionAnalysisStatus.Invalid);
+        await Assert.That(analysis.Errors[0]).Contains("search budget");
+    }
+
     private static IEnumerable<ActionResource> YieldWithNull(ActionResource first, ActionResource third)
     {
         yield return first;

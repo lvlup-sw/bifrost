@@ -479,7 +479,7 @@ internal static class ActionCalculusProofKernel
                 return new KernelDecision(LogicDecisionKind.Satisfiable, ImmutableArray<KeyValuePair<string, string>>.Empty);
             }
 
-            if (!minimizeWitness)
+            if (!minimizeWitness && nodes[formulaId].Weight <= (MaxSearchCost >> 2))
             {
                 var rootKind = nodes[formulaId].Kind;
                 if (rootKind is NodeKind.Comparison or NodeKind.BooleanAtom
@@ -3228,6 +3228,11 @@ internal static class ActionCalculusProofKernel
                     if (cell < 0)
                     {
                         return LogicTruthValue.Unknown;
+                    }
+
+                    if (Domains.Length == 1)
+                    {
+                        budget.Charge(Domains[0].GetCellKeyWeight(cell) + SearchKeyOverhead);
                     }
 
                     return EvaluateCellComparison(cell, node.NullCellIndex, node.Op, node.TargetCellIndex)
