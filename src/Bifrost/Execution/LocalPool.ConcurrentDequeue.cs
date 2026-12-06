@@ -218,7 +218,7 @@ internal sealed partial class LocalPool
                 {
                     this.lanes.RemoveAt(i);
                 }
-                else if (lane.Count > 0)
+                else
                 {
                     lane.CompactAfterBatchCancel(laneCancelled);
                 }
@@ -337,23 +337,26 @@ internal sealed partial class LocalPool
         // generation must retry against the replacement before committing a claim.
         internal void CompactAfterCancel()
         {
-            if (this.Count == 0 || ++this.cancellations < Math.Max(4_096, this.Count * 4)) return;
+            if (++this.cancellations < Math.Max(256, this.Count)) return;
             this.RebuildQueue();
         }
 
         internal void CompactAfterBatchCancel(int cancelledCount)
         {
             this.cancellations += cancelledCount;
-            if (this.Count == 0 || this.cancellations < Math.Max(4_096, this.Count * 4)) return;
+            if (this.cancellations < Math.Max(256, this.Count)) return;
             this.RebuildQueue();
         }
 
         private void RebuildQueue()
         {
             var replacement = Create(stripes);
-            foreach (var item in this.tickets)
+            if (this.Count > 0)
             {
-                if (item is not null) replacement.Enqueue(item.LaneSlot, item.Rank);
+                foreach (var item in this.tickets)
+                {
+                    if (item is not null) replacement.Enqueue(item.LaneSlot, item.Rank);
+                }
             }
 
             this.Queue = replacement;

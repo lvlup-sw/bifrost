@@ -168,4 +168,75 @@ public sealed partial class LocalExecutionTests
         Task<LocalAdmission<string>> Wait(string tenant, CancellationToken ct = default) =>
             local.DispatchAsync(fixture.First, Request(tenant, "wait", clock), ct).AsTask();
     }
+
+    [Test]
+    public async Task CascadedCapacityWakeupForwardsTokenAcrossConcurrentEpochs()
+    {
+        var clock = new FakeTimeProvider(Start);
+        var fixture = Compile(PoolOrdering.FirstInFirstOut);
+        await using var local = new LocalDispatcher(fixture.Service.Dispatcher, Bind(fixture, Echo), fixture.Service.Digest,
+            Limits(10, 1, 2), clock);
+        local.SetPoolConcurrencyTarget("shared", 0);
+
+        for (int round = 0; round < 32; round++)
+        {
+            using var aHold = new CancellationTokenSource();
+            using var bHold = new CancellationTokenSource();
+            using var cHold = new CancellationTokenSource();
+            using var w1Cancel = new CancellationTokenSource();
+            var aQueued = local.TryDispatch(fixture.First, Request("a", $"a-{round}", clock), aHold.Token);
+            var bQueued = local.TryDispatch(fixture.First, Request("b", $"b-{round}", clock), bHold.Token);
+            var cQueued = local.TryDispatch(fixture.First, Request("c", $"c-{round}", clock), cHold.Token);
+            await Assert.That(aQueued.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            await Assert.That(bQueued.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            await Assert.That(cQueued.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+
+            var w1 = local.DispatchAsync(
+                fixture.First,
+                Request("a", $"wa-{round}", clock),
+                round % 2 == 1 ? w1Cancel.Token : CancellationToken.None).AsTask();
+            var w2 = local.DispatchAsync(fixture.First, Request("b", $"wb-{round}", clock)).AsTask();
+            await Assert.That(w1.IsCompleted || w2.IsCompleted).IsFalse();
+
+            bHold.Cancel();
+            if (round % 2 == 1)
+            {
+                w1Cancel.Cancel();
+            }
+
+            var w3 = local.DispatchAsync(fixture.First, Request("c", $"wc-{round}", clock)).AsTask();
+            cHold.Cancel();
+
+            await AssertCancelledAsync(bQueued);
+            await AssertCancelledAsync(cQueued);
+
+            var w2Admission = await w2.WaitAsync(Timeout);
+            var w3Admission = await w3.WaitAsync(Timeout);
+            await Assert.That(w2Admission.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+            await Assert.That(w3Admission.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+
+            if (round % 2 == 1)
+            {
+                await Assert.That((await w1.WaitAsync(Timeout)).Outcome).IsEqualTo(LocalAdmissionOutcome.Cancelled);
+                aHold.Cancel();
+                await AssertCancelledAsync(aQueued);
+            }
+            else
+            {
+                await Assert.That(w1.IsCompleted).IsFalse();
+                aHold.Cancel();
+                await AssertCancelledAsync(aQueued);
+                var w1Admission = await w1.WaitAsync(Timeout);
+                await Assert.That(w1Admission.Outcome).IsEqualTo(LocalAdmissionOutcome.Accepted);
+                local.SetPoolConcurrencyTarget("shared", 2);
+                await Completion(w1Admission);
+                local.SetPoolConcurrencyTarget("shared", 0);
+            }
+
+            local.SetPoolConcurrencyTarget("shared", 2);
+            await Completion(w2Admission);
+            await Completion(w3Admission);
+            local.SetPoolConcurrencyTarget("shared", 0);
+        }
+    }
 }

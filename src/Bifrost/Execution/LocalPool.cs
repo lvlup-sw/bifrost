@@ -29,7 +29,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         topology.StripeCount == 1 ? 1 :
         Math.Min(
             topology.StripeCount,
-            (int)BitOperations.RoundUpToPowerOf2(4u * (uint)Math.Max(1, Math.Min(limits.Concurrency, limits.FairnessKey?.Concurrency ?? perTenantConcurrency))));
+            (int)BitOperations.RoundUpToPowerOf2(4u * (uint)Math.Clamp(Math.Min(limits.Concurrency, limits.FairnessKey?.Concurrency ?? perTenantConcurrency), 1, 256)));
     private int pending;
     private int blocked;
     private int active;
@@ -109,15 +109,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 {
                     var activeWaiter = currentWaiter!;
                     bool wasWoken = activeWaiter.Woken;
-                    long wokenEpoch = activeWaiter.WokenEpoch;
                     this.RemoveCapacityWaiter(activeWaiter);
-                    activeWaiter.Completion.TrySetResult(0);
+                    activeWaiter.Completion.TrySetResult();
                     var admission = this.AdmitLocked(job, request, fairnessKey, handler, cancellationToken, null, null, payload, waitOnFull: true);
                     if (!IsFull(admission.Outcome))
                     {
                         if (wasWoken && admission.Outcome != LocalAdmissionOutcome.Accepted && !this.stopped && this.pending < limits.Pending)
                         {
-                            this.WakeNextForEpoch(wokenEpoch);
+                            this.WakeNextForEpoch(this.capacityEpoch);
                         }
 
                         --this.waitingProducers;
@@ -127,12 +126,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
                     if (wasWoken && !this.stopped && this.pending < limits.Pending)
                     {
-                        this.WakeNextForEpoch(wokenEpoch);
+                        this.WakeNextForEpoch(this.capacityEpoch);
                     }
 
                     bool stolePoolSlot = wasWoken && admission.Outcome == LocalAdmissionOutcome.PoolFull;
-                    long nextEpoch = wasWoken && !stolePoolSlot ? wokenEpoch : this.capacityEpoch;
-                    currentWaiter = this.EnqueueCapacityWaiter(nextEpoch, head: stolePoolSlot);
+                    currentWaiter = this.EnqueueCapacityWaiter(this.capacityEpoch, head: stolePoolSlot);
                     remaining = request.Deadline - clock.GetUtcNow();
                 }
             }
@@ -144,12 +142,11 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 using (this.EnterPool())
                 {
                     bool wasWoken = currentWaiter.Woken;
-                    long wokenEpoch = currentWaiter.WokenEpoch;
                     this.RemoveCapacityWaiter(currentWaiter);
-                    currentWaiter.Completion.TrySetResult(0);
+                    currentWaiter.Completion.TrySetResult();
                     if (wasWoken && !this.stopped && this.pending < limits.Pending)
                     {
-                        this.WakeNextForEpoch(wokenEpoch);
+                        this.WakeNextForEpoch(this.capacityEpoch);
                     }
 
                     --this.waitingProducers;
@@ -629,9 +626,9 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 return;
             }
 
+            --tenant.Pending;
             --this.pending;
             this.SignalCapacity();
-            --tenant.Pending;
             ExecutionTelemetry.ChangePending(-1);
             this.UpdateTurn(tenant, key);
             this.FinalizeCancelledAttempt(attempt);
@@ -901,7 +898,8 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
     {
         if (this.waiterHead is not null)
         {
-            this.WakeOneCapacityWaiter(++this.capacityEpoch);
+            ++this.capacityEpoch;
+            this.WakeOneCapacityWaiter();
         }
     }
 
@@ -940,37 +938,35 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         waiter.InList = false;
     }
 
-    private void WakeOneCapacityWaiter(long epoch)
+    private void WakeOneCapacityWaiter()
     {
         if (this.waiterHead is not { } head) return;
         this.RemoveCapacityWaiter(head);
         head.Woken = true;
-        head.WokenEpoch = epoch;
-        head.Completion.TrySetResult(epoch);
+        head.Completion.TrySetResult();
     }
 
     private void WakeNextForEpoch(long epoch)
     {
         if (this.waiterHead is { } head && head.EnqueuedEpoch < epoch)
         {
-            this.WakeOneCapacityWaiter(epoch);
+            this.WakeOneCapacityWaiter();
         }
     }
 
     private void WakeAllCapacityWaiters()
     {
-        long epoch = ++this.capacityEpoch;
+        ++this.capacityEpoch;
         while (this.waiterHead is not null)
         {
-            this.WakeOneCapacityWaiter(epoch);
+            this.WakeOneCapacityWaiter();
         }
     }
 
     private sealed class CapacityWaiter(long enqueuedEpoch)
     {
-        internal readonly TaskCompletionSource<long> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal readonly TaskCompletionSource Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal long EnqueuedEpoch = enqueuedEpoch;
-        internal long WokenEpoch;
         internal bool InList;
         internal bool Woken;
         internal CapacityWaiter? Prev;

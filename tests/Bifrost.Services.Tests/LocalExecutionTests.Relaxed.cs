@@ -163,6 +163,53 @@ public sealed partial class LocalExecutionTests
         await Assert.That(error!.Message).Contains("requires a compiled relaxed priority pool");
     }
 
+    [Test]
+    [Arguments(268_435_457)]
+    [Arguments(536_870_912)]
+    [Arguments(int.MaxValue)]
+    public async Task KeyedRelaxedPromotionClampsLargeConcurrencyLimitsWithoutStripeOverflow(int concurrencyLimit)
+    {
+        var clock = new FakeTimeProvider(Start);
+        var service = Service.Create("relaxed-large-limits");
+        static string SelectKey(string input) => input.Split(':')[0];
+        var pool = service.Pool("shared")
+            .OrderBy(PoolOrdering.TenantRotationRelaxedPriority)
+            .PerTenantConcurrency(concurrencyLimit)
+            .FairnessKey("relaxed.key", ValueSchema, SelectKey);
+        var declaration = service.Job("first", 1, ValueSchema, ValueSchema).In(pool).Handler("relaxed.first");
+        var job = TypedJob<string, string>.From(declaration);
+        var graph = ServiceCompiler.Compile(service.Build()).Service!;
+        var worker = new WorkerBindings(graph.Worker, graph.Digest).Bind(job, "relaxed.first", Echo).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            ["shared"] = new(64, 64, concurrencyLimit, TimeSpan.Zero)
+            {
+                RelaxedStripeCount = 16,
+                FairnessKey = new(64, concurrencyLimit),
+            },
+        };
+
+        await using var local = new LocalDispatcher(
+            graph.Dispatcher,
+            worker,
+            graph.Digest,
+            limits,
+            clock,
+            null,
+            null,
+            [LocalFairnessBinding.Create("shared", "relaxed.key", ValueSchema, SelectKey)]);
+        local.SetPoolConcurrencyTarget("shared", 0);
+
+        var admissions = Enumerable.Range(0, 32)
+            .Select(i => local.TryDispatch(job, Request("t", $"hot:{i}", clock)))
+            .ToArray();
+        await Assert.That(admissions.All(a => a.Outcome == LocalAdmissionOutcome.Accepted)).IsTrue();
+
+        local.SetPoolConcurrencyTarget("shared", 4);
+        var results = await Task.WhenAll(admissions.Select(Completion)).WaitAsync(Timeout);
+        await Assert.That(results.Length).IsEqualTo(32);
+    }
+
     private sealed record StripeEntry(string Value, DispatchRank Rank);
 
     private sealed class ScriptedRandom(params int[] choices) : Random
