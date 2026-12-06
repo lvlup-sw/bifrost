@@ -208,7 +208,7 @@ public sealed partial class PostgresAllocator
         AllocationOutcome outcome,
         CancellationToken cancellationToken)
     {
-        ValidateKey(address.Tenant, nameof(address));
+        ValidateKey(address.Tenant, "tenant");
         ValidateId(workId, nameof(workId));
         ValidateCompleteInputs(leaseId, outcome);
         return this.WriteScopedOutcomeAsync(
@@ -245,7 +245,7 @@ public sealed partial class PostgresAllocator
         AllocationDecision decision,
         CancellationToken cancellationToken)
     {
-        ValidateKey(address.Tenant, nameof(address));
+        ValidateKey(address.Tenant, "tenant");
         ValidateId(workId, nameof(workId));
         ValidateDecideInputs(decision);
         return this.WriteScopedOutcomeAsync(

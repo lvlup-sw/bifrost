@@ -327,9 +327,9 @@ public sealed partial class PostgresAllocator
         out string result,
         out string reason)
     {
-        ValidateKey(item.Tenant, nameof(PackCompletions));
-        ValidateId(item.WorkId, nameof(PackCompletions));
-        ValidateId(item.LeaseId, nameof(PackCompletions));
+        ValidateKey(item.Tenant, "completions");
+        ValidateId(item.WorkId, "completions");
+        ValidateId(item.LeaseId, "completions");
         var outcome = item.Outcome;
         ValidateOutcome(outcome);
         if (outcome.Kind is AllocationOutcomeKind.Cancelled or AllocationOutcomeKind.Superseded)

@@ -755,6 +755,95 @@ public sealed class PostgresAllocatorOptimizationTests
         }
     }
 
+    [Test]
+    public async Task BatchCompletionValidationPreservesCompletionsParamNameAcrossAllCollectionTypes()
+    {
+        var validWorkId = Guid.NewGuid();
+        var validLeaseId = Guid.NewGuid();
+        var validOutcome = new AllocationOutcome(AllocationOutcomeKind.Succeeded, ResultReference: "ref-1");
+        var validItem = new AllocationCompletionItem("tenant-valid", validWorkId, validLeaseId, validOutcome);
+
+        AllocationCompletionItem[] invalidItems =
+        [
+            validItem with { Tenant = null! },
+            validItem with { Tenant = "   " },
+            validItem with { Tenant = new string('t', 513) },
+            validItem with { WorkId = Guid.Empty },
+            validItem with { LeaseId = Guid.Empty },
+            validItem with { Outcome = new AllocationOutcome(AllocationOutcomeKind.Cancelled, Reason: "cancelled") },
+            validItem with { Outcome = new AllocationOutcome(AllocationOutcomeKind.Superseded, Reason: "superseded") },
+        ];
+
+        var deadline = new DateTimeOffset(2027, 5, 1, 0, 0, 0, TimeSpan.Zero);
+        var sample = new AllocationRequest("tenant-valid", "scope-1", 1, Guid.NewGuid(), "pool-param", "op-1", "{}", deadline);
+        byte[] fp = SHA256.HashData(Encoding.UTF8.GetBytes(sample.Payload));
+        using var server = new MiniPgResponder(sample, fp);
+        await using var dataSource = server.CreateDataSource();
+        await using var connection = await dataSource.OpenConnectionAsync();
+        var allocator = new PostgresAllocator();
+        var limits = new AllocationLimits(8, 4);
+        var relaxedLimits = new AllocationLimits(8, 4) { RelaxedPriority = new DurableRelaxedPriority(4, 16) };
+        await using var session = await PostgresWorkDispatcher.PreparedBatchSession.CreateAsync(
+            connection,
+            "pool-param",
+            limits,
+            topology: null,
+            TimeSpan.FromMinutes(1),
+            initialCompletionCapacity: 8,
+            CancellationToken.None);
+        await using var shardSession = await PostgresWorkDispatcher.PreparedShardSession.CreateAsync(
+            connection,
+            "pool-param",
+            shardIndex: 0,
+            relaxedLimits,
+            TimeSpan.FromMinutes(1),
+            initialCompletionCapacity: 8,
+            CancellationToken.None);
+        var grantDest = new List<AllocatedWorkGrant>();
+        var shardGrantDest = new List<PostgresWorkDispatcher.ShardedWorkItem>();
+
+        foreach (var bad in invalidItems)
+        {
+            IReadOnlyList<AllocationCompletionItem>[] collections =
+            [
+                new[] { validItem, bad },
+                new List<AllocationCompletionItem> { validItem, bad },
+                new ReadOnlyCompletionList([validItem, bad]),
+            ];
+
+            foreach (var collection in collections)
+            {
+                var packEx = Assert.Throws<ArgumentException>(() =>
+                    PostgresAllocator.PackCompletions(collection, out _, out _, out _, out _, out _, out _));
+                await Assert.That(packEx?.ParamName).IsEqualTo("completions");
+
+                var completeEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await allocator.CompleteBatchAsync(connection, collection, CancellationToken.None));
+                await Assert.That(completeEx?.ParamName).IsEqualTo("completions");
+
+                var handoffEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await allocator.HandoffBatchAsync(connection, collection, "pool-param", 2, limits, TimeSpan.FromMinutes(1), cancellationToken: CancellationToken.None));
+                await Assert.That(handoffEx?.ParamName).IsEqualTo("completions");
+
+                var sessionCompleteEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await session.ExecuteCompleteAsync(collection, CancellationToken.None));
+                await Assert.That(sessionCompleteEx?.ParamName).IsEqualTo("completions");
+
+                var sessionHandoffEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await session.ExecuteHandoffAsync(collection, 2, true, grantDest, CancellationToken.None));
+                await Assert.That(sessionHandoffEx?.ParamName).IsEqualTo("completions");
+
+                var shardCompleteEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await shardSession.ExecuteCompleteAsync(collection, CancellationToken.None));
+                await Assert.That(shardCompleteEx?.ParamName).IsEqualTo("completions");
+
+                var shardHandoffEx = await Assert.ThrowsAsync<ArgumentException>(async () =>
+                    await shardSession.ExecuteHandoffAsync(collection, 2, shardGrantDest, CancellationToken.None));
+                await Assert.That(shardHandoffEx?.ParamName).IsEqualTo("completions");
+            }
+        }
+    }
+
     private static Guid ReferenceDeliveryId(string tenant, string kind, JobKeyV1 job, string deliveryKey) =>
         new(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new { tenant, kind, job.Service, job.Job, job.Version, deliveryKey })).AsSpan(0, 16));
 
@@ -802,6 +891,17 @@ public sealed class PostgresAllocatorOptimizationTests
     {
         public bool Accepts(string schema, string readerDigest, JsonElement result) =>
             schema == Schema && readerDigest == DigestHex && result.ValueKind != JsonValueKind.Undefined;
+    }
+
+    private sealed class ReadOnlyCompletionList(AllocationCompletionItem[] items) : IReadOnlyList<AllocationCompletionItem>
+    {
+        public int Count => items.Length;
+
+        public AllocationCompletionItem this[int index] => items[index];
+
+        public IEnumerator<AllocationCompletionItem> GetEnumerator() => ((IEnumerable<AllocationCompletionItem>)items).GetEnumerator();
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => items.GetEnumerator();
     }
 
     private sealed class MiniPgResponder : IDisposable
