@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 
 namespace Strategos.Ontology.MCP;
@@ -20,6 +21,8 @@ namespace Strategos.Ontology.MCP;
 public sealed record ResponseMeta(
     [property: JsonPropertyName("ontologyVersion")] string OntologyVersion)
 {
+    private static readonly ConditionalWeakTable<OntologyGraph, ResponseMeta> GraphMetaCache = new();
+
     /// <summary>
     /// Hybrid retrieval metadata. <c>null</c> when <c>hybridOptions</c> was not
     /// supplied to <c>OntologyQueryTool.QueryAsync</c>, or when the structural
@@ -37,7 +40,7 @@ public sealed record ResponseMeta(
     public static ResponseMeta ForGraph(OntologyGraph graph)
     {
         ArgumentNullException.ThrowIfNull(graph);
-        return new ResponseMeta(WireFormat(graph.Version));
+        return GraphMetaCache.GetValue(graph, static g => new ResponseMeta(WireFormat(g.Version)));
     }
 
     /// <summary>

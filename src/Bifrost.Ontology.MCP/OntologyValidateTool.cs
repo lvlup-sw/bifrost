@@ -60,8 +60,18 @@ public sealed class OntologyValidateTool
         var patternViolations = _query.DetectPatternViolations(intent.AffectedNodes, intent);
         var coverage = _coverage?.GetCoverage(intent);
 
-        var passed = hard.Count == 0
-            && patternViolations.All(p => p.Severity == ViolationSeverity.Warning);
+        var passed = hard.Count == 0;
+        if (passed)
+        {
+            for (var i = 0; i < patternViolations.Count; i++)
+            {
+                if (patternViolations[i].Severity != ViolationSeverity.Warning)
+                {
+                    passed = false;
+                    break;
+                }
+            }
+        }
 
         return new ValidationVerdict(
             Passed: passed,
@@ -105,7 +115,16 @@ public sealed class OntologyValidateTool
                 action.Subject.ObjectTypeName,
                 facts);
 
-            var report = reports.FirstOrDefault(r => r.Action.Name == action.ActionName);
+            ActionConstraintReport? report = null;
+            for (var r = 0; r < reports.Count; r++)
+            {
+                if (string.Equals(reports[r].Action.Name, action.ActionName, StringComparison.Ordinal))
+                {
+                    report = reports[r];
+                    break;
+                }
+            }
+
             if (report is null)
             {
                 hard.Add(BuildUnknownActionViolation(action));
@@ -158,7 +177,14 @@ public sealed class OntologyValidateTool
         IReadOnlyDictionary<string, object?>? knownProperties,
         IReadOnlyDictionary<string, object?>? actionArguments)
     {
-        var properties = new Dictionary<string, PredicateLiteral>(StringComparer.Ordinal);
+        var knownCount = knownProperties?.Count ?? 0;
+        var argCount = actionArguments?.Count ?? 0;
+        if (knownCount == 0 && argCount == 0)
+        {
+            return ActionFacts.Empty;
+        }
+
+        var properties = new Dictionary<string, PredicateLiteral>(knownCount + argCount, StringComparer.Ordinal);
         AddFacts(properties, knownProperties);
         AddFacts(properties, actionArguments);
         return properties.Count == 0 ? ActionFacts.Empty : new ActionFacts(properties);
@@ -202,10 +228,29 @@ public sealed class OntologyValidateTool
             case bool boolean:
                 literal = PredicateLiteral.Boolean(boolean);
                 return true;
-            case byte or sbyte or short or ushort or int or uint or long or ulong:
-                literal = PredicateLiteral.Integer(BigInteger.Parse(
-                    Convert.ToString(value, CultureInfo.InvariantCulture)!,
-                    CultureInfo.InvariantCulture));
+            case int int32:
+                literal = PredicateLiteral.Integer(new BigInteger(int32));
+                return true;
+            case long int64:
+                literal = PredicateLiteral.Integer(new BigInteger(int64));
+                return true;
+            case uint uint32:
+                literal = PredicateLiteral.Integer(new BigInteger(uint32));
+                return true;
+            case ulong uint64:
+                literal = PredicateLiteral.Integer(new BigInteger(uint64));
+                return true;
+            case short int16:
+                literal = PredicateLiteral.Integer(new BigInteger(int16));
+                return true;
+            case ushort uint16:
+                literal = PredicateLiteral.Integer(new BigInteger(uint16));
+                return true;
+            case byte uint8:
+                literal = PredicateLiteral.Integer(new BigInteger(uint8));
+                return true;
+            case sbyte int8:
+                literal = PredicateLiteral.Integer(new BigInteger(int8));
                 return true;
             case BigInteger integer:
                 literal = PredicateLiteral.Integer(integer);

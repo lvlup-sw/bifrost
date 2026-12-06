@@ -511,6 +511,11 @@ internal sealed class OntologyQueryService : IOntologyQuery
     // Normalize crossHops too — leaving BFS discovery order makes the
     // result vary with seed ordering and graph registration order, which
     // breaks the determinism contract documented on EstimateBlastRadius.
+    private static readonly BlastRadiusOptions DefaultBlastRadiusOptions = new();
+    private static readonly OntologyNodeRef[] EmptyNodeRefs = [];
+    private static readonly CrossDomainHop[] EmptyCrossHops = [];
+    private static readonly PatternViolation[] EmptyPatternViolations = [];
+
     public BlastRadius EstimateBlastRadius(
         IReadOnlyList<OntologyNodeRef> touchedNodes,
         BlastRadiusOptions? options = null)
@@ -519,21 +524,24 @@ internal sealed class OntologyQueryService : IOntologyQuery
 
         if (touchedNodes.Count == 0)
         {
-            return new BlastRadius([], [], [], BlastRadiusScope.Local);
+            return new BlastRadius(EmptyNodeRefs, EmptyNodeRefs, EmptyCrossHops, BlastRadiusScope.Local);
         }
 
-        var opts = options ?? new BlastRadiusOptions();
+        var opts = options ?? DefaultBlastRadiusOptions;
 
-        var directlyAffected = touchedNodes.ToArray();
-        var seen = new HashSet<OntologyNodeRef>(directlyAffected);
-        var frontier = new Queue<(OntologyNodeRef Node, int Depth)>();
-        foreach (var node in directlyAffected)
+        var directlyOrdered = new OntologyNodeRef[touchedNodes.Count];
+        var seen = new HashSet<OntologyNodeRef>(touchedNodes.Count * 2);
+        var frontier = new Queue<(OntologyNodeRef Node, int Depth)>(touchedNodes.Count * 2);
+        for (var i = 0; i < touchedNodes.Count; i++)
         {
+            var node = touchedNodes[i];
+            directlyOrdered[i] = node;
+            seen.Add(node);
             frontier.Enqueue((node, 0));
         }
 
-        var transitivelyAffected = new List<OntologyNodeRef>();
-        var crossHops = new List<CrossDomainHop>();
+        List<OntologyNodeRef>? transitivelyAffected = null;
+        List<CrossDomainHop>? crossHops = null;
 
         while (frontier.Count > 0)
         {
@@ -543,82 +551,77 @@ internal sealed class OntologyQueryService : IOntologyQuery
                 continue;
             }
 
-            foreach (var (neighbor, hop) in ExpandNeighbors(current))
-            {
-                if (!seen.Add(neighbor))
-                {
-                    continue;
-                }
-
-                transitivelyAffected.Add(neighbor);
-                if (hop is not null)
-                {
-                    crossHops.Add(hop);
-                }
-
-                frontier.Enqueue((neighbor, depth + 1));
-            }
+            ExpandNeighborsInto(current, depth + 1, seen, frontier, ref transitivelyAffected, ref crossHops);
         }
 
-        var directlyOrdered = directlyAffected
-            .OrderBy(n => n.Domain, StringComparer.Ordinal)
-            .ThenBy(n => n.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(n => n.Key ?? string.Empty, StringComparer.Ordinal)
-            .ToArray();
+        if (directlyOrdered.Length > 1)
+        {
+            Array.Sort(directlyOrdered, default(NodeRefOrderComparer));
+        }
 
-        var transitivelyOrdered = transitivelyAffected
-            .OrderBy(n => n.Domain, StringComparer.Ordinal)
-            .ThenBy(n => n.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(n => n.Key ?? string.Empty, StringComparer.Ordinal)
-            .ToArray();
+        OntologyNodeRef[] transitivelyOrdered;
+        if (transitivelyAffected is { Count: > 0 })
+        {
+            transitivelyOrdered = transitivelyAffected.ToArray();
+            if (transitivelyOrdered.Length > 1)
+            {
+                Array.Sort(transitivelyOrdered, default(NodeRefOrderComparer));
+            }
+        }
+        else
+        {
+            transitivelyOrdered = EmptyNodeRefs;
+        }
 
-        var crossHopsOrdered = crossHops
-            .OrderBy(h => h.FromDomain, StringComparer.Ordinal)
-            .ThenBy(h => h.ToDomain, StringComparer.Ordinal)
-            .ThenBy(h => h.SourceNode.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(h => h.SourceNode.Key ?? string.Empty, StringComparer.Ordinal)
-            .ThenBy(h => h.TargetNode.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(h => h.TargetNode.Key ?? string.Empty, StringComparer.Ordinal)
-            .ToArray();
+        CrossDomainHop[] crossHopsOrdered;
+        if (crossHops is { Count: > 0 })
+        {
+            crossHopsOrdered = crossHops.ToArray();
+            if (crossHopsOrdered.Length > 1)
+            {
+                Array.Sort(crossHopsOrdered, default(CrossDomainHopOrderComparer));
+            }
+        }
+        else
+        {
+            crossHopsOrdered = EmptyCrossHops;
+        }
 
         var scope = ClassifyScope(directlyOrdered, transitivelyOrdered, crossHopsOrdered);
         return new BlastRadius(directlyOrdered, transitivelyOrdered, crossHopsOrdered, scope);
     }
 
-    // Strict domain-qualified lookup only: a domain-agnostic fallback can
-    // resolve to an object type from a different domain that happens to
-    // share a simple name, corrupting blast-radius traversal across
-    // multi-domain graphs.
-    //
-    // Derivation edges (design §4.6 step 2): for each property on the
-    // current type, every external derivation source is a neighbor.
-    // Local sources stay within the current ObjectType so they don't
-    // produce a node-level neighbor.
-    //
-    // Postcondition edges (design §4.6 step 3): each action's
-    // postconditions that name a TargetTypeName produce an
-    // intra-domain neighbor (cross-domain postcondition propagation
-    // is already covered by the CrossDomainLinks pass below).
-    private IEnumerable<(OntologyNodeRef Neighbor, CrossDomainHop? Hop)> ExpandNeighbors(
-        OntologyNodeRef current)
+    private void ExpandNeighborsInto(
+        OntologyNodeRef current,
+        int nextDepth,
+        HashSet<OntologyNodeRef> seen,
+        Queue<(OntologyNodeRef Node, int Depth)> frontier,
+        ref List<OntologyNodeRef>? transitivelyAffected,
+        ref List<CrossDomainHop>? crossHops)
     {
         var ot = graph.GetObjectType(current.Domain, current.ObjectTypeName);
-
         if (ot is not null)
         {
-            foreach (var link in ot.Links)
+            for (var i = 0; i < ot.Links.Count; i++)
             {
-                yield return (new OntologyNodeRef(ot.DomainName, link.TargetTypeName), null);
+                var neighbor = new OntologyNodeRef(ot.DomainName, ot.Links[i].TargetTypeName);
+                if (seen.Add(neighbor))
+                {
+                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
+                    frontier.Enqueue((neighbor, nextDepth));
+                }
             }
 
-            foreach (var prop in ot.Properties)
+            for (var i = 0; i < ot.Properties.Count; i++)
             {
+                var prop = ot.Properties[i];
                 var sources = prop.TransitiveDerivedFrom.Count > 0
                     ? prop.TransitiveDerivedFrom
                     : prop.DerivedFrom;
 
-                foreach (var src in sources)
+                for (var s = 0; s < sources.Count; s++)
                 {
+                    var src = sources[s];
                     if (src.Kind != DerivationSourceKind.External
                         || src.ExternalDomain is null
                         || src.ExternalObjectType is null)
@@ -627,55 +630,77 @@ internal sealed class OntologyQueryService : IOntologyQuery
                     }
 
                     var derivedNeighbor = new OntologyNodeRef(src.ExternalDomain, src.ExternalObjectType);
-                    var hop = !string.Equals(src.ExternalDomain, current.Domain, StringComparison.Ordinal)
-                        ? new CrossDomainHop(
-                            FromDomain: current.Domain,
-                            ToDomain: src.ExternalDomain,
-                            SourceNode: new OntologyNodeRef(current.Domain, current.ObjectTypeName),
-                            TargetNode: derivedNeighbor)
-                        : null;
-                    yield return (derivedNeighbor, hop);
+                    if (seen.Add(derivedNeighbor))
+                    {
+                        (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(derivedNeighbor);
+                        if (!string.Equals(src.ExternalDomain, current.Domain, StringComparison.Ordinal))
+                        {
+                            (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
+                                FromDomain: current.Domain,
+                                ToDomain: src.ExternalDomain,
+                                SourceNode: new OntologyNodeRef(current.Domain, current.ObjectTypeName),
+                                TargetNode: derivedNeighbor));
+                        }
+
+                        frontier.Enqueue((derivedNeighbor, nextDepth));
+                    }
                 }
             }
 
-            foreach (var action in ot.Actions)
+            for (var i = 0; i < ot.Actions.Count; i++)
             {
-                foreach (var post in action.Postconditions)
+                var posts = ot.Actions[i].Postconditions;
+                for (var p = 0; p < posts.Count; p++)
                 {
-                    if (string.IsNullOrEmpty(post.TargetTypeName))
+                    var targetTypeName = posts[p].TargetTypeName;
+                    if (string.IsNullOrEmpty(targetTypeName))
                     {
                         continue;
                     }
 
-                    yield return (
-                        new OntologyNodeRef(ot.DomainName, post.TargetTypeName),
-                        null);
+                    var neighbor = new OntologyNodeRef(ot.DomainName, targetTypeName);
+                    if (seen.Add(neighbor))
+                    {
+                        (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(neighbor);
+                        frontier.Enqueue((neighbor, nextDepth));
+                    }
                 }
             }
         }
 
-        foreach (var link in graph.CrossDomainLinks)
+        for (var i = 0; i < graph.CrossDomainLinks.Count; i++)
         {
+            var link = graph.CrossDomainLinks[i];
             if (link.SourceDomain == current.Domain
                 && link.SourceObjectType.Name == current.ObjectTypeName)
             {
                 var target = new OntologyNodeRef(link.TargetDomain, link.TargetObjectType.Name);
-                yield return (target, new CrossDomainHop(
-                    FromDomain: link.SourceDomain,
-                    ToDomain: link.TargetDomain,
-                    SourceNode: new OntologyNodeRef(link.SourceDomain, link.SourceObjectType.Name),
-                    TargetNode: target));
+                if (seen.Add(target))
+                {
+                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(target);
+                    (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
+                        FromDomain: link.SourceDomain,
+                        ToDomain: link.TargetDomain,
+                        SourceNode: new OntologyNodeRef(link.SourceDomain, link.SourceObjectType.Name),
+                        TargetNode: target));
+                    frontier.Enqueue((target, nextDepth));
+                }
             }
 
             if (link.TargetDomain == current.Domain
                 && link.TargetObjectType.Name == current.ObjectTypeName)
             {
                 var source = new OntologyNodeRef(link.SourceDomain, link.SourceObjectType.Name);
-                yield return (source, new CrossDomainHop(
-                    FromDomain: link.TargetDomain,
-                    ToDomain: link.SourceDomain,
-                    SourceNode: new OntologyNodeRef(link.TargetDomain, link.TargetObjectType.Name),
-                    TargetNode: source));
+                if (seen.Add(source))
+                {
+                    (transitivelyAffected ??= new List<OntologyNodeRef>()).Add(source);
+                    (crossHops ??= new List<CrossDomainHop>()).Add(new CrossDomainHop(
+                        FromDomain: link.TargetDomain,
+                        ToDomain: link.SourceDomain,
+                        SourceNode: new OntologyNodeRef(link.TargetDomain, link.TargetObjectType.Name),
+                        TargetNode: source));
+                    frontier.Enqueue((source, nextDepth));
+                }
             }
         }
     }
@@ -687,50 +712,202 @@ internal sealed class OntologyQueryService : IOntologyQuery
         ArgumentNullException.ThrowIfNull(affectedNodes);
         ArgumentNullException.ThrowIfNull(intent);
 
-        var collected = new List<PatternViolation>();
-        foreach (var detector in _patternDetectors)
+        List<PatternViolation>? collected = null;
+        for (var i = 0; i < _patternDetectors.Count; i++)
         {
-            collected.AddRange(detector.Detect(graph, intent, affectedNodes));
+            foreach (var violation in _patternDetectors[i].Detect(graph, intent, affectedNodes))
+            {
+                (collected ??= new List<PatternViolation>()).Add(violation);
+            }
         }
 
-        return collected
-            .OrderBy(v => v.PatternName, StringComparer.Ordinal)
-            .ThenBy(v => v.Subject.Domain, StringComparer.Ordinal)
-            .ThenBy(v => v.Subject.ObjectTypeName, StringComparer.Ordinal)
-            .ThenBy(v => v.Subject.Key ?? string.Empty, StringComparer.Ordinal)
-            .ToArray();
+        if (collected is null || collected.Count == 0)
+        {
+            return EmptyPatternViolations;
+        }
+
+        var array = collected.ToArray();
+        if (array.Length > 1)
+        {
+            Array.Sort(array, default(PatternViolationOrderComparer));
+        }
+
+        return array;
     }
 
-    // Classification follows plan §C1 test expectations: a single-seed/single-domain
-    // call is "Local" even when expansion reaches a 2nd type (test 1), but a multi-type
-    // SEED set in one domain is "Domain" (test 2). Cross-domain and Global thresholds
-    // include all affected nodes plus crossHop endpoints to capture the full reach.
     private static BlastRadiusScope ClassifyScope(
-        IReadOnlyList<OntologyNodeRef> directlyAffected,
-        IReadOnlyList<OntologyNodeRef> transitivelyAffected,
-        IReadOnlyList<CrossDomainHop> crossHops)
+        OntologyNodeRef[] directlyAffected,
+        OntologyNodeRef[] transitivelyAffected,
+        CrossDomainHop[] crossHops)
     {
-        var seedDomains = directlyAffected.Select(n => n.Domain).Distinct().Count();
-        var seedTypes = directlyAffected.Select(n => n.ObjectTypeName).Distinct().Count();
-
-        if (crossHops.Count > 0)
+        if (crossHops.Length > 0)
         {
-            var allDomains = directlyAffected.Select(n => n.Domain)
-                .Concat(transitivelyAffected.Select(n => n.Domain))
-                .Concat(crossHops.Select(h => h.FromDomain))
-                .Concat(crossHops.Select(h => h.ToDomain))
-                .Distinct()
-                .Count();
+            var domains = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < directlyAffected.Length; i++)
+            {
+                domains.Add(directlyAffected[i].Domain);
+            }
 
-            return allDomains > 3 ? BlastRadiusScope.Global : BlastRadiusScope.CrossDomain;
+            for (var i = 0; i < transitivelyAffected.Length; i++)
+            {
+                domains.Add(transitivelyAffected[i].Domain);
+            }
+
+            for (var i = 0; i < crossHops.Length; i++)
+            {
+                domains.Add(crossHops[i].FromDomain);
+                domains.Add(crossHops[i].ToDomain);
+            }
+
+            return domains.Count > 3 ? BlastRadiusScope.Global : BlastRadiusScope.CrossDomain;
         }
 
-        if (seedDomains == 1 && seedTypes == 1)
+        if (directlyAffected.Length <= 1)
         {
             return BlastRadiusScope.Local;
         }
 
-        return BlastRadiusScope.Domain;
+        var firstDomain = directlyAffected[0].Domain;
+        var firstType = directlyAffected[0].ObjectTypeName;
+        for (var i = 1; i < directlyAffected.Length; i++)
+        {
+            if (!string.Equals(directlyAffected[i].Domain, firstDomain, StringComparison.Ordinal)
+                || !string.Equals(directlyAffected[i].ObjectTypeName, firstType, StringComparison.Ordinal))
+            {
+                return BlastRadiusScope.Domain;
+            }
+        }
+
+        return BlastRadiusScope.Local;
+    }
+
+    private readonly struct NodeRefOrderComparer : IComparer<OntologyNodeRef>
+    {
+        public int Compare(OntologyNodeRef? x, OntologyNodeRef? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return 0;
+            }
+
+            if (x is null)
+            {
+                return -1;
+            }
+
+            if (y is null)
+            {
+                return 1;
+            }
+
+            var cmp = string.CompareOrdinal(x.Domain, y.Domain);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.ObjectTypeName, y.ObjectTypeName);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            return string.CompareOrdinal(x.Key ?? string.Empty, y.Key ?? string.Empty);
+        }
+    }
+
+    private readonly struct CrossDomainHopOrderComparer : IComparer<CrossDomainHop>
+    {
+        public int Compare(CrossDomainHop? x, CrossDomainHop? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return 0;
+            }
+
+            if (x is null)
+            {
+                return -1;
+            }
+
+            if (y is null)
+            {
+                return 1;
+            }
+
+            var cmp = string.CompareOrdinal(x.FromDomain, y.FromDomain);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.ToDomain, y.ToDomain);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.SourceNode.ObjectTypeName, y.SourceNode.ObjectTypeName);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.SourceNode.Key ?? string.Empty, y.SourceNode.Key ?? string.Empty);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.TargetNode.ObjectTypeName, y.TargetNode.ObjectTypeName);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            return string.CompareOrdinal(x.TargetNode.Key ?? string.Empty, y.TargetNode.Key ?? string.Empty);
+        }
+    }
+
+    private readonly struct PatternViolationOrderComparer : IComparer<PatternViolation>
+    {
+        public int Compare(PatternViolation? x, PatternViolation? y)
+        {
+            if (ReferenceEquals(x, y))
+            {
+                return 0;
+            }
+
+            if (x is null)
+            {
+                return -1;
+            }
+
+            if (y is null)
+            {
+                return 1;
+            }
+
+            var cmp = string.CompareOrdinal(x.PatternName, y.PatternName);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.Subject.Domain, y.Subject.Domain);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            cmp = string.CompareOrdinal(x.Subject.ObjectTypeName, y.Subject.ObjectTypeName);
+            if (cmp != 0)
+            {
+                return cmp;
+            }
+
+            return string.CompareOrdinal(x.Subject.Key ?? string.Empty, y.Subject.Key ?? string.Empty);
+        }
     }
 
     /// <summary>

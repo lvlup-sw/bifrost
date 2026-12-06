@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 
 using Strategos.Ontology.Descriptors;
+using Strategos.Ontology.MCP.Internal;
 using Strategos.Ontology.ObjectSets;
 
 namespace Strategos.Ontology.MCP;
@@ -39,8 +42,11 @@ public sealed class OntologyTraverseTool
     /// </summary>
     public const int RowBudget = 100;
 
+    private static readonly ConditionalWeakTable<OntologyGraph, GraphTraversalCache> TraversalCaches = new();
+
     private readonly OntologyGraph _graph;
     private readonly IObjectSetProvider _objectSetProvider;
+    private readonly GraphTraversalCache _cache;
 
     internal delegate Task<IReadOnlyList<(object Edge, object Target)>> ReadScopedAssociation(
         ObjectTypeDescriptor source, ObjectTypeDescriptor association, AssociationEndpoint origin, AssociationEndpoint destination,
@@ -59,6 +65,7 @@ public sealed class OntologyTraverseTool
         ArgumentNullException.ThrowIfNull(objectSetProvider);
         _graph = graph;
         _objectSetProvider = objectSetProvider;
+        _cache = TraversalCaches.GetValue(graph, static g => new GraphTraversalCache(g));
     }
 
     /// <summary>
@@ -112,14 +119,14 @@ public sealed class OntologyTraverseTool
             return Error(meta, $"object type '{request.ObjectType}' not found in the ontology graph.");
         }
 
-        var link = sourceDescriptor.Links.FirstOrDefault(l => l.Name == request.LinkName);
+        var link = FindLinkByName(sourceDescriptor.Links, request.LinkName);
         if (link is null)
         {
             var available = string.Join(", ", sourceDescriptor.Links.Select(l => l.Name));
             return Error(meta, $"link '{request.LinkName}' is not a valid link on '{request.ObjectType}'. Available links: [{available}].");
         }
 
-        var association = ResolveAssociationDescriptor(link, out var ambiguityError);
+        var association = _cache.ResolveAssociation(link, out var ambiguityError);
         if (ambiguityError is not null)
         {
             return Error(meta, ambiguityError);
@@ -143,10 +150,17 @@ public sealed class OntologyTraverseTool
 
         if (request.EdgeFilter is { Count: > 0 })
         {
-            var unknown = request.EdgeFilter.Keys
-                .Where(k => association.Properties.All(p => p.Name != k))
-                .ToList();
-            if (unknown.Count > 0)
+            var propSet = _cache.GetPropertyNames(association);
+            List<string>? unknown = null;
+            foreach (var key in request.EdgeFilter.Keys)
+            {
+                if (!propSet.Contains(key))
+                {
+                    (unknown ??= new List<string>()).Add(key);
+                }
+            }
+
+            if (unknown is { Count: > 0 })
             {
                 var available = string.Join(", ", association.Properties.Select(p => p.Name));
                 return Error(meta, $"edge attribute(s) [{string.Join(", ", unknown)}] are not defined on association '{association.Name}'. Available: [{available}].");
@@ -169,9 +183,20 @@ public sealed class OntologyTraverseTool
             }
 
             var rows = await scoped.Read(sourceDescriptor, association, sourceRole, farRole, farDescriptor, request, scoped.Offset, ct);
-            var readers = ResolveEdgeAttributeReaders(association);
-            var scopePage = rows.Take(RowBudget).Select(row => new TraversalEndpoint(farDescriptor.Name,
-                ToIdString(farDescriptor.IdAccessor(row.Target))) { EdgeAttributes = ReadEdgeAttributes(row.Edge, readers) }).ToList();
+            var readers = _cache.GetEdgeAttributeReaders(association);
+            var pageCount = Math.Min(rows.Count, RowBudget);
+            var scopePage = new List<TraversalEndpoint>(pageCount);
+            for (var i = 0; i < pageCount; i++)
+            {
+                var row = rows[i];
+                scopePage.Add(new TraversalEndpoint(
+                    farDescriptor.Name,
+                    ToIdString(farDescriptor.IdAccessor(row.Target)))
+                {
+                    EdgeAttributes = ReadEdgeAttributes(row.Edge, readers),
+                });
+            }
+
             var nextOffset = (long)scoped.Offset + RowBudget;
             return ShapePage(meta, scopePage, rows.Count > RowBudget,
                 () => nextOffset <= int.MaxValue ? scoped.Protect((int)nextOffset) : null);
@@ -186,20 +211,21 @@ public sealed class OntologyTraverseTool
         var farResult = await _objectSetProvider.ExecuteAsync<object>(farExpression, ct);
         var edgeResult = await _objectSetProvider.ExecuteAsync<object>(edgeExpression, ct);
 
-        var edgeAttributeReaders = ResolveEdgeAttributeReaders(association);
+        var edgeAttributeReaders = _cache.GetEdgeAttributeReaders(association);
 
-        var endpoints = ProjectEndpoints(
+        var offset = DecodeCursorOffset(request);
+        var legacyNextOffset = (long)offset + RowBudget;
+        var hasMore = farResult.Items.Count > legacyNextOffset;
+        var paged = ProjectPagedEndpoints(
             farResult.Items,
             edgeResult.Items,
             farRole.DescriptorName,
             farDescriptor,
-            edgeAttributeReaders);
+            edgeAttributeReaders,
+            offset,
+            RowBudget);
 
-        var offset = DecodeCursorOffset(request);
-
-        var paged = endpoints.Skip(offset).Take(RowBudget).ToList();
-        var legacyNextOffset = (long)offset + RowBudget;
-        return ShapePage(meta, paged, endpoints.Count > legacyNextOffset,
+        return ShapePage(meta, paged, hasMore,
             () => EncodeCursor(request, legacyNextOffset));
     }
 
@@ -222,6 +248,19 @@ public sealed class OntologyTraverseTool
     private static TraversalResult Error(ResponseMeta meta, string message) =>
         new(meta) { IsError = true, Error = message };
 
+    private static LinkDescriptor? FindLinkByName(IReadOnlyList<LinkDescriptor> links, string linkName)
+    {
+        for (var i = 0; i < links.Count; i++)
+        {
+            if (string.Equals(links[i].Name, linkName, StringComparison.Ordinal))
+            {
+                return links[i];
+            }
+        }
+
+        return null;
+    }
+
     // Domain-agnostic resolution: first descriptor whose name matches.
     private ObjectTypeDescriptor? ResolveDescriptor(string? domain, string name)
     {
@@ -230,7 +269,7 @@ public sealed class OntologyTraverseTool
             return _graph.GetObjectType(domain, name);
         }
 
-        return _graph.ObjectTypes.FirstOrDefault(t => t.Name == name);
+        return _cache.ResolveByBareName(name);
     }
 
     // Candidate associations: those whose endpoints include the link's declared
@@ -256,45 +295,6 @@ public sealed class OntologyTraverseTool
     // a descriptor-only match, and then ONLY if it is unique. A genuinely ambiguous
     // link (same endpoint descriptor, no role disambiguator) fails fast via
     // <paramref name="ambiguityError"/> rather than silently binding the first.
-    private ObjectTypeDescriptor? ResolveAssociationDescriptor(LinkDescriptor link, out string? ambiguityError)
-    {
-        ambiguityError = null;
-
-        var target = _graph.ObjectTypes.FirstOrDefault(t => t.Name == link.TargetTypeName);
-        if (target is { Kind: ObjectKind.Association })
-        {
-            return target;
-        }
-
-        var candidates = _graph.ObjectTypes
-            .Where(t => t.Kind == ObjectKind.Association)
-            .Where(a => a.AssociationEndpoints.Any(e => e.DescriptorName == link.TargetTypeName))
-            .ToList();
-
-        if (candidates.Count <= 1)
-        {
-            return candidates.FirstOrDefault();
-        }
-
-        var byRole = candidates
-            .Where(a => a.AssociationEndpoints.Any(e =>
-                e.DescriptorName == link.TargetTypeName
-                && string.Equals(e.Role, link.Name, StringComparison.Ordinal)))
-            .ToList();
-
-        if (byRole.Count == 1)
-        {
-            return byRole[0];
-        }
-
-        var names = string.Join(", ", (byRole.Count > 1 ? byRole : candidates).Select(a => a.Name));
-        ambiguityError =
-            $"link '{link.Name}' (target '{link.TargetTypeName}') is ambiguous: it matches multiple "
-            + $"reified associations [{names}] and cannot be disambiguated by link name. Traverse via a "
-            + "link whose name matches the intended association endpoint role.";
-        return null;
-    }
-
     // Authoring order: index 0 = source (left), index 1 = destination (right).
     private static AssociationEndpoint? ResolveFarRole(ObjectTypeDescriptor association, TraversalDirection direction)
     {
@@ -426,70 +426,67 @@ public sealed class OntologyTraverseTool
     [RequiresUnreferencedCode("Edge-attribute filtering reflects over the association CLR type's properties.")]
     private static LambdaExpression BuildEdgeFilterPredicate(Type edgeClrType, IReadOnlyDictionary<string, string> filter)
     {
-        var pairs = filter
-            .Select(kvp => (Getter: ResolveGetter(edgeClrType, kvp.Key), kvp.Value))
-            .ToList();
-
-        return Predicate(o => pairs.All(p => p.Getter is not null
-            && string.Equals(ToIdString(p.Getter(o)), p.Value, StringComparison.Ordinal)));
-    }
-
-    // Resolve a property getter once (reflection at predicate-build time, never
-    // per-row). Returns null when the property is absent so the predicate yields no
-    // rows rather than throwing.
-    [RequiresUnreferencedCode("Reflects over the association CLR type to resolve an edge-attribute getter.")]
-    private static Func<object, object?>? ResolveGetter(Type edgeClrType, string propertyName)
-    {
-        var property = edgeClrType.GetProperty(propertyName);
-        return property is null ? null : property.GetValue;
-    }
-
-    // Canonical string form of an id/attribute value for closed-vocabulary equality.
-    internal static string ToIdString(object? value) => value?.ToString() ?? string.Empty;
-
-    // F1: resolve a getter per declared edge-attribute property of the association,
-    // once (reflection at build time, never per row). Reading edge-attribute VALUES
-    // off the association CLR type is permitted — INV-8 governs descriptor IDENTITY
-    // (names), not property reads. Properties that do not resolve are skipped.
-    [RequiresUnreferencedCode("Reflects over the association CLR type to resolve edge-attribute getters.")]
-    private static IReadOnlyList<(string Name, Func<object, object?> Getter)> ResolveEdgeAttributeReaders(
-        ObjectTypeDescriptor association)
-    {
-        var edgeClrType = association.ClrType;
-        if (edgeClrType is null)
+        var pairs = new (Func<object, object?> Getter, string Expected)[filter.Count];
+        var index = 0;
+        foreach (var kvp in filter)
         {
-            return [];
+            pairs[index++] = (ResolveGetter(edgeClrType, kvp.Key), kvp.Value);
         }
 
-        var readers = new List<(string, Func<object, object?>)>(association.Properties.Count);
-        foreach (var property in association.Properties)
+        return Predicate(o =>
         {
-            if (ResolveGetter(edgeClrType, property.Name) is { } getter)
+            for (var i = 0; i < pairs.Length; i++)
             {
-                readers.Add((property.Name, getter));
+                var (getter, expected) = pairs[i];
+                if (!string.Equals(ToIdString(getter(o)), expected, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        });
+    }
+
+    [RequiresUnreferencedCode("Reflects over the association CLR type to resolve an edge-attribute getter.")]
+    private static Func<object, object?> ResolveGetter(Type edgeClrType, string propertyName)
+    {
+        if (edgeClrType != typeof(object))
+        {
+            var clrGetter = CompiledPropertyAccessorCache.GetClrAccessor(edgeClrType, propertyName);
+            if (clrGetter is not null)
+            {
+                return clrGetter;
             }
         }
 
-        return readers;
+        return instance => CompiledPropertyAccessorCache.TryReadValue(instance, propertyName, out var value) ? value : null;
     }
 
-    // F1: project the far endpoints, zipping each with the surviving association
-    // object that produced it (lockstep row order — the edge view and the far
-    // chain both iterate the same GetRelations-ordered, edge-filtered rows). Edge-
-    // attribute VALUES are read off the paired association object via the resolved
-    // getters; an endpoint with no paired association carries an empty attribute map.
-    private static IReadOnlyList<TraversalEndpoint> ProjectEndpoints(
+    // Canonical string form of an id/attribute value for closed-vocabulary equality.
+    internal static string ToIdString(object? value) => value as string ?? value?.ToString() ?? string.Empty;
+
+    private static IReadOnlyList<TraversalEndpoint> ProjectPagedEndpoints(
         IReadOnlyList<object> farItems,
         IReadOnlyList<object> edgeItems,
         string farDescriptorName,
         ObjectTypeDescriptor? farDescriptor,
-        IReadOnlyList<(string Name, Func<object, object?> Getter)> edgeAttributeReaders)
+        (string Name, Func<object, object?> Getter)[] edgeAttributeReaders,
+        int offset,
+        int limit)
     {
-        var endpoints = new List<TraversalEndpoint>(farItems.Count);
-        for (var i = 0; i < farItems.Count; i++)
+        if (offset >= farItems.Count)
+        {
+            return [];
+        }
+
+        var end = Math.Min(farItems.Count, offset + limit);
+        var endpoints = new List<TraversalEndpoint>(end - offset);
+        var accessor = farDescriptor?.IdAccessor;
+        for (var i = offset; i < end; i++)
         {
             var item = farItems[i];
-            var id = farDescriptor?.IdAccessor is { } accessor
+            var id = accessor is not null
                 ? ToIdString(accessor(item))
                 : ToIdString(item);
 
@@ -508,20 +505,165 @@ public sealed class OntologyTraverseTool
 
     private static IReadOnlyDictionary<string, object?> ReadEdgeAttributes(
         object associationObject,
-        IReadOnlyList<(string Name, Func<object, object?> Getter)> readers)
+        (string Name, Func<object, object?> Getter)[] readers)
     {
-        if (readers.Count == 0)
+        if (readers.Length == 0)
         {
             return EmptyEdgeAttributes;
         }
 
-        var attributes = new Dictionary<string, object?>(readers.Count, StringComparer.Ordinal);
-        foreach (var (name, getter) in readers)
+        var attributes = new Dictionary<string, object?>(readers.Length, StringComparer.Ordinal);
+        for (var i = 0; i < readers.Length; i++)
         {
+            var (name, getter) = readers[i];
             attributes[name] = getter(associationObject);
         }
 
         return attributes;
+    }
+
+    private sealed class GraphTraversalCache
+    {
+        private readonly Dictionary<string, ObjectTypeDescriptor> _firstByName;
+        private readonly List<ObjectTypeDescriptor> _associations;
+        private readonly ConcurrentDictionary<LinkDescriptor, (ObjectTypeDescriptor? Association, string? AmbiguityError)> _resolvedAssociations = new(ReferenceEqualityComparer.Instance);
+        private readonly ConcurrentDictionary<ObjectTypeDescriptor, HashSet<string>> _associationPropertySets = new(ReferenceEqualityComparer.Instance);
+        private readonly ConcurrentDictionary<ObjectTypeDescriptor, (string Name, Func<object, object?> Getter)[]> _edgeReaders = new(ReferenceEqualityComparer.Instance);
+
+        internal GraphTraversalCache(OntologyGraph graph)
+        {
+            _firstByName = new Dictionary<string, ObjectTypeDescriptor>(graph.ObjectTypes.Count, StringComparer.Ordinal);
+            _associations = new List<ObjectTypeDescriptor>();
+            for (var i = 0; i < graph.ObjectTypes.Count; i++)
+            {
+                var ot = graph.ObjectTypes[i];
+                _firstByName.TryAdd(ot.Name, ot);
+                if (ot.Kind == ObjectKind.Association)
+                {
+                    _associations.Add(ot);
+                }
+            }
+        }
+
+        internal ObjectTypeDescriptor? ResolveByBareName(string name) =>
+            _firstByName.GetValueOrDefault(name);
+
+        internal HashSet<string> GetPropertyNames(ObjectTypeDescriptor association) =>
+            _associationPropertySets.GetOrAdd(association, static assoc =>
+            {
+                var set = new HashSet<string>(assoc.Properties.Count, StringComparer.Ordinal);
+                for (var i = 0; i < assoc.Properties.Count; i++)
+                {
+                    set.Add(assoc.Properties[i].Name);
+                }
+
+                return set;
+            });
+
+        [RequiresUnreferencedCode("Reflects over the association CLR type to resolve edge-attribute getters.")]
+        internal (string Name, Func<object, object?> Getter)[] GetEdgeAttributeReaders(ObjectTypeDescriptor association) =>
+            _edgeReaders.GetOrAdd(association, static assoc =>
+            {
+                if (assoc.Properties.Count == 0)
+                {
+                    return [];
+                }
+
+                var edgeClrType = assoc.ClrType;
+                if (edgeClrType is null)
+                {
+                    var polyglotReaders = new (string Name, Func<object, object?> Getter)[assoc.Properties.Count];
+                    for (var i = 0; i < assoc.Properties.Count; i++)
+                    {
+                        var propName = assoc.Properties[i].Name;
+                        polyglotReaders[i] = (propName, instance => CompiledPropertyAccessorCache.TryReadValue(instance, propName, out var val) ? val : null);
+                    }
+
+                    return polyglotReaders;
+                }
+
+                var readers = new List<(string, Func<object, object?>)>(assoc.Properties.Count);
+                for (var i = 0; i < assoc.Properties.Count; i++)
+                {
+                    var propName = assoc.Properties[i].Name;
+                    var clrGetter = CompiledPropertyAccessorCache.GetClrAccessor(edgeClrType, propName);
+                    if (clrGetter is not null)
+                    {
+                        readers.Add((propName, clrGetter));
+                    }
+                }
+
+                return readers.ToArray();
+            });
+
+        internal ObjectTypeDescriptor? ResolveAssociation(LinkDescriptor link, out string? ambiguityError)
+        {
+            var (association, error) = _resolvedAssociations.GetOrAdd(link, ResolveAssociationCore);
+            ambiguityError = error;
+            return association;
+        }
+
+        private (ObjectTypeDescriptor? Association, string? AmbiguityError) ResolveAssociationCore(LinkDescriptor link)
+        {
+            if (_firstByName.TryGetValue(link.TargetTypeName, out var target)
+                && target.Kind == ObjectKind.Association)
+            {
+                return (target, null);
+            }
+
+            List<ObjectTypeDescriptor>? candidates = null;
+            for (var i = 0; i < _associations.Count; i++)
+            {
+                var assoc = _associations[i];
+                for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+                {
+                    if (string.Equals(assoc.AssociationEndpoints[e].DescriptorName, link.TargetTypeName, StringComparison.Ordinal))
+                    {
+                        (candidates ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
+                        break;
+                    }
+                }
+            }
+
+            if (candidates is null || candidates.Count == 0)
+            {
+                return (null, null);
+            }
+
+            if (candidates.Count == 1)
+            {
+                return (candidates[0], null);
+            }
+
+            List<ObjectTypeDescriptor>? byRole = null;
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                var assoc = candidates[i];
+                for (var e = 0; e < assoc.AssociationEndpoints.Count; e++)
+                {
+                    var ep = assoc.AssociationEndpoints[e];
+                    if (string.Equals(ep.DescriptorName, link.TargetTypeName, StringComparison.Ordinal)
+                        && string.Equals(ep.Role, link.Name, StringComparison.Ordinal))
+                    {
+                        (byRole ??= new List<ObjectTypeDescriptor>(2)).Add(assoc);
+                        break;
+                    }
+                }
+            }
+
+            if (byRole is { Count: 1 })
+            {
+                return (byRole[0], null);
+            }
+
+            var conflictSet = byRole is { Count: > 1 } ? byRole : candidates;
+            var names = string.Join(", ", conflictSet.Select(static a => a.Name));
+            var error =
+                $"link '{link.Name}' (target '{link.TargetTypeName}') is ambiguous: it matches multiple "
+                + $"reified associations [{names}] and cannot be disambiguated by link name. Traverse via a "
+                + "link whose name matches the intended association endpoint role.";
+            return (null, error);
+        }
     }
 
     // Opaque cursor: an offset into the far-endpoint set, encoded so the agent

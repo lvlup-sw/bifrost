@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Text;
 
 using Strategos.Ontology.Descriptors;
@@ -12,6 +13,7 @@ namespace Strategos.Ontology.MCP;
 /// </summary>
 public sealed class OntologyToolDiscovery
 {
+    private static readonly ConditionalWeakTable<OntologyGraph, IReadOnlyList<OntologyToolDescriptor>> DiscoveredToolsCache = new();
     private readonly OntologyGraph _graph;
 
     public OntologyToolDiscovery(OntologyGraph graph)
@@ -29,12 +31,37 @@ public sealed class OntologyToolDiscovery
     /// </remarks>
     [RequiresUnreferencedCode("OutputSchema generation reflects over result-record types; not safe under trimming.")]
     [RequiresDynamicCode("OutputSchema generation may require runtime code generation.")]
-    public IReadOnlyList<OntologyToolDescriptor> Discover()
+    public IReadOnlyList<OntologyToolDescriptor> Discover() =>
+        DiscoveredToolsCache.GetValue(_graph, BuildDescriptorsForGraph);
+
+    [RequiresUnreferencedCode("OutputSchema generation reflects over result-record types; not safe under trimming.")]
+    [RequiresDynamicCode("OutputSchema generation may require runtime code generation.")]
+    private static IReadOnlyList<OntologyToolDescriptor> BuildDescriptorsForGraph(OntologyGraph graph)
     {
-        var domainNames = string.Join(", ", _graph.Domains.Select(d => d.DomainName));
-        var objectTypeCount = _graph.ObjectTypes.Count;
-        var constraintSummaries = BuildConstraintSummaries();
-        var actionSemantics = BuildActionSemantics();
+        var domainCount = graph.Domains.Count;
+        string domainNames;
+        if (domainCount == 0)
+        {
+            domainNames = string.Empty;
+        }
+        else if (domainCount == 1)
+        {
+            domainNames = graph.Domains[0].DomainName;
+        }
+        else
+        {
+            var names = new string[domainCount];
+            for (var i = 0; i < domainCount; i++)
+            {
+                names[i] = graph.Domains[i].DomainName;
+            }
+
+            domainNames = string.Join(", ", names);
+        }
+
+        var objectTypeCount = graph.ObjectTypes.Count;
+        var constraintSummaries = BuildConstraintSummaries(graph);
+        var actionSemantics = BuildActionSemantics(graph);
 
         return
         [
@@ -119,27 +146,37 @@ public sealed class OntologyToolDiscovery
                 OpenWorldHint: false),
         };
 
-    private IReadOnlyList<ActionConstraintSummary> BuildConstraintSummaries()
+    private static IReadOnlyList<ActionConstraintSummary> BuildConstraintSummaries(OntologyGraph graph)
     {
         var summaries = new List<ActionConstraintSummary>();
 
-        foreach (var objectType in _graph.ObjectTypes)
+        foreach (var objectType in graph.ObjectTypes)
         {
             foreach (var action in objectType.Actions)
             {
-                if (action.Preconditions.Count == 0)
+                var preCount = action.Preconditions.Count;
+                if (preCount == 0)
                 {
                     continue;
                 }
 
-                var hardCount = action.Preconditions
-                    .Count(p => p.Strength == ConstraintStrength.Hard);
-                var softCount = action.Preconditions
-                    .Count(p => p.Strength == ConstraintStrength.Soft);
-                var descriptions = action.Preconditions
-                    .Select(p => p.Description)
-                    .ToList()
-                    .AsReadOnly();
+                var hardCount = 0;
+                var softCount = 0;
+                var descriptions = new string[preCount];
+                for (var i = 0; i < preCount; i++)
+                {
+                    var pre = action.Preconditions[i];
+                    if (pre.Strength == ConstraintStrength.Hard)
+                    {
+                        hardCount++;
+                    }
+                    else if (pre.Strength == ConstraintStrength.Soft)
+                    {
+                        softCount++;
+                    }
+
+                    descriptions[i] = pre.Description;
+                }
 
                 summaries.Add(new ActionConstraintSummary(
                     objectType.Name,
@@ -153,10 +190,39 @@ public sealed class OntologyToolDiscovery
         return summaries.AsReadOnly();
     }
 
-    private IReadOnlyList<ActionSemanticSummary> BuildActionSemantics() =>
-        _graph.ObjectTypes
-            .SelectMany(objectType => objectType.Actions.Select(action =>
-                new ActionSemanticSummary(
+    private static IReadOnlyList<ActionSemanticSummary> BuildActionSemantics(OntologyGraph graph)
+    {
+        var totalActions = 0;
+        for (var i = 0; i < graph.ObjectTypes.Count; i++)
+        {
+            totalActions += graph.ObjectTypes[i].Actions.Count;
+        }
+
+        if (totalActions == 0)
+        {
+            return [];
+        }
+
+        var semantics = new List<ActionSemanticSummary>(totalActions);
+        for (var i = 0; i < graph.ObjectTypes.Count; i++)
+        {
+            var objectType = graph.ObjectTypes[i];
+            for (var j = 0; j < objectType.Actions.Count; j++)
+            {
+                var action = objectType.Actions[j];
+                var requiresBuilder = ImmutableArray.CreateBuilder<ActionRequirementV1>(action.Preconditions.Count);
+                for (var p = 0; p < action.Preconditions.Count; p++)
+                {
+                    requiresBuilder.Add(ActionPredicateContractProjection.Requirement(action.Preconditions[p]));
+                }
+
+                var ensuresBuilder = ImmutableArray.CreateBuilder<ActionGuaranteeV1>(action.Ensures.Count);
+                for (var e = 0; e < action.Ensures.Count; e++)
+                {
+                    ensuresBuilder.Add(ActionPredicateContractProjection.Guarantee(action.Ensures[e]));
+                }
+
+                semantics.Add(new ActionSemanticSummary(
                     objectType.DomainName,
                     objectType.Name,
                     action.Name,
@@ -172,15 +238,14 @@ public sealed class OntologyToolDiscovery
                     action.TouchedResources,
                     action.CompensatingActionName)
                 {
-                    Requires = action.Preconditions
-                        .Select(ActionPredicateContractProjection.Requirement)
-                        .ToImmutableArray(),
-                    Ensures = action.Ensures
-                        .Select(ActionPredicateContractProjection.Guarantee)
-                        .ToImmutableArray(),
-                }))
-            .ToList()
-            .AsReadOnly();
+                    Requires = requiresBuilder.MoveToImmutable(),
+                    Ensures = ensuresBuilder.MoveToImmutable(),
+                });
+            }
+        }
+
+        return semantics.AsReadOnly();
+    }
 
     private static string BuildExploreDescription(string domainNames, int objectTypeCount)
     {

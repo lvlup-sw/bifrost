@@ -151,97 +151,113 @@ public sealed class OntologyGraphBuilder
     public OntologyGraph Build(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var domains = new List<DomainDescriptor>();
-        var allObjectTypes = new List<ObjectTypeDescriptor>();
-        var allInterfaces = new List<InterfaceDescriptor>();
-        var allCrossDomainLinkDescriptors = new List<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)>();
+        var handDomainCount = _domainOntologies.Count;
+        var buildersByDomain = new Dictionary<string, OntologyBuilder>(handDomainCount, StringComparer.Ordinal);
+        HashSet<string>? handDomainNames = handDomainCount > 0
+            ? new HashSet<string>(handDomainCount, StringComparer.Ordinal)
+            : null;
 
-        var buildersByDomain = new Dictionary<string, OntologyBuilder>();
-
-        foreach (var domainOntology in _domainOntologies)
+        for (var i = 0; i < handDomainCount; i++)
         {
+            var domainOntology = _domainOntologies[i];
             var ontologyBuilder = new OntologyBuilder(domainOntology.DomainName);
             domainOntology.Build(ontologyBuilder);
             buildersByDomain[domainOntology.DomainName] = ontologyBuilder;
+            handDomainNames!.Add(domainOntology.DomainName);
         }
 
         DrainSources(buildersByDomain, cancellationToken);
 
-        foreach (var domainOntology in _domainOntologies)
+        var totalTypesEstimate = 0;
+        var totalInterfacesEstimate = 0;
+        foreach (var (_, b) in buildersByDomain)
         {
+            totalTypesEstimate += b.ObjectTypesCount;
+            totalInterfacesEstimate += b.InterfacesCount;
+        }
+
+        var domains = new List<DomainDescriptor>(buildersByDomain.Count);
+        var allObjectTypes = new List<ObjectTypeDescriptor>(totalTypesEstimate);
+        var allInterfaces = new List<InterfaceDescriptor>(totalInterfacesEstimate);
+        var allCrossDomainLinkDescriptors = new List<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)>();
+
+        for (var i = 0; i < handDomainCount; i++)
+        {
+            var domainOntology = _domainOntologies[i];
             var ontologyBuilder = buildersByDomain[domainOntology.DomainName];
-
-            var domainDescriptor = new DomainDescriptor(domainOntology.DomainName)
-            {
-                ObjectTypes = ontologyBuilder.ObjectTypes.ToArray(),
-                AuthorityAxes = ontologyBuilder.AuthorityAxes.ToArray(),
-                Authorities = ontologyBuilder.Authorities.ToArray(),
-            };
-
-            domains.Add(domainDescriptor);
-            allObjectTypes.AddRange(ontologyBuilder.ObjectTypes);
-            allInterfaces.AddRange(ontologyBuilder.Interfaces);
-
-            foreach (var crossDomainLink in ontologyBuilder.CrossDomainLinks)
-            {
-                allCrossDomainLinkDescriptors.Add((domainOntology.DomainName, crossDomainLink));
-            }
+            AppendDomainFromBuilder(
+                domainOntology.DomainName,
+                ontologyBuilder,
+                domains,
+                allObjectTypes,
+                allInterfaces,
+                allCrossDomainLinkDescriptors);
         }
 
-        foreach (var (domainName, ontologyBuilder) in buildersByDomain)
+        if (buildersByDomain.Count > handDomainCount)
         {
-            if (_domainOntologies.Any(d => d.DomainName == domainName))
+            foreach (var (domainName, ontologyBuilder) in buildersByDomain)
             {
-                continue;
-            }
-
-            var domainDescriptor = new DomainDescriptor(domainName)
-            {
-                ObjectTypes = ontologyBuilder.ObjectTypes.ToArray(),
-                AuthorityAxes = ontologyBuilder.AuthorityAxes.ToArray(),
-                Authorities = ontologyBuilder.Authorities.ToArray(),
-            };
-
-            domains.Add(domainDescriptor);
-            allObjectTypes.AddRange(ontologyBuilder.ObjectTypes);
-            allInterfaces.AddRange(ontologyBuilder.Interfaces);
-
-            foreach (var crossDomainLink in ontologyBuilder.CrossDomainLinks)
-            {
-                allCrossDomainLinkDescriptors.Add((domainName, crossDomainLink));
-            }
-        }
-
-        var domainLookup = domains.ToDictionary(d => d.DomainName);
-
-        foreach (var group in allObjectTypes.GroupBy(ot => ot.DomainName))
-        {
-            var seen = new Dictionary<string, ObjectTypeDescriptor>();
-            foreach (var descriptor in group)
-            {
-                if (seen.TryGetValue(descriptor.Name, out var existing))
+                if (handDomainNames is not null && handDomainNames.Contains(domainName))
                 {
-                    throw new OntologyCompositionException(
-                        $"AONT040: Object type name '{descriptor.Name}' is registered twice in domain '{group.Key}'. " +
-                        $"First registration: CLR type '{existing.ClrType?.FullName ?? existing.SymbolKey ?? "<unknown>"}'. " +
-                        $"Second registration: CLR type '{descriptor.ClrType?.FullName ?? descriptor.SymbolKey ?? "<unknown>"}'. " +
-                        $"Either remove one registration, or specify distinct names via Object<T>(\"name\", ...).");
+                    continue;
                 }
 
-                seen[descriptor.Name] = descriptor;
+                AppendDomainFromBuilder(
+                    domainName,
+                    ontologyBuilder,
+                    domains,
+                    allObjectTypes,
+                    allInterfaces,
+                    allCrossDomainLinkDescriptors);
             }
         }
 
-        var objectTypeLookup = allObjectTypes
-            .GroupBy(ot => ot.DomainName)
-            .ToDictionary(g => g.Key, g => g.ToDictionary(ot => ot.Name));
+        var domainLookup = new Dictionary<string, DomainDescriptor>(domains.Count, StringComparer.Ordinal);
+        for (var i = 0; i < domains.Count; i++)
+        {
+            var dom = domains[i];
+            domainLookup[dom.DomainName] = dom;
+        }
 
-        var namesByType = allObjectTypes
-            .Where(ot => ot.ClrType is not null)
-            .GroupBy(ot => ot.ClrType!)
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyList<string>)g.Select(ot => ot.Name).ToList().AsReadOnly());
+        var objectTypeLookup = new Dictionary<string, Dictionary<string, ObjectTypeDescriptor>>(domains.Count, StringComparer.Ordinal);
+        var namesByTypeBuilders = new Dictionary<Type, List<string>>(allObjectTypes.Count);
+        for (var i = 0; i < allObjectTypes.Count; i++)
+        {
+            var descriptor = allObjectTypes[i];
+            if (!objectTypeLookup.TryGetValue(descriptor.DomainName, out var perDomain))
+            {
+                perDomain = new Dictionary<string, ObjectTypeDescriptor>(StringComparer.Ordinal);
+                objectTypeLookup[descriptor.DomainName] = perDomain;
+            }
+
+            if (!perDomain.TryAdd(descriptor.Name, descriptor))
+            {
+                var existing = perDomain[descriptor.Name];
+                throw new OntologyCompositionException(
+                    $"AONT040: Object type name '{descriptor.Name}' is registered twice in domain '{descriptor.DomainName}'. " +
+                    $"First registration: CLR type '{existing.ClrType?.FullName ?? existing.SymbolKey ?? "<unknown>"}'. " +
+                    $"Second registration: CLR type '{descriptor.ClrType?.FullName ?? descriptor.SymbolKey ?? "<unknown>"}'. " +
+                    $"Either remove one registration, or specify distinct names via Object<T>(\"name\", ...).");
+            }
+
+            if (descriptor.ClrType is { } clrType)
+            {
+                if (!namesByTypeBuilders.TryGetValue(clrType, out var nameList))
+                {
+                    nameList = new List<string>(1);
+                    namesByTypeBuilders[clrType] = nameList;
+                }
+
+                nameList.Add(descriptor.Name);
+            }
+        }
+
+        var namesByType = new Dictionary<Type, IReadOnlyList<string>>(namesByTypeBuilders.Count);
+        foreach (var (clrType, list) in namesByTypeBuilders)
+        {
+            namesByType[clrType] = list.AsReadOnly();
+        }
 
         ValidateMultiRegisteredTypesNotInLinks(
             allObjectTypes, allCrossDomainLinkDescriptors, namesByType);
@@ -265,10 +281,7 @@ public sealed class OntologyGraphBuilder
         var ingestedOriginals = new Dictionary<(string DomainName, string Name), ObjectTypeDescriptor>();
         foreach (var (_, builder) in buildersByDomain)
         {
-            foreach (var kvp in builder.IngestedOriginals)
-            {
-                ingestedOriginals[kvp.Key] = kvp.Value;
-            }
+            builder.CopyIngestedOriginalsTo(ingestedOriginals);
         }
 
         var fatalDiagnostics = ImmutableArray.CreateBuilder<OntologyDiagnostic>();
@@ -296,6 +309,28 @@ public sealed class OntologyGraphBuilder
             objectTypeNamesByType: namesByType,
             warnings: warnings.AsReadOnly(),
             nonFatalDiagnostics: nonFatalDiagnostics.ToImmutable());
+    }
+
+    private static void AppendDomainFromBuilder(
+        string domainName,
+        OntologyBuilder ontologyBuilder,
+        List<DomainDescriptor> domains,
+        List<ObjectTypeDescriptor> allObjectTypes,
+        List<InterfaceDescriptor> allInterfaces,
+        List<(string SourceDomain, CrossDomainLinkDescriptor Descriptor)> allCrossDomainLinkDescriptors)
+    {
+        var domainObjectTypes = ontologyBuilder.ToObjectTypeArray();
+        var domainDescriptor = new DomainDescriptor(domainName)
+        {
+            ObjectTypes = domainObjectTypes,
+            AuthorityAxes = ontologyBuilder.ToAuthorityAxisArray(),
+            Authorities = ontologyBuilder.ToAuthorityArray(),
+        };
+
+        domains.Add(domainDescriptor);
+        allObjectTypes.AddRange(domainObjectTypes);
+        ontologyBuilder.AppendInterfacesTo(allInterfaces);
+        ontologyBuilder.AppendCrossDomainLinksTo(domainName, allCrossDomainLinkDescriptors);
     }
 
     // AONT213 — RFC 9110 safe ⇒ idempotent. Descriptor-first and

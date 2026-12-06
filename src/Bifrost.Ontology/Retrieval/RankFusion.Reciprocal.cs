@@ -4,6 +4,9 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
+using System.Runtime.InteropServices;
+
 namespace Strategos.Ontology.Retrieval;
 
 /// <summary>
@@ -87,7 +90,13 @@ public static partial class RankFusion
             return Array.Empty<FusedResult>();
         }
 
-        var scores = new Dictionary<string, double>(StringComparer.Ordinal);
+        var estimatedCapacity = EstimateUniqueCapacity(rankedLists, weights);
+        if (estimatedCapacity == 0)
+        {
+            return Array.Empty<FusedResult>();
+        }
+
+        var scores = new Dictionary<string, double>(estimatedCapacity);
 
         for (int li = 0; li < rankedLists.Count; li++)
         {
@@ -104,45 +113,194 @@ public static partial class RankFusion
             }
 
 #if DEBUG
-            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var seen = new HashSet<string>(list.Count, StringComparer.Ordinal);
 #endif
-            for (int ci = 0; ci < list.Count; ci++)
+            if (TryGetSpan(list, out var listSpan))
             {
-                var cand = list[ci];
+                for (int ci = 0; ci < listSpan.Length; ci++)
+                {
+                    ref readonly var cand = ref listSpan[ci];
 #if DEBUG
-                System.Diagnostics.Debug.Assert(
-                    seen.Add(cand.DocumentId),
-                    $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{li}].");
+                    System.Diagnostics.Debug.Assert(
+                        seen.Add(cand.DocumentId),
+                        $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{li}].");
 #endif
-                double contribution = weight / (k + cand.Rank);
-                if (scores.TryGetValue(cand.DocumentId, out var prev))
-                {
-                    scores[cand.DocumentId] = prev + contribution;
+                    double contribution = weight / (k + cand.Rank);
+                    ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
+                    scoreRef = exists ? scoreRef + contribution : contribution;
                 }
-                else
+            }
+            else
+            {
+                for (int ci = 0; ci < list.Count; ci++)
                 {
-                    scores[cand.DocumentId] = contribution;
+                    var cand = list[ci];
+#if DEBUG
+                    System.Diagnostics.Debug.Assert(
+                        seen.Add(cand.DocumentId),
+                        $"Duplicate DocumentId '{cand.DocumentId}' in rankedLists[{li}].");
+#endif
+                    double contribution = weight / (k + cand.Rank);
+                    ref var scoreRef = ref CollectionsMarshal.GetValueRefOrAddDefault(scores, cand.DocumentId, out var exists);
+                    scoreRef = exists ? scoreRef + contribution : contribution;
                 }
             }
         }
 
-        if (scores.Count == 0)
+        return MaterializeTopResults(scores, topK);
+    }
+
+    internal static bool TryGetSpan<T>(IReadOnlyList<T> list, out ReadOnlySpan<T> span)
+    {
+        if (list is T[] array)
+        {
+            span = array;
+            return true;
+        }
+
+        if (list is List<T> concreteList)
+        {
+            span = CollectionsMarshal.AsSpan(concreteList);
+            return true;
+        }
+
+        span = default;
+        return false;
+    }
+
+    internal static int EstimateUniqueCapacity<T>(IReadOnlyList<IReadOnlyList<T>> lists, IReadOnlyList<double>? weights)
+    {
+        var totalLen = 0;
+        for (int i = 0; i < lists.Count; i++)
+        {
+            var list = lists[i];
+            if (list is { Count: > 0 } && (weights is null || weights[i] > 0.0))
+            {
+                totalLen += list.Count;
+            }
+        }
+
+        return Math.Min(totalLen, 65_536);
+    }
+
+    private static FusedResult[] MaterializeTopResults(Dictionary<string, double> scores, int topK)
+    {
+        var count = scores.Count;
+        if (count == 0)
         {
             return Array.Empty<FusedResult>();
         }
 
-        var ordered = scores
-            .OrderByDescending(kv => kv.Value)
-            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
-            .Take(topK)
-            .ToList();
-
-        var fused = new FusedResult[ordered.Count];
-        for (int i = 0; i < ordered.Count; i++)
+        if (topK < count && topK <= 64)
         {
-            fused[i] = new FusedResult(ordered[i].Key, ordered[i].Value, i + 1);
+            return SelectTopKSmall(scores, topK);
         }
 
-        return fused;
+        var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(count);
+        try
+        {
+            var span = rented.AsSpan(0, count);
+            var idx = 0;
+            foreach (var kv in scores)
+            {
+                span[idx++] = (kv.Key, kv.Value);
+            }
+
+            span.Sort(default(FusedCandidateComparer));
+
+            var resultCount = Math.Min(topK, count);
+            var results = new FusedResult[resultCount];
+            for (var i = 0; i < resultCount; i++)
+            {
+                var entry = span[i];
+                results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
+            }
+
+            span.Clear();
+            return results;
+        }
+        finally
+        {
+            ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
+        }
+    }
+
+    private static FusedResult[] SelectTopKSmall(Dictionary<string, double> scores, int topK)
+    {
+        var rented = ArrayPool<(string DocId, double Score)>.Shared.Rent(topK);
+        try
+        {
+            var buf = rented.AsSpan(0, topK);
+            var filled = 0;
+            var worstScore = double.NegativeInfinity;
+
+            foreach (var kv in scores)
+            {
+                var candScore = kv.Value;
+                if (filled == topK && candScore < worstScore)
+                {
+                    continue;
+                }
+
+                var candId = kv.Key;
+                if (filled == topK
+                    && candScore == worstScore
+                    && string.CompareOrdinal(candId, buf[topK - 1].DocId) >= 0)
+                {
+                    continue;
+                }
+
+                var limit = filled < topK ? filled : topK - 1;
+                var pos = limit;
+                while (pos > 0)
+                {
+                    var prev = buf[pos - 1];
+                    if (candScore > prev.Score
+                        || (candScore == prev.Score && string.CompareOrdinal(candId, prev.DocId) < 0))
+                    {
+                        buf[pos] = prev;
+                        pos--;
+                    }
+                    else
+                    {
+                        break;
+                    }
+                }
+
+                buf[pos] = (candId, candScore);
+                if (filled < topK)
+                {
+                    filled++;
+                }
+
+                if (filled == topK)
+                {
+                    worstScore = buf[topK - 1].Score;
+                }
+            }
+
+            var results = new FusedResult[filled];
+            for (var i = 0; i < filled; i++)
+            {
+                var entry = buf[i];
+                results[i] = new FusedResult(entry.DocId, entry.Score, i + 1);
+            }
+
+            buf.Slice(0, filled).Clear();
+            return results;
+        }
+        finally
+        {
+            ArrayPool<(string DocId, double Score)>.Shared.Return(rented);
+        }
+    }
+
+    private readonly struct FusedCandidateComparer : IComparer<(string DocId, double Score)>
+    {
+        public int Compare((string DocId, double Score) x, (string DocId, double Score) y)
+        {
+            var scoreCmp = y.Score.CompareTo(x.Score);
+            return scoreCmp != 0 ? scoreCmp : string.CompareOrdinal(x.DocId, y.DocId);
+        }
     }
 }

@@ -1019,16 +1019,44 @@ internal static partial class ActionCalculusProofKernel
                     }
                     else
                     {
-                        negSolver ??= new CdclSolver(
-                            nodes,
-                            operandPool,
-                            literals,
-                            domains,
-                            slotByResource,
-                            MakeNot(formulaId),
-                            ref budget,
-                            cancellationToken);
-                        removable = !negSolver.SolveWithDomainAssumptions(witnessCells, ref budget, cancellationToken);
+                        var domainCellCount = domains[d].CellCount;
+                        var refutedByBoundary = false;
+                        if (saved != 0)
+                        {
+                            witnessCells[d] = 0;
+                            if (EvaluateArenaKleene(formulaId, domains, slotByResource, witnessCells, ref budget, cancellationToken) == LogicTruthValue.False)
+                            {
+                                refutedByBoundary = true;
+                            }
+                        }
+
+                        if (!refutedByBoundary && domainCellCount > 1 && saved != domainCellCount - 1)
+                        {
+                            witnessCells[d] = domainCellCount - 1;
+                            if (EvaluateArenaKleene(formulaId, domains, slotByResource, witnessCells, ref budget, cancellationToken) == LogicTruthValue.False)
+                            {
+                                refutedByBoundary = true;
+                            }
+                        }
+
+                        witnessCells[d] = -1;
+                        if (refutedByBoundary)
+                        {
+                            removable = false;
+                        }
+                        else
+                        {
+                            negSolver ??= new CdclSolver(
+                                nodes,
+                                operandPool,
+                                literals,
+                                domains,
+                                slotByResource,
+                                MakeNot(formulaId),
+                                ref budget,
+                                cancellationToken);
+                            removable = !negSolver.SolveWithDomainAssumptions(witnessCells, ref budget, cancellationToken);
+                        }
                     }
                 }
                 catch (SolverBudgetExceededException)

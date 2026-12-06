@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
@@ -584,16 +585,82 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     {
         lock (_relationsGate)
         {
-            if (!_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows))
+            if (!_relations.TryGetValue((srcDescriptor, srcId, linkName), out var rows) || rows.Count == 0)
             {
                 return [];
             }
 
-            return rows
-                .Select(r => r.Row)
-                .Distinct()
-                .OrderBy(r => r.TargetId, StringComparer.Ordinal)
-                .ToList();
+            if (rows.Count == 1)
+            {
+                return [rows[0].Row];
+            }
+
+            var count = rows.Count;
+            var rented = ArrayPool<(RelationRow Row, int Order)>.Shared.Rent(count);
+            try
+            {
+                var uniqueCount = 0;
+                if (count <= 8)
+                {
+                    for (var i = 0; i < count; i++)
+                    {
+                        var candidate = rows[i].Row;
+                        var duplicate = false;
+                        for (var j = 0; j < uniqueCount; j++)
+                        {
+                            if (rented[j].Row.Equals(candidate))
+                            {
+                                duplicate = true;
+                                break;
+                            }
+                        }
+
+                        if (!duplicate)
+                        {
+                            rented[uniqueCount] = (candidate, uniqueCount);
+                            uniqueCount++;
+                        }
+                    }
+                }
+                else
+                {
+                    var seen = new HashSet<RelationRow>(count);
+                    for (var i = 0; i < count; i++)
+                    {
+                        var candidate = rows[i].Row;
+                        if (seen.Add(candidate))
+                        {
+                            rented[uniqueCount] = (candidate, uniqueCount);
+                            uniqueCount++;
+                        }
+                    }
+                }
+
+                var span = rented.AsSpan(0, uniqueCount);
+                span.Sort(default(OrderedRelationRowComparer));
+
+                var result = new RelationRow[uniqueCount];
+                for (var i = 0; i < uniqueCount; i++)
+                {
+                    result[i] = span[i].Row;
+                }
+
+                span.Clear();
+                return result;
+            }
+            finally
+            {
+                ArrayPool<(RelationRow Row, int Order)>.Shared.Return(rented);
+            }
+        }
+    }
+
+    private readonly struct OrderedRelationRowComparer : IComparer<(RelationRow Row, int Order)>
+    {
+        public int Compare((RelationRow Row, int Order) x, (RelationRow Row, int Order) y)
+        {
+            var cmp = string.CompareOrdinal(x.Row.TargetId, y.Row.TargetId);
+            return cmp != 0 ? cmp : x.Order.CompareTo(y.Order);
         }
     }
 
@@ -923,14 +990,37 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
         {
             var filtered = ApplyExpressionLegacy(items, filter.Source);
 
-            var compiled = filter.Predicate.Compile();
-            if (compiled is not Func<T, bool> func)
+            if (InMemoryExpressionEvaluator.TryExtractDirectObjectPredicate(filter.Predicate, out var directObj))
             {
-                throw new InvalidOperationException(
-                    $"Filter predicate type '{compiled.GetType()}' is not compatible with Func<{typeof(T).Name}, bool>.");
+                var matchedDirect = new List<T>(filtered.Count);
+                for (var i = 0; i < filtered.Count; i++)
+                {
+                    if (directObj!(filtered[i]))
+                    {
+                        matchedDirect.Add(filtered[i]);
+                    }
+                }
+
+                return matchedDirect;
             }
 
-            return filtered.Where(func).ToList();
+            var entry = InMemoryExpressionEvaluator.GetOrCompilePredicate(filter.Predicate);
+            if (entry.CompiledDelegate is not Func<T, bool> func)
+            {
+                throw new InvalidOperationException(
+                    $"Filter predicate type '{entry.CompiledDelegate.GetType()}' is not compatible with Func<{typeof(T).Name}, bool>.");
+            }
+
+            var matched = new List<T>(filtered.Count);
+            for (var i = 0; i < filtered.Count; i++)
+            {
+                if (func(filtered[i]))
+                {
+                    matched.Add(filtered[i]);
+                }
+            }
+
+            return matched;
         }
 
         if (expression is IncludeExpression include)
@@ -940,7 +1030,14 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
 
         if (expression is PageExpression page)
         {
-            return ApplyExpressionLegacy(items, page.Source).Skip(page.Offset).Take(page.Limit).ToList();
+            var source = ApplyExpressionLegacy(items, page.Source);
+            if (page.Offset >= source.Count || page.Limit <= 0)
+            {
+                return [];
+            }
+
+            var count = Math.Min(page.Limit, source.Count - page.Offset);
+            return page.Offset == 0 && count == source.Count ? source : source.GetRange(page.Offset, count);
         }
 
         if (expression is RawFilterExpression)

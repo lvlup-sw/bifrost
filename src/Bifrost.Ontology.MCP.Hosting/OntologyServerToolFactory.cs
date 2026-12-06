@@ -464,12 +464,23 @@ public static class OntologyServerToolFactory
         return McpServerTool.Create(TraverseHandler(graph), options);
     }
 
+    private static JsonElement? s_traversalOutputSchema;
+
+    [RequiresUnreferencedCode("Traversal OutputSchema reflects over TraversalResult.")]
+    [RequiresDynamicCode("Traversal schema generation may require runtime code generation.")]
     private static JsonElement TraversalOutputSchema()
     {
+        if (s_traversalOutputSchema is { } cached)
+        {
+            return cached;
+        }
+
         var node = System.Text.Json.Schema.JsonSchemaExporter.GetJsonSchemaAsNode(
             JsonSerializerOptions.Default,
             typeof(TraversalResult));
-        return JsonSerializer.SerializeToElement(node);
+        var schema = JsonSerializer.SerializeToElement(node);
+        s_traversalOutputSchema = schema;
+        return schema;
     }
 
     // In lambda 1:

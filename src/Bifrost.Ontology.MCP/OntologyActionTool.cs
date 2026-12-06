@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -20,6 +22,8 @@ public sealed class OntologyActionTool
     /// with a filter or target objects one <c>objectId</c> at a time.
     /// </summary>
     public const int MaxBatchSize = 100;
+
+    private static readonly ConditionalWeakTable<OntologyGraph, Dictionary<string, string>> DomainByTypeCache = new();
 
     private readonly OntologyGraph _graph;
     private readonly IActionDispatcher _actionDispatcher;
@@ -120,7 +124,16 @@ public sealed class OntologyActionTool
                 CurrentMeta());
         }
 
-        var actionDescriptor = objectTypeDescriptor.Actions.FirstOrDefault(candidate => candidate.Name == action);
+        ActionDescriptor? actionDescriptor = null;
+        for (var i = 0; i < objectTypeDescriptor.Actions.Count; i++)
+        {
+            if (string.Equals(objectTypeDescriptor.Actions[i].Name, action, StringComparison.Ordinal))
+            {
+                actionDescriptor = objectTypeDescriptor.Actions[i];
+                break;
+            }
+        }
+
         if (actionDescriptor is null)
         {
             var availableActions = string.Join(", ", objectTypeDescriptor.Actions.Select(a => a.Name));
@@ -289,19 +302,21 @@ public sealed class OntologyActionTool
         return new ActionToolResult(results, CurrentMeta());
     }
 
-    private string? ResolveDomain(string objectType)
+    private string? ResolveDomain(string objectType) =>
+        DomainByTypeCache.GetValue(_graph, BuildDomainByTypeMap).GetValueOrDefault(objectType);
+
+    private static Dictionary<string, string> BuildDomainByTypeMap(OntologyGraph graph)
     {
-        foreach (var domain in _graph.Domains)
+        var map = new Dictionary<string, string>(graph.ObjectTypes.Count, StringComparer.Ordinal);
+        for (var d = 0; d < graph.Domains.Count; d++)
         {
-            foreach (var ot in domain.ObjectTypes)
+            var domain = graph.Domains[d];
+            for (var i = 0; i < domain.ObjectTypes.Count; i++)
             {
-                if (ot.Name == objectType)
-                {
-                    return domain.DomainName;
-                }
+                map.TryAdd(domain.ObjectTypes[i].Name, domain.DomainName);
             }
         }
 
-        return null;
+        return map;
     }
 }
