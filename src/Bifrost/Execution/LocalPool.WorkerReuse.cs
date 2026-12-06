@@ -7,7 +7,8 @@ internal sealed partial class LocalPool
 {
     // Observed/journaled transitions and shared dependency permits use their existing authority.
     private readonly WorkerReuse? workerReuse = topology is not null && dependencies.Count == 0 &&
-        limits.Observation is null && limits.TerminalHistoryCapacity == 0 ? new() : null;
+        limits.Observation is null && limits.TerminalHistoryCapacity == 0 &&
+        (limits.FairnessKey is not null || limits.Autoscaling is not null || topology.StripeCount == 1) ? new() : null;
 
     private const int MaximumWorkerCredits = 16;
 
@@ -139,6 +140,7 @@ internal sealed partial class LocalPool
     private PoolScope EnterPool()
     {
         this.gate.Enter();
+        this.GetFast()?.EnterGate();
         if (this.workerReuse is { } reuse && reuse.Depth++ == 0 &&
             Interlocked.Exchange(ref reuse.Window, null) is { } window)
         {
@@ -291,6 +293,8 @@ internal sealed partial class LocalPool
                 {
                     pool.PublishWorkerGrants(reuse);
                 }
+
+                pool.GetFast()?.ExitGate(!pool.stopped && !pool.aborting && pool.waitingProducers == 0);
             }
             finally
             {

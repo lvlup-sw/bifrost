@@ -181,6 +181,38 @@ public sealed class LocalDispatcher : IAsyncDisposable
         return this.Dispatch(job, request, null, cancellationToken);
     }
 
+    /// <summary>Attempts to admit one request without waiting, returning a pooled value-task ticket when eligible.</summary>
+    /// <typeparam name="TRequest">Input type.</typeparam>
+    /// <typeparam name="TResult">Result type.</typeparam>
+    /// <param name="job">The exact compiled job handle.</param>
+    /// <param name="request">The trusted dispatch data.</param>
+    /// <param name="cancellationToken">Cancels queued or running work.</param>
+    /// <returns>The admission disposition and a single-consumption typed value ticket when accepted.</returns>
+    public LocalValueAdmission<TResult> TryDispatchValue<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        var (route, key, handler) = this.Prepare(job, request);
+        if (route.HasRetry)
+        {
+            request = this.worker.ApplyBudget(job.Key, request);
+        }
+
+        if (!cancellationToken.CanBeCanceled && request.AttemptTimeout is null && request.HandlerRetry is null &&
+            !route.Pool.HasTerminalTransitions)
+        {
+            var valueAdmission = route.Pool.AdmitValue(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>());
+            ExecutionTelemetry.ObserveAdmission(request.Class, valueAdmission.Outcome);
+            return valueAdmission;
+        }
+
+        var fallback = route.Pool.Admit(job.Key, request, key, handler, cancellationToken, null, null,
+            route.Pool.Observer?.CapturePayload(request.Input) ?? default);
+        ExecutionTelemetry.ObserveAdmission(request.Class, fallback.Outcome);
+        return fallback.Ticket is { } ticket
+            ? new(fallback.Outcome, new(ticket.WorkId, new ValueTask<TResult>(ticket.Completion)))
+            : new(fallback.Outcome);
+    }
+
     /// <summary>Retains a frozen typed command for operator replacement of work cancelled before its handler ran.</summary>
     public LocalAdmission<TResult> TryDispatchRetained<TRequest, TResult>(TypedJob<TRequest, TResult> job,
         LocalDispatchRequest<TRequest> request, JsonTypeInfo<TRequest> metadata, CancellationToken cancellationToken = default)
@@ -244,6 +276,72 @@ public sealed class LocalDispatcher : IAsyncDisposable
         return ObserveSlowAsync(pending, request.Class);
     }
 
+    /// <summary>Waits for a pending slot until the request deadline, cancellation or pool shutdown, returning a value-task ticket.</summary>
+    /// <typeparam name="TRequest">Input type.</typeparam>
+    /// <typeparam name="TResult">Result type.</typeparam>
+    /// <param name="job">The exact compiled job handle.</param>
+    /// <param name="request">The trusted dispatch data.</param>
+    /// <param name="cancellationToken">Cancels waiting, queued or running work.</param>
+    /// <returns>The admission disposition and a single-consumption typed value ticket when accepted.</returns>
+    public ValueTask<LocalValueAdmission<TResult>> DispatchValueAsync<TRequest, TResult>(TypedJob<TRequest, TResult> job,
+        LocalDispatchRequest<TRequest> request, CancellationToken cancellationToken = default)
+    {
+        var (route, key, handler) = this.Prepare(job, request);
+        if (route.HasRetry)
+        {
+            request = this.worker.ApplyBudget(job.Key, request);
+        }
+
+        if (!cancellationToken.CanBeCanceled && request.AttemptTimeout is null && request.HandlerRetry is null &&
+            !route.Pool.HasTerminalTransitions)
+        {
+            var fastPending = route.Pool.AdmitValueAsync(job.Key, request, key, handler, route.GetValueSlab<TRequest, TResult>());
+            if (fastPending.IsCompletedSuccessfully)
+            {
+#pragma warning disable VSTHRD103
+                var immediateValue = fastPending.Result;
+#pragma warning restore VSTHRD103
+                ExecutionTelemetry.ObserveAdmission(request.Class, immediateValue.Outcome);
+                return new(immediateValue);
+            }
+
+            return ObserveValueSlowAsync(fastPending, request.Class);
+        }
+
+        var pending = route.Pool.AdmitAsync(job.Key, request, key, handler, cancellationToken,
+            route.Pool.Observer?.CapturePayload(request.Input) ?? default);
+        if (pending.IsCompletedSuccessfully)
+        {
+#pragma warning disable VSTHRD103
+            var immediate = pending.Result;
+#pragma warning restore VSTHRD103
+            ExecutionTelemetry.ObserveAdmission(request.Class, immediate.Outcome);
+            return new(immediate.Ticket is { } ticket
+                ? new LocalValueAdmission<TResult>(immediate.Outcome, new(ticket.WorkId, new ValueTask<TResult>(ticket.Completion)))
+                : new LocalValueAdmission<TResult>(immediate.Outcome));
+        }
+
+        return WrapSlowValueAsync(pending, request.Class);
+    }
+
+    private static async ValueTask<LocalValueAdmission<TResult>> ObserveValueSlowAsync<TResult>(
+        ValueTask<LocalValueAdmission<TResult>> pending, PoolWorkClass workClass)
+    {
+        var admission = await pending.ConfigureAwait(false);
+        ExecutionTelemetry.ObserveAdmission(workClass, admission.Outcome);
+        return admission;
+    }
+
+    private static async ValueTask<LocalValueAdmission<TResult>> WrapSlowValueAsync<TResult>(
+        ValueTask<LocalAdmission<TResult>> pending, PoolWorkClass workClass)
+    {
+        var admission = await pending.ConfigureAwait(false);
+        ExecutionTelemetry.ObserveAdmission(workClass, admission.Outcome);
+        return admission.Ticket is { } ticket
+            ? new(admission.Outcome, new(ticket.WorkId, new ValueTask<TResult>(ticket.Completion)))
+            : new(admission.Outcome);
+    }
+
     private static async ValueTask<LocalAdmission<TResult>> ObserveSlowAsync<TResult>(
         ValueTask<LocalAdmission<TResult>> pending, PoolWorkClass workClass)
     {
@@ -261,8 +359,8 @@ public sealed class LocalDispatcher : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(request.Operation);
         if (request.InvocationId == Guid.Empty || request.EffectId == Guid.Empty ||
             request.Class is not (PoolWorkClass.Batch or PoolWorkClass.Interactive or PoolWorkClass.Default) || request.Generation is < 1 or > 9007199254740991 ||
-            request.Tenant.Contains('\0', StringComparison.Ordinal) || (request.Tenant.Length > 170 && Encoding.UTF8.GetByteCount(request.Tenant) > 512) ||
-            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0', StringComparison.Ordinal) || (scope.Length > 170 && Encoding.UTF8.GetByteCount(scope) > 512))))
+            request.Tenant.Contains('\0') || (request.Tenant.Length > 170 && Encoding.UTF8.GetByteCount(request.Tenant) > 512) ||
+            (request.Scope is { } scope && (string.IsNullOrWhiteSpace(scope) || scope.Contains('\0') || (scope.Length > 170 && Encoding.UTF8.GetByteCount(scope) > 512))))
         {
             throw new ArgumentException("Dispatch requires a valid tenant, optional workflow scope, generation, invocation, effect identity and supported class.", nameof(request));
         }
@@ -463,5 +561,18 @@ public sealed class LocalDispatcher : IAsyncDisposable
         internal bool HasRetry { get; } = hasRetry;
 
         internal CachedUnactivatedRoute? CachedUnactivated;
+
+        private object? valueSlab;
+
+        internal object GetValueSlab<TRequest, TResult>()
+        {
+            if (Volatile.Read(ref this.valueSlab) is { } existing)
+            {
+                return existing;
+            }
+
+            var created = LocalPool.CreateValueSlab<TRequest, TResult>();
+            return Interlocked.CompareExchange(ref this.valueSlab, created, null) ?? created;
+        }
     }
 }
