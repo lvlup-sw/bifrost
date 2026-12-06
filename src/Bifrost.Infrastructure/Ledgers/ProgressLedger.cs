@@ -4,6 +4,8 @@
 // </copyright>
 // =============================================================================
 
+using System.Runtime.CompilerServices;
+
 using Strategos.Abstractions;
 using Strategos.Orchestration.Ledgers;
 
@@ -23,7 +25,8 @@ namespace Strategos.Infrastructure.Ledgers;
 /// </list>
 /// </para>
 /// <para>
-/// This is an immutable record. All modification methods return new instances.
+/// This is an immutable record backed by persistent tail-chunked storage.
+/// All modification methods return new instances in O(1) amortized space.
 /// </para>
 /// </remarks>
 public sealed record ProgressLedger : IProgressLedger
@@ -61,71 +64,52 @@ public sealed record ProgressLedger : IProgressLedger
         {
             LedgerId = $"progress-ledger-{Guid.NewGuid():N}",
             TaskLedgerId = taskLedgerId,
-            Entries = []
+            Entries = ChunkedAppendList<ProgressEntry>.Empty,
         };
     }
-
-    // Pre-allocate capacity to avoid internal reallocations
 
     /// <inheritdoc />
     public IProgressLedger WithEntry(ProgressEntry entry)
     {
         ArgumentNullException.ThrowIfNull(entry, nameof(entry));
 
-        var newEntries = new List<ProgressEntry>(Entries.Count + 1);
-        newEntries.AddRange(Entries);
-        newEntries.Add(entry);
+        var baseEntries = Entries as ChunkedAppendList<ProgressEntry>
+            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(Entries);
 
         return this with
         {
-            Entries = newEntries,
-            UpdatedAt = DateTimeOffset.UtcNow
+            Entries = baseEntries.AppendOne(entry),
+            UpdatedAt = DateTimeOffset.UtcNow,
         };
     }
-
-    // Materialize to count for pre-allocation if not already a collection
-    //
-    // Pre-allocate capacity to avoid internal reallocations
 
     /// <inheritdoc />
     public IProgressLedger WithEntries(IEnumerable<ProgressEntry> entries)
     {
         ArgumentNullException.ThrowIfNull(entries, nameof(entries));
 
-        var entriesToAdd = entries as IReadOnlyCollection<ProgressEntry> ?? entries.ToList();
-
-        var newEntries = new List<ProgressEntry>(Entries.Count + entriesToAdd.Count);
-        newEntries.AddRange(Entries);
-        newEntries.AddRange(entriesToAdd);
+        var baseEntries = Entries as ChunkedAppendList<ProgressEntry>
+            ?? ChunkedAppendList<ProgressEntry>.FromReadOnlyList(Entries);
 
         return this with
         {
-            Entries = newEntries,
-            UpdatedAt = DateTimeOffset.UtcNow
+            Entries = baseEntries.AppendRange(entries),
+            UpdatedAt = DateTimeOffset.UtcNow,
         };
     }
-
-    // Optimization: Return the same reference when window covers all entries (no allocation)
-    //
-    // Optimized: Avoid TakeLast().ToList() intermediate allocation
 
     /// <inheritdoc />
     public IReadOnlyList<ProgressEntry> GetRecentEntries(int windowSize = 5)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(windowSize, nameof(windowSize));
 
-        if (Entries.Count <= windowSize)
+        var total = Entries.Count;
+        if (total <= windowSize)
         {
             return Entries;
         }
 
-        var start = Entries.Count - windowSize;
-        if (Entries is List<ProgressEntry> list)
-        {
-            return list.GetRange(start, windowSize);
-        }
-
-        return Entries.Skip(start).ToList();
+        return new ReadOnlyListSlice<ProgressEntry>(Entries, total - windowSize, windowSize);
     }
 
     /// <summary>
@@ -138,7 +122,7 @@ public sealed record ProgressLedger : IProgressLedger
     {
         ArgumentNullException.ThrowIfNull(taskId, nameof(taskId));
 
-        return Entries.Where(e => e.TaskId == taskId);
+        return FilterEntriesForTask(Entries, taskId);
     }
 
     /// <summary>
@@ -148,28 +132,177 @@ public sealed record ProgressLedger : IProgressLedger
     /// <returns>Entries after the specified timestamp.</returns>
     public IEnumerable<ProgressEntry> GetEntriesSince(DateTimeOffset since)
     {
-        return Entries.Where(e => e.Timestamp > since);
+        return FilterEntriesSince(Entries, since);
     }
 
     /// <inheritdoc />
     public ProgressLedgerMetrics GetMetrics()
     {
-        var totalTokens = Entries.Sum(e => e.TokensConsumed);
-        var totalDuration = Entries
-            .Where(e => e.Duration.HasValue)
-            .Aggregate(TimeSpan.Zero, (acc, e) => acc + e.Duration!.Value);
-        var artifactCount = Entries.SelectMany(e => e.Artifacts).Distinct().Count();
-        var successCount = Entries.Count(e => e.Signal?.Type == SignalType.Success);
-        var failureCount = Entries.Count(e => e.Signal?.Type == SignalType.Failure);
+        var entries = Entries;
+        var count = entries.Count;
+        if (count == 0)
+        {
+            return ProgressLedgerMetrics.Empty;
+        }
+
+        var totalTokens = 0;
+        var totalDurationTicks = 0L;
+        var successCount = 0;
+        var failureCount = 0;
+        HashSet<string>? uniqueArtifacts = null;
+
+        if (entries is ChunkedAppendList<ProgressEntry> chunked)
+        {
+            var chunks = chunked.FullChunks;
+            for (var c = 0; c < chunks.Length; c++)
+            {
+                AccumulateSpanMetrics(
+                    chunks[c],
+                    ref totalTokens,
+                    ref totalDurationTicks,
+                    ref successCount,
+                    ref failureCount,
+                    ref uniqueArtifacts);
+            }
+
+            var tailSpan = chunked.TailSpan;
+            if (!tailSpan.IsEmpty)
+            {
+                AccumulateSpanMetrics(
+                    tailSpan,
+                    ref totalTokens,
+                    ref totalDurationTicks,
+                    ref successCount,
+                    ref failureCount,
+                    ref uniqueArtifacts);
+            }
+
+            if (chunked.OverflowItem is { } overflow)
+            {
+                AccumulateEntryMetrics(
+                    overflow,
+                    ref totalTokens,
+                    ref totalDurationTicks,
+                    ref successCount,
+                    ref failureCount,
+                    ref uniqueArtifacts);
+            }
+        }
+        else
+        {
+            for (var i = 0; i < count; i++)
+            {
+                AccumulateEntryMetrics(
+                    entries[i],
+                    ref totalTokens,
+                    ref totalDurationTicks,
+                    ref successCount,
+                    ref failureCount,
+                    ref uniqueArtifacts);
+            }
+        }
 
         return new ProgressLedgerMetrics
         {
-            TotalEntries = Entries.Count,
+            TotalEntries = count,
             TotalTokensConsumed = totalTokens,
-            TotalDuration = totalDuration,
-            UniqueArtifactCount = artifactCount,
+            TotalDuration = TimeSpan.FromTicks(totalDurationTicks),
+            UniqueArtifactCount = uniqueArtifacts?.Count ?? 0,
             SuccessfulSignalCount = successCount,
-            FailedSignalCount = failureCount
+            FailedSignalCount = failureCount,
         };
+    }
+
+    private static IEnumerable<ProgressEntry> FilterEntriesForTask(
+        IReadOnlyList<ProgressEntry> entries,
+        string taskId)
+    {
+        var count = entries.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var entry = entries[i];
+            if (string.Equals(entry.TaskId, taskId, StringComparison.Ordinal))
+            {
+                yield return entry;
+            }
+        }
+    }
+
+    private static IEnumerable<ProgressEntry> FilterEntriesSince(
+        IReadOnlyList<ProgressEntry> entries,
+        DateTimeOffset since)
+    {
+        var count = entries.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var entry = entries[i];
+            if (entry.Timestamp > since)
+            {
+                yield return entry;
+            }
+        }
+    }
+
+    private static void AccumulateSpanMetrics(
+        ReadOnlySpan<ProgressEntry> span,
+        ref int totalTokens,
+        ref long totalDurationTicks,
+        ref int successCount,
+        ref int failureCount,
+        ref HashSet<string>? uniqueArtifacts)
+    {
+        for (var i = 0; i < span.Length; i++)
+        {
+            AccumulateEntryMetrics(
+                span[i],
+                ref totalTokens,
+                ref totalDurationTicks,
+                ref successCount,
+                ref failureCount,
+                ref uniqueArtifacts);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AccumulateEntryMetrics(
+        ProgressEntry entry,
+        ref int totalTokens,
+        ref long totalDurationTicks,
+        ref int successCount,
+        ref int failureCount,
+        ref HashSet<string>? uniqueArtifacts)
+    {
+        totalTokens += entry.TokensConsumed;
+
+        var duration = entry.Duration;
+        if (duration.HasValue)
+        {
+            totalDurationTicks += duration.GetValueOrDefault().Ticks;
+        }
+
+        var signal = entry.Signal;
+        if (signal is not null)
+        {
+            var type = signal.Type;
+            if (type == SignalType.Success)
+            {
+                successCount++;
+            }
+            else if (type == SignalType.Failure)
+            {
+                failureCount++;
+            }
+        }
+
+        var artifacts = entry.Artifacts;
+        var artifactCount = artifacts.Count;
+        if (artifactCount > 0)
+        {
+            uniqueArtifacts ??= new HashSet<string>(StringComparer.Ordinal);
+            for (var a = 0; a < artifactCount; a++)
+            {
+                uniqueArtifacts.Add(artifacts[a]);
+            }
+        }
     }
 }

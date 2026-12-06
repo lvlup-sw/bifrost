@@ -4,12 +4,15 @@
 // </copyright>
 // =============================================================================
 
+using System.Buffers;
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text.Unicode;
 
 using Strategos.Abstractions;
 using Strategos.Orchestration.Ledgers;
-
-using MemoryPack;
 
 namespace Strategos.Infrastructure.Ledgers;
 
@@ -23,11 +26,49 @@ namespace Strategos.Infrastructure.Ledgers;
 /// tasks cannot be removed (though they can be marked as skipped).
 /// </para>
 /// <para>
-/// The task ledger is part of the recoverable state tuple used for workflow checkpointing.
+/// Uses persistent tail-chunked task storage and zero-allocation incremental UTF-8 SHA-256
+/// content hashing with cached integrity verification.
 /// </para>
 /// </remarks>
 public sealed record TaskLedger : ITaskLedger
 {
+    private const int ScratchBufferSize = 1024;
+
+    [ThreadStatic]
+    private static IncrementalHash? t_incrementalSha256;
+
+    [ThreadStatic]
+    private static bool t_hasherDirty;
+
+    private readonly string? _verifiedRequest;
+    private readonly IReadOnlyList<TaskEntry>? _verifiedTasks;
+    private readonly string? _verifiedContentHash;
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="TaskLedger"/> class.
+    /// </summary>
+    public TaskLedger()
+    {
+    }
+
+    [SetsRequiredMembers]
+    private TaskLedger(
+        string ledgerId,
+        string originalRequest,
+        IReadOnlyList<TaskEntry> tasks,
+        DateTimeOffset createdAt,
+        string contentHash)
+    {
+        LedgerId = ledgerId;
+        OriginalRequest = originalRequest;
+        Tasks = tasks;
+        CreatedAt = createdAt;
+        ContentHash = contentHash;
+        _verifiedRequest = originalRequest;
+        _verifiedTasks = tasks;
+        _verifiedContentHash = contentHash;
+    }
+
     /// <inheritdoc />
     public required string LedgerId { get; init; }
 
@@ -56,15 +97,15 @@ public sealed record TaskLedger : ITaskLedger
         ArgumentNullException.ThrowIfNull(tasks, nameof(tasks));
 
         var ledgerId = $"ledger-{Guid.NewGuid():N}";
-        var contentHash = ComputeContentHash(originalRequest, tasks);
+        var chunkedTasks = ChunkedAppendList<TaskEntry>.FromReadOnlyList(tasks);
+        var contentHash = ComputeContentHash(originalRequest, chunkedTasks);
 
-        return new TaskLedger
-        {
-            LedgerId = ledgerId,
-            OriginalRequest = originalRequest,
-            Tasks = tasks,
-            ContentHash = contentHash
-        };
+        return new TaskLedger(
+            ledgerId,
+            originalRequest,
+            chunkedTasks,
+            DateTimeOffset.UtcNow,
+            contentHash);
     }
 
     /// <inheritdoc />
@@ -72,17 +113,17 @@ public sealed record TaskLedger : ITaskLedger
     {
         ArgumentNullException.ThrowIfNull(task, nameof(task));
 
-        var newTasks = new List<TaskEntry>(Tasks.Count + 1);
-        newTasks.AddRange(Tasks);
-        newTasks.Add(task);
-
+        var baseTasks = Tasks as ChunkedAppendList<TaskEntry>
+            ?? ChunkedAppendList<TaskEntry>.FromReadOnlyList(Tasks);
+        var newTasks = baseTasks.AppendOne(task);
         var newHash = ComputeContentHash(OriginalRequest, newTasks);
 
-        return this with
-        {
-            Tasks = newTasks,
-            ContentHash = newHash
-        };
+        return new TaskLedger(
+            LedgerId,
+            OriginalRequest,
+            newTasks,
+            CreatedAt,
+            newHash);
     }
 
     /// <inheritdoc />
@@ -91,21 +132,14 @@ public sealed record TaskLedger : ITaskLedger
         ArgumentNullException.ThrowIfNull(taskId, nameof(taskId));
         ArgumentNullException.ThrowIfNull(updatedTask, nameof(updatedTask));
 
-        var newTasks = new List<TaskEntry>(Tasks.Count);
-        var found = false;
+        var baseTasks = Tasks as ChunkedAppendList<TaskEntry>
+            ?? ChunkedAppendList<TaskEntry>.FromReadOnlyList(Tasks);
 
-        foreach (var t in Tasks)
-        {
-            if (t.TaskId == taskId)
-            {
-                newTasks.Add(updatedTask);
-                found = true;
-            }
-            else
-            {
-                newTasks.Add(t);
-            }
-        }
+        var newTasks = baseTasks.ReplaceMatching(
+            taskId,
+            static (entry, targetId) => string.Equals(entry.TaskId, targetId, StringComparison.Ordinal),
+            updatedTask,
+            out var found);
 
         if (!found)
         {
@@ -114,83 +148,261 @@ public sealed record TaskLedger : ITaskLedger
 
         var newHash = ComputeContentHash(OriginalRequest, newTasks);
 
-        return this with
-        {
-            Tasks = newTasks,
-            ContentHash = newHash
-        };
+        return new TaskLedger(
+            LedgerId,
+            OriginalRequest,
+            newTasks,
+            CreatedAt,
+            newHash);
     }
 
     /// <inheritdoc />
     public IEnumerable<TaskEntry> GetReadyTasks()
     {
-        var completedIds = Tasks
-            .Where(t => t.Status == WorkflowTaskStatus.Completed)
-            .Select(t => t.TaskId)
-            .ToHashSet();
+        var tasks = Tasks;
+        var count = tasks.Count;
+        if (count == 0)
+        {
+            return Array.Empty<TaskEntry>();
+        }
 
-        return Tasks
-            .Where(t => t.IsReadyToExecute(completedIds))
-            .OrderByDescending(t => t.Priority);
+        var completedIds = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < count; i++)
+        {
+            var t = tasks[i];
+            if (t.Status == WorkflowTaskStatus.Completed)
+            {
+                completedIds.Add(t.TaskId);
+            }
+        }
+
+        var ready = new List<TaskEntry>();
+        for (var i = 0; i < count; i++)
+        {
+            var t = tasks[i];
+            if (t.IsReadyToExecute(completedIds))
+            {
+                ready.Add(t);
+            }
+        }
+
+        ready.Sort(static (a, b) => b.Priority.CompareTo(a.Priority));
+        return ready;
     }
 
     /// <inheritdoc />
     public bool IsComplete()
     {
-        return Tasks.All(t =>
-            t.Status == WorkflowTaskStatus.Completed ||
-            t.Status == WorkflowTaskStatus.Skipped ||
-            t.Status == WorkflowTaskStatus.Failed);
+        var tasks = Tasks;
+        var count = tasks.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var status = tasks[i].Status;
+            if (status != WorkflowTaskStatus.Completed
+                && status != WorkflowTaskStatus.Skipped
+                && status != WorkflowTaskStatus.Failed)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <inheritdoc />
     public bool VerifyIntegrity()
     {
+        if (_verifiedContentHash is not null
+            && ReferenceEquals(_verifiedRequest, OriginalRequest)
+            && ReferenceEquals(_verifiedTasks, Tasks))
+        {
+            return string.Equals(ContentHash, _verifiedContentHash, StringComparison.Ordinal);
+        }
+
         var computedHash = ComputeContentHash(OriginalRequest, Tasks);
         return string.Equals(ContentHash, computedHash, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// Computes a SHA-256 hash of the ledger content.
-    /// </summary>
-    private static string ComputeContentHash(string originalRequest, IReadOnlyList<TaskEntry> tasks)
+    /// <inheritdoc />
+    public bool Equals(TaskLedger? other)
     {
-        var content = new TaskLedgerHashContent
+        if (ReferenceEquals(this, other))
         {
-            OriginalRequest = originalRequest,
-            TaskIds = tasks.Select(t => t.TaskId).ToList(),
-            TaskDescriptions = tasks.Select(t => t.Description).ToList(),
-        };
+            return true;
+        }
 
-        var bytes = MemoryPackSerializer.Serialize(content);
-        var hash = SHA256.HashData(bytes);
+        if (other is null)
+        {
+            return false;
+        }
 
-        return Convert.ToHexString(hash).ToLowerInvariant();
+        return string.Equals(LedgerId, other.LedgerId, StringComparison.Ordinal)
+            && string.Equals(OriginalRequest, other.OriginalRequest, StringComparison.Ordinal)
+            && EqualityComparer<IReadOnlyList<TaskEntry>>.Default.Equals(Tasks, other.Tasks)
+            && CreatedAt.Equals(other.CreatedAt)
+            && string.Equals(ContentHash, other.ContentHash, StringComparison.Ordinal);
     }
-}
 
-/// <summary>
-/// MemoryPackable content structure for TaskLedger hashing.
-/// </summary>
-/// <remarks>
-/// This type is used to compute content hashes using MemoryPack binary serialization.
-/// It mirrors the structure used in TaskLedger.ComputeContentHash.
-/// </remarks>
-[MemoryPackable]
-public sealed partial class TaskLedgerHashContent
-{
-    /// <summary>
-    /// Gets or sets the original request.
-    /// </summary>
-    public string OriginalRequest { get; set; } = string.Empty;
+    /// <inheritdoc />
+    public override int GetHashCode()
+    {
+        return HashCode.Combine(LedgerId, OriginalRequest, Tasks, CreatedAt, ContentHash);
+    }
 
     /// <summary>
-    /// Gets or sets the task IDs.
+    /// Computes the length-prefixed UTF-8 SHA-256 content hash with zero intermediate heap allocations.
     /// </summary>
-    public List<string> TaskIds { get; set; } = [];
+    /// <param name="originalRequest">The original request text.</param>
+    /// <param name="tasks">The ordered task entries.</param>
+    /// <returns>The 64-character lowercase hexadecimal SHA-256 digest.</returns>
+    internal static string ComputeContentHash(string originalRequest, IReadOnlyList<TaskEntry> tasks)
+    {
+        Span<byte> scratch = stackalloc byte[ScratchBufferSize];
+        Span<byte> digest = stackalloc byte[SHA256.HashSizeInBytes];
+        var pos = 0;
+        IncrementalHash? hasher = null;
 
-    /// <summary>
-    /// Gets or sets the task descriptions.
-    /// </summary>
-    public List<string> TaskDescriptions { get; set; } = [];
+        AppendLengthPrefixedUtf8(originalRequest, scratch, ref pos, ref hasher);
+        AppendInt32(tasks.Count, scratch, ref pos, ref hasher);
+
+        if (tasks is ChunkedAppendList<TaskEntry> chunked)
+        {
+            var chunks = chunked.FullChunks;
+            for (var c = 0; c < chunks.Length; c++)
+            {
+                var block = chunks[c];
+                for (var i = 0; i < block.Length; i++)
+                {
+                    var entry = block[i];
+                    AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
+                    AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+                }
+            }
+
+            var tailSpan = chunked.TailSpan;
+            for (var i = 0; i < tailSpan.Length; i++)
+            {
+                var entry = tailSpan[i];
+                AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
+                AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+            }
+
+            if (chunked.OverflowItem is { } overflow)
+            {
+                AppendLengthPrefixedUtf8(overflow.TaskId, scratch, ref pos, ref hasher);
+                AppendLengthPrefixedUtf8(overflow.Description, scratch, ref pos, ref hasher);
+            }
+        }
+        else
+        {
+            var count = tasks.Count;
+            for (var i = 0; i < count; i++)
+            {
+                var entry = tasks[i];
+                AppendLengthPrefixedUtf8(entry.TaskId, scratch, ref pos, ref hasher);
+                AppendLengthPrefixedUtf8(entry.Description, scratch, ref pos, ref hasher);
+            }
+        }
+
+        if (hasher is null)
+        {
+            SHA256.HashData(scratch[..pos], digest);
+        }
+        else
+        {
+            if (pos > 0)
+            {
+                hasher.AppendData(scratch[..pos]);
+            }
+
+            hasher.GetHashAndReset(digest);
+            t_hasherDirty = false;
+        }
+
+        return Convert.ToHexStringLower(digest);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void AppendInt32(
+        int value,
+        Span<byte> scratch,
+        ref int pos,
+        ref IncrementalHash? hasher)
+    {
+        if (pos + sizeof(int) > scratch.Length)
+        {
+            FlushScratch(scratch, ref pos, ref hasher);
+        }
+
+        BinaryPrimitives.WriteInt32LittleEndian(scratch[pos..], value);
+        pos += sizeof(int);
+    }
+
+    private static void AppendLengthPrefixedUtf8(
+        string value,
+        Span<byte> scratch,
+        ref int pos,
+        ref IncrementalHash? hasher)
+    {
+        AppendInt32(value.Length, scratch, ref pos, ref hasher);
+        if (value.Length == 0)
+        {
+            return;
+        }
+
+        var remaining = value.AsSpan();
+        while (!remaining.IsEmpty)
+        {
+            if (scratch.Length - pos < 4)
+            {
+                FlushScratch(scratch, ref pos, ref hasher);
+            }
+
+            var status = Utf8.FromUtf16(
+                remaining,
+                scratch[pos..],
+                out var charsRead,
+                out var bytesWritten,
+                replaceInvalidSequences: true);
+
+            pos += bytesWritten;
+            remaining = remaining[charsRead..];
+
+            if (status == OperationStatus.DestinationTooSmall)
+            {
+                FlushScratch(scratch, ref pos, ref hasher);
+            }
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void FlushScratch(
+        Span<byte> scratch,
+        ref int pos,
+        ref IncrementalHash? hasher)
+    {
+        if (hasher is null)
+        {
+            var threadHasher = t_incrementalSha256;
+            if (threadHasher is null)
+            {
+                threadHasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                t_incrementalSha256 = threadHasher;
+            }
+            else if (t_hasherDirty)
+            {
+                Span<byte> discard = stackalloc byte[SHA256.HashSizeInBytes];
+                threadHasher.GetHashAndReset(discard);
+            }
+
+            t_hasherDirty = true;
+            hasher = threadHasher;
+        }
+
+        if (pos > 0)
+        {
+            hasher.AppendData(scratch[..pos]);
+            pos = 0;
+        }
+    }
 }
