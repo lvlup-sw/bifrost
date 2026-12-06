@@ -28,23 +28,33 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
-        if (bytes is null)
-        {
-            context.Response.StatusCode = 413;
-            return;
-        }
-
         ScheduleDiscoveryQueryV1 query;
+        var pooledBody = await ReadPooledRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
         try
         {
-            query = WireJson.Deserialize<ScheduleDiscoveryQueryV1>(bytes);
-            if (!ScheduleOperatorRules.IsValidDiscovery(query)) throw new JsonException("Invalid discovery query.");
+            if (pooledBody.IsTooLarge)
+            {
+                context.Response.StatusCode = 413;
+                return;
+            }
+
+            try
+            {
+                query = WireJson.Deserialize<ScheduleDiscoveryQueryV1>(pooledBody.Memory);
+                if (!ScheduleOperatorRules.IsValidDiscovery(query))
+                {
+                    throw new JsonException("Invalid discovery query.");
+                }
+            }
+            catch (JsonException)
+            {
+                context.Response.StatusCode = 400;
+                return;
+            }
         }
-        catch (JsonException)
+        finally
         {
-            context.Response.StatusCode = 400;
-            return;
+            pooledBody.Dispose();
         }
 
         var access = context.RequestServices.GetRequiredService<IScheduleOperatorAccess>();

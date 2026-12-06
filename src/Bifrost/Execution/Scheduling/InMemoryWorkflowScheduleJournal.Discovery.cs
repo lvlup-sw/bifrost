@@ -1,3 +1,9 @@
+// =============================================================================
+// <copyright file="InMemoryWorkflowScheduleJournal.Discovery.cs" company="Levelup Software">
+// Copyright (c) Levelup Software. All rights reserved.
+// </copyright>
+// =============================================================================
+
 using Bifrost.Contracts;
 using Strategos.Services.Scheduling;
 
@@ -10,7 +16,11 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
         string? afterKey, int limit, CancellationToken cancellationToken = default)
     {
         ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
-        if (name is not null) ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
+        if (name is not null)
+        {
+            ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
+        }
+
         cancellationToken.ThrowIfCancellationRequested();
         lock (this.gate)
         {
@@ -18,30 +28,205 @@ public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleD
         }
     }
 
+    private ScheduleDescriptorV1? DiscoverSingleLocked(string service, string tenant, string name)
+    {
+        var scope = new ScheduleScope(service, tenant, name);
+        if (!this.schedules.TryGetValue(scope, out var entry) || entry.State.Lifecycle == ScheduleLifecycle.Removed)
+        {
+            return null;
+        }
+
+        return this.ProjectSingleStateLocked(entry.State);
+    }
+
     private IReadOnlyList<ScheduleDescriptorV1> DiscoverLocked(string service, string tenant, string? name, string? afterKey, int limit)
     {
-        var states = this.schedules.Values.Select(entry => entry.State)
-            .Where(s => s.Schedule.Scope.Service == service && s.Schedule.Scope.Tenant == tenant &&
-                s.Lifecycle != ScheduleLifecycle.Removed && (name is null || s.Schedule.Scope.Key == name) &&
-                string.CompareOrdinal(s.Schedule.Scope.Key, afterKey) > 0)
-            .OrderBy(s => s.Schedule.Scope.Key, StringComparer.Ordinal).Take(limit).ToArray();
-        var projections = new List<ScheduleDescriptorV1>(states.Length);
-        var selected = states.Select(s => (s.Schedule.Scope, s.Schedule.Definition.Generation)).ToHashSet();
-        var fires = this.deliveries.Values.Select(d => (d.Occurrence, d.Status, d.IsManual))
-            .Concat(this.archive.Values.Select(r => (r.Occurrence, r.Status, IsManual: false)))
-            .Where(d => selected.Contains((d.Occurrence.Scope, d.Occurrence.Generation)))
-            .ToLookup(d => d.Occurrence.Scope);
-        foreach (var state in states)
+        if (name is not null)
         {
-            var calendar = fires[state.Schedule.Scope];
-            static DateTimeOffset? Due(WorkflowOccurrence o) => o.JitteredDueAt ?? o.NominalAt;
-            var blocked = calendar.Where(f => f.Status != WorkflowOccurrenceStatus.Delivered).Select(f => Due(f.Occurrence)).Min();
-            var pending = calendar.Where(f => !f.IsManual && f.Status != WorkflowOccurrenceStatus.Delivered).Select(f => Due(f.Occurrence)).Min();
-            var last = calendar.Where(f => f.Status == WorkflowOccurrenceStatus.Delivered)
-                .Select(f => Due(f.Occurrence)).Where(t => blocked is null || t < blocked).Max();
-            projections.Add(WorkflowScheduleDescriptor.Create(state, last, pending, this.cadences));
+            if (string.CompareOrdinal(name, afterKey) <= 0)
+            {
+                return Array.Empty<ScheduleDescriptorV1>();
+            }
+
+            return this.DiscoverSingleLocked(service, tenant, name) is { } single
+                ? [single]
+                : Array.Empty<ScheduleDescriptorV1>();
+        }
+
+        List<WorkflowScheduleState>? states = null;
+        foreach (var entry in this.schedules.Values)
+        {
+            var state = entry.State;
+            var scope = state.Schedule.Scope;
+            if (state.Lifecycle != ScheduleLifecycle.Removed
+                && string.Equals(scope.Service, service, StringComparison.Ordinal)
+                && string.Equals(scope.Tenant, tenant, StringComparison.Ordinal)
+                && string.CompareOrdinal(scope.Key, afterKey) > 0)
+            {
+                states ??= new List<WorkflowScheduleState>();
+                states.Add(state);
+            }
+        }
+
+        if (states is null)
+        {
+            return Array.Empty<ScheduleDescriptorV1>();
+        }
+
+        states.Sort(ScheduleKeyComparison);
+        if (states.Count > limit)
+        {
+            states.RemoveRange(limit, states.Count - limit);
+        }
+
+        if (states.Count == 1)
+        {
+            return [this.ProjectSingleStateLocked(states[0])];
+        }
+
+        var statsByScope = new Dictionary<ScheduleScope, FireSummary>(states.Count);
+        for (int i = 0; i < states.Count; i++)
+        {
+            var state = states[i];
+            statsByScope[state.Schedule.Scope] = new FireSummary(state.Schedule.Definition.Generation);
+        }
+
+        foreach (var delivery in this.deliveries.Values)
+        {
+            var occ = delivery.Occurrence;
+            if (statsByScope.TryGetValue(occ.Scope, out var summary) && summary.Generation == occ.Generation)
+            {
+                summary.ObserveFirstPass(occ, delivery.Status, delivery.IsManual);
+                statsByScope[occ.Scope] = summary;
+            }
+        }
+
+        foreach (var receipt in this.archive.Values)
+        {
+            var occ = receipt.Occurrence;
+            if (statsByScope.TryGetValue(occ.Scope, out var summary) && summary.Generation == occ.Generation)
+            {
+                summary.ObserveFirstPass(occ, receipt.Status, isManual: false);
+                statsByScope[occ.Scope] = summary;
+            }
+        }
+
+        foreach (var delivery in this.deliveries.Values)
+        {
+            var occ = delivery.Occurrence;
+            if (delivery.Status == WorkflowOccurrenceStatus.Delivered
+                && statsByScope.TryGetValue(occ.Scope, out var summary)
+                && summary.Generation == occ.Generation)
+            {
+                summary.ObserveDeliveredPass(occ);
+                statsByScope[occ.Scope] = summary;
+            }
+        }
+
+        foreach (var receipt in this.archive.Values)
+        {
+            var occ = receipt.Occurrence;
+            if (receipt.Status == WorkflowOccurrenceStatus.Delivered
+                && statsByScope.TryGetValue(occ.Scope, out var summary)
+                && summary.Generation == occ.Generation)
+            {
+                summary.ObserveDeliveredPass(occ);
+                statsByScope[occ.Scope] = summary;
+            }
+        }
+
+        var projections = new List<ScheduleDescriptorV1>(states.Count);
+        for (int i = 0; i < states.Count; i++)
+        {
+            var state = states[i];
+            var summary = statsByScope[state.Schedule.Scope];
+            projections.Add(WorkflowScheduleDescriptor.Create(state, summary.LastDeliveredBeforeBlocked, summary.PendingAutomatic, this.cadences));
         }
 
         return projections;
+    }
+
+    private ScheduleDescriptorV1 ProjectSingleStateLocked(WorkflowScheduleState state)
+    {
+        var scope = state.Schedule.Scope;
+        var summary = new FireSummary(state.Schedule.Definition.Generation);
+
+        foreach (var delivery in this.deliveries.Values)
+        {
+            var occ = delivery.Occurrence;
+            if (occ.Scope == scope && occ.Generation == summary.Generation)
+            {
+                summary.ObserveFirstPass(occ, delivery.Status, delivery.IsManual);
+            }
+        }
+
+        foreach (var receipt in this.archive.Values)
+        {
+            var occ = receipt.Occurrence;
+            if (occ.Scope == scope && occ.Generation == summary.Generation)
+            {
+                summary.ObserveFirstPass(occ, receipt.Status, isManual: false);
+            }
+        }
+
+        foreach (var delivery in this.deliveries.Values)
+        {
+            var occ = delivery.Occurrence;
+            if (delivery.Status == WorkflowOccurrenceStatus.Delivered && occ.Scope == scope && occ.Generation == summary.Generation)
+            {
+                summary.ObserveDeliveredPass(occ);
+            }
+        }
+
+        foreach (var receipt in this.archive.Values)
+        {
+            var occ = receipt.Occurrence;
+            if (receipt.Status == WorkflowOccurrenceStatus.Delivered && occ.Scope == scope && occ.Generation == summary.Generation)
+            {
+                summary.ObserveDeliveredPass(occ);
+            }
+        }
+
+        return WorkflowScheduleDescriptor.Create(state, summary.LastDeliveredBeforeBlocked, summary.PendingAutomatic, this.cadences);
+    }
+
+    private struct FireSummary(long generation)
+    {
+        public long Generation { get; } = generation;
+
+        public DateTimeOffset? Blocked { get; private set; }
+
+        public DateTimeOffset? PendingAutomatic { get; private set; }
+
+        public DateTimeOffset? LastDeliveredBeforeBlocked { get; private set; }
+
+        public void ObserveFirstPass(WorkflowOccurrence occurrence, WorkflowOccurrenceStatus status, bool isManual)
+        {
+            if (status == WorkflowOccurrenceStatus.Delivered)
+            {
+                return;
+            }
+
+            var due = occurrence.JitteredDueAt ?? occurrence.NominalAt;
+            if (this.Blocked is null || due < this.Blocked.Value)
+            {
+                this.Blocked = due;
+            }
+
+            if (!isManual && (this.PendingAutomatic is null || due < this.PendingAutomatic.Value))
+            {
+                this.PendingAutomatic = due;
+            }
+        }
+
+        public void ObserveDeliveredPass(WorkflowOccurrence occurrence)
+        {
+            var due = occurrence.JitteredDueAt ?? occurrence.NominalAt;
+            if ((this.Blocked is null || due < this.Blocked.Value)
+                && (this.LastDeliveredBeforeBlocked is null || due > this.LastDeliveredBeforeBlocked.Value))
+            {
+                this.LastDeliveredBeforeBlocked = due;
+            }
+        }
     }
 }
