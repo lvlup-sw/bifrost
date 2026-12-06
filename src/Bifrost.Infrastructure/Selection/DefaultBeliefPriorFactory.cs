@@ -61,6 +61,16 @@ public sealed class DefaultBeliefPriorFactory : IBeliefPriorFactory
         _beta = beta;
     }
 
+    /// <summary>
+    /// Gets the configured Alpha prior parameter.
+    /// </summary>
+    internal double Alpha => _alpha;
+
+    /// <summary>
+    /// Gets the configured Beta prior parameter.
+    /// </summary>
+    internal double Beta => _beta;
+
     /// <inheritdoc/>
     public AgentBelief CreatePrior(string agentId, TaskFeatures features)
     {
@@ -70,7 +80,7 @@ public sealed class DefaultBeliefPriorFactory : IBeliefPriorFactory
         return new AgentBelief
         {
             AgentId = agentId,
-            TaskCategory = features.Category.ToString(),
+            TaskCategory = TaskCategoryNames.ToName(features.Category),
             Alpha = _alpha,
             Beta = _beta,
             ObservationCount = 0,
