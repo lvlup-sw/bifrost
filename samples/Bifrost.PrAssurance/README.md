@@ -4,11 +4,13 @@ The ingress validates the installation and repository grant, normalizes the cont
 
 The PR Assurance sample accepts trusted pull request generations, dispatches a typed static review, and verifies the worker's private content-addressed report. A separate publisher checks the active generation and live pull request head and base before writing a neutral GitHub check. It verifies the check and live revision again after publication.
 
-The review route in [ReviewGeneration.cs](ReviewGeneration.cs) uses named node properties. The definition check compares the compiled graph with its original fluent declaration and portable JSON.
+The [review](ReviewGeneration.cs) and [repair](RepairFinding.cs) workflows share the same PR generation fence. The sample supports one repair finding per generation: tabs in the reviewed summary. Spend approval releases the scoped worker registered as `jobs.For(AssuranceDefinition.Jobs.PreparePatchV1).Use<PreparePatchWorker>()`. It writes a private candidate with the reviewed head, the original summary digest, and a proposed summary with spaces. The dispatcher verifies the artifact and the coordinator attaches it to the repair state before opening patch approval. Both approval gates expire after 24 hours.
+
+Patch approval reaches the plain `publication-authorized` end. Rejection or expiry at either gate reaches `closed-without-change`. The existing advisory publisher writes review checks. Patch publication and terminal messages are deferred to [spike #358](https://github.com/lvlup-sw/bifrost/issues/358).
 
 ## Verify locally
 
-Set `STRATEGOS_ALLOCATION_TEST_CONN` to a PostgreSQL test server and an account with permission to create databases. The fixture creates and removes its own database and evidence directory. It uses an in-process worker runner and a controlled GitHub HTTP endpoint.
+Set `STRATEGOS_ALLOCATION_TEST_CONN` to a PostgreSQL test server and an account with permission to create databases. The fixture creates and removes its own database and evidence directory. Its local runner starts the actual `--worker` process for each issued assignment. It uses a controlled GitHub HTTP endpoint.
 
 ```sh
 dotnet build samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj -c Release
@@ -16,7 +18,17 @@ dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll
 dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll --verify
 ```
 
-The definition check compares the fluent C# declaration, the portable JSON declaration, and the generated coordinator manifest. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
+The definition check compares the combined property and fluent declarations with the portable JSON and generated coordinator manifest. It also checks the original review-only graph against its saved definition. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
+
+The repair verification prints the worker launch count and patch decision for each case.
+
+| Spend decision | Patch decision | Observed result |
+| --- | --- | --- |
+| Approve | Approve | One worker launch. The approved candidate stays in private evidence. |
+| Reject | — | Zero worker launches. The workflow closes before creating a candidate. |
+| Approve | Reject | One worker launch. The workflow closes with the rejected candidate retained. |
+
+The verification also retries each decision with the same ID, tries each gate with the other gate’s grant, and supersedes a review while its spend gate is open.
 
 The terminal emission spike exercises a winning approval, a durable case handler and a publisher command across process crashes. Its decision record includes the proposed review and repair graphs and the commands to reproduce the proof. [Durable terminal emission](../../docs/adrs/2026-12-06-durable-terminal-emission.md)
 
@@ -29,7 +41,10 @@ The terminal emission spike exercises a winning approval, a durable case handler
 | `--coordinator` | Receives durable outcomes and selects the verified report for the matching generation. |
 | `--ingress` | Runs the coordinator with a direct HTTPS intake for authenticated review deliveries. |
 | `--dispatcher` | Admits pending visits, claims linked work, and polls the trusted supervisor. |
-| `--worker ASSIGNMENT.json` | Runs a pinned assignment and emits its observation. |
+| `--worker ASSIGNMENT.json` | Runs a pinned review or repair assignment through its scoped worker binding and returns its observation. |
+| `--repair SNAPSHOT.json` | Starts or recovers repair of the tab finding from the current completed review. Returns the current node and cursor. |
+| `--repair-status SNAPSHOT.json` | Reads the node, cursor and candidate artifact reference. |
+| `--decide-repair SNAPSHOT.json CURSOR_ID DECISION_ID approve\|reject` | Records a decision for that exact gate and returns the winning receipt. |
 | `--publish SNAPSHOT.json` | Reconciles a neutral advisory check using the snapshot emitted by ingress. |
 
 Set `STRATEGOS_ASSURANCE_POSTGRES` for roles that use the database. Ingress and publisher receive their approved scope through `STRATEGOS_ASSURANCE_TENANT`, `STRATEGOS_ASSURANCE_INSTALLATION`, and `STRATEGOS_ASSURANCE_REPOSITORY`. `STRATEGOS_ASSURANCE_CAPACITY` defaults to 16.
@@ -38,6 +53,17 @@ Set `STRATEGOS_ASSURANCE_EVIDENCE` on worker, dispatcher, and publisher. The wor
 
 Set `STRATEGOS_ASSURANCE_PAUSE_ADMISSION=1` on dispatchers or `STRATEGOS_ASSURANCE_PAUSE_PUBLICATION=1` on publishers. The host reads each control at startup. The shared effect journal records the send authorization against the exact successful workflow revision before the publisher calls GitHub. The publisher reconciles a lost response using the original slot, reviewed head, check ID, and fingerprint. An empty lookup leaves the send unresolved. A later generation waits for exact evidence of the earlier send before it can write to the same destination.
 
+
+### Step through repair
+
+Use the trusted local operator commands with the tenant, installation and repository settings described above. The operator deployment supplies `STRATEGOS_ASSURANCE_OPERATOR` and the deciding operator’s `STRATEGOS_ASSURANCE_OPERATOR_GRANT`. Keep the coordinator and dispatcher running. Use the snapshot produced by `--ingest` for a completed review whose summary contains a tab.
+
+1. Run `--repair SNAPSHOT.json` and save the `authorize-repair` cursor ID. The repair admission deadline is fixed at 48 hours after the original review intake.
+2. With the `assurance.repair.spend` grant, run `--decide-repair SNAPSHOT.json SPEND_CURSOR DECISION_ID approve`. Use a fresh UUID for each decision and reuse it when retrying that decision.
+3. Run `--repair-status SNAPSHOT.json` until `approve-patch` appears. Inspect the private JSON file named by `candidate.artifact.sha256` under `STRATEGOS_ASSURANCE_EVIDENCE`. Verify its snapshot, original digest and proposed text.
+4. With the `assurance.repair.apply` grant, run `--decide-repair SNAPSHOT.json PATCH_CURSOR NEW_DECISION_ID approve` or use `reject`. The receipt identifies the actor, winning decision and outcome. A closed workflow has a null next node.
+
+The combined service has a new graph digest. Use fresh sample storage for the demo. Deployments with existing runs need their original graph, binaries and activation readers until those runs drain.
 
 ### Authenticated review intake
 

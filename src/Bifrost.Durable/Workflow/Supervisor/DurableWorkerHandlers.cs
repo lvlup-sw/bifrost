@@ -58,6 +58,10 @@ public sealed class DurableWorkerHandlerBuilder
         this.capabilities = capabilities;
     }
 
+    /// <summary>Selects the generated handle for a scoped isolated worker.</summary>
+    public ScopedDurableJobBinding<TRequest, TResult> For<TRequest, TResult>(JobHandle<TRequest, TResult> job) =>
+        new(this, job ?? throw new ArgumentNullException(nameof(job)));
+
     /// <summary>Registers the application's typed handler under its declared version and schemas.</summary>
     public DurableWorkerHandlerBuilder Bind<TRequest, TResult>(JobHandle<TRequest, TResult> handle,
         Func<IServiceProvider, TRequest, JobAttemptContext, CancellationToken, ValueTask<TResult>> handler)
@@ -130,6 +134,24 @@ public sealed class DurableWorkerHandlerBuilder
         public DurableJobInvoker CreateInvoker(BoundWorker worker) => new(this.Contract, Policy,
             worker.CreateJsonInvoker(this.Job, this.Input, this.Output, this.Executable.InputReaderDigest, this.Executable.ResultReaderDigest));
     }
+}
+
+/// <summary>Binds an isolated worker to the existing durable attempt scope.</summary>
+public sealed class ScopedDurableJobBinding<TRequest, TResult>
+{
+    private readonly DurableWorkerHandlerBuilder builder;
+    private readonly JobHandle<TRequest, TResult> job;
+
+    internal ScopedDurableJobBinding(DurableWorkerHandlerBuilder builder, JobHandle<TRequest, TResult> job)
+    {
+        this.builder = builder;
+        this.job = job;
+    }
+
+    /// <summary>Invokes the registered worker with the context and cancellation of the issued launch.</summary>
+    public DurableWorkerHandlerBuilder Use<TWorker>() where TWorker : class, IJobHandler<TRequest, TResult> =>
+        this.builder.Bind(this.job, static (services, request, context, ct) =>
+            services.GetRequiredService<TWorker>().HandleAsync(request, context, ct));
 }
 
 internal sealed record DurableJobInvoker(WorkerJobContract Job, string? Policy, Func<JobAttemptContext, JsonElement, CancellationToken, ValueTask<JsonElement>> Invoke);
