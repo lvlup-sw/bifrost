@@ -86,6 +86,7 @@ public sealed class PostgresDispatchBenchmark
         }
     }
 
+    // Equal successful work quotas in both arms. Only named polling retries a client-owned ticket.
     private static async Task<Burst> MeasurePostgresAsync(NpgsqlDataSource source, PostgresAllocator allocator, int keys, Policy policy, CancellationToken ct, int clientCount, int round, bool grantNext)
     {
         string pool = Guid.NewGuid().ToString("N");
@@ -141,7 +142,6 @@ public sealed class PostgresDispatchBenchmark
             if (Interlocked.Increment(ref connected) == clientCount) ready.SetResult();
             await gate.Task.WaitAsync(ct);
             var time = new ClientTime();
-            // Equal successful work quotas in both arms. Only named polling retries a client-owned ticket.
             int quota = pending.Count;
             while (quota > 0)
             {

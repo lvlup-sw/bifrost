@@ -9,6 +9,7 @@ public sealed partial class PostgresAllocatorTests
     private static ValueTask<DateTimeOffset?> AuthorizeNative(Strategos.Execution.Continuation.DispatchAddress address,
         CancellationToken cancellationToken) => ValueTask.FromResult<DateTimeOffset?>(DateTimeOffset.MaxValue);
 
+    // Roll back a selection to learn the winning hot request with either ranking algorithm.
     [Test]
     [Arguments(false)]
     [Arguments(true)]
@@ -33,7 +34,6 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
 
-        // Roll back a selection to learn the winning hot request with either ranking algorithm.
         AllocationRequest first;
         await using (var probe = await connection.BeginTransactionAsync())
         {

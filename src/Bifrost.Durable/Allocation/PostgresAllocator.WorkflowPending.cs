@@ -146,6 +146,8 @@ public sealed partial class PostgresAllocator
     // An allocator experiment for a configured pool. The owner authorizes the selected visit and
     // supplies its external admission cutoff, or returns null to defer it (e.g. a scheduled claim).
     // The owner must commit its workflow link and grant in this transaction.
+    // Named admissions lock generation before pool. Never wait for a generation while holding
+    // the pool, and never grant a runner-up when the winning generation is busy.
     internal async Task<(DispatchAddress? Address, AdmissionResult Result)> GrantNextWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<DateTimeOffset?>> authorize, CancellationToken cancellationToken)
@@ -157,8 +159,6 @@ public sealed partial class PostgresAllocator
         var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, position, cancellationToken).ConfigureAwait(false);
         if (winner is null) return (null, new(AdmissionStatus.Full));
 
-        // Named admissions lock generation before pool. Never wait for a generation while holding
-        // the pool, and never grant a runner-up when the winning generation is busy.
         await using var fence = Command(transaction, """
             SELECT i.deadline, i.fairness_key
             FROM strategos_allocation.generation AS g
