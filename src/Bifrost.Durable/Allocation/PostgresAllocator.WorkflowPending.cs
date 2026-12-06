@@ -235,17 +235,37 @@ public sealed partial class PostgresAllocator
             return;
         }
 
-        await using var close = Command(transaction, """
-            DELETE FROM strategos_allocation.workflow_pending AS p
-            USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
+        await ReleaseClosedReservationsAsync(transaction, """
+            JOIN unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
                 AS occurrence(tenant, scope, generation, invocation, operation)
-            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
-                AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
+                ON i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
                 AND i.invocation_id = occurrence.invocation AND i.operation_key = occurrence.operation
-            """, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
+            """, cancellationToken, scheduled.Select(item => item.Tenant).ToArray(), scheduled.Select(item => item.Scope).ToArray(),
             scheduled.Select(item => item.Generation).ToArray(), scheduled.Select(item => item.InvocationId).ToArray(),
-            scheduled.Select(item => item.OperationKey).ToArray());
-        await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            scheduled.Select(item => item.OperationKey).ToArray()).ConfigureAwait(false);
+    }
+
+    // The caller holds the generation or occurrence locks, so the reservation set cannot grow.
+    // Materialize every affected physical-pool lock in order before retiring any keyed rows.
+    // A later reservation in this transaction must never acquire a pool after its key marker.
+    private static async Task ReleaseClosedReservationsAsync(NpgsqlTransaction transaction, string scopeFilter,
+        CancellationToken cancellationToken, params object[] parameters)
+    {
+        await using var release = Command(transaction, $"""
+            WITH closing AS MATERIALIZED (
+                SELECT p.tenant, p.invocation_id, p.pool, p.rotates_keys FROM strategos_allocation.workflow_pending p
+                JOIN strategos_allocation.intent i USING (tenant, invocation_id)
+                {scopeFilter}
+            ), pools AS MATERIALIZED (
+                SELECT pool FROM strategos_allocation.pool
+                WHERE pool IN (SELECT c.pool FROM closing c WHERE c.rotates_keys)
+                ORDER BY pool FOR UPDATE
+            )
+            DELETE FROM strategos_allocation.workflow_pending p USING closing c
+            WHERE p.tenant = c.tenant AND p.invocation_id = c.invocation_id
+                AND (NOT c.rotates_keys OR c.pool = ANY(ARRAY(SELECT pool FROM pools)))
+            """, parameters);
+        await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task ReleaseWorkflowPendingAsync(

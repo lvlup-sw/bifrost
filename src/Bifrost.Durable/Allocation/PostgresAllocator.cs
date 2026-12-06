@@ -102,15 +102,9 @@ public sealed partial class PostgresAllocator(ITransactionObserver? observer = n
             await this.ObserveWriteAsync(ExecutionTransaction.Request, checkpoint, "superseded-outcomes", cancellationToken).ConfigureAwait(false);
         }
 
-        await using (var release = Command(transaction, """
-            DELETE FROM strategos_allocation.workflow_pending AS p
-            USING strategos_allocation.intent AS i
-            WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
-                AND i.tenant = $1 AND i.scope = $2 AND i.generation < $3
-            """, tenant, scope, generation))
-        {
-            await release.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        }
+        await ReleaseClosedReservationsAsync(transaction,
+            "WHERE i.tenant = $1 AND i.scope = $2 AND i.generation < $3", cancellationToken, tenant, scope, generation)
+            .ConfigureAwait(false);
 
         return new(true, retired.AsReadOnly());
     }
