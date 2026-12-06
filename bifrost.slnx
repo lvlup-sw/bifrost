@@ -11,6 +11,9 @@
   <Folder Name="/packages/">
   </Folder>
   <Folder Name="/samples/">
+    <Project Path="samples/AgenticCoder/AgenticCoder.csproj" />
+    <Project Path="samples/ContentPipeline/ContentPipeline.csproj" />
+    <Project Path="samples/MultiModelRouter/MultiModelRouter.csproj" />
     <Project Path="samples/OrderExport/OrderExport.csproj" />
     <Project Path="samples/Bifrost.AgentFramework/Strategos.AgentFramework.csproj" />
     <Project Path="samples/Bifrost.EntityFrameworkCore/Strategos.EntityFrameworkCore.csproj" />
@@ -26,6 +29,7 @@
     <Project Path="src/Bifrost.WorkerRunner.Hosting/Strategos.WorkerRunner.Hosting.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Bifrost.SampleCatalogs.Tests/Bifrost.SampleCatalogs.Tests.csproj" />
     <Project Path="tests/Bifrost.Concurrency.Tests/Bifrost.Concurrency.Tests.csproj" />
     <Project Path="tests/Bifrost.Transport.Tests/Strategos.Bifrost.Transport.Tests.csproj" />
   </Folder>

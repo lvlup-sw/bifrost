@@ -1,12 +1,9 @@
-using System.Globalization;
-
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
 using Strategos.EntityFrameworkCore;
 using Strategos.Execution;
 using Strategos.Services;
@@ -16,14 +13,8 @@ const string connectionString = "Data Source=strategos-ef-index;Mode=Memory;Cach
 await using var keepAlive = new SqliteConnection(connectionString);
 await keepAlive.OpenAsync();
 
-var definition = Service.Create("ef-index");
-var input = new Schema<IndexDocument>("ef-index.request");
-var output = new Schema<IndexResult>("ef-index.result");
-var pool = definition.Pool("documents").PerTenantConcurrency(2).FairnessKey("document-id", input, DocumentKey);
-var handler = definition.Job("index", 1, input, output).In(pool).Handler("ef-index.handler");
-var job = TypedJob<IndexDocument, IndexResult>.From(handler);
-var compiled = ServiceCompiler.Compile(definition.Build()).Service
-    ?? throw new InvalidOperationException("The index service definition did not compile.");
+var compiled = IndexCatalog.CompiledService;
+var job = IndexCatalog.Index.ToTypedJob();
 
 var builder = Host.CreateApplicationBuilder(args);
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
@@ -32,7 +23,7 @@ builder.Services.AddScoped<EfIndexHandler>();
 
 IServiceScopeFactory? scopes = null;
 var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(job, "ef-index.handler", async (context, work, cancellationToken) =>
+    .Bind(job, IndexCatalog.Index.HandlerKey, async (context, work, cancellationToken) =>
     {
         var factory = scopes ?? throw new InvalidOperationException("The index host has not been built.");
         await using var scope = factory.CreateAsyncScope();
@@ -43,8 +34,8 @@ var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
 builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
 {
-    [pool.Key] = new(32, 32, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
-}, fairness: [LocalFairnessBinding.Create(pool.Key, "document-id", input, DocumentKey)]);
+    [IndexCatalog.Documents.Key] = new(32, 32, 2, TimeSpan.Zero) { FairnessKey = new(4, 1) },
+}, fairness: [LocalFairnessBinding.Create(IndexCatalog.Documents.Key, IndexCatalog.DocumentId, job.Input, IndexCatalog.DocumentKey)]);
 
 var host = builder.Build();
 await using var hostOwner = (IAsyncDisposable)host;
@@ -118,5 +109,3 @@ finally
 {
     await host.StopAsync();
 }
-
-static string DocumentKey(IndexDocument work) => work.DocumentId.ToString(CultureInfo.InvariantCulture);

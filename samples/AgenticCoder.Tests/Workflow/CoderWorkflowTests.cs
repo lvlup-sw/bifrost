@@ -6,6 +6,7 @@
 
 using Strategos.Definitions;
 using AgenticCoder.State;
+using AgenticCoder.Steps;
 
 namespace AgenticCoder.Tests.Workflow;
 
@@ -102,10 +103,15 @@ public class CoderWorkflowTests
     /// Verifies that the workflow has an approval point.
     /// </summary>
     [Test]
-    public async Task Create_HasApprovalPoint()
+    public async Task Create_PreservesHumanApprovalContract()
     {
         var workflow = CoderWorkflow.Create();
 
-        await Assert.That(workflow.ApprovalPoints).IsNotEmpty();
+        var approval = workflow.ApprovalPoints.Single();
+        await Assert.That(approval.ApproverType).IsEqualTo(typeof(HumanDeveloper));
+        await Assert.That(approval.Configuration.StaticContext).IsEqualTo("Please review the generated code before marking as complete.");
+        await Assert.That(approval.Configuration.Options).IsEquivalentTo(
+            new ApprovalOptionDefinition[] { new("approve", "Approve", "Accept the implementation"), new("reject", "Reject", "Request changes") },
+            TUnit.Assertions.Enums.CollectionOrdering.Matching);
     }
 }

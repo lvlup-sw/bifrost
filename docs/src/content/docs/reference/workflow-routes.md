@@ -18,6 +18,8 @@ A top-level static partial class marked with `[Service(key)]` declares a portabl
 
 Use literal collections and descriptor constructors for nested options. For example, a worker can require `RoleContracts = [new(ServiceRole.Worker, 1, ["orders.write"])]`. For `Imports = [new(new("common", 3), digest)]`, pass the matching module JSON as an MSBuild `AdditionalFiles` item with `StrategosServiceModuleVersion="3"`. Supply transitive modules as well. The generated catalog resolves the same module versions when a host reads `CompiledService`.
 
+A local worker can use a declared job directly with `ToTypedJob()` from `Strategos.Execution`. For example, `RouterCatalog.Answer.ToTypedJob()` supplies the versioned job and both schemas to `WorkerBindings.Bind` and `LocalDispatcher.TryDispatch`. The host uses `RouterCatalog.CompiledService` for the graph and role contracts.
+
 ## Workflow declarations
 
 Declare a non-generic class deriving directly from `Routes.WorkflowDefinition<TState>` in the catalog's compilation. Mark it with `[Routes.Workflow(key, version, stateSchema)]`. Mark each workflow node with `[Node(key)]` and each application method with `[Binding(id)]`. The explicit keys and schema IDs carry portable identity across CLR renames. A binding ID reused in the same role must keep its method and portable signature.

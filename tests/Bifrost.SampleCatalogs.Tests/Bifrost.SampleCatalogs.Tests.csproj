@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsTestProject>true</IsTestProject>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TUnit" />
+    <ProjectReference Include="../../samples/AgenticCoder/AgenticCoder.csproj" />
+    <ProjectReference Include="../../samples/ContentPipeline/ContentPipeline.csproj" />
+    <ProjectReference Include="../../samples/MultiModelRouter/MultiModelRouter.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.AgentFramework/Strategos.AgentFramework.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.EntityFrameworkCore/Strategos.EntityFrameworkCore.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.ManagedWork/Strategos.ManagedWork.csproj" />
+    <ProjectReference Include="../../samples/Bifrost.RelaxedDispatch/Strategos.RelaxedDispatch.csproj" />
+  </ItemGroup>
+</Project>

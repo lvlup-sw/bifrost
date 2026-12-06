@@ -4,8 +4,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
 using Strategos.Execution;
+using Strategos.RelaxedDispatch;
+using Strategos.Services.Routes;
 using Strategos.Services;
 using Strategos.Services.Compilation;
 
@@ -21,34 +22,23 @@ else if (args.Length != 0)
     return 2;
 }
 
-var definition = Service.Create("relaxed-dispatch");
-var schema = new Schema<string>("sample.request");
-var pool = definition.Pool("requests").OrderBy(PoolOrdering.TenantRotationRelaxedPriority).PerTenantConcurrency(1);
-var job = TypedJob<string, string>.From(definition.Job("process", 1, schema, schema).In(pool).Handler("sample.process"));
-var fifo = definition.Pool("fifo-baseline").OrderBy(PoolOrdering.TenantRotation);
-var exact = definition.Pool("exact-priority").OrderBy(PoolOrdering.TenantRotation);
-var keyed = definition.Pool("keyed").OrderBy(PoolOrdering.TenantRotation).PerTenantConcurrency(2)
-    .FairnessKey("sample.keyed-route", schema, ReadKey);
-var keyedPriority = definition.Pool("keyed-priority").OrderBy(PoolOrdering.TenantRotation).PerTenantConcurrency(2)
-    .FairnessKey("sample.keyed-priority-route", schema, ReadKey);
+var compiled = DispatchCatalog.CompiledService;
+var job = DispatchCatalog.Process.ToTypedJob();
 
 var boost = TimeSpan.FromSeconds(10);
 var keyLimits = new LocalFairnessKeyLimits(4, 1);
 var diagnostics = new[]
 {
-    DeclareDiagnostic(fifo, new(8, 4, 2, TimeSpan.Zero)),
-    DeclareDiagnostic(exact, new(8, 4, 2, boost)),
-    DeclareDiagnostic(keyed, new(8, 4, 2, TimeSpan.Zero) { FairnessKey = keyLimits }),
-    DeclareDiagnostic(keyedPriority, new(8, 4, 2, boost) { FairnessKey = keyLimits }),
+    Diagnostic(DispatchCatalog.FifoBaseline, new(8, 4, 2, TimeSpan.Zero)),
+    Diagnostic(DispatchCatalog.ExactPriority, new(8, 4, 2, boost)),
+    Diagnostic(DispatchCatalog.KeyedProbe, new(8, 4, 2, TimeSpan.Zero) { FairnessKey = keyLimits }),
+    Diagnostic(DispatchCatalog.KeyedPriorityProbe, new(8, 4, 2, boost) { FairnessKey = keyLimits }),
 };
-var compiled = ServiceCompiler.Compile(definition.Build()).Service
-    ?? throw new InvalidOperationException("The dispatch policy sample did not compile.");
-
 var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var timeout = TimeSpan.FromSeconds(5);
 var worker = new WorkerBindings(compiled.Worker, compiled.Digest)
-    .Bind(job, "sample.process", async (_, input, cancellationToken) =>
+    .Bind(job, DispatchCatalog.Process.HandlerKey, async (_, input, cancellationToken) =>
     {
         if (input == "running")
         {
@@ -64,15 +54,15 @@ foreach (var diagnostic in diagnostics)
 }
 
 var limits = diagnostics.ToDictionary(diagnostic => diagnostic.Pool, diagnostic => diagnostic.Limits, StringComparer.Ordinal);
-limits[pool.Key] = new(8, 1, 2, boost) { RelaxedStripeCount = stripeOverride };
+limits[DispatchCatalog.Requests.Key] = new(8, 1, 2, boost) { RelaxedStripeCount = stripeOverride };
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
 builder.Services.AddStrategosHostProfile(HostProfile.Development);
 builder.Services.AddStrategosKeyedLocalExecution(compiled, worker.Build(), limits,
 [
-    LocalFairnessBinding.Create(keyed.Key, "sample.keyed-route", schema, ReadKey),
-    LocalFairnessBinding.Create(keyedPriority.Key, "sample.keyed-priority-route", schema, ReadKey),
+    LocalFairnessBinding.Create(DispatchCatalog.Keyed.Key, DispatchCatalog.KeyedRoute, job.Input, DispatchCatalog.ReadKey),
+    LocalFairnessBinding.Create(DispatchCatalog.KeyedPriority.Key, DispatchCatalog.KeyedPriorityRoute, job.Input, DispatchCatalog.ReadPriorityKey),
 ]);
 var host = builder.Build();
 await using var owner = (IAsyncDisposable)host;
@@ -81,7 +71,7 @@ var dispatcher = host.Services.GetRequiredService<LocalDispatcher>();
 var stopping = host.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
 try
 {
-    var topology = dispatcher.GetRelaxedTopology(pool.Key)
+    var topology = dispatcher.GetRelaxedTopology(DispatchCatalog.Requests.Key)
         ?? throw new InvalidOperationException("The host did not bind relaxed priority.");
     Console.WriteLine("policy=PriorityRelaxed");
     Console.WriteLine($"version={RelaxedDispatchTopology.AlgorithmVersion}");
@@ -125,16 +115,9 @@ finally
     await host.StopAsync();
 }
 
-(string Pool, string Handler, TypedJob<string, string> Job, LocalPoolLimits Limits) DeclareDiagnostic(
-    PoolBuilder diagnosticPool, LocalPoolLimits limits)
-{
-    var handler = $"sample.{diagnosticPool.Key}";
-    var diagnosticJob = TypedJob<string, string>.From(
-        definition.Job(diagnosticPool.Key, 1, schema, schema).In(diagnosticPool).Handler(handler));
-    return (diagnosticPool.Key, handler, diagnosticJob, limits);
-}
-
-static string ReadKey(string input) => input;
+static (string Pool, string Handler, TypedJob<string, string> Job, LocalPoolLimits Limits) Diagnostic(
+    Job<string, string> declaration, LocalPoolLimits limits) =>
+    (declaration.Pool.Key, declaration.HandlerKey, declaration.ToTypedJob(), limits);
 
 LocalAdmission<string> Dispatch(TypedJob<string, string> target, string tenant, string input)
 {
