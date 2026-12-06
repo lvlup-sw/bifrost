@@ -4,6 +4,8 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
+using System.Runtime.CompilerServices;
+
 using Strategos.Generators.Diagnostics;
 using Strategos.Generators.Emitters;
 using Strategos.Generators.Helpers;
@@ -23,6 +25,9 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
 {
     private static readonly DiagnosticDescriptor InvalidStepPlan = new(
         "BIFPLAN001", "Invalid typed step declaration", "{0}", "Bifrost", DiagnosticSeverity.Error, true);
+
+    private static readonly ConditionalWeakTable<SyntaxTree, WorkflowTreeMemo> WorkflowMemoTable = new();
+    private static readonly ConditionalWeakTable<SyntaxTree, OntologyNodeMemo> OntologyNodeMemoTable = new();
 
     private const string WorkflowAttributeFullName = "Strategos.Attributes.WorkflowAttribute";
 
@@ -117,8 +122,33 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             .Where(static result => result.Model is not null)
             .Select(static (result, _) => new AuthoredWorkflowArtifact(result.Model!, result.PlanSource));
 
+        var localStepCandidates = context.SyntaxProvider
+            .CreateSyntaxProvider(
+                predicate: static (node, _) => EquatableStepMonikerIndex.IsCandidateSyntaxNode(node),
+                transform: static (ctx, ct) => EquatableStepMonikerIndex.TryExtractLocalCandidate(ctx, ct))
+            .Where(static candidate => candidate.HasValue)
+            .Select(static (candidate, _) => candidate!.Value)
+            .Collect();
+
+        var hasImportFiles = importReads
+            .Collect()
+            .Select(static (files, _) => !files.IsEmpty);
+
+        var referencedStepCandidates = context.CompilationProvider
+            .Combine(hasImportFiles)
+            .Select(static (pair, ct) => pair.Right
+                ? EquatableStepMonikerIndex.GetReferencedSteps(pair.Left, ct)
+                : EquatableArray<EquatableStepCandidate>.Empty);
+
+        var stepMonikerIndex = hasImportFiles
+            .Combine(localStepCandidates)
+            .Combine(referencedStepCandidates)
+            .Select(static (data, _) => data.Left.Left
+                ? EquatableStepMonikerIndex.Create(data.Left.Right, data.Right)
+                : EquatableStepMonikerIndex.Empty);
+
         var bridgedImports = parsedImports
-            .Combine(context.CompilationProvider)
+            .Combine(stepMonikerIndex)
             .Select(static (pair, ct) => BridgeImportFile(pair.Left, pair.Right, ct));
         var importedWorkflowModels = bridgedImports
             .Where(static result => result.Model is not null)
@@ -171,16 +201,11 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         var combinedDiagnostics = authoredDiagnostics
             .Combine(importedDiagnostics)
             .Select(static (pair, _) => CombineDiagnostics(pair.Left, pair.Right));
-        var activeWorkflowDiagnostics = combinedDiagnostics
-            .Combine(context.CompilationProvider)
-            .Select(static (pair, _) => pair.Left.IsEmpty
-                ? default
-                : new ActiveDiagnosticsPayload(pair.Left, pair.Right));
-        context.RegisterSourceOutput(activeWorkflowDiagnostics, static (spc, payload) =>
+        context.RegisterSourceOutput(combinedDiagnostics, static (spc, diagnostics) =>
         {
-            foreach (var diagnostic in payload.Diagnostics.AsImmutableArray())
+            foreach (var diagnostic in diagnostics.AsImmutableArray())
             {
-                spc.ReportDiagnostic(diagnostic.ToDiagnostic(payload.Compilation));
+                spc.ReportDiagnostic(diagnostic.ToDiagnostic());
             }
         });
 
@@ -191,51 +216,46 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     out var value)
                 && string.Equals(value, "true", StringComparison.OrdinalIgnoreCase));
 
-        var hasLocalOntologyCandidates = context.SyntaxProvider
+        var localOntologyCandidateTrees = context.SyntaxProvider
             .CreateSyntaxProvider(
                 predicate: static (node, _) => IsPotentialOntologyNode(node),
-                transform: static (ctx, ct) => IsSemanticOntologyCandidate(ctx, ct))
-            .Where(static matched => matched)
-            .Collect()
-            .Select(static (items, _) => !items.IsEmpty);
+                transform: static (ctx, ct) => TryGetOntologyCandidateTrees(ctx, ct))
+            .SelectMany(static (trees, _) => trees.AsImmutableArray())
+            .Collect();
 
-        var maybeProofCompilation = context.CompilationProvider
-            .Combine(hasLocalOntologyCandidates)
+        var ontologyProofInputs = context.CompilationProvider
+            .Combine(localOntologyCandidateTrees)
             .Combine(authoredCollected)
             .Combine(importedCollected)
             .Select(static (data, ct) =>
             {
                 var compilation = data.Left.Left.Left;
-                var hasOntologySyntax = data.Left.Left.Right;
+                var ontologyTrees = data.Left.Left.Right;
                 var authored = data.Left.Right;
                 var imported = data.Right;
-                if (WorkflowBindingProofAnalyzer.ProofFaultInjection is not null
-                    || hasOntologySyntax
-                    || HasWorkflowProofObligations(authored, imported)
-                    || HasReferencedProofCatalog(compilation, ct))
-                {
-                    return compilation;
-                }
-
-                return (Compilation?)null;
+                return EquatableOntologyProofInputs.Create(
+                    compilation,
+                    ontologyTrees,
+                    HasWorkflowProofObligations(authored, imported),
+                    ct);
             });
 
         var workflowProofInput = authoredCollected
             .Combine(importedCollected)
-            .Combine(maybeProofCompilation)
+            .Combine(ontologyProofInputs)
             .Combine(requireLocalBindings);
 
         context.RegisterSourceOutput(workflowProofInput, static (spc, input) =>
         {
-            var compilation = input.Left.Right;
-            if (compilation is null)
+            var proofInputs = input.Left.Right;
+            if (!proofInputs.IsActive)
             {
                 return;
             }
 
-            var workflows = RehydrateForkLocations(input.Left.Left.Left.AddRange(input.Left.Left.Right), compilation);
+            var workflows = RehydrateForkLocations(input.Left.Left.Left.AddRange(input.Left.Left.Right));
             WorkflowBindingProofAnalyzer.AnalyzeFailClosed(
-                spc, compilation, workflows, input.Right);
+                spc, proofInputs, workflows, input.Right);
         });
     }
 
@@ -329,13 +349,17 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     // Only the supported schema version is bridged; version skew is reported by task 015.
 
     /// <summary>
-    /// Bridges one parsed workflow-definition import file to the generator IR (task 017).
+    /// Bridges one parsed workflow-definition import file to the generator IR (task 017) using
+    /// the compilation-free <see cref="EquatableStepMonikerIndex"/>.
     /// </summary>
     /// <param name="parsed">The pre-parsed import snapshot.</param>
-    /// <param name="compilation">The compilation whose symbol table resolves wire step monikers.</param>
+    /// <param name="stepIndex">The value-equatable step moniker index.</param>
     /// <param name="ct">The cancellation token.</param>
     /// <returns>The bridged model (or null) plus any moniker-resolution diagnostics.</returns>
-    private static BridgedImport BridgeImportFile(ParsedImport parsed, Compilation compilation, CancellationToken ct)
+    private static BridgedImport BridgeImportFile(
+        ParsedImport parsed,
+        EquatableStepMonikerIndex stepIndex,
+        CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -344,10 +368,10 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             return BridgedImport.Empty;
         }
 
-        var result = WireToModelBridge.Bridge(parsed.Definition, compilation, parsed.Path, ct);
+        var result = WireToModelBridge.Bridge(parsed.Definition, stepIndex, parsed.Path, ct);
         return new BridgedImport(
-            DehydrateForkLocations(result.Model, compilation),
-            EquatableDiagnostic.FromDiagnostics(result.Diagnostics, compilation));
+            DehydrateForkLocations(result.Model),
+            EquatableDiagnostic.FromDiagnostics(result.Diagnostics));
     }
 
     private static bool IsValidTargetNode(SyntaxNode node)
@@ -668,12 +692,20 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         ct.ThrowIfCancellationRequested();
 
         var authoringCompilation = context.SemanticModel.Compilation;
+        var stamp = CompilationDeclarationFingerprint.GetStamp(authoringCompilation);
+        var treeMemo = WorkflowMemoTable.GetOrCreateValue(context.TargetNode.SyntaxTree);
+        if (WorkflowBindingProofAnalyzer.ProofFaultInjection is null
+            && treeMemo.TryGet(context.TargetNode.Span, stamp, out var cachedResult))
+        {
+            return cachedResult;
+        }
+
         var diagnostics = new List<Diagnostic>();
 
         var attribute = context.Attributes.FirstOrDefault();
         if (attribute is null || attribute.ConstructorArguments.Length < 1)
         {
-            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
         }
 
         var workflowName = attribute.ConstructorArguments[0].Value as string;
@@ -698,7 +730,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                         location,
                         workflowName ?? "<unknown>",
                         pm));
-                    return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+                    return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
                 }
 
                 persistenceMode = (Models.PersistenceMode)pm;
@@ -711,7 +743,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             diagnostics.Add(Diagnostic.Create(
                 WorkflowDiagnostics.EmptyWorkflowName,
                 location));
-            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
         }
 
         var validName = workflowName!;
@@ -725,7 +757,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 WorkflowDiagnostics.InvalidNamespace,
                 location,
                 validName));
-            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
         }
 
         var validNs = ns!;
@@ -740,7 +772,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         {
             diagnostics.Add(Diagnostic.Create(InvalidStepPlan, GetAttributeLocation(context),
                 "Declare the workflow with a static StepPlan<TState> property."));
-            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+            return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
         }
 
         if (plans.Length > 0)
@@ -759,38 +791,48 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             catch (Exception error) when (error is InvalidOperationException or KeyNotFoundException)
             {
                 diagnostics.Add(Diagnostic.Create(InvalidStepPlan, plans[0].Locations.FirstOrDefault(), error.Message));
-                return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics, authoringCompilation));
+                return new WorkflowGeneratorResult(null, EquatableDiagnostic.FromDiagnostics(diagnostics));
             }
         }
 
         var declarationLocation = plans.Length == 1 ? plans[0].Locations[0] : GetAttributeLocation(context);
         var (rawModel, rawDiagnostics) = ReadStepWorkflow(new(node, semanticModel, declarationLocation), validName, validNs, version, persistenceMode, ct);
+        WorkflowGeneratorResult finalResult;
         if (planSource is null)
         {
-            return new WorkflowGeneratorResult(
-                DehydrateForkLocations(rawModel, authoringCompilation),
-                EquatableDiagnostic.FromDiagnostics(rawDiagnostics, authoringCompilation));
+            finalResult = new WorkflowGeneratorResult(
+                DehydrateForkLocations(rawModel),
+                EquatableDiagnostic.FromDiagnostics(rawDiagnostics));
         }
-
-        var mapped = rawDiagnostics.Select(d => d.Location.SourceTree == planSource.Tree
-            ? Diagnostic.Create(d.Id, d.Descriptor.Category, d.GetMessage(), d.Severity, d.DefaultSeverity,
-                d.Descriptor.IsEnabledByDefault, d.WarningLevel, d.Descriptor.Title, d.Descriptor.Description,
-                d.Descriptor.HelpLinkUri, declarationLocation, null, d.Descriptor.CustomTags, d.Properties)
-            : d).ToArray();
-        var workflow = rawModel;
-        if (workflow?.Forks is { Count: > 0 } forks)
+        else
         {
-            var capturedDeclaration = EquatableLocation.FromLocation(declarationLocation, authoringCompilation);
-            workflow = workflow with
+            var mapped = rawDiagnostics.Select(d => d.Location.SourceTree == planSource.Tree
+                ? Diagnostic.Create(d.Id, d.Descriptor.Category, d.GetMessage(), d.Severity, d.DefaultSeverity,
+                    d.Descriptor.IsEnabledByDefault, d.WarningLevel, d.Descriptor.Title, d.Descriptor.Description,
+                    d.Descriptor.HelpLinkUri, declarationLocation, null, d.Descriptor.CustomTags, d.Properties)
+                : d).ToArray();
+            var workflow = rawModel;
+            if (workflow?.Forks is { Count: > 0 } forks)
             {
-                Forks = forks.Select(f => f with { SourceLocation = null, AuthoredLocation = capturedDeclaration }).ToArray(),
-            };
+                var capturedDeclaration = EquatableLocation.FromLocation(declarationLocation);
+                workflow = workflow with
+                {
+                    Forks = forks.Select(f => f with { SourceLocation = null, AuthoredLocation = capturedDeclaration }).ToArray(),
+                };
+            }
+
+            finalResult = new WorkflowGeneratorResult(
+                workflow,
+                EquatableDiagnostic.FromDiagnostics(mapped),
+                (planSource.Hint, planSource.Source));
         }
 
-        return new WorkflowGeneratorResult(
-            workflow,
-            EquatableDiagnostic.FromDiagnostics(mapped, authoringCompilation),
-            (planSource.Hint, planSource.Source));
+        if (finalResult.Diagnostics.IsEmpty && WorkflowBindingProofAnalyzer.ProofFaultInjection is null)
+        {
+            treeMemo.Store(context.TargetNode.Span, stamp, finalResult);
+        }
+
+        return finalResult;
     }
 
     private sealed record StepWorkflowInput(SyntaxNode TargetNode, SemanticModel SemanticModel, Location Location);
@@ -1795,9 +1837,19 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             _ => null,
         };
 
-    private static bool IsSemanticOntologyCandidate(GeneratorSyntaxContext context, CancellationToken ct)
+    private static EquatableArray<SyntaxTree> TryGetOntologyCandidateTrees(
+        GeneratorSyntaxContext context,
+        CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         var compilation = context.SemanticModel.Compilation;
+        var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
+        var memo = OntologyNodeMemoTable.GetOrCreateValue(context.Node.SyntaxTree);
+        if (memo.TryGet(context.Node.Span, stamp, out var cached))
+        {
+            return cached;
+        }
+
         var presence = OntologyPresenceCache.GetValue(compilation, static c =>
             c.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is not null
             || c.GetTypeByMetadataName("Strategos.Ontology.Descriptors.ActionDescriptor") is not null
@@ -1805,22 +1857,52 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                 : OntologyAbsentSentinel);
         if (ReferenceEquals(presence, OntologyAbsentSentinel))
         {
-            return false;
+            memo.Store(context.Node.Span, stamp, EquatableArray<SyntaxTree>.Empty);
+            return EquatableArray<SyntaxTree>.Empty;
         }
 
+        EquatableArray<SyntaxTree> extracted;
         switch (context.Node)
         {
-            case ClassDeclarationSyntax classDecl:
-                return context.SemanticModel.GetDeclaredSymbol(classDecl, ct) is INamedTypeSymbol symbol
-                    && DerivesFromDomainOntology(symbol);
+            case ClassDeclarationSyntax classDecl
+                when context.SemanticModel.GetDeclaredSymbol(classDecl, ct) is INamedTypeSymbol symbol
+                    && DerivesFromDomainOntology(symbol):
+                var refs = symbol.DeclaringSyntaxReferences;
+                if (refs.Length <= 1)
+                {
+                    extracted = new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree));
+                }
+                else
+                {
+                    var builder = ImmutableArray.CreateBuilder<SyntaxTree>(refs.Length);
+                    for (var i = 0; i < refs.Length; i++)
+                    {
+                        builder.Add(refs[i].SyntaxTree);
+                    }
+
+                    extracted = new EquatableArray<SyntaxTree>(builder.MoveToImmutable());
+                }
+
+                break;
+
             case BaseObjectCreationExpressionSyntax:
             case WithExpressionSyntax:
-                return IsActionDescriptorType(context.SemanticModel.GetTypeInfo(context.Node, ct).Type);
+                extracted = IsActionDescriptorType(context.SemanticModel.GetTypeInfo(context.Node, ct).Type)
+                    ? new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree))
+                    : EquatableArray<SyntaxTree>.Empty;
+                break;
+
             case InvocationExpressionSyntax:
-                return true;
+                extracted = new EquatableArray<SyntaxTree>(ImmutableArray.Create(context.Node.SyntaxTree));
+                break;
+
             default:
-                return false;
+                extracted = EquatableArray<SyntaxTree>.Empty;
+                break;
         }
+
+        memo.Store(context.Node.Span, stamp, extracted);
+        return extracted;
     }
 
     private static bool DerivesFromDomainOntology(INamedTypeSymbol symbol)
@@ -1844,24 +1926,6 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
             Name: "Descriptors",
             ContainingNamespace: { Name: "Ontology", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } },
         };
-
-    private static bool HasReferencedProofCatalog(Compilation compilation, CancellationToken ct)
-    {
-        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
-        {
-            ct.ThrowIfCancellationRequested();
-            foreach (var attribute in assembly.GetAttributes())
-            {
-                if (attribute.AttributeClass is { Name: ProofCatalogExport.AttributeTypeName } attrClass
-                    && string.Equals(attrClass.ContainingNamespace?.ToDisplayString(), ProofCatalogExport.AttributeNamespace, StringComparison.Ordinal))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
-    }
 
     private static bool HasWorkflowProofObligations(
         ImmutableArray<WorkflowModel> authored,
@@ -2041,7 +2105,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         return new EquatableArray<EquatableDiagnostic>(left.AddRange(right));
     }
 
-    private static WorkflowModel? DehydrateForkLocations(WorkflowModel? workflow, Compilation compilation)
+    private static WorkflowModel? DehydrateForkLocations(WorkflowModel? workflow)
     {
         if (workflow?.Forks is not { Count: > 0 } forks)
         {
@@ -2053,7 +2117,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
         {
             var fork = forks[i];
             var authored = fork.SourceLocation is not null
-                ? EquatableLocation.FromLocation(fork.SourceLocation, compilation)
+                ? EquatableLocation.FromLocation(fork.SourceLocation)
                 : fork.AuthoredLocation;
             updated[i] = fork with { SourceLocation = null, AuthoredLocation = authored };
         }
@@ -2062,8 +2126,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     }
 
     private static ImmutableArray<WorkflowModel> RehydrateForkLocations(
-        ImmutableArray<WorkflowModel> workflows,
-        Compilation compilation)
+        ImmutableArray<WorkflowModel> workflows)
     {
         if (workflows.IsDefaultOrEmpty)
         {
@@ -2097,7 +2160,7 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
                     var fork = forks[j];
                     hydrated[j] = fork.SourceLocation is not null
                         ? fork
-                        : fork with { SourceLocation = fork.AuthoredLocation.ToLocation(compilation) };
+                        : fork with { SourceLocation = fork.AuthoredLocation.ToLocation() };
                 }
 
                 builder.Add(wf with { Forks = hydrated });
@@ -2193,4 +2256,68 @@ public sealed class WorkflowIncrementalGenerator : IIncrementalGenerator
     /// <param name="Failure">The classified failure mode (or <see cref="ImportFailure.None"/>).</param>
     /// <param name="Detail">The failure detail — the parser message, or the offending schema version.</param>
     private sealed record ImportAnalysis(string FileName, ImportFailure Failure, string Detail);
+
+    private sealed class WorkflowTreeMemo
+    {
+        private readonly object _sync = new();
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, WorkflowGeneratorResult Result)>? _entries;
+
+        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out WorkflowGeneratorResult result)
+        {
+            lock (_sync)
+            {
+                if (_entries is not null
+                    && _entries.TryGetValue(span, out var entry)
+                    && entry.Stamp.Equals(stamp))
+                {
+                    result = entry.Result;
+                    return true;
+                }
+            }
+
+            result = null!;
+            return false;
+        }
+
+        public void Store(TextSpan span, CompilationDeclarationStamp stamp, WorkflowGeneratorResult result)
+        {
+            lock (_sync)
+            {
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, WorkflowGeneratorResult)>(2);
+                _entries[span] = (stamp, result);
+            }
+        }
+    }
+
+    private sealed class OntologyNodeMemo
+    {
+        private readonly object _sync = new();
+        private Dictionary<TextSpan, (CompilationDeclarationStamp Stamp, EquatableArray<SyntaxTree> Trees)>? _entries;
+
+        public bool TryGet(TextSpan span, CompilationDeclarationStamp stamp, out EquatableArray<SyntaxTree> trees)
+        {
+            lock (_sync)
+            {
+                if (_entries is not null
+                    && _entries.TryGetValue(span, out var entry)
+                    && entry.Stamp.Equals(stamp))
+                {
+                    trees = entry.Trees;
+                    return true;
+                }
+            }
+
+            trees = EquatableArray<SyntaxTree>.Empty;
+            return false;
+        }
+
+        public void Store(TextSpan span, CompilationDeclarationStamp stamp, EquatableArray<SyntaxTree> trees)
+        {
+            lock (_sync)
+            {
+                _entries ??= new Dictionary<TextSpan, (CompilationDeclarationStamp, EquatableArray<SyntaxTree>)>(4);
+                _entries[span] = (stamp, trees);
+            }
+        }
+    }
 }

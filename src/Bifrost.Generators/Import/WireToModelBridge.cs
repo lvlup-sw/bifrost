@@ -163,6 +163,36 @@ internal static class WireToModelBridge
         }
 
         ct.ThrowIfCancellationRequested();
+        var stepIndex = EquatableStepMonikerIndex.FromCompilation(compilation, ct);
+        return Bridge(definition, stepIndex, jsonFilePath, ct);
+    }
+
+    /// <summary>
+    /// Bridges <paramref name="definition"/> into a <see cref="WorkflowModel"/> using an incremental,
+    /// compilation-free <see cref="EquatableStepMonikerIndex"/>.
+    /// </summary>
+    /// <param name="definition">The parsed wire-IR workflow definition.</param>
+    /// <param name="stepIndex">The value-equatable step moniker lookup index.</param>
+    /// <param name="jsonFilePath">The import file path, threaded into moniker-resolution diagnostics.</param>
+    /// <param name="ct">The cancellation token.</param>
+    /// <returns>The lowered model (or null) plus any moniker-resolution diagnostics.</returns>
+    public static BridgeResult Bridge(
+        WorkflowDefinitionV1 definition,
+        EquatableStepMonikerIndex stepIndex,
+        string jsonFilePath,
+        CancellationToken ct)
+    {
+        if (definition is null)
+        {
+            throw new ArgumentNullException(nameof(definition));
+        }
+
+        if (stepIndex is null)
+        {
+            throw new ArgumentNullException(nameof(stepIndex));
+        }
+
+        ct.ThrowIfCancellationRequested();
 
         var diagnostics = new List<Diagnostic>();
 
@@ -194,21 +224,19 @@ internal static class WireToModelBridge
             return new BridgeResult(null, diagnostics);
         }
 
-        var entrySymbol = ResolveStepSymbol(compilation, entryMoniker, jsonFilePath, diagnostics);
-        if (entrySymbol is null)
+        if (!TryResolveStepCandidate(stepIndex, entryMoniker, jsonFilePath, diagnostics, out var entryCandidate))
         {
             return new BridgeResult(null, diagnostics);
         }
 
-        var @namespace = entrySymbol.ContainingNamespace?.ToDisplayString();
+        var @namespace = entryCandidate.Namespace;
         if (string.IsNullOrEmpty(@namespace) || @namespace == "<global namespace>")
         {
             return new BridgeResult(null, diagnostics);
         }
 
-        var stateSymbol = GetWorkflowStateType(entrySymbol);
-        var stateTypeName = stateSymbol?.Name;
-        var stateHasPhaseProperty = stateSymbol is not null && HasPublicPhaseProperty(stateSymbol);
+        var stateTypeName = entryCandidate.StateTypeName;
+        var stateHasPhaseProperty = entryCandidate.StateHasPhaseProperty;
 
         var pascalName = WorkflowIncrementalGenerator.ToPascalCase(workflowName!);
 
@@ -216,7 +244,7 @@ internal static class WireToModelBridge
         var stepIdToName = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var stepDef in definition.Steps)
         {
-            var stepModel = MapStep(stepDef, workflowName!, compilation, jsonFilePath, diagnostics);
+            var stepModel = MapStep(stepDef, workflowName!, stepIndex, jsonFilePath, diagnostics);
             if (stepModel is null)
             {
                 return new BridgeResult(null, diagnostics);
@@ -229,7 +257,7 @@ internal static class WireToModelBridge
             }
         }
 
-        var forkModels = MapForks(definition, pascalName, compilation, jsonFilePath, stepIdToName, diagnostics);
+        var forkModels = MapForks(definition, pascalName, stepIndex, jsonFilePath, stepIdToName, diagnostics);
         if (forkModels is null)
         {
             return new BridgeResult(null, diagnostics);
@@ -246,7 +274,7 @@ internal static class WireToModelBridge
             return new BridgeResult(null, diagnostics);
         }
 
-        var approvalModels = MapApprovals(definition, compilation, jsonFilePath, stepIdToName, diagnostics);
+        var approvalModels = MapApprovals(definition, stepIndex, jsonFilePath, stepIdToName, diagnostics);
         if (approvalModels is null)
         {
             return new BridgeResult(null, diagnostics);
@@ -1689,7 +1717,7 @@ internal static class WireToModelBridge
     private static StepModel? MapStep(
         StepDefinition step,
         string workflowName,
-        Compilation compilation,
+        EquatableStepMonikerIndex stepIndex,
         string jsonFilePath,
         List<Diagnostic> diagnostics)
     {
@@ -1698,13 +1726,12 @@ internal static class WireToModelBridge
             return null;
         }
 
-        var symbol = ResolveStepSymbol(compilation, moniker, jsonFilePath, diagnostics);
-        if (symbol is null)
+        if (!TryResolveStepCandidate(stepIndex, moniker, jsonFilePath, diagnostics, out var candidate))
         {
             return null;
         }
 
-        var stepTypeName = symbol.ToDisplayString(NamespacedTypeFormat);
+        var stepTypeName = candidate.NamespacedTypeName;
         var instanceName = GetInstanceName(step);
         if (instanceName is not null && !IdentifierValidator.IsValidIdentifier(instanceName))
         {
@@ -1735,7 +1762,7 @@ internal static class WireToModelBridge
                 step.Configuration,
                 DescribeId(string.IsNullOrEmpty(step.StepId) ? step.StepName : step.StepId),
                 workflowName,
-                compilation,
+                stepIndex,
                 jsonFilePath,
                 diagnostics,
                 out var retry,
@@ -1747,7 +1774,7 @@ internal static class WireToModelBridge
         }
 
         return StepModel.Create(
-            symbol.Name,
+            candidate.SimpleName,
             stepTypeName,
             instanceName: instanceName,
             retry: retry,
@@ -1758,8 +1785,8 @@ internal static class WireToModelBridge
             actionResolution: actionResolution);
     }
 
-    // Fail CLOSED on an unresolvable compensation moniker: ResolveStepSymbol records the
-    // stable Error diagnostic and returns null, and we propagate the failure so no saga is
+    // Fail CLOSED on an unresolvable compensation moniker: TryResolveStepCandidate records the
+    // stable Error diagnostic and returns false, and we propagate the failure so no saga is
     // lowered — the SAME contract the primary step moniker follows (was fail-open: the
     // resolution diagnostic was discarded and the raw moniker lowered with IsRegisteredStep:false).
     /// <summary>
@@ -1769,14 +1796,14 @@ internal static class WireToModelBridge
     /// carrier (task 018) and is intentionally not mapped here. Returns <see langword="false"/> (with
     /// the resolution diagnostic recorded) when a declared compensation moniker does not resolve, so
     /// the caller can treat the whole workflow as non-lowerable — matching the fail-closed
-    /// primary-step path (<see cref="ResolveStepSymbol"/>) rather than silently lowering a saga that
+    /// primary-step path (<see cref="TryResolveStepCandidate"/>) rather than silently lowering a saga that
     /// references an unregistered compensation step.
     /// </summary>
     private static bool TryMapConfiguration(
         StepConfigurationDefinition? config,
         string stepName,
         string workflowName,
-        Compilation compilation,
+        EquatableStepMonikerIndex stepIndex,
         string jsonFilePath,
         List<Diagnostic> diagnostics,
         out RetryModel? retry,
@@ -1821,15 +1848,14 @@ internal static class WireToModelBridge
 
         if (config.Compensation is { } c && !string.IsNullOrEmpty(c.CompensationStepType))
         {
-            var compSymbol = ResolveStepSymbol(compilation, c.CompensationStepType!, jsonFilePath, diagnostics);
-            if (compSymbol is null)
+            if (!TryResolveStepCandidate(stepIndex, c.CompensationStepType!, jsonFilePath, diagnostics, out var compCandidate))
             {
                 return false;
             }
 
             var inverseAction = MapActionReference(c.InverseAction);
             compensation = new CompensationModel(
-                CompensationStepTypeName: compSymbol.ToDisplayString(NamespacedTypeFormat),
+                CompensationStepTypeName: compCandidate.NamespacedTypeName,
                 RequiredOnFailure: c.RequiredOnFailure ?? true,
                 IsRegisteredStep: true,
                 InverseAction: inverseAction,
@@ -1843,7 +1869,7 @@ internal static class WireToModelBridge
 
         if (config.OnLowConfidence is { } handler)
         {
-            confidence = MapConfidence(config.ConfidenceThreshold ?? 0.0, handler, workflowName, compilation, jsonFilePath, diagnostics);
+            confidence = MapConfidence(config.ConfidenceThreshold ?? 0.0, handler, workflowName, stepIndex, jsonFilePath, diagnostics);
         }
 
         return true;
@@ -1878,7 +1904,7 @@ internal static class WireToModelBridge
         double threshold,
         LowConfidenceHandlerDefinition handler,
         string workflowName,
-        Compilation compilation,
+        EquatableStepMonikerIndex stepIndex,
         string jsonFilePath,
         List<Diagnostic> diagnostics)
     {
@@ -1890,7 +1916,7 @@ internal static class WireToModelBridge
         var handlerSteps = new List<StepModel>(handler.HandlerSteps.Count);
         foreach (var handlerStepDef in handler.HandlerSteps)
         {
-            var handlerStep = MapStep(handlerStepDef, workflowName, compilation, jsonFilePath, diagnostics);
+            var handlerStep = MapStep(handlerStepDef, workflowName, stepIndex, jsonFilePath, diagnostics);
             if (handlerStep is null)
             {
                 return new ConfidenceModel(threshold);
@@ -1931,7 +1957,7 @@ internal static class WireToModelBridge
     private static IReadOnlyList<ForkModel>? MapForks(
         WorkflowDefinitionV1 definition,
         string pascalName,
-        Compilation compilation,
+        EquatableStepMonikerIndex stepIndex,
         string jsonFilePath,
         IReadOnlyDictionary<string, string> stepIdToName,
         List<Diagnostic> diagnostics)
@@ -2007,7 +2033,7 @@ internal static class WireToModelBridge
                 var pathSteps = new List<StepModel>(pathDef.Steps.Count);
                 foreach (var pathStepDef in pathDef.Steps)
                 {
-                    var pathStep = MapStep(pathStepDef, definition.Name!, compilation, jsonFilePath, diagnostics);
+                    var pathStep = MapStep(pathStepDef, definition.Name!, stepIndex, jsonFilePath, diagnostics);
                     if (pathStep is null)
                     {
                         return null;
@@ -2136,7 +2162,7 @@ internal static class WireToModelBridge
     /// </summary>
     private static IReadOnlyList<ApprovalModel>? MapApprovals(
         WorkflowDefinitionV1 definition,
-        Compilation compilation,
+        EquatableStepMonikerIndex stepIndex,
         string jsonFilePath,
         IReadOnlyDictionary<string, string> stepIdToName,
         List<Diagnostic> diagnostics)
@@ -2162,13 +2188,12 @@ internal static class WireToModelBridge
                 return null;
             }
 
-            var approverSymbol = ResolveStepSymbol(compilation, approvalDef.ApproverType!, jsonFilePath, diagnostics);
-            if (approverSymbol is null)
+            if (!TryResolveStepCandidate(stepIndex, approvalDef.ApproverType!, jsonFilePath, diagnostics, out var approverCandidate))
             {
                 return null;
             }
 
-            var approverTypeName = approverSymbol.ToDisplayString(NamespacedTypeFormat);
+            var approverTypeName = approverCandidate.NamespacedTypeName;
 
             if (!stepIdToName.TryGetValue(approvalDef.PrecedingStepId!, out var precedingStepName))
             {
@@ -2186,7 +2211,7 @@ internal static class WireToModelBridge
 
             approvalSlotByPrecedingStep[precedingStepName] = approvalSlot;
 
-            var approvalPointName = ApprovalPointNaming.Derive(approverSymbol.Name, approvalIndex);
+            var approvalPointName = ApprovalPointNaming.Derive(approverCandidate.SimpleName, approvalIndex);
             approvalIndex++;
 
             approvals.Add(ApprovalModel.Create(
@@ -2541,19 +2566,21 @@ internal static class WireToModelBridge
     }
 
     /// <summary>
-    /// Resolves a wire step moniker to its CLR step symbol, recording the stable resolution
-    /// diagnostic (unresolvable / ambiguous) when it does not bind to exactly one type.
+    /// Resolves a wire step moniker against <paramref name="stepIndex"/>, recording the stable
+    /// resolution diagnostic (unresolvable / ambiguous) when it does not bind to a single candidate.
     /// </summary>
-    private static INamedTypeSymbol? ResolveStepSymbol(
-        Compilation compilation,
+    private static bool TryResolveStepCandidate(
+        EquatableStepMonikerIndex stepIndex,
         string moniker,
         string jsonFilePath,
-        List<Diagnostic> diagnostics)
+        List<Diagnostic> diagnostics,
+        out EquatableStepCandidate candidate)
     {
-        var resolution = WireMonikerResolver.Resolve(compilation, moniker, jsonFilePath);
+        var resolution = stepIndex.Resolve(moniker, jsonFilePath);
         if (resolution.IsResolved)
         {
-            return resolution.Symbol;
+            candidate = resolution.Candidate;
+            return true;
         }
 
         if (resolution.Diagnostic is not null)
@@ -2561,58 +2588,7 @@ internal static class WireToModelBridge
             diagnostics.Add(resolution.Diagnostic);
         }
 
-        return null;
-    }
-
-    /// <summary>
-    /// Recovers the workflow state type from a step symbol's
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> implementation. The wire IR carries
-    /// no state type, so the bridge infers it from the resolved step (every step in a workflow
-    /// shares one <c>TState</c>).
-    /// </summary>
-    private static INamedTypeSymbol? GetWorkflowStateType(INamedTypeSymbol stepSymbol)
-    {
-        foreach (var iface in stepSymbol.AllInterfaces)
-        {
-            if (!iface.IsGenericType)
-            {
-                continue;
-            }
-
-            var original = iface.OriginalDefinition;
-            if (string.Equals(original.MetadataName, "IWorkflowStep`1", StringComparison.Ordinal)
-                && string.Equals(
-                    original.ContainingNamespace?.ToDisplayString(),
-                    "Strategos.Abstractions",
-                    StringComparison.Ordinal))
-            {
-                return iface.TypeArguments.Length == 1
-                    ? iface.TypeArguments[0] as INamedTypeSymbol
-                    : null;
-            }
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Determines whether <paramref name="stateSymbol"/> declares (or inherits) a public, non-static
-    /// <c>Phase</c> property — the same signal the C#-authoring path computes to gate the
-    /// failure-handler <c>Phase = State.Phase</c> sync.
-    /// </summary>
-    private static bool HasPublicPhaseProperty(INamedTypeSymbol stateSymbol)
-    {
-        for (var current = stateSymbol; current is not null; current = current.BaseType)
-        {
-            foreach (var member in current.GetMembers("Phase"))
-            {
-                if (member is IPropertySymbol { IsStatic: false, DeclaredAccessibility: Accessibility.Public })
-                {
-                    return true;
-                }
-            }
-        }
-
+        candidate = default;
         return false;
     }
 

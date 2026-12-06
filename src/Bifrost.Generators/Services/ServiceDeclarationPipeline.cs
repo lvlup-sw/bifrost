@@ -22,13 +22,16 @@ namespace Strategos.Generators.Services;
 /// <summary>Compiles marked service declarations during build and emits only the requested role contract.</summary>
 internal static partial class ServiceDeclarationPipeline
 {
+    private static readonly object OutputMemoSync = new();
+    private static ServiceOutputMemoEntry? s_lastOutputMemo;
+
     internal static void Register(IncrementalGeneratorInitializationContext context)
     {
         var declarations = context.SyntaxProvider.ForAttributeWithMetadataName(
             "Strategos.Services.ServiceAttribute",
             static (node, _) => node is ClassDeclarationSyntax,
             static (candidate, _) => new ServiceCatalogCandidate(
-                EquatableLocation.FromLocation(candidate.TargetNode.GetLocation(), candidate.SemanticModel.Compilation)));
+                EquatableLocation.FromLocation(candidate.TargetNode.GetLocation())));
 
         var globalOptions = context.AnalyzerConfigOptionsProvider.Select(static (provider, _) =>
         {
@@ -63,18 +66,14 @@ internal static partial class ServiceDeclarationPipeline
             }
         });
 
-        var activeDiagnostics = pipelineOutputs
-            .Select(static (result, _) => result.Diagnostics)
-            .Combine(context.CompilationProvider)
-            .Select(static (pair, _) => pair.Left.IsEmpty
-                ? default
-                : new ActiveDiagnosticsPayload(pair.Left, pair.Right));
+        var serviceDiagnostics = pipelineOutputs
+            .Select(static (result, _) => result.Diagnostics);
 
-        context.RegisterSourceOutput(activeDiagnostics, static (output, payload) =>
+        context.RegisterSourceOutput(serviceDiagnostics, static (output, diagnostics) =>
         {
-            foreach (var diagnostic in payload.Diagnostics.AsImmutableArray())
+            foreach (var diagnostic in diagnostics.AsImmutableArray())
             {
-                output.ReportDiagnostic(diagnostic.ToDiagnostic(payload.Compilation));
+                output.ReportDiagnostic(diagnostic.ToDiagnostic());
             }
         });
     }
@@ -109,8 +108,7 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as StrategosServiceRole."))],
-                    compilation));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Use Coordinator, Dispatcher, or Worker as StrategosServiceRole."))]));
         }
 
         var schema = options.SchemaOption;
@@ -119,13 +117,25 @@ internal static partial class ServiceDeclarationPipeline
             return new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.Empty,
                 EquatableDiagnostic.FromDiagnostics(
-                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."))],
-                    compilation));
+                    [CreateDiagnostic(Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."))]));
         }
 
         if (declarations.IsEmpty && additionalFiles.IsEmpty)
         {
             return ServicePipelineOutput.Empty;
+        }
+
+        var stamp = CompilationDeclarationFingerprint.GetStamp(compilation);
+        lock (OutputMemoSync)
+        {
+            if (s_lastOutputMemo is { } memo
+                && memo.Stamp.Equals(stamp)
+                && memo.Options.Equals(options)
+                && CandidatesEqual(memo.Declarations, declarations)
+                && ServiceFilesEqual(memo.AdditionalFiles, additionalFiles))
+            {
+                return memo.Output;
+            }
         }
 
         var diagnostics = new List<Diagnostic>();
@@ -142,7 +152,7 @@ internal static partial class ServiceDeclarationPipeline
             foreach (var candidate in declarations)
             {
                 ct.ThrowIfCancellationRequested();
-                var resolvedLocation = candidate.Location.ToLocation(compilation);
+                var resolvedLocation = candidate.Location.ToLocation();
                 if (resolvedLocation.SourceTree is not { } candidateTree)
                 {
                     continue;
@@ -201,11 +211,66 @@ internal static partial class ServiceDeclarationPipeline
             sources.Add(("StrategosServiceCatalog.g.cs", EmitCatalog(emitted, role)));
         }
 
-        return sources.Count == 0 && diagnostics.Count == 0
+        var output = sources.Count == 0 && diagnostics.Count == 0
             ? ServicePipelineOutput.Empty
             : new ServicePipelineOutput(
                 EquatableArray<(string HintName, string Source)>.FromList(sources),
-                EquatableDiagnostic.FromDiagnostics(diagnostics, compilation));
+                EquatableDiagnostic.FromDiagnostics(diagnostics));
+
+        if (output.Diagnostics.IsEmpty)
+        {
+            lock (OutputMemoSync)
+            {
+                s_lastOutputMemo = new ServiceOutputMemoEntry(
+                    stamp,
+                    declarations,
+                    additionalFiles,
+                    options,
+                    output);
+            }
+        }
+
+        return output;
+    }
+
+    private static bool CandidatesEqual(
+        ImmutableArray<ServiceCatalogCandidate> left,
+        ImmutableArray<ServiceCatalogCandidate> right)
+    {
+        if (left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!left[i].Equals(right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool ServiceFilesEqual(
+        ImmutableArray<ServiceAdditionalFile> left,
+        ImmutableArray<ServiceAdditionalFile> right)
+    {
+        if (left.Length != right.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < left.Length; i++)
+        {
+            if (!left[i].Equals(right[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static CompiledService? CompileRoutes(
@@ -439,4 +504,11 @@ internal static partial class ServiceDeclarationPipeline
             EquatableArray<(string HintName, string Source)>.Empty,
             EquatableArray<EquatableDiagnostic>.Empty);
     }
+
+    private sealed record ServiceOutputMemoEntry(
+        CompilationDeclarationStamp Stamp,
+        ImmutableArray<ServiceCatalogCandidate> Declarations,
+        ImmutableArray<ServiceAdditionalFile> AdditionalFiles,
+        ServiceGlobalOptions Options,
+        ServicePipelineOutput Output);
 }

@@ -4,10 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using System.Collections.Immutable;
-
-using Microsoft.CodeAnalysis;
-using Microsoft.CodeAnalysis.Text;
+using System.Runtime.CompilerServices;
 
 namespace Strategos.Generators.Models;
 
@@ -84,8 +81,8 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>
 }
 
 /// <summary>
-/// SyntaxTree-free, value-equatable source or external location descriptor that preserves
-/// file path, tree ordinal, character span, and line/column span across incremental runs.
+/// Compilation-free, value-equatable source or external location descriptor that reconstructs
+/// live <see cref="Location"/> instances without combining against <c>CompilationProvider</c>.
 /// </summary>
 internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
 {
@@ -94,21 +91,21 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
     /// </summary>
     /// <param name="kind">The Roslyn location kind.</param>
     /// <param name="filePath">The source or external file path.</param>
-    /// <param name="treeOrdinal">The 0-based syntax tree index in the compilation, or -1 when external.</param>
     /// <param name="sourceSpan">The character span.</param>
     /// <param name="lineSpan">The line and column span.</param>
+    /// <param name="sourceTree">The immutable source syntax tree when source-backed; otherwise <see langword="null"/>.</param>
     public EquatableLocation(
         LocationKind kind,
         string filePath,
-        int treeOrdinal,
         TextSpan sourceSpan,
-        LinePositionSpan lineSpan)
+        LinePositionSpan lineSpan,
+        SyntaxTree? sourceTree = null)
     {
         Kind = kind;
         FilePath = filePath ?? string.Empty;
-        TreeOrdinal = treeOrdinal;
         SourceSpan = sourceSpan;
         LineSpan = lineSpan;
+        SourceTree = sourceTree;
     }
 
     /// <summary>
@@ -127,11 +124,6 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
     public string FilePath { get; }
 
     /// <summary>
-    /// Gets the 0-based syntax tree index within the originating compilation, or -1 when not source-backed.
-    /// </summary>
-    public int TreeOrdinal { get; }
-
-    /// <summary>
     /// Gets the character span.
     /// </summary>
     public TextSpan SourceSpan { get; }
@@ -142,12 +134,16 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
     public LinePositionSpan LineSpan { get; }
 
     /// <summary>
-    /// Captures a <see cref="Location"/> into a <see cref="SyntaxTree"/>-free value descriptor.
+    /// Gets the immutable <see cref="SyntaxTree"/> when source-backed; otherwise <see langword="null"/>.
+    /// </summary>
+    public SyntaxTree? SourceTree { get; }
+
+    /// <summary>
+    /// Captures a <see cref="Location"/> into a compilation-free value descriptor.
     /// </summary>
     /// <param name="location">The Roslyn location to capture.</param>
-    /// <param name="compilation">The originating compilation used to record syntax tree ordinal.</param>
     /// <returns>The captured value descriptor.</returns>
-    public static EquatableLocation FromLocation(Location? location, Compilation? compilation)
+    public static EquatableLocation FromLocation(Location? location)
     {
         if (location is null || location.Kind == LocationKind.None)
         {
@@ -157,48 +153,41 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
         var lineSpan = location.GetLineSpan();
         if (location.SourceTree is { } tree)
         {
-            var ordinal = FindTreeOrdinal(compilation, tree);
             return new EquatableLocation(
                 LocationKind.SourceFile,
                 tree.FilePath ?? string.Empty,
-                ordinal,
                 location.SourceSpan,
-                lineSpan.Span);
+                lineSpan.Span,
+                tree);
         }
 
         return new EquatableLocation(
             location.Kind,
             lineSpan.Path ?? string.Empty,
-            -1,
             location.SourceSpan,
-            lineSpan.Span);
+            lineSpan.Span,
+            sourceTree: null);
     }
 
     /// <summary>
-    /// Materializes a Roslyn <see cref="Location"/> bound to <paramref name="compilation"/>'s live syntax trees.
+    /// Materializes a Roslyn <see cref="Location"/> with zero <see cref="Compilation"/> dependency.
     /// </summary>
-    /// <param name="compilation">The active compilation for resolving source locations.</param>
     /// <returns>A live <see cref="Location"/> instance.</returns>
-    public Location ToLocation(Compilation? compilation)
+    public Location ToLocation()
     {
         if (Kind == LocationKind.None)
         {
             return Location.None;
         }
 
-        var path = FilePath ?? string.Empty;
-        if (Kind == LocationKind.SourceFile && compilation is not null)
+        if (SourceTree is not null)
         {
-            var matched = ResolveSyntaxTree(compilation, path, TreeOrdinal, SourceSpan, LineSpan);
-            if (matched is not null)
-            {
-                return Location.Create(matched, SourceSpan);
-            }
+            return Location.Create(SourceTree, SourceSpan);
         }
 
         if (Kind is LocationKind.SourceFile or LocationKind.ExternalFile)
         {
-            return Location.Create(path, SourceSpan, LineSpan);
+            return Location.Create(FilePath ?? string.Empty, SourceSpan, LineSpan);
         }
 
         return Location.None;
@@ -207,9 +196,9 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
     /// <inheritdoc />
     public bool Equals(EquatableLocation other) =>
         Kind == other.Kind
-        && TreeOrdinal == other.TreeOrdinal
         && SourceSpan == other.SourceSpan
         && LineSpan == other.LineSpan
+        && ReferenceEquals(SourceTree, other.SourceTree)
         && string.Equals(FilePath ?? string.Empty, other.FilePath ?? string.Empty, StringComparison.Ordinal);
 
     /// <inheritdoc />
@@ -222,90 +211,18 @@ internal readonly struct EquatableLocation : IEquatable<EquatableLocation>
         unchecked
         {
             var hash = (int)Kind;
-            hash = (hash * 31) + TreeOrdinal;
             hash = (hash * 31) + SourceSpan.GetHashCode();
             hash = (hash * 31) + LineSpan.GetHashCode();
             hash = (hash * 31) + StringComparer.Ordinal.GetHashCode(FilePath ?? string.Empty);
+            hash = (hash * 31) + (SourceTree is null ? 0 : RuntimeHelpers.GetHashCode(SourceTree));
             return hash;
         }
-    }
-
-    private static int FindTreeOrdinal(Compilation? compilation, SyntaxTree target)
-    {
-        if (compilation is null)
-        {
-            return -1;
-        }
-
-        var index = 0;
-        foreach (var tree in compilation.SyntaxTrees)
-        {
-            if (ReferenceEquals(tree, target))
-            {
-                return index;
-            }
-
-            index++;
-        }
-
-        return -1;
-    }
-
-    private static SyntaxTree? ResolveSyntaxTree(
-        Compilation compilation,
-        string filePath,
-        int treeOrdinal,
-        TextSpan sourceSpan,
-        LinePositionSpan lineSpan)
-    {
-        SyntaxTree? ordinalFallback = null;
-        SyntaxTree? lineSpanMatch = null;
-        SyntaxTree? pathAndSpanFallback = null;
-        var index = 0;
-        foreach (var tree in compilation.SyntaxTrees)
-        {
-            var samePath = string.Equals(tree.FilePath ?? string.Empty, filePath, StringComparison.Ordinal);
-            if (samePath && sourceSpan.End <= tree.Length)
-            {
-                var matchesLineSpan = tree.GetLineSpan(sourceSpan).Span == lineSpan;
-                if (index == treeOrdinal)
-                {
-                    if (matchesLineSpan)
-                    {
-                        return tree;
-                    }
-
-                    ordinalFallback = tree;
-                }
-
-                if (matchesLineSpan && lineSpanMatch is null)
-                {
-                    lineSpanMatch = tree;
-                }
-
-                pathAndSpanFallback ??= tree;
-            }
-
-            index++;
-        }
-
-        return lineSpanMatch ?? ordinalFallback ?? pathAndSpanFallback;
     }
 }
 
 /// <summary>
-/// Incremental diagnostic emission payload whose <see cref="Compilation"/> reference is <see langword="null"/>
-/// whenever <see cref="Diagnostics"/> is empty so valid compilations cache without retaining compilation state.
-/// </summary>
-/// <param name="Diagnostics">The value-equatable diagnostics to report.</param>
-/// <param name="Compilation">The active compilation when <paramref name="Diagnostics"/> is non-empty; otherwise <see langword="null"/>.</param>
-internal readonly record struct ActiveDiagnosticsPayload(
-    EquatableArray<EquatableDiagnostic> Diagnostics,
-    Compilation? Compilation);
-
-/// <summary>
-/// SyntaxTree-free and symbol-free value representation of a generator <see cref="Diagnostic"/>
-/// safe to store in Roslyn incremental pipeline state tables.
+/// Compilation-free and symbol-free value representation of a generator <see cref="Diagnostic"/>
+/// safe to store directly in Roslyn incremental pipeline state tables.
 /// </summary>
 internal readonly struct EquatableDiagnostic : IEquatable<EquatableDiagnostic>
 {
@@ -345,26 +262,22 @@ internal readonly struct EquatableDiagnostic : IEquatable<EquatableDiagnostic>
     /// Captures a Roslyn <see cref="Diagnostic"/> into an <see cref="EquatableDiagnostic"/>.
     /// </summary>
     /// <param name="diagnostic">The diagnostic to capture.</param>
-    /// <param name="compilation">The originating compilation used to record syntax tree identity by value.</param>
     /// <returns>A value-equatable diagnostic snapshot.</returns>
-    public static EquatableDiagnostic FromDiagnostic(Diagnostic diagnostic, Compilation? compilation) =>
+    public static EquatableDiagnostic FromDiagnostic(Diagnostic diagnostic) =>
         new(
             diagnostic.Descriptor,
             diagnostic.GetMessage(),
             diagnostic.Severity,
             diagnostic.WarningLevel,
-            EquatableLocation.FromLocation(diagnostic.Location, compilation),
+            EquatableLocation.FromLocation(diagnostic.Location),
             diagnostic.Properties);
 
     /// <summary>
     /// Captures a list of Roslyn <see cref="Diagnostic"/>s into an <see cref="EquatableArray{T}"/>.
     /// </summary>
     /// <param name="diagnostics">The diagnostics to capture.</param>
-    /// <param name="compilation">The originating compilation.</param>
     /// <returns>An equatable array of value-captured diagnostics.</returns>
-    public static EquatableArray<EquatableDiagnostic> FromDiagnostics(
-        IReadOnlyList<Diagnostic>? diagnostics,
-        Compilation? compilation)
+    public static EquatableArray<EquatableDiagnostic> FromDiagnostics(IReadOnlyList<Diagnostic>? diagnostics)
     {
         if (diagnostics is null || diagnostics.Count == 0)
         {
@@ -374,18 +287,17 @@ internal readonly struct EquatableDiagnostic : IEquatable<EquatableDiagnostic>
         var builder = ImmutableArray.CreateBuilder<EquatableDiagnostic>(diagnostics.Count);
         for (var i = 0; i < diagnostics.Count; i++)
         {
-            builder.Add(FromDiagnostic(diagnostics[i], compilation));
+            builder.Add(FromDiagnostic(diagnostics[i]));
         }
 
         return new EquatableArray<EquatableDiagnostic>(builder.MoveToImmutable());
     }
 
     /// <summary>
-    /// Materializes a live Roslyn <see cref="Diagnostic"/> bound to <paramref name="compilation"/>.
+    /// Materializes a live Roslyn <see cref="Diagnostic"/> with zero <see cref="Compilation"/> dependency.
     /// </summary>
-    /// <param name="compilation">The active compilation.</param>
     /// <returns>The reconstructed <see cref="Diagnostic"/>.</returns>
-    public Diagnostic ToDiagnostic(Compilation? compilation) =>
+    public Diagnostic ToDiagnostic() =>
         Diagnostic.Create(
             _descriptor.Id,
             _descriptor.Category,
@@ -397,7 +309,7 @@ internal readonly struct EquatableDiagnostic : IEquatable<EquatableDiagnostic>
             _descriptor.Title,
             _descriptor.Description,
             _descriptor.HelpLinkUri,
-            _location.ToLocation(compilation),
+            _location.ToLocation(),
             additionalLocations: null,
             customTags: _descriptor.CustomTags,
             properties: _properties);

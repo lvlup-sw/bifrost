@@ -544,6 +544,337 @@ public sealed class StateReducerPerformanceSemanticsTests
         }
     }
 
+    /// <summary>
+    /// Verifies that generated <c>ReduceBatch</c> (<c>ReadOnlySpan</c>, array, <c>List</c>, and lazy
+    /// <c>IEnumerable</c>) produces bit-for-bit equivalent state to sequential <c>Reduce</c> across
+    /// all collection, dictionary, scalar, and struct state shapes.
+    /// </summary>
+    [Test]
+    public async Task ReduceBatch_SpanAndLazyEnumerable_MatchesSequentialReduceAcrossAllShapes()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using System.Linq;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+
+            namespace TestNamespace;
+
+            [WorkflowState]
+            public sealed record BatchRichState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Step { get; init; }
+                public string Tag { get; init; } = string.Empty;
+                [Append]
+                public IReadOnlyList<string> ReadOnlyItems { get; init; } = [];
+                [Append]
+                public ImmutableList<int> ImmList { get; init; } = ImmutableList<int>.Empty;
+                [Append]
+                public IImmutableList<int> ImmInterface { get; init; } = ImmutableList<int>.Empty;
+                [Append]
+                public ImmutableArray<int> ImmArray { get; init; } = ImmutableArray<int>.Empty;
+                [Append]
+                public List<int> MutableList { get; init; } = [];
+                [Append]
+                public int[] RawArray { get; init; } = [];
+                [Append]
+                public IEnumerable<int> Sequence { get; init; } = [];
+                [Merge]
+                public IReadOnlyDictionary<string, int> ReadOnlyDict { get; init; } = ImmutableDictionary<string, int>.Empty;
+                [Merge]
+                public Dictionary<string, int> ConcreteDict { get; init; } = [];
+                [Merge]
+                public IDictionary<string, int> InterfaceDict { get; init; } = new Dictionary<string, int>();
+            }
+
+            [WorkflowState]
+            public readonly record struct BatchValueState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Total { get; init; }
+            }
+
+            public static class BatchHarness
+            {
+                public static string Exercise()
+                {
+                    var id = Guid.NewGuid();
+                    var initial = new BatchRichState
+                    {
+                        WorkflowId = id,
+                        Step = 0,
+                        Tag = "seed",
+                        ReadOnlyItems = ["seed-0", "seed-1"],
+                        ImmList = [100],
+                        ImmInterface = ImmutableList.Create(200),
+                        ImmArray = [300],
+                        MutableList = [400],
+                        RawArray = [500],
+                        Sequence = new[] { 600 },
+                        ReadOnlyDict = ImmutableDictionary<string, int>.Empty.Add("init", 1),
+                        ConcreteDict = new Dictionary<string, int> { ["init"] = 1 },
+                        InterfaceDict = new Dictionary<string, int> { ["init"] = 1 },
+                    };
+
+                    if (!ReferenceEquals(BatchRichStateReducer.ReduceBatch(initial, ReadOnlySpan<BatchRichState>.Empty), initial))
+                    {
+                        return "empty-span-did-not-return-initial";
+                    }
+
+                    if (!ReferenceEquals(BatchRichStateReducer.ReduceBatch(initial, [initial, initial]), initial))
+                    {
+                        return "all-same-instance-did-not-return-initial";
+                    }
+
+                    var updates = new List<BatchRichState>(160);
+                    updates.Add(initial);
+                    for (var i = 1; i <= 150; i++)
+                    {
+                        var emptyTurn = (i % 3) == 0;
+                        updates.Add(new BatchRichState
+                        {
+                            WorkflowId = id,
+                            Step = i,
+                            Tag = $"step-{i}",
+                            ReadOnlyItems = emptyTurn ? [] : [$"ro-{i}", $"ro-{i}-b"],
+                            ImmList = emptyTurn ? ImmutableList<int>.Empty : [i],
+                            ImmInterface = emptyTurn ? ImmutableList<int>.Empty : ImmutableList.Create(i * 2),
+                            ImmArray = emptyTurn ? ImmutableArray<int>.Empty : [i * 3],
+                            MutableList = emptyTurn ? [] : [i * 4],
+                            RawArray = emptyTurn ? [] : [i * 5],
+                            Sequence = emptyTurn ? Array.Empty<int>() : YieldSingle(i * 6),
+                            ReadOnlyDict = emptyTurn
+                                ? ImmutableDictionary<string, int>.Empty
+                                : new Dictionary<string, int> { [$"k-{i % 17}"] = i },
+                            ConcreteDict = emptyTurn
+                                ? []
+                                : new Dictionary<string, int> { [$"c-{i % 17}"] = i * 10 },
+                            InterfaceDict = emptyTurn
+                                ? new Dictionary<string, int>()
+                                : new Dictionary<string, int> { [$"m-{i % 17}"] = i * 20 },
+                        });
+                    }
+
+                    var expected = initial;
+                    foreach (var u in updates)
+                    {
+                        expected = BatchRichStateReducer.Reduce(expected, u);
+                    }
+
+                    var fromSpan = BatchRichStateReducer.ReduceBatch(initial, updates.ToArray().AsSpan());
+                    var fromList = BatchRichStateReducer.ReduceBatch(initial, updates);
+                    var fromLazy = BatchRichStateReducer.ReduceBatch(initial, YieldUpdates(updates));
+
+                    var cmpSpan = Compare(expected, fromSpan, "span");
+                    if (cmpSpan != "ok")
+                    {
+                        return cmpSpan;
+                    }
+
+                    var cmpList = Compare(expected, fromList, "list");
+                    if (cmpList != "ok")
+                    {
+                        return cmpList;
+                    }
+
+                    var cmpLazy = Compare(expected, fromLazy, "lazy");
+                    if (cmpLazy != "ok")
+                    {
+                        return cmpLazy;
+                    }
+
+                    var valInit = new BatchValueState { WorkflowId = id, Total = 5 };
+                    var valSpan = BatchValueStateReducer.ReduceBatch(
+                        valInit,
+                        [
+                            new BatchValueState { WorkflowId = id, Total = 12 },
+                            new BatchValueState { WorkflowId = id, Total = 77 },
+                        ]);
+                    if (valSpan.Total != 77)
+                    {
+                        return $"value-struct-mismatch:{valSpan.Total}";
+                    }
+
+                    return "ok";
+                }
+
+                private static IEnumerable<int> YieldSingle(int value)
+                {
+                    yield return value;
+                }
+
+                private static IEnumerable<BatchRichState> YieldUpdates(List<BatchRichState> items)
+                {
+                    for (var i = 0; i < items.Count; i++)
+                    {
+                        yield return items[i];
+                    }
+                }
+
+                private static string Compare(BatchRichState expected, BatchRichState actual, string label)
+                {
+                    if (expected.Step != actual.Step || expected.Tag != actual.Tag)
+                    {
+                        return $"{label}:scalar";
+                    }
+
+                    if (!expected.ReadOnlyItems.SequenceEqual(actual.ReadOnlyItems))
+                    {
+                        return $"{label}:ReadOnlyItems:{expected.ReadOnlyItems.Count}!={actual.ReadOnlyItems.Count}";
+                    }
+
+                    if (!expected.ImmList.SequenceEqual(actual.ImmList)
+                        || !expected.ImmInterface.SequenceEqual(actual.ImmInterface)
+                        || !expected.ImmArray.SequenceEqual(actual.ImmArray)
+                        || !expected.MutableList.SequenceEqual(actual.MutableList)
+                        || !expected.RawArray.SequenceEqual(actual.RawArray)
+                        || !expected.Sequence.SequenceEqual(actual.Sequence))
+                    {
+                        return $"{label}:collections";
+                    }
+
+                    if (expected.ReadOnlyDict.Count != actual.ReadOnlyDict.Count
+                        || expected.ReadOnlyDict.Any(kvp => !actual.ReadOnlyDict.TryGetValue(kvp.Key, out var v) || v != kvp.Value))
+                    {
+                        return $"{label}:ReadOnlyDict";
+                    }
+
+                    if (expected.ConcreteDict.Count != actual.ConcreteDict.Count
+                        || expected.ConcreteDict.Any(kvp => !actual.ConcreteDict.TryGetValue(kvp.Key, out var v) || v != kvp.Value))
+                    {
+                        return $"{label}:ConcreteDict";
+                    }
+
+                    if (expected.InterfaceDict.Count != actual.InterfaceDict.Count
+                        || expected.InterfaceDict.Any(kvp => !actual.InterfaceDict.TryGetValue(kvp.Key, out var v) || v != kvp.Value))
+                    {
+                        return $"{label}:InterfaceDict";
+                    }
+
+                    return "ok";
+                }
+            }
+            """;
+
+        var assembly = CompileWithStateReducers(source);
+        var harness = assembly.GetType("TestNamespace.BatchHarness", throwOnError: true)!;
+        var outcome = (string)harness.GetMethod("Exercise")!.Invoke(null, null)!;
+
+        await Assert.That(outcome).IsEqualTo("ok");
+    }
+
+    /// <summary>
+    /// Verifies that <c>ReduceWithCheckpoints</c> and <c>ReplayFromCheckpoint</c> rehydrate 1,000+ step
+    /// <c>RepeatUntil</c> streams identically to full sequential replay while keeping persisted checkpoints
+    /// immutable across repeated concurrent-style replays.
+    /// </summary>
+    [Test]
+    public async Task ReduceWithCheckpoints_AndReplayFromCheckpoint_RehydratesLongStreamWithoutMutatingCheckpoint()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Collections.Immutable;
+            using System.Linq;
+            using Strategos.Abstractions;
+            using Strategos.Attributes;
+
+            namespace TestNamespace;
+
+            [WorkflowState]
+            public sealed record LongReplayState : IWorkflowState
+            {
+                public Guid WorkflowId { get; init; }
+                public int Iteration { get; init; }
+                [Append]
+                public IReadOnlyList<string> Log { get; init; } = [];
+                [Merge]
+                public IReadOnlyDictionary<string, int> Counters { get; init; } = ImmutableDictionary<string, int>.Empty;
+            }
+
+            public static class CheckpointHarness
+            {
+                public static string Exercise()
+                {
+                    if (LongReplayStateReducer.DefaultSnapshotCheckpointInterval != 64
+                        || LongReplayStateReducer.ShouldCheckpoint(0)
+                        || LongReplayStateReducer.ShouldCheckpoint(63)
+                        || !LongReplayStateReducer.ShouldCheckpoint(64)
+                        || !LongReplayStateReducer.ShouldCheckpoint(128))
+                    {
+                        return "checkpoint-boundary-predicate-failed";
+                    }
+
+                    var id = Guid.NewGuid();
+                    var initial = new LongReplayState
+                    {
+                        WorkflowId = id,
+                        Iteration = 0,
+                        Log = ["init"],
+                        Counters = ImmutableDictionary<string, int>.Empty.Add("seed", 1),
+                    };
+
+                    var stream = new LongReplayState[1050];
+                    var sequential = initial;
+                    for (var i = 0; i < stream.Length; i++)
+                    {
+                        stream[i] = new LongReplayState
+                        {
+                            WorkflowId = id,
+                            Iteration = i + 1,
+                            Log = [$"step-{i}"],
+                            Counters = new Dictionary<string, int>(1) { [$"bucket-{i % 29}"] = i },
+                        };
+                        sequential = LongReplayStateReducer.Reduce(sequential, stream[i]);
+                    }
+
+                    var (folded, checkpointIndex, checkpointState) = LongReplayStateReducer.ReduceWithCheckpoints(initial, stream, 64);
+                    if (checkpointIndex != 1024)
+                    {
+                        return $"unexpected-checkpoint-index:{checkpointIndex}";
+                    }
+
+                    var (_, oddIndex, oddCheckpoint) = LongReplayStateReducer.ReduceWithCheckpoints(initial, stream, 50);
+                    if (oddIndex != 1050 && oddIndex != 1000)
+                    {
+                        return $"unexpected-odd-index:{oddIndex}";
+                    }
+
+                    var (_, partialTailIndex, partialTailCheckpoint) = LongReplayStateReducer.ReduceWithCheckpoints(
+                        initial,
+                        stream.AsSpan(0, 1035),
+                        50);
+                    var replayA = LongReplayStateReducer.ReplayFromCheckpoint(partialTailCheckpoint, partialTailIndex, stream.AsSpan(0, 1035));
+                    var replayB = LongReplayStateReducer.ReplayFromCheckpoint(partialTailCheckpoint, partialTailIndex, stream.AsSpan(0, 1035));
+                    if (partialTailCheckpoint.Log.Count != 1 + partialTailIndex
+                        || !replayA.Log.SequenceEqual(replayB.Log))
+                    {
+                        return "partial-tail-checkpoint-mutated";
+                    }
+
+                    var rehydrated = LongReplayStateReducer.ReplayFromCheckpoint(checkpointState, checkpointIndex, stream);
+                    if (rehydrated.Iteration != sequential.Iteration
+                        || !rehydrated.Log.SequenceEqual(sequential.Log)
+                        || ! folded.Log.SequenceEqual(sequential.Log)
+                        || rehydrated.Counters.Count != sequential.Counters.Count
+                        || rehydrated.Counters.Any(kvp => sequential.Counters[kvp.Key] != kvp.Value))
+                    {
+                        return "rehydrated-mismatch";
+                    }
+
+                    return "ok";
+                }
+            }
+            """;
+
+        var assembly = CompileWithStateReducers(source);
+        var harness = assembly.GetType("TestNamespace.CheckpointHarness", throwOnError: true)!;
+        var outcome = (string)harness.GetMethod("Exercise")!.Invoke(null, null)!;
+
+        await Assert.That(outcome).IsEqualTo("ok");
+    }
+
     private static System.Reflection.Assembly CompileWithStateReducers(string source)
     {
         var baseCompilation = CSharpCompilation.Create(

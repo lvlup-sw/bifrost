@@ -92,6 +92,22 @@ internal static class ProofCatalogExport
         SourceProductionContext context,
         Compilation compilation,
         OntologyActionCatalog catalog,
+        ImmutableHashSet<string> localWorkflowNames) =>
+        Emit(context, compilation.AssemblyName, catalog, localWorkflowNames);
+
+    /// <summary>
+    /// Builds this assembly's catalog from a compilation-free snapshot, reports anything that cannot
+    /// be exported, and emits the attribute.
+    /// </summary>
+    /// <param name="context">The source-production context.</param>
+    /// <param name="assemblyName">The assembly name.</param>
+    /// <param name="catalog">The compilation-local ontology catalog.</param>
+    /// <param name="localWorkflowNames">The workflow identities this compilation lowers.</param>
+    /// <returns>The identities this assembly actually exported.</returns>
+    internal static ImmutableHashSet<ActionIdentity> Emit(
+        SourceProductionContext context,
+        string? assemblyName,
+        OntologyActionCatalog catalog,
         ImmutableHashSet<string> localWorkflowNames)
     {
         if (catalog.Actions.IsEmpty)
@@ -99,9 +115,9 @@ internal static class ProofCatalogExport
             return ImmutableHashSet<ActionIdentity>.Empty;
         }
 
-        var catalogId = string.IsNullOrEmpty(compilation.AssemblyName)
+        var catalogId = string.IsNullOrEmpty(assemblyName)
             ? "(unnamed assembly)"
-            : compilation.AssemblyName!;
+            : assemblyName!;
 
         var document = ProofCatalogDocument.FromLocalCatalog(catalogId, catalog, out var failures);
 
@@ -148,6 +164,31 @@ internal static class ProofCatalogExport
         Compilation compilation,
         CancellationToken cancellationToken)
     {
+        var entries = ReadReferencedEntries(compilation, cancellationToken);
+        if (entries.IsEmpty)
+        {
+            return ImmutableArray<(string, ProofCatalogReadResult)>.Empty;
+        }
+
+        var results = ImmutableArray.CreateBuilder<(string, ProofCatalogReadResult)>(entries.Length);
+        for (var i = 0; i < entries.Length; i++)
+        {
+            results.Add((entries[i].AssemblyName, entries[i].Result));
+        }
+
+        return results.MoveToImmutable();
+    }
+
+    /// <summary>
+    /// Reads every referenced assembly's proof catalog alongside its raw JSON payload for value-equatable caching.
+    /// </summary>
+    /// <param name="compilation">The consuming compilation.</param>
+    /// <param name="cancellationToken">Cancels the scan.</param>
+    /// <returns>Ordered value-equatable referenced proof catalog entries.</returns>
+    internal static ImmutableArray<ReferencedProofCatalogEntry> ReadReferencedEntries(
+        Compilation compilation,
+        CancellationToken cancellationToken)
+    {
         List<(string AssemblyName, string Json)>? candidates = null;
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
@@ -168,7 +209,7 @@ internal static class ProofCatalogExport
 
         if (candidates is null || candidates.Count == 0)
         {
-            return ImmutableArray<(string, ProofCatalogReadResult)>.Empty;
+            return ImmutableArray<ReferencedProofCatalogEntry>.Empty;
         }
 
         if (candidates.Count > 1)
@@ -176,11 +217,12 @@ internal static class ProofCatalogExport
             candidates.Sort(static (left, right) => string.CompareOrdinal(left.AssemblyName, right.AssemblyName));
         }
 
-        var results = ImmutableArray.CreateBuilder<(string, ProofCatalogReadResult)>(candidates.Count);
+        var results = ImmutableArray.CreateBuilder<ReferencedProofCatalogEntry>(candidates.Count);
         for (var i = 0; i < candidates.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            results.Add((candidates[i].AssemblyName, ProofCatalogReader.Read(candidates[i].Json)));
+            var item = candidates[i];
+            results.Add(new ReferencedProofCatalogEntry(item.AssemblyName, item.Json, ProofCatalogReader.Read(item.Json)));
         }
 
         return results.MoveToImmutable();

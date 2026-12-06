@@ -362,4 +362,76 @@ public class EventSourcedEmitterIntegrationTests
         await Assert.That(extSource).DoesNotContain("Snapshot<");
         await Assert.That(extSource).DoesNotContain("using Marten;");
     }
+
+    /// <summary>
+    /// Verifies that event-sourced extensions emit compilable periodic snapshot checkpointing
+    /// configuration and checkpoint-windowed replay helpers while preserving the parameterless registration signature.
+    /// </summary>
+    [Test]
+    public async Task EventSourced_Extensions_EmitsPeriodicSnapshotCheckpointingAndReplayHelpers()
+    {
+        const string compilableEventSourcedWorkflow = """
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Strategos.Abstractions;
+            using Strategos.Agents.Abstractions;
+            using Strategos.Attributes;
+            using Strategos.Steps;
+            using Strategos.Steps.Declarations;
+
+            namespace ValidatedEventSourcedSnapshotSuite;
+
+            public sealed record SnapshotOrderState : IEventSourcedState<SnapshotOrderState>
+            {
+                public Guid Id { get; init; }
+                public Guid WorkflowId { get; init; }
+                public int StepCount { get; init; }
+
+                public SnapshotOrderState ApplyEvent(IProgressEvent evt) =>
+                    this with { StepCount = StepCount + 1 };
+            }
+
+            public sealed class ValidateSnapshotStep : IWorkflowStep<SnapshotOrderState>
+            {
+                public Task<StepResult<SnapshotOrderState>> ExecuteAsync(
+                    SnapshotOrderState state,
+                    StepContext context,
+                    CancellationToken ct) =>
+                    Task.FromResult(StepResult<SnapshotOrderState>.FromState(state with { StepCount = state.StepCount + 1 }));
+            }
+
+            public sealed class CompleteSnapshotStep : IWorkflowStep<SnapshotOrderState>
+            {
+                public Task<StepResult<SnapshotOrderState>> ExecuteAsync(
+                    SnapshotOrderState state,
+                    StepContext context,
+                    CancellationToken ct) =>
+                    Task.FromResult(StepResult<SnapshotOrderState>.FromState(state with { StepCount = state.StepCount + 1 }));
+            }
+
+            [Workflow("snapshot-order-flow", Persistence = PersistenceMode.EventSourced)]
+            public static partial class SnapshotOrderFlowWorkflowDefinition
+            {
+                public static StepPlan<SnapshotOrderState> Plan { get; } = new()
+                {
+                    Steps =
+                    [
+                        new RunStep<SnapshotOrderState, ValidateSnapshotStep>(),
+                        new RunStep<SnapshotOrderState, CompleteSnapshotStep>(),
+                    ],
+                };
+            }
+            """;
+
+        var result = GeneratorTestHelper.RunGeneratorWithValidInput(compilableEventSourcedWorkflow);
+        var extSource = GeneratorTestHelper.GetGeneratedSource(result, "SnapshotOrderFlowExtensions.g.cs");
+
+        await Assert.That(extSource).Contains("public const int DefaultSnapshotCheckpointInterval = 64;");
+        await Assert.That(extSource).Contains("int snapshotCheckpointInterval,");
+        await Assert.That(extSource).Contains("asyncOptions.BatchSize = snapshotCheckpointInterval;");
+        await Assert.That(extSource).Contains("public static bool ShouldCheckpointSnapshot(");
+        await Assert.That(extSource).Contains("public static SnapshotOrderState ReplayFromCheckpoint<TEvent>(");
+        await Assert.That(extSource).Contains("public static async Task<SnapshotOrderState> RehydrateFromCheckpointAsync(");
+    }
 }

@@ -17,8 +17,8 @@ namespace Strategos.Generators.Emitters;
 /// Emits the state reducer source code for workflow state types.
 /// </summary>
 /// <remarks>
-/// Generates a static reducer class that merges state updates using
-/// property-specific semantics (overwrite, append, merge).
+/// Generates a static reducer class that merges single and batched state updates using
+/// property-specific semantics (overwrite, append, merge) and periodic snapshot checkpoints.
 /// </remarks>
 internal static class StateReducerEmitter
 {
@@ -70,8 +70,17 @@ internal static class StateReducerEmitter
         sb.AppendLine("/// </summary>");
         sb.AppendLine($"public static partial class {model.ReducerClassName}");
         sb.AppendLine("{");
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Default periodic snapshot checkpoint interval in workflow events.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    public const int DefaultSnapshotCheckpointInterval = 64;");
+        sb.AppendLine();
 
         EmitReduceMethod(sb, model);
+        sb.AppendLine();
+        EmitReduceBatchMethods(sb, model);
+        sb.AppendLine();
+        EmitCheckpointMethods(sb, model);
         sb.AppendLine();
         EmitSameInstanceHelper(sb);
 
@@ -79,12 +88,16 @@ internal static class StateReducerEmitter
         {
             sb.AppendLine();
             EmitAppendHelpers(sb);
+            sb.AppendLine();
+            EmitAppendBatchAccumulators(sb);
         }
 
         if (hasMerge)
         {
             sb.AppendLine();
             EmitMergeDictionariesHelper(sb, hasMutableDictInterfaceMerge);
+            sb.AppendLine();
+            EmitMergeBatchAccumulators(sb, hasMutableDictInterfaceMerge);
         }
 
         sb.AppendLine("}");
@@ -131,6 +144,304 @@ internal static class StateReducerEmitter
         sb.AppendLine("    }");
     }
 
+    private static void EmitReduceBatchMethods(StringBuilder sb, StateModel model)
+    {
+        var typeName = model.TypeName;
+
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Folds an ordered span of state updates in a single pass, reusing mutable batch");
+        sb.AppendLine("    /// accumulators across the batch without intermediate record or builder allocations.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    /// <param name=\"initial\">The seed workflow state.</param>");
+        sb.AppendLine("    /// <param name=\"updates\">The ordered span of state updates to apply.</param>");
+        sb.AppendLine("    /// <returns>The folded workflow state.</returns>");
+        sb.AppendLine($"    public static {typeName} ReduceBatch({typeName} initial, ReadOnlySpan<{typeName}> updates)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        ThrowIfNullState(initial, nameof(initial));");
+        sb.AppendLine("        if (updates.IsEmpty)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return initial;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (updates.Length == 1)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return Reduce(initial, updates[0]);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var firstActive = 0;");
+        sb.AppendLine("        while (firstActive < updates.Length && IsSameInstance(initial, updates[firstActive]))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            firstActive++;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (firstActive == updates.Length)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return initial;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (updates.Length - firstActive == 1)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return Reduce(initial, updates[firstActive]);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+
+        if (model.Properties.Count == 0)
+        {
+            sb.AppendLine("        return initial with { };");
+        }
+        else
+        {
+            sb.AppendLine("        var __remainingCount = updates.Length - firstActive;");
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                if (property.Kind == StatePropertyKind.Append)
+                {
+                    sb.AppendLine($"        var __acc_{i} = CreateAppendBatchAccumulator(initial.{property.Name}, __remainingCount);");
+                }
+                else if (property.Kind == StatePropertyKind.Merge)
+                {
+                    var factory = IsMutableDictionaryInterfaceTypeName(property.TypeName)
+                        ? "CreateMutableInterfaceMergeBatchAccumulator"
+                        : "CreateMergeBatchAccumulator";
+                    sb.AppendLine($"        var __acc_{i} = {factory}(initial.{property.Name});");
+                }
+            }
+
+            sb.AppendLine("        var __lastUpdate = updates[firstActive];");
+            sb.AppendLine("        for (var __i = firstActive; __i < updates.Length; __i++)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            var __update = updates[__i];");
+            sb.AppendLine("            ThrowIfNullState(__update, nameof(updates));");
+            sb.AppendLine("            __lastUpdate = __update;");
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                if (property.Kind is StatePropertyKind.Append or StatePropertyKind.Merge)
+                {
+                    sb.AppendLine($"            __acc_{i}.Add(__update.{property.Name});");
+                }
+            }
+
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        return initial with");
+            sb.AppendLine("        {");
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                var separator = i < model.Properties.Count - 1 ? "," : string.Empty;
+                var expr = property.Kind switch
+                {
+                    StatePropertyKind.Append or StatePropertyKind.Merge => $"__acc_{i}.Finish()",
+                    _ => $"__lastUpdate.{property.Name}",
+                };
+                sb.AppendLine($"            {property.Name} = {expr}{separator}");
+            }
+
+            sb.AppendLine("        };");
+        }
+
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Folds an ordered sequence of state updates in a single pass, fast-pathing arrays");
+        sb.AppendLine("    /// and lists to span reduction and streaming arbitrary enumerables without buffering.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    /// <param name=\"initial\">The seed workflow state.</param>");
+        sb.AppendLine("    /// <param name=\"updates\">The ordered sequence of state updates to apply.</param>");
+        sb.AppendLine("    /// <returns>The folded workflow state.</returns>");
+        sb.AppendLine($"    public static {typeName} ReduceBatch({typeName} initial, IEnumerable<{typeName}> updates)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        ThrowIfNullState(initial, nameof(initial));");
+        sb.AppendLine("        ArgumentNullException.ThrowIfNull(updates);");
+        sb.AppendLine();
+        sb.AppendLine($"        if (updates is {typeName}[] array)");
+        sb.AppendLine("        {");
+        sb.AppendLine($"            return ReduceBatch(initial, new ReadOnlySpan<{typeName}>(array));");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine($"        if (updates is List<{typeName}> list)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return ReduceBatch(initial, global::System.Runtime.InteropServices.CollectionsMarshal.AsSpan(list));");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        using var enumerator = updates.GetEnumerator();");
+        sb.AppendLine("        var hasActive = false;");
+        sb.AppendLine($"        {typeName} firstActiveUpdate = default!;");
+        sb.AppendLine("        while (enumerator.MoveNext())");
+        sb.AppendLine("        {");
+        sb.AppendLine("            var candidate = enumerator.Current;");
+        sb.AppendLine("            ThrowIfNullState(candidate, nameof(updates));");
+        sb.AppendLine("            if (!IsSameInstance(initial, candidate))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                firstActiveUpdate = candidate;");
+        sb.AppendLine("                hasActive = true;");
+        sb.AppendLine("                break;");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (!hasActive)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return initial;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        if (!enumerator.MoveNext())");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return Reduce(initial, firstActiveUpdate);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+
+        if (model.Properties.Count == 0)
+        {
+            sb.AppendLine("        do");
+            sb.AppendLine("        {");
+            sb.AppendLine("            ThrowIfNullState(enumerator.Current, nameof(updates));");
+            sb.AppendLine("        }");
+            sb.AppendLine("        while (enumerator.MoveNext());");
+            sb.AppendLine();
+            sb.AppendLine("        return initial with { };");
+        }
+        else
+        {
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                if (property.Kind == StatePropertyKind.Append)
+                {
+                    sb.AppendLine($"        var __acc_{i} = CreateAppendBatchAccumulator(initial.{property.Name}, 16);");
+                    sb.AppendLine($"        __acc_{i}.Add(firstActiveUpdate.{property.Name});");
+                }
+                else if (property.Kind == StatePropertyKind.Merge)
+                {
+                    var factory = IsMutableDictionaryInterfaceTypeName(property.TypeName)
+                        ? "CreateMutableInterfaceMergeBatchAccumulator"
+                        : "CreateMergeBatchAccumulator";
+                    sb.AppendLine($"        var __acc_{i} = {factory}(initial.{property.Name});");
+                    sb.AppendLine($"        __acc_{i}.Add(firstActiveUpdate.{property.Name});");
+                }
+            }
+
+            sb.AppendLine($"        {typeName} __lastUpdate;");
+            sb.AppendLine("        do");
+            sb.AppendLine("        {");
+            sb.AppendLine("            var __update = enumerator.Current;");
+            sb.AppendLine("            ThrowIfNullState(__update, nameof(updates));");
+            sb.AppendLine("            __lastUpdate = __update;");
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                if (property.Kind is StatePropertyKind.Append or StatePropertyKind.Merge)
+                {
+                    sb.AppendLine($"            __acc_{i}.Add(__update.{property.Name});");
+                }
+            }
+
+            sb.AppendLine("        }");
+            sb.AppendLine("        while (enumerator.MoveNext());");
+            sb.AppendLine();
+            sb.AppendLine("        return initial with");
+            sb.AppendLine("        {");
+            for (var i = 0; i < model.Properties.Count; i++)
+            {
+                var property = model.Properties[i];
+                var separator = i < model.Properties.Count - 1 ? "," : string.Empty;
+                var expr = property.Kind switch
+                {
+                    StatePropertyKind.Append or StatePropertyKind.Merge => $"__acc_{i}.Finish()",
+                    _ => $"__lastUpdate.{property.Name}",
+                };
+                sb.AppendLine($"            {property.Name} = {expr}{separator}");
+            }
+
+            sb.AppendLine("        };");
+        }
+
+        sb.AppendLine("    }");
+    }
+
+    private static void EmitCheckpointMethods(StringBuilder sb, StateModel model)
+    {
+        var typeName = model.TypeName;
+
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Determines whether the workflow stream has reached a periodic snapshot checkpoint boundary.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    /// <param name=\"eventCount\">1-based count of applied workflow events.</param>");
+        sb.AppendLine("    /// <param name=\"checkpointInterval\">Checkpoint window size (defaults to 64).</param>");
+        sb.AppendLine("    /// <returns><see langword=\"true\"/> when a periodic snapshot should be persisted.</returns>");
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    public static bool ShouldCheckpoint(long eventCount, int checkpointInterval = DefaultSnapshotCheckpointInterval)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(checkpointInterval);");
+        sb.AppendLine("        return eventCount > 0 && (eventCount % checkpointInterval) == 0;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Folds an event stream in periodic checkpoint windows, returning the final state alongside");
+        sb.AppendLine("    /// the most recent materialized periodic checkpoint snapshot and its stream index.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    /// <param name=\"initial\">The seed workflow state.</param>");
+        sb.AppendLine("    /// <param name=\"updates\">The ordered span of state updates.</param>");
+        sb.AppendLine("    /// <param name=\"checkpointInterval\">Checkpoint window size (defaults to 64).</param>");
+        sb.AppendLine("    /// <returns>The final state, latest checkpoint index, and latest checkpoint state.</returns>");
+        sb.AppendLine($"    public static ({typeName} State, int CheckpointIndex, {typeName} CheckpointState) ReduceWithCheckpoints(");
+        sb.AppendLine($"        {typeName} initial,");
+        sb.AppendLine($"        ReadOnlySpan<{typeName}> updates,");
+        sb.AppendLine("        int checkpointInterval = DefaultSnapshotCheckpointInterval)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        ThrowIfNullState(initial, nameof(initial));");
+        sb.AppendLine("        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(checkpointInterval);");
+        sb.AppendLine("        if (updates.Length < checkpointInterval)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            return (ReduceBatch(initial, updates), 0, initial);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var current = initial;");
+        sb.AppendLine("        var offset = 0;");
+        sb.AppendLine("        while (offset + checkpointInterval <= updates.Length)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            current = ReduceBatch(current, updates.Slice(offset, checkpointInterval));");
+        sb.AppendLine("            offset += checkpointInterval;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        var checkpointIndex = offset;");
+        sb.AppendLine("        var checkpointState = current;");
+        sb.AppendLine("        var finalState = offset < updates.Length");
+        sb.AppendLine("            ? ReduceBatch(checkpointState, updates.Slice(offset))");
+        sb.AppendLine("            : checkpointState;");
+        sb.AppendLine("        return (finalState, checkpointIndex, checkpointState);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    /// <summary>");
+        sb.AppendLine("    /// Rehydrates a workflow state in <c>O(checkpoint_window)</c> by folding only the trailing");
+        sb.AppendLine("    /// events recorded after <paramref name=\"checkpointIndex\"/> onto <paramref name=\"checkpointState\"/>.");
+        sb.AppendLine("    /// </summary>");
+        sb.AppendLine("    /// <param name=\"checkpointState\">The persisted periodic checkpoint state.</param>");
+        sb.AppendLine("    /// <param name=\"checkpointIndex\">The 0-based stream offset already folded into <paramref name=\"checkpointState\"/>.</param>");
+        sb.AppendLine("    /// <param name=\"fullStream\">The complete ordered stream of state updates.</param>");
+        sb.AppendLine("    /// <returns>The rehydrated workflow state.</returns>");
+        sb.AppendLine($"    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine($"    public static {typeName} ReplayFromCheckpoint(");
+        sb.AppendLine($"        {typeName} checkpointState,");
+        sb.AppendLine("        int checkpointIndex,");
+        sb.AppendLine($"        ReadOnlySpan<{typeName}> fullStream)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        ThrowIfNullState(checkpointState, nameof(checkpointState));");
+        sb.AppendLine("        if ((uint)checkpointIndex > (uint)fullStream.Length)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            throw new ArgumentOutOfRangeException(nameof(checkpointIndex));");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        return checkpointIndex == fullStream.Length");
+        sb.AppendLine("            ? checkpointState");
+        sb.AppendLine("            : ReduceBatch(checkpointState, fullStream.Slice(checkpointIndex));");
+        sb.AppendLine("    }");
+    }
+
     private static string GetPropertyAssignment(StatePropertyModel property)
     {
         return property.Kind switch
@@ -155,6 +466,15 @@ internal static class StateReducerEmitter
         sb.AppendLine("    private static bool IsSameInstance<TState>(TState current, TState update)");
         sb.AppendLine("    {");
         sb.AppendLine("        return !typeof(TState).IsValueType && object.ReferenceEquals(current, update);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static void ThrowIfNullState<TState>(TState state, string paramName)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        if (!typeof(TState).IsValueType && object.ReferenceEquals(state, null))");
+        sb.AppendLine("        {");
+        sb.AppendLine("            throw new ArgumentNullException(paramName);");
+        sb.AppendLine("        }");
         sb.AppendLine("    }");
     }
 
@@ -240,8 +560,8 @@ internal static class StateReducerEmitter
         sb.AppendLine("        {");
         sb.AppendLine("            if (update.IsDefaultOrEmpty");
         sb.AppendLine("                || (!current.IsDefault && object.ReferenceEquals(");
-        sb.AppendLine("                    System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(current),");
-        sb.AppendLine("                    System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(update))))");
+        sb.AppendLine("                    global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(current),");
+        sb.AppendLine("                    global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(update))))");
         sb.AppendLine("            {");
         sb.AppendLine("                return current.IsDefault ? ImmutableArray<T>.Empty : current;");
         sb.AppendLine("            }");
@@ -321,10 +641,22 @@ internal static class StateReducerEmitter
         sb.AppendLine("        return deltaList.Count == 0 ? baseList : baseList.Append(deltaList);");
         sb.AppendLine("    }");
         sb.AppendLine();
-        sb.AppendLine("    private sealed class TailBuffer<T>(int claimedLength)");
+        sb.AppendLine("    private sealed class TailBuffer<T>");
         sb.AppendLine("    {");
-        sb.AppendLine("        public readonly T[] Items = new T[32];");
-        sb.AppendLine("        public int ClaimedLength = claimedLength;");
+        sb.AppendLine("        public readonly T[] Items;");
+        sb.AppendLine("        public int ClaimedLength;");
+        sb.AppendLine();
+        sb.AppendLine("        public TailBuffer(int claimedLength)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            Items = new T[32];");
+        sb.AppendLine("            ClaimedLength = claimedLength;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public TailBuffer(T[] items, int claimedLength)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            Items = items;");
+        sb.AppendLine("            ClaimedLength = claimedLength;");
+        sb.AppendLine("        }");
         sb.AppendLine("    }");
         sb.AppendLine();
         sb.AppendLine("    private sealed class AppendList<T> : IReadOnlyList<T>, IList<T>");
@@ -343,6 +675,12 @@ internal static class StateReducerEmitter
         sb.AppendLine("            this.tailCount = tailCount;");
         sb.AppendLine("            this.count = count;");
         sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        internal T[][] Chunks => chunks;");
+        sb.AppendLine();
+        sb.AppendLine("        internal T[]? TailItems => tail?.Items;");
+        sb.AppendLine();
+        sb.AppendLine("        internal int TailLength => tailCount;");
         sb.AppendLine();
         sb.AppendLine("        public int Count => count;");
         sb.AppendLine();
@@ -365,6 +703,10 @@ internal static class StateReducerEmitter
         sb.AppendLine("            }");
         sb.AppendLine("            set => throw new NotSupportedException();");
         sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("        internal static AppendList<T> FromParts(T[][] chunks, TailBuffer<T>? tail, int tailCount, int count) =>");
+        sb.AppendLine("            count == 0 ? Empty : new AppendList<T>(chunks, tail, tailCount, count);");
         sb.AppendLine();
         sb.AppendLine("        public static AppendList<T> FromReadOnlyList(IReadOnlyList<T> source)");
         sb.AppendLine("        {");
@@ -509,7 +851,7 @@ internal static class StateReducerEmitter
         sb.AppendLine("            return new AppendList<T>(newChunks, finalTail, rem, newCount);");
         sb.AppendLine("        }");
         sb.AppendLine();
-        sb.AppendLine("        private static void CopySlice(IReadOnlyList<T> source, int sourceIndex, T[] destination, int destinationIndex, int length)");
+        sb.AppendLine("        internal static void CopySlice(IReadOnlyList<T> source, int sourceIndex, T[] destination, int destinationIndex, int length)");
         sb.AppendLine("        {");
         sb.AppendLine("            if (source is T[] array)");
         sb.AppendLine("            {");
@@ -638,6 +980,402 @@ internal static class StateReducerEmitter
         sb.AppendLine("    }");
     }
 
+    private static void EmitAppendBatchAccumulators(StringBuilder sb)
+    {
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ReadOnlyListBatchAccumulator<T> CreateAppendBatchAccumulator<T>(IReadOnlyList<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial, stepHint);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ImmutableListBatchAccumulator<T> CreateAppendBatchAccumulator<T>(ImmutableList<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ImmutableInterfaceBatchAccumulator<T> CreateAppendBatchAccumulator<T>(IImmutableList<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ImmutableArrayBatchAccumulator<T> CreateAppendBatchAccumulator<T>(ImmutableArray<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial, stepHint);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static MutableListBatchAccumulator<T> CreateAppendBatchAccumulator<T>(List<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial, stepHint);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ArrayBatchAccumulator<T> CreateAppendBatchAccumulator<T>(T[] initial, int stepHint)");
+        sb.AppendLine("        => new(initial, stepHint);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static EnumerableBatchAccumulator<T> CreateAppendBatchAccumulator<T>(IEnumerable<T> initial, int stepHint)");
+        sb.AppendLine("        => new(initial, stepHint);");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ReadOnlyListBatchAccumulator<T>(IReadOnlyList<T> seed, int stepHint)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly IReadOnlyList<T> _seed = seed;");
+        sb.AppendLine("        private readonly int _stepHint = stepHint;");
+        sb.AppendLine("        private IReadOnlyList<T>? _activeRef = seed;");
+        sb.AppendLine("        private T[][]? _baseChunks;");
+        sb.AppendLine("        private T[][]? _extraChunks;");
+        sb.AppendLine("        private int _extraChunkCount;");
+        sb.AppendLine("        private T[]? _currentBlock;");
+        sb.AppendLine("        private int _currentBlockCount;");
+        sb.AppendLine("        private int _totalCount;");
+        sb.AppendLine("        private bool _materialized;");
+        sb.AppendLine();
+        sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("        public void Add(IReadOnlyList<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            var addCount = delta.Count;");
+        sb.AppendLine("            if (addCount == 0 || object.ReferenceEquals(_activeRef, delta))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (!_materialized)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                Materialize(delta);");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _activeRef = null;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (addCount == 1)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var block = _currentBlock ??= new T[32];");
+        sb.AppendLine("                block[_currentBlockCount++] = delta[0];");
+        sb.AppendLine("                _totalCount++;");
+        sb.AppendLine("                if (_currentBlockCount == 32)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    PushChunk(block);");
+        sb.AppendLine("                    _currentBlock = null;");
+        sb.AppendLine("                    _currentBlockCount = 0;");
+        sb.AppendLine("                }");
+        sb.AppendLine();
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            AppendMulti(delta, addCount);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        private void Materialize(IReadOnlyList<T> firstDelta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            _materialized = true;");
+        sb.AppendLine("            if (_seed.Count == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _baseChunks = Array.Empty<T[]>();");
+        sb.AppendLine("                _activeRef = firstDelta as AppendList<T>;");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var baseList = _seed as AppendList<T> ?? AppendList<T>.FromReadOnlyList(_seed);");
+        sb.AppendLine("            _baseChunks = baseList.Chunks;");
+        sb.AppendLine("            _totalCount = baseList.Count;");
+        sb.AppendLine("            _activeRef = null;");
+        sb.AppendLine("            var seedTailLen = baseList.TailLength;");
+        sb.AppendLine("            if (seedTailLen == 32)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var fullCopy = new T[32];");
+        sb.AppendLine("                Array.Copy(baseList.TailItems!, 0, fullCopy, 0, 32);");
+        sb.AppendLine("                PushChunk(fullCopy);");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else if (seedTailLen > 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var partialCopy = new T[32];");
+        sb.AppendLine("                Array.Copy(baseList.TailItems!, 0, partialCopy, 0, seedTailLen);");
+        sb.AppendLine("                _currentBlock = partialCopy;");
+        sb.AppendLine("                _currentBlockCount = seedTailLen;");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        private void AppendMulti(IReadOnlyList<T> delta, int addCount)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            var offset = 0;");
+        sb.AppendLine("            var remaining = addCount;");
+        sb.AppendLine("            while (remaining > 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var block = _currentBlock ??= new T[32];");
+        sb.AppendLine("                var space = 32 - _currentBlockCount;");
+        sb.AppendLine("                var toCopy = remaining < space ? remaining : space;");
+        sb.AppendLine("                AppendList<T>.CopySlice(delta, offset, block, _currentBlockCount, toCopy);");
+        sb.AppendLine("                _currentBlockCount += toCopy;");
+        sb.AppendLine("                offset += toCopy;");
+        sb.AppendLine("                remaining -= toCopy;");
+        sb.AppendLine("                if (_currentBlockCount == 32)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    PushChunk(block);");
+        sb.AppendLine("                    _currentBlock = null;");
+        sb.AppendLine("                    _currentBlockCount = 0;");
+        sb.AppendLine("                }");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            _totalCount += addCount;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        private void PushChunk(T[] fullBlock)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (_extraChunks is null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var initialCap = (_stepHint >> 5) + 2;");
+        sb.AppendLine("                if (initialCap < 4)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    initialCap = 4;");
+        sb.AppendLine("                }");
+        sb.AppendLine();
+        sb.AppendLine("                _extraChunks = new T[initialCap][];");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else if (_extraChunkCount == _extraChunks.Length)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                var grown = new T[_extraChunks.Length * 2][];");
+        sb.AppendLine("                Array.Copy(_extraChunks, 0, grown, 0, _extraChunks.Length);");
+        sb.AppendLine("                _extraChunks = grown;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            _extraChunks[_extraChunkCount++] = fullBlock;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public AppendList<T> Finish()");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (!_materialized)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return _seed as AppendList<T>");
+        sb.AppendLine("                    ?? (_seed.Count == 0 ? AppendList<T>.Empty : AppendList<T>.FromReadOnlyList(_seed));");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var baseLen = _baseChunks!.Length;");
+        sb.AppendLine("            T[][] finalChunks;");
+        sb.AppendLine("            if (baseLen == 0 && _extraChunkCount == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                finalChunks = Array.Empty<T[]>();");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else if (_extraChunkCount == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                finalChunks = _baseChunks;");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else if (baseLen == 0 && _extraChunks!.Length == _extraChunkCount)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                finalChunks = _extraChunks;");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else");
+        sb.AppendLine("            {");
+        sb.AppendLine("                finalChunks = new T[baseLen + _extraChunkCount][];");
+        sb.AppendLine("                if (baseLen > 0)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    Array.Copy(_baseChunks, 0, finalChunks, 0, baseLen);");
+        sb.AppendLine("                }");
+        sb.AppendLine();
+        sb.AppendLine("                Array.Copy(_extraChunks!, 0, finalChunks, baseLen, _extraChunkCount);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var finalTail = _currentBlockCount > 0");
+        sb.AppendLine("                ? new TailBuffer<T>(_currentBlock!, _currentBlockCount)");
+        sb.AppendLine("                : null;");
+        sb.AppendLine("            return AppendList<T>.FromParts(finalChunks, finalTail, _currentBlockCount, _totalCount);");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct EnumerableBatchAccumulator<T>(IEnumerable<T> seed, int stepHint)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly IEnumerable<T> _seed = seed;");
+        sb.AppendLine("        private IEnumerable<T>? _activeRef = seed;");
+        sb.AppendLine("        private ReadOnlyListBatchAccumulator<T> _inner = new(seed as IReadOnlyList<T> ?? AppendList<T>.FromEnumerable(seed), stepHint);");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(IEnumerable<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (object.ReferenceEquals(_activeRef, delta))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (delta is IReadOnlyList<T> list)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                if (list.Count == 0)");
+        sb.AppendLine("                {");
+        sb.AppendLine("                    return;");
+        sb.AppendLine("                }");
+        sb.AppendLine();
+        sb.AppendLine("                _activeRef = null;");
+        sb.AppendLine("                _inner.Add(list);");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var converted = AppendList<T>.FromEnumerable(delta);");
+        sb.AppendLine("            if (converted.Count > 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _activeRef = null;");
+        sb.AppendLine("                _inner.Add(converted);");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public AppendList<T> Finish() => _inner.Finish();");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ImmutableListBatchAccumulator<T>(ImmutableList<T> seed)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private ImmutableList<T> _current = seed;");
+        sb.AppendLine("        private ImmutableList<T>.Builder? _builder;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(ImmutableList<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Count == 0 || (_builder is null && object.ReferenceEquals(_current, delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null && _current.Count == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _current = delta;");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var builder = _builder ??= _current.ToBuilder();");
+        sb.AppendLine("            builder.AddRange(delta);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public ImmutableList<T> Finish() => _builder is not null ? _builder.ToImmutable() : _current;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ImmutableInterfaceBatchAccumulator<T>(IImmutableList<T> seed)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private IImmutableList<T> _current = seed;");
+        sb.AppendLine("        private ImmutableList<T>.Builder? _builder;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(IImmutableList<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Count == 0 || (_builder is null && object.ReferenceEquals(_current, delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null && _current.Count == 0)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _current = delta;");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null && _current is ImmutableList<T> concrete)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _builder = concrete.ToBuilder();");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is not null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _builder.AddRange(delta);");
+        sb.AppendLine("            }");
+        sb.AppendLine("            else");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _current = _current.AddRange(delta);");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public IImmutableList<T> Finish() => _builder is not null ? _builder.ToImmutable() : _current;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ImmutableArrayBatchAccumulator<T>(ImmutableArray<T> seed, int stepHint)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private ImmutableArray<T> _current = seed.IsDefault ? ImmutableArray<T>.Empty : seed;");
+        sb.AppendLine("        private readonly int _stepHint = stepHint;");
+        sb.AppendLine("        private ImmutableArray<T>.Builder? _builder;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(ImmutableArray<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.IsDefaultOrEmpty)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null && !_current.IsDefault && object.ReferenceEquals(");
+        sb.AppendLine("                global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(_current),");
+        sb.AppendLine("                global::System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsArray(delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null && _current.IsDefaultOrEmpty)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _current = delta;");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _builder = ImmutableArray.CreateBuilder<T>(_current.Length + delta.Length + _stepHint);");
+        sb.AppendLine("                _builder.AddRange(_current);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            _builder.AddRange(delta);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public ImmutableArray<T> Finish() => _builder is not null ? _builder.ToImmutable() : _current;");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct MutableListBatchAccumulator<T>(List<T> seed, int stepHint)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly List<T> _seed = seed;");
+        sb.AppendLine("        private readonly int _stepHint = stepHint;");
+        sb.AppendLine("        private List<T>? _result;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(List<T> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Count == 0 || (_result is null && object.ReferenceEquals(_seed, delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_result is null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _result = new List<T>(_seed.Count + delta.Count + _stepHint);");
+        sb.AppendLine("                _result.AddRange(_seed);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            _result.AddRange(delta);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public List<T> Finish() => _result ?? new List<T>(_seed);");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ArrayBatchAccumulator<T>(T[] seed, int stepHint)");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly T[] _seed = seed;");
+        sb.AppendLine("        private readonly int _stepHint = stepHint;");
+        sb.AppendLine("        private List<T>? _buffer;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(T[] delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Length == 0 || (_buffer is null && object.ReferenceEquals(_seed, delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_buffer is null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _buffer = new List<T>(_seed.Length + delta.Length + _stepHint);");
+        sb.AppendLine("                _buffer.AddRange(_seed);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            _buffer.AddRange(delta);");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public T[] Finish()");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (_buffer is not null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return _buffer.ToArray();");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            return _seed.Length == 0 ? Array.Empty<T>() : (T[])_seed.Clone();");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+    }
+
     private static void EmitMergeDictionariesHelper(StringBuilder sb, bool includeMutableInterfaceHelper)
     {
         sb.AppendLine("    /// <summary>");
@@ -711,6 +1449,15 @@ internal static class StateReducerEmitter
         sb.AppendLine("        }");
         sb.AppendLine();
         sb.AppendLine("        var builder = baseDict.ToBuilder();");
+        sb.AppendLine("        ApplyDictionaryDelta(builder, update);");
+        sb.AppendLine("        return builder.ToImmutable();");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+        sb.AppendLine("    private static void ApplyDictionaryDelta<TKey, TValue>(");
+        sb.AppendLine("        ImmutableDictionary<TKey, TValue>.Builder builder,");
+        sb.AppendLine("        IReadOnlyDictionary<TKey, TValue> update)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("    {");
         sb.AppendLine("        if (update is Dictionary<TKey, TValue> concreteUpdate)");
         sb.AppendLine("        {");
         sb.AppendLine("            foreach (var kvp in concreteUpdate)");
@@ -732,8 +1479,6 @@ internal static class StateReducerEmitter
         sb.AppendLine("                builder[kvp.Key] = kvp.Value;");
         sb.AppendLine("            }");
         sb.AppendLine("        }");
-        sb.AppendLine();
-        sb.AppendLine("        return builder.ToImmutable();");
         sb.AppendLine("    }");
         sb.AppendLine();
         sb.AppendLine("    private static Dictionary<TKey, TValue> MergeDictionaries<TKey, TValue>(");
@@ -788,6 +1533,154 @@ internal static class StateReducerEmitter
             sb.AppendLine("        }");
             sb.AppendLine();
             sb.AppendLine("        return merged;");
+            sb.AppendLine("    }");
+        }
+    }
+
+    private static void EmitMergeBatchAccumulators(StringBuilder sb, bool includeMutableInterfaceHelper)
+    {
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ReadOnlyDictBatchAccumulator<TKey, TValue> CreateMergeBatchAccumulator<TKey, TValue>(");
+        sb.AppendLine("        IReadOnlyDictionary<TKey, TValue> initial)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("        => new(initial);");
+        sb.AppendLine();
+        sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("    private static ConcreteDictBatchAccumulator<TKey, TValue> CreateMergeBatchAccumulator<TKey, TValue>(");
+        sb.AppendLine("        Dictionary<TKey, TValue> initial)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("        => new(initial);");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ReadOnlyDictBatchAccumulator<TKey, TValue>(IReadOnlyDictionary<TKey, TValue> seed)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly IReadOnlyDictionary<TKey, TValue> _seed = seed;");
+        sb.AppendLine("        private IReadOnlyDictionary<TKey, TValue>? _activeRef = seed;");
+        sb.AppendLine("        private IReadOnlyDictionary<TKey, TValue>? _pendingSingle;");
+        sb.AppendLine("        private ImmutableDictionary<TKey, TValue>.Builder? _builder;");
+        sb.AppendLine();
+        sb.AppendLine("        [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+        sb.AppendLine("        public void Add(IReadOnlyDictionary<TKey, TValue> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Count == 0 || object.ReferenceEquals(_activeRef, delta))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_builder is not null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                ApplyDictionaryDelta(_builder, delta);");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_pendingSingle is null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                _pendingSingle = delta;");
+        sb.AppendLine("                _activeRef = _seed.Count == 0 ? delta as ImmutableDictionary<TKey, TValue> : null;");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var baseImm = _seed as ImmutableDictionary<TKey, TValue>");
+        sb.AppendLine("                ?? (_seed.Count == 0 ? ImmutableDictionary<TKey, TValue>.Empty : ImmutableDictionary.CreateRange(_seed));");
+        sb.AppendLine("            var builder = baseImm.ToBuilder();");
+        sb.AppendLine("            ApplyDictionaryDelta(builder, _pendingSingle);");
+        sb.AppendLine("            ApplyDictionaryDelta(builder, delta);");
+        sb.AppendLine("            _pendingSingle = null;");
+        sb.AppendLine("            _activeRef = null;");
+        sb.AppendLine("            _builder = builder;");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public ImmutableDictionary<TKey, TValue> Finish()");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (_builder is not null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return _builder.ToImmutable();");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_pendingSingle is not null)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return MergeDictionaries(_seed, _pendingSingle);");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            if (_seed is ImmutableDictionary<TKey, TValue> immutableSeed)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return immutableSeed;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            return _seed.Count == 0");
+        sb.AppendLine("                ? ImmutableDictionary<TKey, TValue>.Empty");
+        sb.AppendLine("                : ImmutableDictionary.CreateRange(_seed);");
+        sb.AppendLine("        }");
+        sb.AppendLine("    }");
+        sb.AppendLine();
+
+        sb.AppendLine("    private struct ConcreteDictBatchAccumulator<TKey, TValue>(Dictionary<TKey, TValue> seed)");
+        sb.AppendLine("        where TKey : notnull");
+        sb.AppendLine("    {");
+        sb.AppendLine("        private readonly Dictionary<TKey, TValue> _seed = seed;");
+        sb.AppendLine("        private Dictionary<TKey, TValue>? _merged;");
+        sb.AppendLine();
+        sb.AppendLine("        public void Add(Dictionary<TKey, TValue> delta)");
+        sb.AppendLine("        {");
+        sb.AppendLine("            if (delta.Count == 0 || (_merged is null && object.ReferenceEquals(_seed, delta)))");
+        sb.AppendLine("            {");
+        sb.AppendLine("                return;");
+        sb.AppendLine("            }");
+        sb.AppendLine();
+        sb.AppendLine("            var merged = _merged ??= new Dictionary<TKey, TValue>(_seed, _seed.Comparer);");
+        sb.AppendLine("            foreach (var kvp in delta)");
+        sb.AppendLine("            {");
+        sb.AppendLine("                merged[kvp.Key] = kvp.Value;");
+        sb.AppendLine("            }");
+        sb.AppendLine("        }");
+        sb.AppendLine();
+        sb.AppendLine("        public Dictionary<TKey, TValue> Finish() => _merged ?? new Dictionary<TKey, TValue>(_seed, _seed.Comparer);");
+        sb.AppendLine("    }");
+
+        if (includeMutableInterfaceHelper)
+        {
+            sb.AppendLine();
+            sb.AppendLine("    [MethodImpl(MethodImplOptions.AggressiveInlining)]");
+            sb.AppendLine("    private static MutableInterfaceDictBatchAccumulator<TKey, TValue> CreateMutableInterfaceMergeBatchAccumulator<TKey, TValue>(");
+            sb.AppendLine("        IDictionary<TKey, TValue> initial)");
+            sb.AppendLine("        where TKey : notnull");
+            sb.AppendLine("        => new(initial);");
+            sb.AppendLine();
+            sb.AppendLine("    private struct MutableInterfaceDictBatchAccumulator<TKey, TValue>(IDictionary<TKey, TValue> seed)");
+            sb.AppendLine("        where TKey : notnull");
+            sb.AppendLine("    {");
+            sb.AppendLine("        private readonly IDictionary<TKey, TValue> _seed = seed;");
+            sb.AppendLine("        private Dictionary<TKey, TValue>? _merged;");
+            sb.AppendLine();
+            sb.AppendLine("        public void Add(IDictionary<TKey, TValue> delta)");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (delta.Count == 0 || (_merged is null && object.ReferenceEquals(_seed, delta)))");
+            sb.AppendLine("            {");
+            sb.AppendLine("                return;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            var merged = _merged ??= new Dictionary<TKey, TValue>(_seed);");
+            sb.AppendLine("            foreach (var kvp in delta)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                merged[kvp.Key] = kvp.Value;");
+            sb.AppendLine("            }");
+            sb.AppendLine("        }");
+            sb.AppendLine();
+            sb.AppendLine("        public IDictionary<TKey, TValue> Finish()");
+            sb.AppendLine("        {");
+            sb.AppendLine("            if (_merged is not null)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                return _merged;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            if (_seed is ImmutableDictionary<TKey, TValue> imm)");
+            sb.AppendLine("            {");
+            sb.AppendLine("                return imm;");
+            sb.AppendLine("            }");
+            sb.AppendLine();
+            sb.AppendLine("            return new Dictionary<TKey, TValue>(_seed);");
+            sb.AppendLine("        }");
             sb.AppendLine("    }");
         }
     }

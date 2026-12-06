@@ -50,6 +50,48 @@ internal static class WorkflowBindingProofAnalyzer
     // prove. A compilation with nothing to prove keeps building.
     internal static void AnalyzeFailClosed(
         SourceProductionContext context,
+        EquatableOntologyProofInputs proofInputs,
+        ImmutableArray<WorkflowModel> workflows,
+        bool requireLocalBindings = false)
+    {
+        if (proofInputs.FaultInjectionCompilation is { } faultCompilation)
+        {
+            AnalyzeFailClosed(context, faultCompilation, workflows, requireLocalBindings);
+            return;
+        }
+
+        try
+        {
+            AnalyzeCore(
+                context,
+                proofInputs.AssemblyName,
+                proofInputs.LocalCatalog,
+                proofInputs.ReferencedCatalogs,
+                workflows,
+                requireLocalBindings);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            if (!HasSomethingToProveFromSnapshot(proofInputs, workflows))
+            {
+                return;
+            }
+
+            context.ReportDiagnostic(Diagnostic.Create(
+                WorkflowDiagnostics.WorkflowContractUnprovable,
+                Location.None,
+                "(every workflow with a proof obligation)",
+                "(every action covered by that obligation)",
+                $"the workflow binding proof failed internally with {exception.GetType().Name}: {exception.Message}"));
+        }
+    }
+
+    internal static void AnalyzeFailClosed(
+        SourceProductionContext context,
         Compilation compilation,
         ImmutableArray<WorkflowModel> workflows,
         bool requireLocalBindings = false)
@@ -76,6 +118,34 @@ internal static class WorkflowBindingProofAnalyzer
                 "(every workflow with a proof obligation)",
                 "(every action covered by that obligation)",
                 $"the workflow binding proof failed internally with {exception.GetType().Name}: {exception.Message}"));
+        }
+    }
+
+    private static bool HasSomethingToProveFromSnapshot(
+        EquatableOntologyProofInputs proofInputs,
+        ImmutableArray<WorkflowModel> workflows)
+    {
+        if (proofInputs.HasOntologySyntax
+            || proofInputs.LocalCatalog.Actions.Any(static action => action.HasWorkflowBinding))
+        {
+            return true;
+        }
+
+        try
+        {
+            return workflows.Any(workflow =>
+                BuildOccurrenceMap(workflow).Values.Any(DeclaresTypedOrDynamicCompensation)
+                || workflow.Forks?.SelectMany(fork => fork.Paths)
+                    .SelectMany(path => EnumerateForkPathOccurrences(path.Steps))
+                    .Any(step => step.ActionResolution == WorkflowActionReferenceResolution.Resolved) == true);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 
@@ -180,13 +250,30 @@ internal static class WorkflowBindingProofAnalyzer
         var localCatalog = HasAnyLocalOntologyCatalogSyntax(compilation, context.CancellationToken)
             ? OntologyActionCatalog.Build(compilation, context.CancellationToken)
             : OntologyActionCatalog.Build(compilation.RemoveAllSyntaxTrees(), context.CancellationToken);
+        var referencedEntries = ProofCatalogExport.ReadReferencedEntries(compilation, context.CancellationToken);
+        AnalyzeCore(
+            context,
+            compilation.AssemblyName,
+            localCatalog,
+            referencedEntries,
+            workflows,
+            requireLocalBindings);
+    }
 
+    private static void AnalyzeCore(
+        SourceProductionContext context,
+        string? assemblyName,
+        OntologyActionCatalog localCatalog,
+        ImmutableArray<ReferencedProofCatalogEntry> referencedCatalogs,
+        ImmutableArray<WorkflowModel> workflows,
+        bool requireLocalBindings)
+    {
         var localWorkflowNames = workflows.IsEmpty
             ? ImmutableHashSet<string>.Empty
             : workflows.Select(model => model.WorkflowName).ToImmutableHashSet(StringComparer.Ordinal);
         var exportedIdentities = ProofCatalogExport.Emit(
-            context, compilation, localCatalog, localWorkflowNames);
-        var imported = ImportReferencedCatalogs(context, compilation, localCatalog);
+            context, assemblyName, localCatalog, localWorkflowNames);
+        var imported = ImportReferencedCatalogs(context, assemblyName, referencedCatalogs, localCatalog);
         var catalog = localCatalog.WithImported(imported.Actions, imported.Lattices);
         if (catalog.Actions.IsEmpty && workflows.IsEmpty)
         {
@@ -428,18 +515,18 @@ internal static class WorkflowBindingProofAnalyzer
     /// </remarks>
     private static ImportedCatalogs ImportReferencedCatalogs(
         SourceProductionContext context,
-        Compilation compilation,
+        string? localAssemblyName,
+        ImmutableArray<ReferencedProofCatalogEntry> catalogs,
         OntologyActionCatalog localCatalog)
     {
-        var catalogs = ProofCatalogExport.ReadReferenced(compilation, context.CancellationToken);
-        if (catalogs.IsEmpty)
+        if (catalogs.IsDefaultOrEmpty)
         {
             return ImportedCatalogs.Empty;
         }
 
-        var localAssembly = string.IsNullOrEmpty(compilation.AssemblyName)
+        var localAssembly = string.IsNullOrEmpty(localAssemblyName)
             ? "(unnamed assembly)"
-            : compilation.AssemblyName!;
+            : localAssemblyName!;
         var owners = new Dictionary<ActionIdentity, string>();
         foreach (var local in localCatalog.Actions)
         {
@@ -450,8 +537,10 @@ internal static class WorkflowBindingProofAnalyzer
         var lattices = ImmutableArray.CreateBuilder<OntologyAuthorityLattice>();
         var identities = ImmutableHashSet.CreateBuilder<ActionIdentity>();
 
-        foreach (var (assemblyName, result) in catalogs)
+        foreach (var entry in catalogs)
         {
+            var assemblyName = entry.AssemblyName;
+            var result = entry.Result;
             context.CancellationToken.ThrowIfCancellationRequested();
             if (!result.Succeeded)
             {
