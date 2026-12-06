@@ -2,6 +2,8 @@
 
 ## Production defaults with allocator migration 19
 
+> **Updated in allocator migrations 20–21 (`286be5bf`):** `PostgresWorkDispatcher` now defaults to set-based CTE batch handoff and stripe-sharded relaxed-priority pools (`14,057/s` `Relaxed`, `11,399/s` `KeyedRelaxed`, `7,678/s` `Exact` at 20,000 jobs). See [PostgreSQL dispatch comparison vs. Warp, TickerQ, and Hangfire](postgres-dispatch-comparison.md).
+
 These hosted runs used eight competing keys, four slots, one live job per key, four relaxed-priority stripes, and a 200-job warmup. Each job had its own workflow scope. The executor claimed admitted work through the existing worker API. The timed path includes Marten visit links, validated worker outcomes, Wolverine messages and same-transaction refill. Supervised grant-and-lease and supervisor slot reuse were exercised separately in production integration tests.
 
 | Backlog | Prior hosted completions/s | Indexed and batched hosted completions/s | Whole drain | Outcomes per commit |

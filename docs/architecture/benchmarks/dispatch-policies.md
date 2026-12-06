@@ -52,6 +52,8 @@ Statement execution includes lock waits. Commit I/O is visible in the activity s
 
 ## PostgreSQL grant-next
 
+> **Current defaults (allocator migrations 20–21, `286be5bf`):** `PostgresWorkDispatcher` now defaults to set-based CTE batch handoff and stripe-sharded relaxed-priority pools (`14,057/s` `Relaxed`, `11,399/s` `KeyedRelaxed`, `7,678/s` `Exact` at 20,000 jobs on a 2-vCPU PostgreSQL 16 server). See [PostgreSQL set-based & stripe-sharded dispatch vs. Warp, TickerQ, and Hangfire](postgres-dispatch-comparison.md).
+
 The [same-host Warp comparison](postgres-warp.md) covers indexed per-key turns, grant and completion batches, crash recovery and backlog depths through 20,000 jobs.
 
 The named polling client asks about a particular invocation. Grant-next asks the configured pool for its next eligible visit. Both use the same tenant and key rotation, rank selection, capacity checks, receipt, claim and completion. Grant-next reads the winning identity from PostgreSQL. The visit owner can defer the grant or supply an external admission cutoff. The original allocator measurements below use immediate native jobs. The production background dispatcher now uses grant-next and links the selected workflow visit under its own recovery scope. Synchronous receipt lookups retain their invocation identity.

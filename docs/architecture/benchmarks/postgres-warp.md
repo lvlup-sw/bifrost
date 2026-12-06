@@ -4,6 +4,8 @@ Grant-next is the production default for background PostgreSQL workflow admissio
 
 ## Persisted completions per second
 
+> **Superseded by allocator migrations 20–21 (`286be5bf`):** Production `PostgresWorkDispatcher` defaults now use set-based CTE handoff and stripe-sharded relaxed pools, reaching **14,057/s** (`Relaxed`) and **11,399/s** (`KeyedRelaxed`) at 20,000 jobs against Warp, TickerQ, and Hangfire. See [PostgreSQL dispatch comparison](postgres-dispatch-comparison.md).
+
 The follow-up measured continuous refill, combined grants and leases, SQL batches and the full workflow host. It traced the three hosted stalls to their release wakes. [Durable slot refill and SQL batches](postgres-refill.md)
 
 Each column is a completed no-op backlog on the same host with four execution slots. The clock spans the first and last terminal row timestamps in PostgreSQL. Each Bifrost allocator row used one tenant, one generation, eight equally backlogged keys, a pool and tenant cap of four, a per-key cap of one and four priority stripes. Each Bifrost arm checked every job identity. Warp counted the terminal jobs in its upstream harness. A higher rate is better.

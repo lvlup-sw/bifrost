@@ -54,7 +54,7 @@ A durable admission wake gives the physical pool a chance to grant its next elig
 
 A synchronous admission request returns the receipt for the requested invocation. A paused dispatcher can recover an existing receipt or schedule a retry. A scheduled occurrence keeps its own admission and settlement transaction.
 
-[Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md)
+[Dispatch policy benchmarks](../../../../architecture/benchmarks/dispatch-policies.md) · [PostgreSQL comparison (Warp, TickerQ, Hangfire)](../../../../architecture/benchmarks/postgres-dispatch-comparison.md)
 
 ### Commit application records with a PostgreSQL job
 
