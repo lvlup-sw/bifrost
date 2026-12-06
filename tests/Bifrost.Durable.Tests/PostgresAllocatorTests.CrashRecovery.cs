@@ -17,6 +17,7 @@ public sealed partial class PostgresAllocatorTests
         await using var database = await this.StartAsync();
         await using var before = await database.OpenConnectionAsync(ct);
         var limits = new AllocationLimits(2, 2) { FairnessKey = new(4, 2), RelaxedPriority = new(4, 4) };
+        bool grantNext = Environment.GetEnvironmentVariable("BIFROST_PG_GRANT_MODE") == "next";
         var template = NewRequest();
         var requests = new[] { "hot", "hot", "cold", "cold" }.Select((key, index) => template with
         {
@@ -65,6 +66,16 @@ public sealed partial class PostgresAllocatorTests
 
         async Task<(AllocationRequest Request, AllocationReceipt Receipt)> Grant(NpgsqlTransaction tx, string key)
         {
+            if (grantNext)
+            {
+                var (address, result) = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, ct);
+                await Assert.That(address!.Tenant).IsEqualTo(template.Tenant);
+                await Assert.That(result.Status).IsEqualTo(AdmissionStatus.Accepted);
+                var granted = requests.Single(r => r.InvocationId == result.Receipt!.InvocationId);
+                await Assert.That(granted.FairnessKey).IsEqualTo(key);
+                return (granted, result.Receipt!);
+            }
+
             foreach (var request in requests.Where(r => r.FairnessKey == key))
             {
                 var result = await this.allocator.AdmitWorkflowAsync(tx, request, limits, ct);
