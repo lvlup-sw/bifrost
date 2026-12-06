@@ -1,0 +1,210 @@
+PostgreSQL 16.16, 64 pending rows, eight keys, one tenant and pool, ANALYZE after preload.
+
+V18 sibling stamp
+Limit  (cost=6.80..6.81 rows=1 width=48) (actual time=0.235..0.238 rows=8 loops=1)
+  Buffers: shared hit=332
+  CTE activity
+    ->  WindowAgg  (cost=2.81..2.85 rows=1 width=44) (actual time=0.011..0.012 rows=0 loops=1)
+          Buffers: shared hit=2
+          ->  GroupAggregate  (cost=2.81..2.83 rows=1 width=12) (actual time=0.011..0.011 rows=0 loops=1)
+                Group Key: intent.tenant, intent.fairness_key
+                Buffers: shared hit=2
+                ->  Sort  (cost=2.81..2.81 rows=1 width=4) (actual time=0.011..0.011 rows=0 loops=1)
+                      Sort Key: intent.tenant COLLATE "C", intent.fairness_key COLLATE "C"
+                      Sort Method: quicksort  Memory: 25kB
+                      Buffers: shared hit=2
+                      ->  Seq Scan on intent  (cost=0.00..2.80 rows=1 width=4) (actual time=0.006..0.006 rows=0 loops=1)
+                            Filter: ((work_id IS NOT NULL) AND (outcome_kind IS NULL) AND (pool = 'bench'::text))
+                            Rows Removed by Filter: 64
+                            Buffers: shared hit=2
+  ->  Sort  (cost=3.96..3.96 rows=1 width=48) (actual time=0.235..0.236 rows=9 loops=1)
+        Sort Key: (CASE WHEN ((pool.last_workflow_tenant IS NULL) OR (p.tenant > pool.last_workflow_tenant)) THEN 0 ELSE 1 END), p.tenant COLLATE "C", (min(GREATEST(p."position", p.key_turn)) OVER (?))
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=332
+        ->  WindowAgg  (cost=3.92..3.95 rows=1 width=48) (actual time=0.192..0.207 rows=64 loops=1)
+              Buffers: shared hit=323
+              ->  Sort  (cost=3.92..3.92 rows=1 width=80) (actual time=0.185..0.187 rows=64 loops=1)
+                    Sort Key: p.tenant COLLATE "C", i.fairness_key COLLATE "C"
+                    Sort Method: quicksort  Memory: 28kB
+                    Buffers: shared hit=323
+                    ->  Nested Loop Left Join  (cost=0.30..3.91 rows=1 width=80) (actual time=0.034..0.163 rows=64 loops=1)
+                          Join Filter: ((NOT (activity.fairness_key IS DISTINCT FROM i.fairness_key)) AND (activity.tenant = p.tenant))
+                          Filter: ((i.fairness_key IS NULL) OR (COALESCE(activity.key_active, '0'::bigint) < 4))
+                          Buffers: shared hit=323
+                          ->  Nested Loop  (cost=0.30..3.87 rows=1 width=80) (actual time=0.033..0.153 rows=64 loops=1)
+                                Buffers: shared hit=323
+                                ->  Nested Loop  (cost=0.30..2.84 rows=1 width=54) (actual time=0.031..0.124 rows=64 loops=1)
+                                      Join Filter: ((g.scope = i.scope) AND (g.generation = i.generation))
+                                      Buffers: shared hit=259
+                                      ->  Nested Loop  (cost=0.16..2.42 rows=1 width=68) (actual time=0.027..0.069 rows=64 loops=1)
+                                            Buffers: shared hit=131
+                                            ->  Hash Anti Join  (cost=0.04..2.08 rows=1 width=52) (actual time=0.023..0.033 rows=64 loops=1)
+                                                  Hash Cond: (p.tenant = busy.tenant)
+                                                  Buffers: shared hit=3
+                                                  ->  Seq Scan on workflow_pending p  (cost=0.00..1.80 rows=64 width=52) (actual time=0.003..0.006 rows=64 loops=1)
+                                                        Filter: (pool = 'bench'::text COLLATE "C")
+                                                        Buffers: shared hit=1
+                                                  ->  Hash  (cost=0.02..0.02 rows=1 width=32) (actual time=0.012..0.012 rows=0 loops=1)
+                                                        Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                        Buffers: shared hit=2
+                                                        ->  CTE Scan on activity busy  (cost=0.00..0.02 rows=1 width=32) (actual time=0.012..0.012 rows=0 loops=1)
+                                                              Filter: (tenant_active >= '4'::numeric)
+                                                              Buffers: shared hit=2
+                                            ->  Index Scan using generation_pkey on generation g  (cost=0.12..0.33 rows=1 width=16) (actual time=0.000..0.000 rows=1 loops=64)
+                                                  Index Cond: (tenant = p.tenant)
+                                                  Buffers: shared hit=128
+                                      ->  Index Scan using intent_pkey on intent i  (cost=0.14..0.42 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=64)
+                                            Index Cond: ((tenant = p.tenant) AND (invocation_id = p.invocation_id))
+                                            Filter: ((work_id IS NULL) AND (deadline > clock_timestamp()))
+                                            Buffers: shared hit=128
+                                ->  Seq Scan on pool  (cost=0.00..1.01 rows=1 width=38) (actual time=0.000..0.000 rows=1 loops=64)
+                                      Filter: (pool = 'bench'::text COLLATE "C")
+                                      Buffers: shared hit=64
+                          ->  CTE Scan on activity  (cost=0.00..0.02 rows=1 width=72) (actual time=0.000..0.000 rows=0 loops=64)
+Planning:
+  Buffers: shared hit=538
+Planning Time: 1.076 ms
+Execution Time: 0.327 ms
+
+V19 direct marker join (rejected)
+Limit  (cost=7.37..7.37 rows=1 width=48) (actual time=1.282..1.286 rows=8 loops=1)
+  Buffers: shared hit=1356
+  CTE activity
+    ->  WindowAgg  (cost=2.81..2.85 rows=1 width=44) (actual time=0.021..0.021 rows=0 loops=1)
+          Buffers: shared hit=2
+          ->  GroupAggregate  (cost=2.81..2.83 rows=1 width=12) (actual time=0.021..0.021 rows=0 loops=1)
+                Group Key: intent.tenant, intent.fairness_key
+                Buffers: shared hit=2
+                ->  Sort  (cost=2.81..2.81 rows=1 width=4) (actual time=0.020..0.021 rows=0 loops=1)
+                      Sort Key: intent.tenant COLLATE "C", intent.fairness_key COLLATE "C"
+                      Sort Method: quicksort  Memory: 25kB
+                      Buffers: shared hit=2
+                      ->  Seq Scan on intent  (cost=0.00..2.80 rows=1 width=4) (actual time=0.014..0.014 rows=0 loops=1)
+                            Filter: ((work_id IS NOT NULL) AND (outcome_kind IS NULL) AND (pool = 'bench'::text))
+                            Rows Removed by Filter: 64
+                            Buffers: shared hit=2
+  ->  Sort  (cost=4.52..4.52 rows=1 width=48) (actual time=1.282..1.283 rows=9 loops=1)
+        Sort Key: (CASE WHEN ((pool.last_workflow_tenant IS NULL) OR (p.tenant > pool.last_workflow_tenant)) THEN 0 ELSE 1 END), p.tenant COLLATE "C", (min(GREATEST(p."position", marker.last_turn)) OVER (?))
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=1356
+        ->  WindowAgg  (cost=4.48..4.51 rows=1 width=48) (actual time=1.208..1.232 rows=64 loops=1)
+              Buffers: shared hit=1347
+              ->  Sort  (cost=4.48..4.48 rows=1 width=80) (actual time=1.198..1.202 rows=64 loops=1)
+                    Sort Key: p.tenant COLLATE "C", i.fairness_key COLLATE "C"
+                    Sort Method: quicksort  Memory: 28kB
+                    Buffers: shared hit=1347
+                    ->  Nested Loop Left Join  (cost=0.43..4.47 rows=1 width=80) (actual time=0.076..1.158 rows=64 loops=1)
+                          Join Filter: ((NOT (activity.fairness_key IS DISTINCT FROM i.fairness_key)) AND (activity.tenant = p.tenant))
+                          Filter: ((i.fairness_key IS NULL) OR (COALESCE(activity.key_active, '0'::bigint) < 4))
+                          Buffers: shared hit=1347
+                          ->  Nested Loop  (cost=0.43..4.43 rows=1 width=80) (actual time=0.075..1.138 rows=64 loops=1)
+                                Buffers: shared hit=1347
+                                ->  Nested Loop  (cost=0.43..3.41 rows=1 width=54) (actual time=0.072..1.067 rows=64 loops=1)
+                                      Join Filter: ((g.scope = i.scope) AND (g.generation = i.generation) AND (marker.fairness_key = i.fairness_key))
+                                      Rows Removed by Join Filter: 448
+                                      Buffers: shared hit=1283
+                                      ->  Nested Loop  (cost=0.29..2.98 rows=1 width=72) (actual time=0.057..0.402 rows=512 loops=1)
+                                            Buffers: shared hit=259
+                                            ->  Nested Loop  (cost=0.16..2.42 rows=1 width=60) (actual time=0.049..0.134 rows=64 loops=1)
+                                                  Buffers: shared hit=131
+                                                  ->  Hash Anti Join  (cost=0.04..2.08 rows=1 width=44) (actual time=0.040..0.066 rows=64 loops=1)
+                                                        Hash Cond: (p.tenant = busy.tenant)
+                                                        Buffers: shared hit=3
+                                                        ->  Seq Scan on workflow_pending p  (cost=0.00..1.80 rows=64 width=44) (actual time=0.006..0.018 rows=64 loops=1)
+                                                              Filter: (pool = 'bench'::text COLLATE "C")
+                                                              Buffers: shared hit=1
+                                                        ->  Hash  (cost=0.02..0.02 rows=1 width=32) (actual time=0.022..0.022 rows=0 loops=1)
+                                                              Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                              Buffers: shared hit=2
+                                                              ->  CTE Scan on activity busy  (cost=0.00..0.02 rows=1 width=32) (actual time=0.021..0.022 rows=0 loops=1)
+                                                                    Filter: (tenant_active >= '4'::numeric)
+                                                                    Buffers: shared hit=2
+                                                  ->  Index Scan using generation_pkey on generation g  (cost=0.12..0.33 rows=1 width=16) (actual time=0.001..0.001 rows=1 loops=64)
+                                                        Index Cond: (tenant = p.tenant)
+                                                        Buffers: shared hit=128
+                                            ->  Index Scan using workflow_key_turn_pkey on workflow_key_turn marker  (cost=0.13..0.48 rows=8 width=18) (actual time=0.001..0.003 rows=8 loops=64)
+                                                  Index Cond: ((pool = 'bench'::text COLLATE "C") AND (tenant = p.tenant))
+                                                  Buffers: shared hit=128
+                                      ->  Index Scan using intent_pkey on intent i  (cost=0.14..0.42 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=512)
+                                            Index Cond: ((tenant = p.tenant) AND (invocation_id = p.invocation_id))
+                                            Filter: ((work_id IS NULL) AND (deadline > clock_timestamp()))
+                                            Buffers: shared hit=1024
+                                ->  Seq Scan on pool  (cost=0.00..1.01 rows=1 width=38) (actual time=0.000..0.000 rows=1 loops=64)
+                                      Filter: (pool = 'bench'::text COLLATE "C")
+                                      Buffers: shared hit=64
+                          ->  CTE Scan on activity  (cost=0.00..0.02 rows=1 width=72) (actual time=0.000..0.000 rows=0 loops=64)
+Planning:
+  Buffers: shared hit=580
+Planning Time: 4.221 ms
+Execution Time: 1.448 ms
+
+V19 lookup by eligible pool, tenant and key
+Limit  (cost=7.94..7.95 rows=1 width=48) (actual time=0.264..0.266 rows=8 loops=1)
+  Buffers: shared hit=387
+  CTE activity
+    ->  WindowAgg  (cost=2.81..2.85 rows=1 width=44) (actual time=0.006..0.006 rows=0 loops=1)
+          Buffers: shared hit=2
+          ->  GroupAggregate  (cost=2.81..2.83 rows=1 width=12) (actual time=0.006..0.006 rows=0 loops=1)
+                Group Key: intent.tenant, intent.fairness_key
+                Buffers: shared hit=2
+                ->  Sort  (cost=2.81..2.81 rows=1 width=4) (actual time=0.006..0.006 rows=0 loops=1)
+                      Sort Key: intent.tenant COLLATE "C", intent.fairness_key COLLATE "C"
+                      Sort Method: quicksort  Memory: 25kB
+                      Buffers: shared hit=2
+                      ->  Seq Scan on intent  (cost=0.00..2.80 rows=1 width=4) (actual time=0.005..0.005 rows=0 loops=1)
+                            Filter: ((work_id IS NOT NULL) AND (outcome_kind IS NULL) AND (pool = 'bench'::text))
+                            Rows Removed by Filter: 64
+                            Buffers: shared hit=2
+  ->  Sort  (cost=5.10..5.10 rows=1 width=48) (actual time=0.263..0.264 rows=9 loops=1)
+        Sort Key: (CASE WHEN ((pool.last_workflow_tenant IS NULL) OR (p.tenant > pool.last_workflow_tenant)) THEN 0 ELSE 1 END), p.tenant COLLATE "C", (GREATEST(min(p."position") OVER (?), (SubPlan 2)))
+        Sort Method: quicksort  Memory: 30kB
+        Buffers: shared hit=387
+        ->  WindowAgg  (cost=3.92..5.09 rows=1 width=48) (actual time=0.174..0.246 rows=64 loops=1)
+              Buffers: shared hit=387
+              ->  Sort  (cost=3.92..3.92 rows=1 width=78) (actual time=0.167..0.169 rows=64 loops=1)
+                    Sort Key: p.tenant COLLATE "C", i.fairness_key COLLATE "C"
+                    Sort Method: quicksort  Memory: 29kB
+                    Buffers: shared hit=323
+                    ->  Nested Loop Left Join  (cost=0.30..3.91 rows=1 width=78) (actual time=0.018..0.147 rows=64 loops=1)
+                          Join Filter: ((NOT (activity.fairness_key IS DISTINCT FROM i.fairness_key)) AND (activity.tenant = p.tenant))
+                          Filter: ((i.fairness_key IS NULL) OR (COALESCE(activity.key_active, '0'::bigint) < 4))
+                          Buffers: shared hit=323
+                          ->  Nested Loop  (cost=0.30..3.87 rows=1 width=78) (actual time=0.017..0.136 rows=64 loops=1)
+                                Buffers: shared hit=323
+                                ->  Nested Loop  (cost=0.30..2.84 rows=1 width=46) (actual time=0.016..0.109 rows=64 loops=1)
+                                      Join Filter: ((g.scope = i.scope) AND (g.generation = i.generation))
+                                      Buffers: shared hit=259
+                                      ->  Nested Loop  (cost=0.16..2.42 rows=1 width=60) (actual time=0.013..0.055 rows=64 loops=1)
+                                            Buffers: shared hit=131
+                                            ->  Hash Anti Join  (cost=0.04..2.08 rows=1 width=44) (actual time=0.011..0.021 rows=64 loops=1)
+                                                  Hash Cond: (p.tenant = busy.tenant)
+                                                  Buffers: shared hit=3
+                                                  ->  Seq Scan on workflow_pending p  (cost=0.00..1.80 rows=64 width=44) (actual time=0.003..0.007 rows=64 loops=1)
+                                                        Filter: (pool = 'bench'::text COLLATE "C")
+                                                        Buffers: shared hit=1
+                                                  ->  Hash  (cost=0.02..0.02 rows=1 width=32) (actual time=0.006..0.007 rows=0 loops=1)
+                                                        Buckets: 1024  Batches: 1  Memory Usage: 8kB
+                                                        Buffers: shared hit=2
+                                                        ->  CTE Scan on activity busy  (cost=0.00..0.02 rows=1 width=32) (actual time=0.006..0.006 rows=0 loops=1)
+                                                              Filter: (tenant_active >= '4'::numeric)
+                                                              Buffers: shared hit=2
+                                            ->  Index Scan using generation_pkey on generation g  (cost=0.12..0.33 rows=1 width=16) (actual time=0.000..0.000 rows=1 loops=64)
+                                                  Index Cond: (tenant = p.tenant)
+                                                  Buffers: shared hit=128
+                                      ->  Index Scan using intent_pkey on intent i  (cost=0.14..0.42 rows=1 width=34) (actual time=0.001..0.001 rows=1 loops=64)
+                                            Index Cond: ((tenant = p.tenant) AND (invocation_id = p.invocation_id))
+                                            Filter: ((work_id IS NULL) AND (deadline > clock_timestamp()))
+                                            Buffers: shared hit=128
+                                ->  Seq Scan on pool  (cost=0.00..1.01 rows=1 width=38) (actual time=0.000..0.000 rows=1 loops=64)
+                                      Filter: (pool = 'bench'::text COLLATE "C")
+                                      Buffers: shared hit=64
+                          ->  CTE Scan on activity  (cost=0.00..0.02 rows=1 width=72) (actual time=0.000..0.000 rows=0 loops=64)
+              SubPlan 2
+                ->  Seq Scan on workflow_key_turn m  (cost=0.00..1.14 rows=1 width=8) (actual time=0.000..0.001 rows=1 loops=64)
+                      Filter: ((pool = p.pool) AND (tenant = p.tenant) AND (fairness_key = i.fairness_key))
+                      Rows Removed by Filter: 7
+                      Buffers: shared hit=64
+Planning:
+  Buffers: shared hit=16
+Planning Time: 0.568 ms
+Execution Time: 0.293 ms

@@ -1,0 +1,4 @@
+variant,table,inserts,updates,deletes,hot_updates
+v18,workflow_pending,2048,35840,2048,33202
+v19,workflow_key_turn,144,5856,144,5856
+v19,workflow_pending,2048,0,2048,0
