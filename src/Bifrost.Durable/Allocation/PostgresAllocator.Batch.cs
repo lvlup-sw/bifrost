@@ -13,12 +13,14 @@ namespace Strategos.Durable.Allocation;
 /// <param name="WorkId">Allocated work identifier.</param>
 /// <param name="AdmittedAt">Database admission timestamp.</param>
 /// <param name="Lease">Initial worker lease when claimed together with admission.</param>
+/// <param name="Rank">persisted dispatch rank used by relaxed priority queues.</param>
 public sealed record AllocatedWorkGrant(
     string Tenant,
     Guid InvocationId,
     Guid WorkId,
     DateTimeOffset AdmittedAt,
-    AllocationLease? Lease = null);
+    AllocationLease? Lease = null,
+    long Rank = 0);
 
 /// <summary>One leased work outcome submitted in a completion or handoff batch.</summary>
 /// <param name="Tenant">Authorized tenant that owns the work.</param>
@@ -65,6 +67,25 @@ public sealed partial class PostgresAllocator
         SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at
         FROM strategos_allocation.handoff_workflow_batch(
             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+        """;
+
+    internal const string EnsurePoolShardsSql = """
+        SELECT strategos_allocation.ensure_pool_shards($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        """;
+
+    internal const string GrantRelaxedShardSql = """
+        SELECT tenant, invocation_id, work_id, admitted_at, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
+        FROM strategos_allocation.grant_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8)
+        """;
+
+    internal const string CompleteRelaxedShardSql = """
+        SELECT tenant, work_id, revision, recorded_at
+        FROM strategos_allocation.complete_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7)
+        """;
+
+    internal const string HandoffRelaxedShardSql = """
+        SELECT finished, tenant, invocation_id, work_id, revision, timestamp_utc, lease_id, payload, lease_expires_at, dispatch_rank, assigned_shard
+        FROM strategos_allocation.handoff_relaxed_shard_batch($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         """;
 
     /// <summary>Grants up to <paramref name="maxCount"/> eligible workflow reservations in policy order.</summary>

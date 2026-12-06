@@ -286,7 +286,9 @@ public sealed partial class PostgresAllocatorTests
                 (SELECT count(*) FROM strategos_allocation.attempt_event AS a
                  JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
                 (SELECT count(*) FROM strategos_allocation.work_history AS h
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
+                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard_key WHERE pool = $1)
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -296,6 +298,97 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(2)).IsEqualTo(totalJobs);
         await Assert.That(row.GetInt64(3)).IsEqualTo(totalJobs * 2L);
         await Assert.That(row.GetInt64(4)).IsEqualTo(totalJobs * 3L);
+        await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
+        await Assert.That(row.GetInt64(6)).IsEqualTo(0L);
+    }
+
+    [Test]
+    public async Task ShardedRelaxedWorkDispatcherStealsSkewedStripesAndHonorsRunBudget()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        string pool = $"sharded-steal-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits(32, 32)
+        {
+            RelaxedPriority = new(4, 16),
+        };
+
+        const int totalJobs = 96;
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, "tenant-sole", scopeName, 1);
+            for (int i = 0; i < totalJobs; i++)
+            {
+                var req = new AllocationRequest(
+                    "tenant-sole",
+                    scopeName,
+                    1,
+                    Guid.NewGuid(),
+                    pool,
+                    $"op-{pool}-{i}",
+                    $"{{\"job\":{i}}}",
+                    deadline);
+                var recorded = await this.allocator.RecordWorkflowIntentAsync(tx, req, new(256, 256), i % 8, limits, default);
+                await Assert.That(recorded).IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+
+        await using (var skew = new NpgsqlCommand(
+            "UPDATE strategos_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
+            connection))
+        {
+            skew.Parameters.AddWithValue(pool);
+            await skew.ExecuteNonQueryAsync();
+        }
+
+        await using var firstHalf = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 7,
+                MaxShardSessions = 4,
+                CompletionBatchSize = 16,
+            });
+        long partial = await firstHalf.RunUntilCompletedAsync(40);
+        await Assert.That(partial).IsEqualTo(40L);
+
+        await using var rest = new PostgresWorkDispatcher(
+            dataSource,
+            pool,
+            limits,
+            (_, _) => ValueTask.FromResult(Success),
+            new PostgresWorkDispatcherOptions
+            {
+                WorkerCount = 4,
+                PrefetchPerWorker = 7,
+                MaxShardSessions = 4,
+                CompletionBatchSize = 16,
+            });
+        long remaining = await rest.DrainAsync();
+        await Assert.That(remaining).IsEqualTo(totalJobs - 40L);
+
+        await using var verify = new NpgsqlCommand("""
+            SELECT
+                (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
+                (SELECT count(*) FROM strategos_allocation.outcome AS o
+                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
+            """, connection);
+        verify.Parameters.AddWithValue(pool);
+        await using var reader = await verify.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        await Assert.That(reader.GetInt64(0)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
+        await Assert.That(reader.GetInt64(2)).IsEqualTo(totalJobs);
     }
 }
 

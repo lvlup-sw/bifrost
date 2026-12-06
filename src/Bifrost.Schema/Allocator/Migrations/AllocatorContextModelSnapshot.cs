@@ -166,6 +166,10 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("deadline");
 
+                    b.Property<short?>("DispatchShard")
+                        .HasColumnType("smallint")
+                        .HasColumnName("dispatch_shard");
+
                     b.Property<bool?>("EverLeased")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -180,6 +184,12 @@ namespace Bifrost.Schema.Allocator.Migrations
                         .HasColumnType("text")
                         .HasColumnName("fairness_key")
                         .UseCollation("C");
+
+                    b.Property<bool>("FastClaim")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("fast_claim");
 
                     b.Property<long>("Generation")
                         .HasColumnType("bigint")
@@ -475,6 +485,40 @@ namespace Bifrost.Schema.Allocator.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Bifrost.Schema.Allocator.PoolShard", b =>
+                {
+                    b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
+                    b.Property<int>("Shard").HasColumnType("integer").HasColumnName("shard");
+                    b.Property<int>("ActiveCount").HasColumnType("integer").HasColumnName("active_count");
+                    b.Property<int>("Capacity").HasColumnType("integer").HasColumnName("capacity");
+                    b.Property<int>("KeyCapacity").HasColumnType("integer").HasColumnName("key_capacity");
+                    b.Property<long>("RngState").HasColumnType("bigint").HasColumnName("rng_state");
+                    b.Property<int>("ShardCount").HasColumnType("integer").HasColumnName("shard_count");
+                    b.Property<int>("StripeEnd").HasColumnType("integer").HasColumnName("stripe_end");
+                    b.Property<int>("StripeStart").HasColumnType("integer").HasColumnName("stripe_start");
+                    b.Property<int>("TenantCapacity").HasColumnType("integer").HasColumnName("tenant_capacity");
+                    b.HasKey("Pool", "Shard").HasName("pool_shard_pkey");
+                    b.ToTable("pool_shard", "strategos_allocation", t =>
+                        {
+                            t.HasCheckConstraint("pool_shard_bounds_check", "((shard >= 0) AND (shard < shard_count) AND (stripe_start >= 0) AND (stripe_end >= stripe_start) AND (capacity >= 0) AND (tenant_capacity >= 0) AND (key_capacity >= 0) AND (active_count >= 0))");
+                        });
+                });
+
+            modelBuilder.Entity("Bifrost.Schema.Allocator.PoolShardKey", b =>
+                {
+                    b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
+                    b.Property<int>("Shard").HasColumnType("integer").HasColumnName("shard");
+                    b.Property<string>("Tenant").HasColumnType("text").HasColumnName("tenant").UseCollation("C");
+                    b.Property<string>("Key").HasColumnType("text").HasColumnName("key").UseCollation("C");
+                    b.Property<int>("ActiveCount").HasColumnType("integer").HasColumnName("active_count");
+                    b.Property<long>("LastTurn").HasColumnType("bigint").HasColumnName("last_turn");
+                    b.HasKey("Pool", "Shard", "Tenant", "Key").HasName("pool_shard_key_pkey");
+                    b.ToTable("pool_shard_key", "strategos_allocation", t =>
+                        {
+                            t.HasCheckConstraint("pool_shard_key_bounds_check", "((shard >= 0) AND (active_count >= 0) AND (last_turn >= 0))");
+                        });
+                });
+
             modelBuilder.Entity("Bifrost.Schema.Allocator.WorkflowKeyTurn", b =>
                 {
                     b.Property<string>("Pool").HasColumnType("text").HasColumnName("pool").UseCollation("C");
@@ -534,13 +578,25 @@ namespace Bifrost.Schema.Allocator.Migrations
                     b.HasKey("Tenant", "InvocationId")
                         .HasName("workflow_pending_pkey");
 
-                    b.HasIndex(new[] { "Pool", "Position" }, "workflow_pending_fifo");
+                    b.HasIndex(new[] { "Pool", "Position" }, "workflow_pending_fifo")
+                        .HasFilter("(dispatch_stripe = -2)");
 
-                    b.HasIndex(new[] { "Pool", "DispatchRank", "Position" }, "workflow_pending_pool_rank");
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Position" }, "workflow_pending_fifo"), new[] { "Tenant", "DispatchKey", "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
-                    b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position");
+                    b.HasIndex(new[] { "Pool", "DispatchRank", "Position" }, "workflow_pending_pool_rank")
+                        .HasFilter("(dispatch_stripe = -1)");
 
-                    b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank");
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "DispatchRank", "Position" }, "workflow_pending_pool_rank"), new[] { "Tenant", "DispatchKey", "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
+
+                    b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position")
+                        .HasFilter("((dispatch_stripe >= 0) AND (dispatch_key <> ''::text))");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "Position" }, "dispatch_key_position"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
+
+                    b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank")
+                        .HasFilter("(dispatch_stripe >= 0)");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Pool", "Tenant", "DispatchKey", "DispatchStripe", "DispatchRank", "Position" }, "workflow_pending_lane_stripe_rank"), new[] { "InvocationId", "DispatchScope", "DispatchGeneration", "DispatchDeadline" });
 
                     b.ToTable("workflow_pending", "strategos_allocation");
                 });

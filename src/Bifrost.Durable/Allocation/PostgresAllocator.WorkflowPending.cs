@@ -158,7 +158,9 @@ public sealed partial class PostgresAllocator
         }
 
         string laneKey = request.FairnessKey ?? string.Empty;
-        int initialStripe = stripeCount > 1 ? -stripeCount : 0;
+        int initialStripe = limits.FirstInFirstOut ? -10002
+            : limits.VirtualPriority?.PoolWide == true ? -10001
+            : stripeCount > 1 ? -stripeCount : 0;
         await using var reserve = Command(transaction, """
             INSERT INTO strategos_allocation.workflow_pending
                 (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
@@ -338,6 +340,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string pool, AllocationLimits limits, CancellationToken cancellationToken,
         GrantTarget? expected)
     {
+        string stripeFilter = limits.FirstInFirstOut ? "p.dispatch_stripe = -2" : "p.dispatch_stripe = -1";
         string orderClause = limits.FirstInFirstOut ? "p.position" : "p.dispatch_rank, p.position";
         await using var select = Command(transaction, $"""
             WITH activity AS MATERIALIZED (
@@ -351,7 +354,7 @@ public sealed partial class PostgresAllocator
                 FROM (
                     SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
                     FROM strategos_allocation.workflow_pending AS p
-                    WHERE p.pool = $1
+                    WHERE p.pool = $1 AND {stripeFilter}
                     ORDER BY {orderClause}
                     LIMIT 1
                 ) AS fq
@@ -368,7 +371,7 @@ public sealed partial class PostgresAllocator
                 FROM strategos_allocation.workflow_pending AS p
                 LEFT JOIN activity ON activity.tenant = p.tenant AND activity.lane_key = p.dispatch_key
                 WHERE NOT EXISTS (SELECT 1 FROM fast)
-                    AND p.pool = $1
+                    AND p.pool = $1 AND {stripeFilter}
                     AND p.dispatch_deadline > clock_timestamp()
                     AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
                     AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
@@ -405,7 +408,7 @@ public sealed partial class PostgresAllocator
                 CROSS JOIN LATERAL (
                     SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
                     FROM strategos_allocation.workflow_pending AS p
-                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                     ORDER BY p.position
                     LIMIT 1
                 ) AS h
@@ -445,7 +448,7 @@ public sealed partial class PostgresAllocator
                     CROSS JOIN LATERAL (
                         SELECT p.position
                         FROM strategos_allocation.workflow_pending AS p
-                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                             AND p.dispatch_deadline > clock_timestamp()
                             AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                         WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
@@ -508,7 +511,7 @@ public sealed partial class PostgresAllocator
                 CROSS JOIN LATERAL (
                     SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
                     FROM strategos_allocation.workflow_pending AS p
-                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                    WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                     ORDER BY p.position
                     LIMIT 1
                 ) AS h
@@ -528,13 +531,13 @@ public sealed partial class PostgresAllocator
                      FROM (
                          (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
                           FROM strategos_allocation.workflow_pending AS p
-                          WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $6
+                          WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $6 AND p.dispatch_stripe >= 0
                           ORDER BY p.dispatch_rank, p.position
                           LIMIT 1)
                          UNION ALL
                          (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
                           FROM strategos_allocation.workflow_pending AS p
-                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $7
+                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $7 AND p.dispatch_stripe >= 0
                           ORDER BY p.dispatch_rank, p.position
                           LIMIT 1)
                      ) AS s
@@ -543,13 +546,13 @@ public sealed partial class PostgresAllocator
                     UNION ALL
                     (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
                      FROM strategos_allocation.workflow_pending AS p
-                     WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= $8
+                     WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= $8 AND p.dispatch_stripe >= 0
                      ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                      LIMIT 1)
                     UNION ALL
                     (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
                      FROM strategos_allocation.workflow_pending AS p
-                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe < $8
+                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < $8
                      ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                      LIMIT 1)
                     LIMIT 1
@@ -572,7 +575,7 @@ public sealed partial class PostgresAllocator
                     CROSS JOIN LATERAL (
                         SELECT p.position
                         FROM strategos_allocation.workflow_pending AS p
-                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key
+                        WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                             AND p.dispatch_deadline > clock_timestamp()
                             AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                         WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
@@ -596,7 +599,7 @@ public sealed partial class PostgresAllocator
                      FROM (
                          (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
                           FROM strategos_allocation.workflow_pending AS p
-                          WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $6
+                          WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $6 AND p.dispatch_stripe >= 0
                               AND p.dispatch_deadline > clock_timestamp()
                               AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                           WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
@@ -607,7 +610,7 @@ public sealed partial class PostgresAllocator
                          UNION ALL
                          (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
                           FROM strategos_allocation.workflow_pending AS p
-                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $7
+                          WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $7 AND p.dispatch_stripe >= 0
                               AND p.dispatch_deadline > clock_timestamp()
                               AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                           WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
@@ -621,7 +624,7 @@ public sealed partial class PostgresAllocator
                     UNION ALL
                     (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
                      FROM strategos_allocation.workflow_pending AS p
-                     WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= $8
+                     WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= $8 AND p.dispatch_stripe >= 0
                          AND p.dispatch_deadline > clock_timestamp()
                          AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                      WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
@@ -632,7 +635,7 @@ public sealed partial class PostgresAllocator
                     UNION ALL
                     (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
                      FROM strategos_allocation.workflow_pending AS p
-                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe < $8
+                     WHERE $8 > 0 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < $8
                          AND p.dispatch_deadline > clock_timestamp()
                          AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
                                      WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)

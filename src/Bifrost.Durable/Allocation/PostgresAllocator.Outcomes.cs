@@ -42,7 +42,7 @@ public sealed partial class PostgresAllocator
                     AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= timing.now)
                     AND (i.lease_expires_at IS NULL OR i.lease_expires_at <= timing.now)
             ), claimed AS (
-                UPDATE strategos_allocation.intent i SET external_recheck_at = NULL, lease_id = $3, lease_expires_at = eligible.now + $4
+                UPDATE strategos_allocation.intent i SET external_recheck_at = NULL, fast_claim = false, lease_id = $3, lease_expires_at = eligible.now + $4
                 FROM eligible
                 WHERE i.tenant = $1 AND i.work_id = $2
                 RETURNING i.lease_expires_at, i.payload, eligible.prior_lease, eligible.now, i.admitted_at

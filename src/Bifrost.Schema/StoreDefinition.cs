@@ -33,6 +33,7 @@ internal sealed record StoreDefinition(string Name, string Schema, string LockKe
                 ("20261204000018_KeyedPriority", "632362bd87083704700eb683d327d44a1d87d7645afca2f195ddc67664479b02"),
                 ("20261204000019_IndexedKeyTurns", "21b0af0d2340011a3115d2a0b240fba5ac715d13a1daa9257f8a748cf7f1b064"),
                 ("20261204000020_SetBasedWorkflowDispatch", "5d7ca683a4829305b8a3956c078577fdaa2470f499dd7d931b9e49348b9b6a50"),
+                ("20261204000021_StripeShardedRelaxedDispatch", "8852dee4f9f406ae3625b8e9447971f3501e69f5fc69b0cbc98ab35f1062a53e"),
             ]),
         "effects" => new("effects", "strategos_effects", "903188073508112117", true,
             connection => new Effects.EffectsContext(new DbContextOptionsBuilder<Effects.EffectsContext>()

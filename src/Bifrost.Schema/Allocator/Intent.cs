@@ -53,6 +53,10 @@ internal partial class Intent
 
     public bool? EverLeased { get; set; }
 
+    public short? DispatchShard { get; set; }
+
+    public bool FastClaim { get; set; }
+
     public virtual ICollection<AttemptEvent> AttemptEvents { get; set; } = new List<AttemptEvent>();
 
     public virtual Generation GenerationNavigation { get; set; } = null!;

@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Threading.Channels;
 
+using Bifrost.Concurrency;
+
 using Npgsql;
 using NpgsqlTypes;
 
@@ -22,6 +24,9 @@ public sealed record PostgresWorkDispatcherOptions
 
     /// <summary>Maximum completed leases flushed together in one database batch.</summary>
     public int CompletionBatchSize { get; init; } = 128;
+
+    /// <summary>Maximum concurrent database shard sessions opened for relaxed priority pools.</summary>
+    public int MaxShardSessions { get; init; } = 2;
 
     /// <summary>Maximum time a completed lease waits in memory while workers remain busy with prefetched work.</summary>
     public TimeSpan CompletionFlushInterval { get; init; } = TimeSpan.FromMilliseconds(2);
@@ -67,6 +72,7 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
         ArgumentOutOfRangeException.ThrowIfNegative(resolved.PrefetchPerWorker);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.MaxGrantBatchSize);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.CompletionBatchSize);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(resolved.MaxShardSessions);
         ArgumentOutOfRangeException.ThrowIfLessThan(resolved.CompletionFlushInterval, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfLessThan(resolved.PollDelay, TimeSpan.Zero);
         PostgresAllocator.ValidateBatchGrantInputs(pool, 1, limits, resolved.LeaseDuration, out var boundTopology);
@@ -112,6 +118,12 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
 
     private async Task<long> RunCoreAsync(bool stopWhenDrained, long? expectedCompletions, CancellationToken cancellationToken)
     {
+        if (this.topology is not null)
+        {
+            return await this.RunShardedRelaxedCoreAsync(stopWhenDrained, expectedCompletions, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using var session = await PreparedBatchSession.CreateAsync(
             connection, this.pool, this.limits, this.topology, this.options.LeaseDuration, cancellationToken).ConfigureAwait(false);
@@ -415,6 +427,880 @@ public sealed class PostgresWorkDispatcher : IAsyncDisposable
                     grant.Lease!.LeaseId,
                     outcome));
             }
+        }
+    }
+
+    private async Task<long> RunShardedRelaxedCoreAsync(
+        bool stopWhenDrained,
+        long? expectedCompletions,
+        CancellationToken cancellationToken)
+    {
+        var primaryConnection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        int desiredShards = Math.Min(this.options.MaxShardSessions, this.targetWindow);
+        int actualShards = 0;
+        try
+        {
+            while (true)
+            {
+                actualShards = await this.EnsurePoolShardsAsync(primaryConnection, desiredShards, cancellationToken)
+                    .ConfigureAwait(false);
+                if (actualShards > 0)
+                {
+                    break;
+                }
+
+                if (stopWhenDrained)
+                {
+                    await primaryConnection.DisposeAsync().ConfigureAwait(false);
+                    return 0L;
+                }
+
+                if (this.options.PollDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Yield();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+        {
+            await primaryConnection.DisposeAsync().ConfigureAwait(false);
+            return 0L;
+        }
+        catch
+        {
+            await primaryConnection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        var connections = new NpgsqlConnection?[actualShards];
+        var sessions = new PreparedShardSession?[actualShards];
+        connections[0] = primaryConnection;
+
+        try
+        {
+            var initTasks = new Task[actualShards];
+            for (int s = 0; s < actualShards; s++)
+            {
+                int shard = s;
+                initTasks[s] = Task.Run(
+                    async () =>
+                    {
+                        if (shard > 0)
+                        {
+                            connections[shard] = await this.dataSource.OpenConnectionAsync(cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+
+                        sessions[shard] = await PreparedShardSession.CreateAsync(
+                            connections[shard]!,
+                            this.pool,
+                            shard,
+                            this.limits,
+                            this.options.LeaseDuration,
+                            cancellationToken).ConfigureAwait(false);
+                    },
+                    cancellationToken);
+            }
+
+            await Task.WhenAll(initTasks).ConfigureAwait(false);
+
+            int subQueues = Math.Max(4, Math.Min(16, this.topology!.StripeCount));
+            var workQueue = ConcurrentPriorityQueue<ShardedWorkItem, long>.Create(
+                new ConcurrentPriorityQueueOptions<long>
+                {
+                    SubQueueCount = subQueues,
+                    Stickiness = 4,
+                    BufferCapacity = 8,
+                });
+
+            var completionChannels = new Channel<AllocationCompletionItem>[actualShards];
+            for (int s = 0; s < actualShards; s++)
+            {
+                completionChannels[s] = Channel.CreateUnbounded<AllocationCompletionItem>(new UnboundedChannelOptions
+                {
+                    SingleReader = true,
+                    SingleWriter = this.options.WorkerCount == 1,
+                    AllowSynchronousContinuations = false,
+                });
+            }
+
+            var state = new ShardedPumpState(actualShards);
+            var workers = new Task[this.options.WorkerCount];
+            for (int w = 0; w < workers.Length; w++)
+            {
+                workers[w] = this.RunShardedWorkerAsync(workQueue, completionChannels, state);
+            }
+
+            var pumps = new Task[actualShards];
+            for (int s = 0; s < actualShards; s++)
+            {
+                int shardWindow = (this.targetWindow / actualShards) + (s < (this.targetWindow % actualShards) ? 1 : 0);
+                int shardBatchCap = Math.Max(1, (this.options.CompletionBatchSize + actualShards - 1) / actualShards);
+                int shardFlush = Math.Max(1, Math.Min(shardBatchCap, shardWindow));
+                pumps[s] = this.RunShardPumpAsync(
+                    s,
+                    Math.Max(1, shardWindow),
+                    shardFlush,
+                    sessions[s]!,
+                    workQueue,
+                    completionChannels[s].Reader,
+                    state,
+                    stopWhenDrained,
+                    expectedCompletions,
+                    cancellationToken);
+            }
+
+            try
+            {
+                await Task.WhenAll(pumps).ConfigureAwait(false);
+            }
+            finally
+            {
+                Volatile.Write(ref state.WorkersStop, 1);
+                state.WorkerWake.Pulse();
+                await Task.WhenAll(workers).ConfigureAwait(false);
+
+                var leftoverBuffer = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
+                for (int s = 0; s < actualShards; s++)
+                {
+                    leftoverBuffer.Clear();
+                    while (completionChannels[s].Reader.TryRead(out var item))
+                    {
+                        leftoverBuffer.Add(item);
+                        if (leftoverBuffer.Count == this.options.CompletionBatchSize)
+                        {
+                            int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None)
+                                .ConfigureAwait(false);
+                            if (flushed > 0)
+                            {
+                                Interlocked.Add(ref state.RunApplied, flushed);
+                                Interlocked.Add(ref this.completedCount, flushed);
+                            }
+
+                            leftoverBuffer.Clear();
+                        }
+                    }
+
+                    if (leftoverBuffer.Count > 0)
+                    {
+                        int flushed = await sessions[s]!.ExecuteCompleteAsync(leftoverBuffer, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        if (flushed > 0)
+                        {
+                            Interlocked.Add(ref state.RunApplied, flushed);
+                            Interlocked.Add(ref this.completedCount, flushed);
+                        }
+                    }
+                }
+            }
+
+            return Interlocked.Read(ref state.RunApplied);
+        }
+        finally
+        {
+            for (int s = 0; s < actualShards; s++)
+            {
+                if (sessions[s] is { } session)
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (connections[s] is { } conn)
+                {
+                    await conn.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    private async Task<int> EnsurePoolShardsAsync(
+        NpgsqlConnection connection,
+        int desiredShards,
+        CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(PostgresAllocator.EnsurePoolShardsSql, connection);
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = this.pool });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = desiredShards });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.limits.Pool });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.limits.PerTenant });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.limits.FairnessKey?.Concurrency ?? 0 });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.limits.FairnessKey?.Pending ?? 0 });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = this.limits.OrderingIdentity });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = RelaxedDispatchTopology.AlgorithmVersion });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.topology!.SizingInput });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = this.topology.ExplicitSizing });
+        command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = this.topology.StripeCount });
+        try
+        {
+            return (int)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+        {
+            throw new InvalidOperationException(exception.MessageText, exception);
+        }
+    }
+
+    private async Task RunShardPumpAsync(
+        int shardIndex,
+        int shardWindow,
+        int shardFlushThreshold,
+        PreparedShardSession session,
+        ConcurrentPriorityQueue<ShardedWorkItem, long> workQueue,
+        ChannelReader<AllocationCompletionItem> completionReader,
+        ShardedPumpState state,
+        bool stopWhenDrained,
+        long? expectedCompletions,
+        CancellationToken cancellationToken)
+    {
+        var pendingCompletions = new List<AllocationCompletionItem>(this.options.CompletionBatchSize);
+        var grantBuffer = new List<ShardedWorkItem>(shardWindow);
+        bool acceptingNewWork = true;
+
+        while (true)
+        {
+            if ((!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested) ||
+                Volatile.Read(ref state.DrainedStop) != 0)
+            {
+                acceptingNewWork = false;
+            }
+
+            if (expectedCompletions is { } target && Interlocked.Read(ref state.BudgetClaimed) >= target)
+            {
+                acceptingNewWork = false;
+            }
+
+            while (pendingCompletions.Count < this.options.CompletionBatchSize &&
+                   completionReader.TryRead(out var readyItem))
+            {
+                pendingCompletions.Add(readyItem);
+            }
+
+            if (pendingCompletions.Count > 0 &&
+                this.ShouldCoalesceShardMore(pendingCompletions.Count, shardIndex, shardFlushThreshold, state))
+            {
+                try
+                {
+                    await this.CoalesceShardCompletionsAsync(
+                        completionReader,
+                        pendingCompletions,
+                        shardIndex,
+                        shardFlushThreshold,
+                        state,
+                        acceptingNewWork ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+                {
+                    acceptingNewWork = false;
+                }
+            }
+
+            if (pendingCompletions.Count > 0)
+            {
+                int shardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
+                int finishedNow = pendingCompletions.Count;
+                int openAfterComplete = Math.Max(0, shardOpen - finishedNow);
+                int desiredGrants = acceptingNewWork
+                    ? Math.Min(this.options.MaxGrantBatchSize, Math.Max(0, shardWindow - openAfterComplete))
+                    : 0;
+                int reservedBudget = desiredGrants > 0
+                    ? ReserveGrantBudget(state, expectedCompletions, desiredGrants)
+                    : 0;
+
+                grantBuffer.Clear();
+                int appliedNow;
+                if (reservedBudget > 0)
+                {
+                    try
+                    {
+                        appliedNow = await session.ExecuteHandoffAsync(
+                            pendingCompletions,
+                            reservedBudget,
+                            grantBuffer,
+                            acceptingNewWork ? cancellationToken : CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+                    {
+                        Interlocked.Add(ref state.BudgetClaimed, -reservedBudget);
+                        acceptingNewWork = false;
+                        appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None)
+                            .ConfigureAwait(false);
+                        reservedBudget = 0;
+                    }
+                }
+                else
+                {
+                    appliedNow = await session.ExecuteCompleteAsync(pendingCompletions, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                if (reservedBudget > grantBuffer.Count)
+                {
+                    Interlocked.Add(ref state.BudgetClaimed, -(reservedBudget - grantBuffer.Count));
+                }
+
+                Interlocked.Add(ref state.ShardOutstanding[shardIndex], -finishedNow);
+                for (int i = 0; i < grantBuffer.Count; i++)
+                {
+                    Interlocked.Increment(ref state.ShardOutstanding[grantBuffer[i].AssignedShard]);
+                }
+
+                Interlocked.Increment(ref state.ActivityEpoch);
+                int remainingTotal = Interlocked.Add(ref state.TotalOutstandingLeases, grantBuffer.Count - finishedNow);
+                if (appliedNow > 0)
+                {
+                    Interlocked.Add(ref state.RunApplied, appliedNow);
+                    Interlocked.Add(ref this.completedCount, appliedNow);
+                }
+
+                pendingCompletions.Clear();
+                if (grantBuffer.Count > 0)
+                {
+                    for (int i = 0; i < grantBuffer.Count; i++)
+                    {
+                        var item = grantBuffer[i];
+                        workQueue.Enqueue(item, item.Grant.Rank);
+                    }
+
+                    Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
+                    state.WorkerWake.Pulse();
+                }
+
+                if (remainingTotal == 0)
+                {
+                    state.PumpWake.Pulse();
+                }
+
+                continue;
+            }
+
+            if (!acceptingNewWork)
+            {
+                if (Volatile.Read(ref state.ShardOutstanding[shardIndex]) == 0 &&
+                    Volatile.Read(ref state.TotalOutstandingLeases) == 0)
+                {
+                    state.PumpWake.Pulse();
+                    break;
+                }
+
+                Task pumpWait = state.PumpWake.PrepareWait();
+                if (completionReader.TryRead(out var immediate))
+                {
+                    pendingCompletions.Add(immediate);
+                    continue;
+                }
+
+                if (Volatile.Read(ref state.ShardOutstanding[shardIndex]) == 0 &&
+                    Volatile.Read(ref state.TotalOutstandingLeases) == 0)
+                {
+                    break;
+                }
+
+                await Task.WhenAny(completionReader.WaitToReadAsync(CancellationToken.None).AsTask(), pumpWait)
+                    .ConfigureAwait(false);
+                continue;
+            }
+
+            int currentShardOpen = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
+            if (currentShardOpen < shardWindow)
+            {
+                int wanted = Math.Min(this.options.MaxGrantBatchSize, shardWindow - currentShardOpen);
+                int reserved = ReserveGrantBudget(state, expectedCompletions, wanted);
+                if (reserved > 0)
+                {
+                    Interlocked.Increment(ref state.ActiveGrantCalls);
+                    int totalBefore = Volatile.Read(ref state.TotalOutstandingLeases);
+                    long epochBefore = Interlocked.Read(ref state.ActivityEpoch);
+                    grantBuffer.Clear();
+                    try
+                    {
+                        await session.ExecuteGrantAsync(reserved, grantBuffer, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+                    {
+                        Interlocked.Decrement(ref state.ActiveGrantCalls);
+                        Interlocked.Add(ref state.BudgetClaimed, -reserved);
+                        acceptingNewWork = false;
+                        state.PumpWake.Pulse();
+                        continue;
+                    }
+                    catch
+                    {
+                        Interlocked.Decrement(ref state.ActiveGrantCalls);
+                        throw;
+                    }
+
+                    if (reserved > grantBuffer.Count)
+                    {
+                        Interlocked.Add(ref state.BudgetClaimed, -(reserved - grantBuffer.Count));
+                    }
+
+                    if (grantBuffer.Count > 0)
+                    {
+                        for (int i = 0; i < grantBuffer.Count; i++)
+                        {
+                            Interlocked.Increment(ref state.ShardOutstanding[grantBuffer[i].AssignedShard]);
+                        }
+
+                        Interlocked.Increment(ref state.ActivityEpoch);
+                        Interlocked.Add(ref state.TotalOutstandingLeases, grantBuffer.Count);
+                        Interlocked.Decrement(ref state.ActiveGrantCalls);
+                        for (int i = 0; i < grantBuffer.Count; i++)
+                        {
+                            var item = grantBuffer[i];
+                            workQueue.Enqueue(item, item.Grant.Rank);
+                        }
+
+                        Interlocked.Add(ref state.QueuedForWorkers, grantBuffer.Count);
+                        state.WorkerWake.Pulse();
+                        continue;
+                    }
+
+                    int remainingGrants = Interlocked.Decrement(ref state.ActiveGrantCalls);
+                    if (stopWhenDrained &&
+                        totalBefore == 0 &&
+                        remainingGrants == 0 &&
+                        Volatile.Read(ref state.TotalOutstandingLeases) == 0 &&
+                        Interlocked.Read(ref state.ActivityEpoch) == epochBefore)
+                    {
+                        Volatile.Write(ref state.DrainedStop, 1);
+                        state.PumpWake.Pulse();
+                        break;
+                    }
+                }
+            }
+
+            try
+            {
+                Task pumpWait = state.PumpWake.PrepareWait();
+                if (completionReader.TryRead(out var nextReady))
+                {
+                    pendingCompletions.Add(nextReady);
+                    continue;
+                }
+
+                if (Volatile.Read(ref state.DrainedStop) != 0)
+                {
+                    acceptingNewWork = false;
+                    continue;
+                }
+
+                if (Volatile.Read(ref state.TotalOutstandingLeases) > 0 ||
+                    Volatile.Read(ref state.ActiveGrantCalls) > 0)
+                {
+                    await Task.WhenAny(completionReader.WaitToReadAsync(cancellationToken).AsTask(), pumpWait)
+                        .ConfigureAwait(false);
+                }
+                else if (this.options.PollDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(this.options.PollDelay, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.Yield();
+                }
+            }
+            catch (OperationCanceledException) when (!stopWhenDrained && expectedCompletions is null && cancellationToken.IsCancellationRequested)
+            {
+                acceptingNewWork = false;
+                state.PumpWake.Pulse();
+            }
+        }
+    }
+
+    private static int ReserveGrantBudget(ShardedPumpState state, long? expectedCompletions, int desired)
+    {
+        if (expectedCompletions is not { } target)
+        {
+            return desired;
+        }
+
+        while (true)
+        {
+            long claimed = Interlocked.Read(ref state.BudgetClaimed);
+            long remaining = target - claimed;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            int take = (int)Math.Min(desired, remaining);
+            if (Interlocked.CompareExchange(ref state.BudgetClaimed, claimed + take, claimed) == claimed)
+            {
+                return take;
+            }
+        }
+    }
+
+    private bool ShouldCoalesceShardMore(
+        int bufferedCompletions,
+        int shardIndex,
+        int shardFlushThreshold,
+        ShardedPumpState state)
+    {
+        if (bufferedCompletions >= shardFlushThreshold || bufferedCompletions >= this.options.CompletionBatchSize)
+        {
+            return false;
+        }
+
+        int uncompleted = Volatile.Read(ref state.ShardOutstanding[shardIndex]);
+        if (uncompleted - bufferedCompletions <= 0)
+        {
+            return false;
+        }
+
+        if (this.options.PrefetchPerWorker == 0)
+        {
+            return Volatile.Read(ref state.ActiveWorkers) > 0;
+        }
+
+        return Volatile.Read(ref state.QueuedForWorkers) > 0 || Volatile.Read(ref state.ActiveWorkers) > 0;
+    }
+
+    private async ValueTask CoalesceShardCompletionsAsync(
+        ChannelReader<AllocationCompletionItem> reader,
+        List<AllocationCompletionItem> buffer,
+        int shardIndex,
+        int shardFlushThreshold,
+        ShardedPumpState state,
+        CancellationToken cancellationToken)
+    {
+        if (this.options.PrefetchPerWorker == 0)
+        {
+            for (int spin = 0; spin < 3 && this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state); spin++)
+            {
+                await Task.Yield();
+                while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
+                {
+                    buffer.Add(item);
+                }
+            }
+
+            return;
+        }
+
+        long startTimestamp = Stopwatch.GetTimestamp();
+        while (this.ShouldCoalesceShardMore(buffer.Count, shardIndex, shardFlushThreshold, state) &&
+               Stopwatch.GetElapsedTime(startTimestamp) < this.options.CompletionFlushInterval)
+        {
+            if (Volatile.Read(ref state.QueuedForWorkers) >= this.options.WorkerCount)
+            {
+                if (!await reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    break;
+                }
+            }
+            else
+            {
+                await Task.Yield();
+            }
+
+            while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var item))
+            {
+                buffer.Add(item);
+            }
+        }
+
+        while (buffer.Count < this.options.CompletionBatchSize && reader.TryRead(out var trailing))
+        {
+            buffer.Add(trailing);
+        }
+    }
+
+    private async Task RunShardedWorkerAsync(
+        ConcurrentPriorityQueue<ShardedWorkItem, long> workQueue,
+        Channel<AllocationCompletionItem>[] completionChannels,
+        ShardedPumpState state)
+    {
+        while (true)
+        {
+            while (workQueue.TryDequeue(out var item, out _))
+            {
+                Interlocked.Decrement(ref state.QueuedForWorkers);
+                Interlocked.Increment(ref state.ActiveWorkers);
+                AllocationOutcome outcome;
+                try
+                {
+                    outcome = await this.handler(item.Grant, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    outcome = DefaultFailureOutcome;
+                }
+
+                var grant = item.Grant;
+                completionChannels[item.AssignedShard].Writer.TryWrite(new AllocationCompletionItem(
+                    grant.Tenant,
+                    grant.WorkId,
+                    grant.Lease!.LeaseId,
+                    outcome));
+                Interlocked.Decrement(ref state.ActiveWorkers);
+            }
+
+            Task waitTask = state.WorkerWake.PrepareWait();
+            if (workQueue.TryDequeue(out var racedItem, out _))
+            {
+                Interlocked.Decrement(ref state.QueuedForWorkers);
+                Interlocked.Increment(ref state.ActiveWorkers);
+                AllocationOutcome outcome;
+                try
+                {
+                    outcome = await this.handler(racedItem.Grant, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch
+                {
+                    outcome = DefaultFailureOutcome;
+                }
+
+                var grant = racedItem.Grant;
+                completionChannels[racedItem.AssignedShard].Writer.TryWrite(new AllocationCompletionItem(
+                    grant.Tenant,
+                    grant.WorkId,
+                    grant.Lease!.LeaseId,
+                    outcome));
+                Interlocked.Decrement(ref state.ActiveWorkers);
+                continue;
+            }
+
+            if (Volatile.Read(ref state.WorkersStop) != 0)
+            {
+                break;
+            }
+
+            await waitTask.ConfigureAwait(false);
+        }
+    }
+
+    private readonly record struct ShardedWorkItem(AllocatedWorkGrant Grant, int AssignedShard);
+
+    private sealed class AsyncWakeSignal
+    {
+        private TaskCompletionSource<bool> source = CreateSource();
+
+        public Task PrepareWait() => Volatile.Read(ref this.source).Task;
+
+        public void Pulse()
+        {
+            var current = Volatile.Read(ref this.source);
+            if (!current.Task.IsCompleted)
+            {
+                var prior = Interlocked.Exchange(ref this.source, CreateSource());
+                prior.TrySetResult(true);
+            }
+        }
+
+        private static TaskCompletionSource<bool> CreateSource() =>
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ShardedPumpState(int shardCount)
+    {
+        public readonly int[] ShardOutstanding = new int[shardCount];
+        public readonly AsyncWakeSignal WorkerWake = new();
+        public readonly AsyncWakeSignal PumpWake = new();
+        public int TotalOutstandingLeases;
+        public int ActiveGrantCalls;
+        public int QueuedForWorkers;
+        public int ActiveWorkers;
+        public int WorkersStop;
+        public int DrainedStop;
+        public long ActivityEpoch;
+        public long RunApplied;
+        public long BudgetClaimed;
+    }
+
+    private sealed class PreparedShardSession : IAsyncDisposable
+    {
+        private readonly NpgsqlCommand grantCommand;
+        private readonly NpgsqlCommand completeCommand;
+        private readonly NpgsqlCommand handoffCommand;
+
+        private PreparedShardSession(
+            NpgsqlCommand grantCommand,
+            NpgsqlCommand completeCommand,
+            NpgsqlCommand handoffCommand)
+        {
+            this.grantCommand = grantCommand;
+            this.completeCommand = completeCommand;
+            this.handoffCommand = handoffCommand;
+        }
+
+        public static async Task<PreparedShardSession> CreateAsync(
+            NpgsqlConnection connection,
+            string pool,
+            int shardIndex,
+            AllocationLimits limits,
+            TimeSpan leaseDuration,
+            CancellationToken cancellationToken)
+        {
+            int keyCap = limits.FairnessKey?.Concurrency ?? 0;
+            TimeSpan retention = limits.ReceiptRetention ?? TimeSpan.Zero;
+            object maxWindow = (object?)limits.MaximumAdmissionWindow ?? DBNull.Value;
+
+            var grant = new NpgsqlCommand(PostgresAllocator.GrantRelaxedShardSql, connection);
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = pool });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = shardIndex });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = keyCap });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = retention });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = maxWindow });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = true });
+            grant.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = leaseDuration });
+
+            var complete = new NpgsqlCommand(PostgresAllocator.CompleteRelaxedShardSql, connection);
+            AddEmptyCompletionParameters(complete);
+            complete.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = pool });
+
+            var handoff = new NpgsqlCommand(PostgresAllocator.HandoffRelaxedShardSql, connection);
+            AddEmptyCompletionParameters(handoff);
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Text, Value = pool });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = shardIndex });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = 1 });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = false });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Integer, Value = keyCap });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = retention });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = maxWindow });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Boolean, Value = true });
+            handoff.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Interval, Value = leaseDuration });
+
+            await grant.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            await complete.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            await handoff.PrepareAsync(cancellationToken).ConfigureAwait(false);
+            return new PreparedShardSession(grant, complete, handoff);
+        }
+
+        public async Task ExecuteGrantAsync(
+            int wanted,
+            List<ShardedWorkItem> destination,
+            CancellationToken cancellationToken)
+        {
+            this.grantCommand.Parameters[2].Value = wanted;
+            try
+            {
+                await using var reader = await this.grantCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    Guid workId = reader.GetGuid(2);
+                    AllocationLease lease = new(
+                        workId,
+                        reader.GetGuid(4),
+                        new DateTimeOffset(reader.GetDateTime(6), TimeSpan.Zero),
+                        reader.GetString(5));
+                    AllocatedWorkGrant grant = new(
+                        reader.GetString(0),
+                        reader.GetGuid(1),
+                        workId,
+                        new DateTimeOffset(reader.GetDateTime(3), TimeSpan.Zero),
+                        lease,
+                        reader.GetInt64(7));
+                    destination.Add(new ShardedWorkItem(grant, reader.GetInt32(8)));
+                }
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+            {
+                throw new InvalidOperationException(exception.MessageText, exception);
+            }
+        }
+
+        public async Task<int> ExecuteCompleteAsync(
+            IReadOnlyList<AllocationCompletionItem> completions,
+            CancellationToken cancellationToken)
+        {
+            PostgresAllocator.PackCompletions(
+                completions, out var tenants, out var workIds, out var leaseIds, out var kinds, out var results, out var reasons);
+            SetCompletionParameters(this.completeCommand, tenants, workIds, leaseIds, kinds, results, reasons);
+            int applied = 0;
+            await using var reader = await this.completeCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                applied++;
+            }
+
+            return applied;
+        }
+
+        public async Task<int> ExecuteHandoffAsync(
+            IReadOnlyList<AllocationCompletionItem> completions,
+            int maxGrants,
+            List<ShardedWorkItem> grantedDestination,
+            CancellationToken cancellationToken)
+        {
+            PostgresAllocator.PackCompletions(
+                completions, out var tenants, out var workIds, out var leaseIds, out var kinds, out var results, out var reasons);
+            SetCompletionParameters(this.handoffCommand, tenants, workIds, leaseIds, kinds, results, reasons);
+            this.handoffCommand.Parameters[8].Value = maxGrants;
+            int applied = 0;
+            try
+            {
+                await using var reader = await this.handoffCommand.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    if (reader.GetBoolean(0))
+                    {
+                        applied++;
+                    }
+                    else
+                    {
+                        Guid workId = reader.GetGuid(3);
+                        AllocationLease lease = new(
+                            workId,
+                            reader.GetGuid(6),
+                            new DateTimeOffset(reader.GetDateTime(8), TimeSpan.Zero),
+                            reader.GetString(7));
+                        AllocatedWorkGrant grant = new(
+                            reader.GetString(1),
+                            reader.GetGuid(2),
+                            workId,
+                            new DateTimeOffset(reader.GetDateTime(5), TimeSpan.Zero),
+                            lease,
+                            reader.GetInt64(9));
+                        grantedDestination.Add(new ShardedWorkItem(grant, reader.GetInt32(10)));
+                    }
+                }
+            }
+            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.RaiseException)
+            {
+                throw new InvalidOperationException(exception.MessageText, exception);
+            }
+
+            return applied;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await this.grantCommand.DisposeAsync().ConfigureAwait(false);
+            await this.completeCommand.DisposeAsync().ConfigureAwait(false);
+            await this.handoffCommand.DisposeAsync().ConfigureAwait(false);
+        }
+
+        private static void AddEmptyCompletionParameters(NpgsqlCommand command)
+        {
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Array.Empty<string>() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = Array.Empty<Guid>() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, Value = Array.Empty<Guid>() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Smallint, Value = Array.Empty<short>() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Array.Empty<string>() });
+            command.Parameters.Add(new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, Value = Array.Empty<string>() });
+        }
+
+        private static void SetCompletionParameters(
+            NpgsqlCommand command,
+            string[] tenants,
+            Guid[] workIds,
+            Guid[] leaseIds,
+            short[] kinds,
+            string[] results,
+            string[] reasons)
+        {
+            command.Parameters[0].Value = tenants;
+            command.Parameters[1].Value = workIds;
+            command.Parameters[2].Value = leaseIds;
+            command.Parameters[3].Value = kinds;
+            command.Parameters[4].Value = results;
+            command.Parameters[5].Value = reasons;
         }
     }
 
