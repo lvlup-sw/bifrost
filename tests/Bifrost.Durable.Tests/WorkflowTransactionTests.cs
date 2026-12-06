@@ -205,7 +205,7 @@ public sealed class WorkflowTransactionTests
         }
     }
 
-    private sealed class OwnedDatabase(string bootstrap, string name) : IAsyncDisposable
+    internal sealed class OwnedDatabase(string bootstrap, string name) : IAsyncDisposable
     {
         internal string ConnectionString { get; } =
             new NpgsqlConnectionStringBuilder(bootstrap) { Database = name, Pooling = false }.ConnectionString;
@@ -214,10 +214,17 @@ public sealed class WorkflowTransactionTests
         {
             var bootstrap = Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")
                 ?? throw new InvalidOperationException("Configure a disposable PostgreSQL fixture with CREATEDB permission.");
+            return await CreateAsync(bootstrap, null, cancellationToken);
+        }
+
+        internal Task<OwnedDatabase> CloneAsync() => CreateAsync(bootstrap, name, CancellationToken.None);
+
+        private static async Task<OwnedDatabase> CreateAsync(string bootstrap, string? template, CancellationToken cancellationToken)
+        {
             var name = $"strategos_tx_{Guid.NewGuid():N}";
             await using var connection = new NpgsqlConnection(bootstrap);
             await connection.OpenAsync(cancellationToken);
-            await using var command = new NpgsqlCommand($"CREATE DATABASE {name}", connection);
+            await using var command = new NpgsqlCommand(template is null ? $"CREATE DATABASE {name}" : $"CREATE DATABASE {name} TEMPLATE {template}", connection);
             await command.ExecuteNonQueryAsync(cancellationToken);
             return new(bootstrap, name);
         }

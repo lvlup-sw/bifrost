@@ -16,6 +16,8 @@ dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll
 
 The definition check compares the fluent C# declaration, the portable JSON declaration, and the generated coordinator manifest. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
 
+The terminal emission spike exercises a winning approval, a durable case handler and a publisher command across process crashes. Its decision record includes the proposed review and repair graphs and the commands to reproduce the proof. [Durable terminal emission](../../docs/adrs/2026-12-06-durable-terminal-emission.md)
+
 ## Run the roles
 
 | Command | Purpose |
