@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using System.Linq.Expressions;
 
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 /// <summary>Configuration attached to one occurrence of a typed workflow step.</summary>
 public sealed class StepOptions<TState> where TState : class, IWorkflowState

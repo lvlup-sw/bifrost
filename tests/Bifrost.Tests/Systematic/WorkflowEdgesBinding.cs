@@ -6,10 +6,10 @@
 
 using System.Text.Json;
 
-using Strategos.Definitions;
-using Strategos.Tests.Fixtures;
+using Bifrost.Definitions;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.Systematic;
+namespace Bifrost.Tests.Systematic;
 
 internal static class WorkflowEdgesBinding
 {

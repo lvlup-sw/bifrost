@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Diagnostics;
+namespace Bifrost.Ontology.Diagnostics;
 
 /// <summary>
 /// Structured ontology diagnostic carried by
@@ -14,7 +14,7 @@ namespace Strategos.Ontology.Diagnostics;
 /// <remarks>
 /// Created in Task 5 to back <see cref="OntologyCompositionException"/>'s
 /// diagnostics aggregation. Task 6 fleshes out the surrounding
-/// <c>Strategos.Ontology.Diagnostics</c> machinery and the local
+/// <c>Bifrost.Ontology.Diagnostics</c> machinery and the local
 /// severity mirror.
 /// </remarks>
 public sealed record OntologyDiagnostic(

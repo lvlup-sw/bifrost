@@ -1,4 +1,4 @@
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 internal sealed class SupervisorRefillSlot
 {

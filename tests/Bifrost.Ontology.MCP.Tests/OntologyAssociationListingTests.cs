@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// DR-15 / T17 (#125): a descriptor/link/association LISTING surface — the DR-10

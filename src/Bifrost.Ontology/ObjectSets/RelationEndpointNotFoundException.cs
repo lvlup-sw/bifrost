@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Thrown when a relate operation names an endpoint (source or target) for

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Internal parameter object bundling the per-call shape of a semantic

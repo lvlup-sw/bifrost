@@ -6,10 +6,10 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Infrastructure.Selection;
-using Strategos.Selection;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Tests.Selection;
+namespace Bifrost.Infrastructure.Tests.Selection;
 
 /// <summary>
 /// Unit tests for <see cref="InMemoryBeliefStore"/> covering the in-memory

@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public class ExtensionPointDiagnosticTests
 {
@@ -8,8 +8,8 @@ public class ExtensionPointDiagnosticTests
     public async Task AONT031_CrossDomainLinkNoExtensionPoint_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -34,8 +34,8 @@ public class TestDomain : DomainOntology
     public async Task AONT031_WithExtensionPoint_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -67,8 +67,8 @@ public class TestDomain : DomainOntology
     public async Task AONT032_ExtensionPointInterfaceUnsatisfied_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface IAuditable { }
 public class TestModel { public System.Guid Id { get; set; } }
@@ -98,8 +98,8 @@ public class TestDomain : DomainOntology
     public async Task AONT032_InterfaceSatisfied_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public interface IAuditable { }
 public class TestModel : IAuditable { public System.Guid Id { get; set; } }
@@ -136,8 +136,8 @@ public class TestDomain : DomainOntology
     public async Task AONT034_ExtensionPointNoLinksMatch_ReportsInfo()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -166,8 +166,8 @@ public class TestDomain : DomainOntology
     public async Task AONT034_ExtensionPointWithLinks_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -199,8 +199,8 @@ public class TestDomain : DomainOntology
     public async Task AONT035_MaxLinksExceeded_ReportsWarning()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 
@@ -235,8 +235,8 @@ public class TestDomain : DomainOntology
     public async Task AONT035_WithinMaxLinks_NoDiagnostic()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class TestModel { public System.Guid Id { get; set; } }
 

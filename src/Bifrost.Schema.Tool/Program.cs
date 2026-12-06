@@ -26,7 +26,7 @@ try
         cancel.Cancel();
     };
     await using var connection = new NpgsqlConnection(connectionString);
-    await connection.OpenAsync(cancel.Token).ConfigureAwait(false);
+    await connection.OpenAsync(cancel.Token);
     if (args[0] == "verify-dependency-drain")
     {
         var receipt = await LegacyDependencyDrain.VerifyAsync(connection, args[1], args[2], args[3], args[4], args[5], cancel.Token);
@@ -56,28 +56,28 @@ try
         }
 
         await using var identity = new NpgsqlCommand("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", connection);
-        if (await identity.ExecuteScalarAsync(cancel.Token).ConfigureAwait(false) is not string actual
+        if (await identity.ExecuteScalarAsync(cancel.Token) is not string actual
             || actual == expected.ToString(System.Globalization.CultureInfo.InvariantCulture))
         {
             throw new InvalidOperationException("The selected store must be independent of the protected workload cluster.");
         }
     }
 
-    await using var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancel.Token).ConfigureAwait(false);
+    await using var tx = await connection.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, cancel.Token);
     var operation = args[0];
     SchemaPlan plan;
     if (operation == "apply")
     {
-        plan = await SchemaMigrator.ApplyAsync(args[1], args[2], tx, cancel.Token).ConfigureAwait(false);
+        plan = await SchemaMigrator.ApplyAsync(args[1], args[2], tx, cancel.Token);
     }
     else
     {
         await using var readOnly = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, tx);
-        await readOnly.ExecuteNonQueryAsync(cancel.Token).ConfigureAwait(false);
-        plan = await SchemaMigrator.PlanAsync(args[1], tx, cancel.Token).ConfigureAwait(false);
+        await readOnly.ExecuteNonQueryAsync(cancel.Token);
+        plan = await SchemaMigrator.PlanAsync(args[1], tx, cancel.Token);
     }
 
-    await tx.CommitAsync(cancel.Token).ConfigureAwait(false);
+    await tx.CommitAsync(cancel.Token);
     Console.WriteLine(JsonSerializer.Serialize(new { Operation = operation, Plan = plan }));
     return 0;
 }

@@ -4,7 +4,7 @@ title: "RAG Types"
 
 # RAG Types
 
-The `Strategos.Rag` package provides vector store adapters for Retrieval-Augmented Generation (RAG) patterns.
+The `Bifrost.Rag` package provides vector store adapters for Retrieval-Augmented Generation (RAG) patterns.
 
 ## IVectorSearchAdapter
 

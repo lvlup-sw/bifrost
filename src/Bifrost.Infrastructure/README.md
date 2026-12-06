@@ -1,11 +1,11 @@
-# Strategos.Infrastructure
+# Bifrost.Infrastructure
 
-Infrastructure implementations for Strategos including Thompson Sampling agent selection, loop detection, and budget enforcement.
+Infrastructure implementations for Bifrost including Thompson Sampling agent selection, loop detection, and budget enforcement.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Infrastructure
+dotnet add package LevelUp.Bifrost.Infrastructure
 ```
 
 ## Features
@@ -15,7 +15,7 @@ dotnet add package LevelUp.Strategos.Infrastructure
 Contextual bandit algorithm for intelligent agent selection based on historical performance.
 
 ```csharp
-services.AddStrategosInfrastructure(options =>
+services.AddBifrostInfrastructure(options =>
 {
     options.ThompsonSampling.ExplorationWeight = 0.3;
     options.ThompsonSampling.MinSamples = 10;
@@ -76,7 +76,7 @@ var canProceed = await budgetGuard.CheckBudgetAsync(
 ## Configuration
 
 ```csharp
-services.AddStrategosInfrastructure(options =>
+services.AddBifrostInfrastructure(options =>
 {
     // Thompson Sampling
     options.ThompsonSampling.ExplorationWeight = 0.3;

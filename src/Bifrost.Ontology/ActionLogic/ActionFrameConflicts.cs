@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
 
-namespace Strategos.Ontology.ActionLogic;
+namespace Bifrost.Ontology.ActionLogic;
 
 /// <summary>Finds resource interference between two concurrent action footprints.</summary>
 internal static class ActionFrameConflicts

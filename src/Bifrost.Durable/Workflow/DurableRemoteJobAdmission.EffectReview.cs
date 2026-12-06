@@ -4,11 +4,11 @@ using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks a live operator grant using the transaction that reads the audit or commits the decision.</summary>
 public interface IWorkflowEffectReviewAccess
@@ -26,11 +26,11 @@ public interface IWorkflowEffectReviewAccess
 public static class DurableEffectReviewRegistration
 {
     /// <summary>Binds the live application grant and uses the existing effect journal registrations.</summary>
-    public static IServiceCollection AddStrategosEffectReview<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostEffectReview<TAccess>(this IServiceCollection services)
         where TAccess : class, IWorkflowEffectReviewAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IWorkflowEffectReviewAccess, TAccess>();
         services.TryAddScoped<IRemoteEffectReview, DurableEffectReview>();
         return services;
@@ -60,7 +60,7 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         if (!this.CanAddressReview(principal, target) ||
-            await this.ResolveWorkAsync(principal, target.Job, target.WorkId, ct).ConfigureAwait(false) is not { } initial)
+            await this.ResolveWorkAsync(principal, target.Job, target.WorkId, ct) is not { } initial)
         {
             return new(EffectReviewStatus.NotFound);
         }
@@ -88,12 +88,12 @@ internal sealed partial class DurableRemoteJobAdmission
             async (context, effect, token) =>
             {
                 var visit = await this.ReadLineageVisitAsync(context.Transaction, context.Documents, principal, target.Job,
-                    target.WorkId, token).ConfigureAwait(false);
+                    target.WorkId, token);
                 authorized = visit is not null && effect.WorkId == target.WorkId && effect.Address == visit.Document.Visit.Intent.Address &&
                     await access.AllowsDecisionAsync(context.Transaction, principal, visit.Document.Visit.Intent, effect,
-                        target.DecisionId, command, token).ConfigureAwait(false);
+                        target.DecisionId, command, token);
                 return authorized;
-            }).ConfigureAwait(false);
+            });
         return receipt is { Disposition: WorkflowEffectDisposition.Recorded, CaseRevision: { } revision }
             ? new(EffectReviewStatus.Recorded, ToEffectReceipt(principal, target, revision, receipt.WorkRevision))
             : new(authorized ? EffectReviewStatus.Conflict : EffectReviewStatus.NotFound);
@@ -107,24 +107,23 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var tx = await BeginLegacyWorkReadAsync(connection, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var tx = await BeginLegacyWorkReadAsync(connection, ct);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, ct).ConfigureAwait(false);
+        var visit = await this.ReadLineageVisitAsync(tx, session, principal, target.Job, target.WorkId, ct);
         if (visit is null)
         {
             return null;
         }
 
         var intent = visit.Document.Visit.Intent;
-        var effect = await WorkflowEffectJournal.ReadAdmittedCaseAsync(tx, intent.Address, target.CaseId, target.WorkId, ct).ConfigureAwait(false);
-        if (effect is null || !await access.AllowsAuditAsync(tx, principal, intent, effect, target.DecisionId, ct).ConfigureAwait(false))
+        var effect = await WorkflowEffectJournal.ReadAdmittedCaseAsync(tx, intent.Address, target.CaseId, target.WorkId, ct);
+        if (effect is null || !await access.AllowsAuditAsync(tx, principal, intent, effect, target.DecisionId, ct))
         {
             return null;
         }
 
-        var audit = await WorkflowEffectJournal.ReadDecisionAuditAsync(connection, tx, intent.Address, target.CaseId, target.DecisionId, ct)
-            .ConfigureAwait(false);
+        var audit = await WorkflowEffectJournal.ReadDecisionAuditAsync(connection, tx, intent.Address, target.CaseId, target.DecisionId, ct);
         if (audit?.Receipt.CaseRevision is not { } revision)
         {
             return null;

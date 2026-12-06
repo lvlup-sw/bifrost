@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators;
+namespace Bifrost.Generators;
 
 /// <summary>
 /// Incremental source generator that produces state reducer classes
@@ -18,9 +18,9 @@ namespace Strategos.Generators;
 [Generator]
 public sealed class StateReducerIncrementalGenerator : IIncrementalGenerator
 {
-    private const string WorkflowStateAttributeFullName = "Strategos.Attributes.WorkflowStateAttribute";
-    private const string AppendAttributeFullName = "Strategos.Attributes.AppendAttribute";
-    private const string MergeAttributeFullName = "Strategos.Attributes.MergeAttribute";
+    private const string WorkflowStateAttributeFullName = "Bifrost.Attributes.WorkflowStateAttribute";
+    private const string AppendAttributeFullName = "Bifrost.Attributes.AppendAttribute";
+    private const string MergeAttributeFullName = "Bifrost.Attributes.MergeAttribute";
 
     // Find all classes/records/structs with [WorkflowState] attribute
     //

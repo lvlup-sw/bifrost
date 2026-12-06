@@ -1,6 +1,6 @@
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.Tests.Embeddings;
+namespace Bifrost.Ontology.Tests.Embeddings;
 
 public class StubEmbeddingProvider : IEmbeddingProvider
 {

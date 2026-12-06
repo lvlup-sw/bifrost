@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Query;
+namespace Bifrost.Ontology.Tests.Query;
 
 // --- Test fixtures ---
 

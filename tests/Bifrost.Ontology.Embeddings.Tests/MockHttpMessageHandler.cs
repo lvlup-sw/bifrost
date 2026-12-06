@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Embeddings.Tests;
+namespace Bifrost.Ontology.Embeddings.Tests;
 
 internal sealed class MockHttpMessageHandler : HttpMessageHandler
 {

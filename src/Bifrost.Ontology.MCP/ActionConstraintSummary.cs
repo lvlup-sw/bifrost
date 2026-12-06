@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Summarizes the constraints on an ontology action, giving LLM agents

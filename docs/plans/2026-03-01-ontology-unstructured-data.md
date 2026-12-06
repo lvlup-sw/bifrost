@@ -6,7 +6,7 @@
 
 ---
 
-## Phase 1: Core Abstractions (Strategos.Ontology)
+## Phase 1: Core Abstractions (Bifrost.Ontology)
 
 ### Task 001: IEmbeddingProvider interface
 **DR:** DR-1 | **Dependencies:** None | **Parallelizable:** Yes
@@ -179,19 +179,19 @@
 
 ---
 
-## Phase 2: Strategos.Ontology.Embeddings (New Package)
+## Phase 2: Bifrost.Ontology.Embeddings (New Package)
 
 ### Task 010: Embeddings project scaffold
 **DR:** DR-2 | **Dependencies:** 001 | **Parallelizable:** Yes
 
 1. Create project:
-   - File: `src/Bifrost.Ontology.Embeddings/Strategos.Ontology.Embeddings.csproj`
-   - References: `Strategos.Ontology`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options`
+   - File: `src/Bifrost.Ontology.Embeddings/Bifrost.Ontology.Embeddings.csproj`
+   - References: `Bifrost.Ontology`, `Microsoft.Extensions.Http`, `Microsoft.Extensions.Options`
    - `<IsAotCompatible>true</IsAotCompatible>`
 2. Create test project:
-   - File: `src/Bifrost.Ontology.Embeddings.Tests/Strategos.Ontology.Embeddings.Tests.csproj`
+   - File: `src/Bifrost.Ontology.Embeddings.Tests/Bifrost.Ontology.Embeddings.Tests.csproj`
    - References: main project, TUnit, NSubstitute
-3. Add both to `src/strategos.sln`
+3. Add both to `src/bifrost.sln`
 4. Add packages to `src/Directory.Packages.props`
 
 No TDD phase — scaffold only.
@@ -235,18 +235,18 @@ No TDD phase — scaffold only.
 
 ---
 
-## Phase 3: Strategos.Ontology.Npgsql (New Package)
+## Phase 3: Bifrost.Ontology.Npgsql (New Package)
 
 ### Task 013: Npgsql project scaffold
 **DR:** DR-6 | **Dependencies:** 001, 003 | **Parallelizable:** Yes
 
 1. Create project:
-   - File: `src/Bifrost.Ontology.Npgsql/Strategos.Ontology.Npgsql.csproj`
-   - References: `Strategos.Ontology`, `Npgsql`, `Pgvector`, `Microsoft.Extensions.Options`
+   - File: `src/Bifrost.Ontology.Npgsql/Bifrost.Ontology.Npgsql.csproj`
+   - References: `Bifrost.Ontology`, `Npgsql`, `Pgvector`, `Microsoft.Extensions.Options`
 2. Create test project:
-   - File: `src/Bifrost.Ontology.Npgsql.Tests/Strategos.Ontology.Npgsql.Tests.csproj`
+   - File: `src/Bifrost.Ontology.Npgsql.Tests/Bifrost.Ontology.Npgsql.Tests.csproj`
    - References: main project, TUnit, NSubstitute, `Testcontainers.PostgreSql`
-3. Add both to `src/strategos.sln`
+3. Add both to `src/bifrost.sln`
 4. Add packages to `src/Directory.Packages.props`
 
 No TDD phase — scaffold only.
@@ -375,7 +375,7 @@ No TDD — documentation only.
 ### Task 021: Update package descriptions
 **DR:** DR-8 | **Dependencies:** 020 | **Parallelizable:** No
 
-1. Edit `src/Bifrost.Ontology/Strategos.Ontology.csproj` — update description to mention embedding/chunking/ingestion
+1. Edit `src/Bifrost.Ontology/Bifrost.Ontology.csproj` — update description to mention embedding/chunking/ingestion
 2. Verify README references if any exist
 
 No TDD — metadata only.

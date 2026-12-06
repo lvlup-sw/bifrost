@@ -8,8 +8,8 @@ Use a `StepPlan<TState>` for a workflow whose steps implement `IWorkflowStep<TSt
 The following declaration assumes the application already supplies the claim state, its step implementations and the two reviewer types. Use the workflow name, version, persistence setting, and step occurrence names from the fluent definition.
 
 ```csharp
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
 [Workflow("claim-review")]
 public static partial class ClaimReviewWorkflowDefinition

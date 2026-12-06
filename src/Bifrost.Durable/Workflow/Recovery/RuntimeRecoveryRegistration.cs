@@ -1,17 +1,17 @@
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Opts a dedicated workflow role into the externally issued recovery epoch.</summary>
 public static class RuntimeRecoveryRegistration
 {
     /// <summary>Registers runtime fencing and verifies the issued epoch before the host starts listeners.</summary>
     /// <remarks>Provision the independent store using operator credentials. The caller owns the control data source.</remarks>
-    public static IServiceCollection AddStrategosRecoveryRuntime(this IServiceCollection services, NpgsqlDataSource control,
+    public static IServiceCollection AddBifrostRecoveryRuntime(this IServiceCollection services, NpgsqlDataSource control,
         RecoveryEpoch issuedEpoch, IRecoveryFenceAuthority authority)
     {
         ArgumentNullException.ThrowIfNull(services);

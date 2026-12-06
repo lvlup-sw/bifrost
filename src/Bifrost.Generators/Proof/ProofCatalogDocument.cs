@@ -9,9 +9,9 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
-using Strategos.Analyzers.Proof;
+using Bifrost.Analyzers.Proof;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 // =============================================================================
 // The portable proof catalog, as the generator holds it (#204).

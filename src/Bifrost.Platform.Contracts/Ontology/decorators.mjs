@@ -1,10 +1,10 @@
 import { createTypeSpecLibrary, getDoc, getTypeName, paramMessage } from "@typespec/compiler";
 import { setExtension } from "@typespec/json-schema";
 
-export const namespace = "LevelUp.Strategos.Ontology";
+export const namespace = "LevelUp.Bifrost.Ontology";
 
 export const $lib = createTypeSpecLibrary({
-  name: "@lvlup-sw/strategos-contracts",
+  name: "@lvlup-sw/bifrost-contracts",
   diagnostics: {
     "contract-action-requires-model": {
       severity: "error",
@@ -595,16 +595,16 @@ export function $objectKind(context, operation, domainName, objectName, kind) {
 
   trackActionSubjectKind(context, operation, domainName, objectName, kind);
   trackActionIdentity(context, operation, domainName, objectName);
-  extend(context, operation, "x-strategos-action-name", operation.name);
+  extend(context, operation, "x-bifrost-action-name", operation.name);
   extend(
     context,
     operation,
-    "x-strategos-action-description",
+    "x-bifrost-action-description",
     getDoc(context.program, operation) ?? operation.name,
   );
-  extend(context, operation, "x-strategos-domain", domainName);
-  extend(context, operation, "x-strategos-object", objectName);
-  extend(context, operation, "x-strategos-object-kind", kind);
+  extend(context, operation, "x-bifrost-domain", domainName);
+  extend(context, operation, "x-bifrost-object", objectName);
+  extend(context, operation, "x-bifrost-object-kind", kind);
 }
 
 export function $authority(context, operation, name) {
@@ -612,7 +612,7 @@ export function $authority(context, operation, name) {
     return;
   }
 
-  extend(context, operation, "x-strategos-authority", name);
+  extend(context, operation, "x-bifrost-authority", name);
 }
 
 export function $relation(context, operation, name, ...linkPath) {
@@ -627,7 +627,7 @@ export function $relation(context, operation, name, ...linkPath) {
   }
 
   const normalized = normalizePredicate(predicate);
-  append(context, operation, "x-strategos-requires-v1", {
+  append(context, operation, "x-bifrost-requires-v1", {
     strength: "hard",
     description: `Requires relation '${name}'.`,
     predicate: normalized,
@@ -652,7 +652,7 @@ export function $requires(context, operation, predicate, strength, description) 
     requirement.description = description;
   }
 
-  append(context, operation, "x-strategos-requires-v1", requirement);
+  append(context, operation, "x-bifrost-requires-v1", requirement);
 }
 
 export function $ensures(context, operation, predicate, description) {
@@ -671,36 +671,36 @@ export function $ensures(context, operation, predicate, description) {
     guarantee.description = description;
   }
 
-  append(context, operation, "x-strategos-ensures-v1", guarantee);
+  append(context, operation, "x-bifrost-ensures-v1", guarantee);
 }
 
 export function $clients(context, operation, ...names) {
-  extend(context, operation, "x-strategos-clients", names);
+  extend(context, operation, "x-bifrost-clients", names);
 }
 
 export function $confirm(context, operation, required) {
-  extend(context, operation, "x-strategos-confirm", required);
+  extend(context, operation, "x-bifrost-confirm", required);
 }
 
 export function $readOnly(context, operation) {
-  extend(context, operation, "x-strategos-read-only", true);
+  extend(context, operation, "x-bifrost-read-only", true);
 }
 
 export function $idempotent(context, operation) {
-  extend(context, operation, "x-strategos-idempotent", true);
+  extend(context, operation, "x-bifrost-idempotent", true);
 }
 
 // =============================================================================
 // @references (#219) — the referential rule core JSON Schema cannot express.
 //
-// Declared in Workflow/references.tsp, bound to LevelUp.Strategos.Contracts (the
+// Declared in Workflow/references.tsp, bound to LevelUp.Bifrost.Contracts (the
 // namespace the workflow models live in) through the $decorators export below,
 // so a workflow model reaches it without a `using` clause.
 //
 // The decorator does two things: it rejects bad authoring here, at tsp compile
-// time, and it emits `x-strategos-references-v1` onto the PROPERTY schema for
+// time, and it emits `x-bifrost-references-v1` onto the PROPERTY schema for
 // the Zod emitter to lower. It deliberately does not weaken the emitted JSON
-// Schema: an `x-strategos-*` key is inert to a validator that does not read it.
+// Schema: an `x-bifrost-*` key is inert to a validator that does not read it.
 // =============================================================================
 
 // A root-anchored JSON Pointer over member names: `/gates`, `/steps`,
@@ -767,14 +767,14 @@ function referencesDecorator(context, property, collection, idField) {
     return;
   }
 
-  setExtension(context.program, property, "x-strategos-references-v1", {
+  setExtension(context.program, property, "x-bifrost-references-v1", {
     collection,
     idField,
   });
 }
 
 export const $decorators = {
-  "LevelUp.Strategos.Contracts": {
+  "LevelUp.Bifrost.Contracts": {
     references: referencesDecorator,
   },
 };
@@ -786,7 +786,7 @@ export function $onValidate(program) {
   }
 
   for (const [operation, keys] of operations) {
-    if (!keys.has("x-strategos-action-name")) {
+    if (!keys.has("x-bifrost-action-name")) {
       reportDiagnostic(program, {
         code: "contract-action-subject",
         format: { operationName: getTypeName(operation) },

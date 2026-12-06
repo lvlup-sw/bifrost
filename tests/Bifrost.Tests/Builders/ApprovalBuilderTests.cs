@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for <see cref="ApprovalBuilder{TState, TApprover}"/> fluent builder.

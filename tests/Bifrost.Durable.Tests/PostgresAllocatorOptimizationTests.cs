@@ -12,14 +12,14 @@ using Bifrost.Contracts;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed class PostgresAllocatorOptimizationTests
 {
@@ -1085,7 +1085,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 Socket client;
                 try
                 {
-                    client = await this.listener.AcceptAsync(ct).ConfigureAwait(false);
+                    client = await this.listener.AcceptAsync(ct);
                 }
                 catch (OperationCanceledException)
                 {
@@ -1104,20 +1104,20 @@ public sealed class PostgresAllocatorOptimizationTests
         {
             await using var stream = new NetworkStream(socket, ownsSocket: true);
             byte[] hdr = new byte[8];
-            await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+            await stream.ReadExactlyAsync(hdr, ct);
             int startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
             int code = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(4, 4));
             if (code == 80877103)
             {
-                await stream.WriteAsync(new byte[] { (byte)'N' }, ct).ConfigureAwait(false);
-                await stream.ReadExactlyAsync(hdr, ct).ConfigureAwait(false);
+                await stream.WriteAsync(new byte[] { (byte)'N' }, ct);
+                await stream.ReadExactlyAsync(hdr, ct);
                 startupLen = BinaryPrimitives.ReadInt32BigEndian(hdr.AsSpan(0, 4));
             }
 
             if (startupLen > 8)
             {
                 byte[] rest = new byte[startupLen - 8];
-                await stream.ReadExactlyAsync(rest, ct).ConfigureAwait(false);
+                await stream.ReadExactlyAsync(rest, ct);
             }
 
             var init = new List<byte>(256);
@@ -1133,7 +1133,7 @@ public sealed class PostgresAllocatorOptimizationTests
             AddInt32(init, 1);
             AddInt32(init, 2);
             WriteReady(init, (byte)'I');
-            await stream.WriteAsync(init.ToArray(), ct).ConfigureAwait(false);
+            await stream.WriteAsync(init.ToArray(), ct);
 
             var statements = new Dictionary<string, (string Sql, int[] ParamOids)>(StringComparer.Ordinal);
             var portals = new Dictionary<string, (string Sql, byte[][] Params)>(StringComparer.Ordinal);
@@ -1143,7 +1143,7 @@ public sealed class PostgresAllocatorOptimizationTests
 
             while (!ct.IsCancellationRequested)
             {
-                int read = await ReadHeaderAsync(stream, msgHdr, ct).ConfigureAwait(false);
+                int read = await ReadHeaderAsync(stream, msgHdr, ct);
                 if (read == 0)
                 {
                     break;
@@ -1154,7 +1154,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 byte[] payload = len > 0 ? new byte[len] : [];
                 if (len > 0)
                 {
-                    await stream.ReadExactlyAsync(payload, ct).ConfigureAwait(false);
+                    await stream.ReadExactlyAsync(payload, ct);
                 }
 
                 if (msgType == (byte)'X')
@@ -1169,7 +1169,7 @@ public sealed class PostgresAllocatorOptimizationTests
                     outBuf.Clear();
                     WriteComplete(outBuf, "OK");
                     WriteReady(outBuf, txState);
-                    await stream.WriteAsync(outBuf.ToArray(), ct).ConfigureAwait(false);
+                    await stream.WriteAsync(outBuf.ToArray(), ct);
                     outBuf.Clear();
                     continue;
                 }
@@ -1252,7 +1252,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 else if (msgType == (byte)'S')
                 {
                     WriteReady(outBuf, txState);
-                    await stream.WriteAsync(outBuf.ToArray(), ct).ConfigureAwait(false);
+                    await stream.WriteAsync(outBuf.ToArray(), ct);
                     outBuf.Clear();
                 }
             }
@@ -1459,7 +1459,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidText, OidUuid, OidUuid, OidTimestampTz, OidUuid, OidText, OidTimestampTz], [], "SELECT 0");
             }
 
-            if (sql.Contains("SELECT generation FROM strategos_allocation.generation", StringComparison.Ordinal))
+            if (sql.Contains("SELECT generation FROM bifrost_allocation.generation", StringComparison.Ordinal))
             {
                 return new RowSpec([OidInt8], [[EncodeInt8(this.GenerationValue)]], "SELECT 1");
             }
@@ -1588,13 +1588,13 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec(oids, [row], "SELECT 1");
             }
 
-            if (sql.Contains("FROM strategos_allocation.intent", StringComparison.Ordinal)
+            if (sql.Contains("FROM bifrost_allocation.intent", StringComparison.Ordinal)
                 && sql.Contains("request_fingerprint = $7", StringComparison.Ordinal))
             {
                 return new RowSpec([OidUuid, OidUuid, OidTimestampTz, OidBool, OidBool], [], "SELECT 0");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.intent", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.intent", StringComparison.Ordinal))
             {
                 return new RowSpec([], [], "INSERT 0 1");
             }
@@ -1604,7 +1604,7 @@ public sealed class PostgresAllocatorOptimizationTests
                 return new RowSpec([OidBool], [[EncodeBool(true)]], "SELECT 1");
             }
 
-            if (sql.Contains("INSERT INTO strategos_allocation.workflow_pending", StringComparison.Ordinal))
+            if (sql.Contains("INSERT INTO bifrost_allocation.workflow_pending", StringComparison.Ordinal))
             {
                 if (execute && boundParams.Length > 11 && boundParams[11].Length == 4)
                 {
@@ -1750,7 +1750,7 @@ public sealed class PostgresAllocatorOptimizationTests
             int read = 0;
             while (read < 5)
             {
-                int n = await stream.ReadAsync(buf.AsMemory(read, 5 - read), ct).ConfigureAwait(false);
+                int n = await stream.ReadAsync(buf.AsMemory(read, 5 - read), ct);
                 if (n == 0)
                 {
                     return 0;

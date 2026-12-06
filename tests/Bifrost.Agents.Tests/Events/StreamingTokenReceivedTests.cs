@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Tests.Events;
+namespace Bifrost.Agents.Tests.Events;
 
 /// <summary>
 /// Unit tests for <see cref="StreamingTokenReceived"/> event record.

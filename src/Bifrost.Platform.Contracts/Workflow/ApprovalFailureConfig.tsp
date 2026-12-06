@@ -3,7 +3,7 @@ import "./StepDefinition.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Scope of a failure handler (mirrors the builder's `FailureHandlerScope`):

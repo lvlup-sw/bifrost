@@ -1,12 +1,12 @@
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using R = Strategos.Services.Routes;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using R = Bifrost.Services.Routes;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [Service("durable-proof")]
 [R.IncludesWorkflow(typeof(RepairRoute))]

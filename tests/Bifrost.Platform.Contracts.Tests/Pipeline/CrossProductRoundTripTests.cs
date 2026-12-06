@@ -6,10 +6,10 @@
 
 using NJsonSchema;
 
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T31 — the cross-product round-trip harness (design §Resilience item 2,

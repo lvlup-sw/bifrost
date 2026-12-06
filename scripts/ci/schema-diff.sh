@@ -4,7 +4,7 @@
 # and an entry in the breaking-changes allowlist.
 source "$(dirname "$0")/lib.sh"
 
-PROJECT=src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj
+PROJECT=src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj
 SCHEMAS=src/Bifrost.Platform.Contracts/schemas
 ALLOWLIST=src/Bifrost.Platform.Contracts/schemas/breaking-changes.allowlist.json
 PACKAGE=levelup.bifrost.contracts
@@ -27,7 +27,7 @@ latest=$(curl -fsSL --max-time 30 "$FEED/index.json" \
 [[ -n "$latest" ]] || die "no stable $PACKAGE version is published"
 # The 0.1.0 job-only archive predates the platform merge.
 if [[ "$latest" == '0.1.0' ]]; then
-  PACKAGE=levelup.strategos.contracts
+  PACKAGE=levelup.bifrost.contracts
   FEED=https://api.nuget.org/v3-flatcontainer/$PACKAGE
   latest=0.19.1
 fi
@@ -53,14 +53,14 @@ if [[ "${1:-}" == --published-only ]]; then exit 0; fi
 base=$(base_sha)
 base_directory=${PROJECT%/*}
 if ! git cat-file -e "$base:$PROJECT" 2>/dev/null; then
-  base_directory=src/Strategos.Contracts
+  base_directory=src/Bifrost.Contracts
 fi
 base_project="$base_directory/${PROJECT##*/}"
 git cat-file -e "$base:$base_project" 2>/dev/null || die "Contracts project is missing from base $base"
 baseline=$(git show "$base:$base_project" | contracts_version)
 base_schemas="$base_directory/schemas"
 
-if git show "$base:eng/release/roster.json" | jq -e 'has("strategos-contracts") | not' >/dev/null; then
+if git show "$base:eng/release/roster.json" | jq -e 'has("bifrost-contracts") | not' >/dev/null; then
   baseline=$(git show "$base:contracts/package.json" | jq -r .version)
 fi
 mkdir "$work/base"

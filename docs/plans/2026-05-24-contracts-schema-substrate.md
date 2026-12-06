@@ -1,7 +1,7 @@
-# Implementation Plan — Strategos.Contracts Cross-Product Schema Substrate (0.2.0)
+# Implementation Plan — Bifrost.Contracts Cross-Product Schema Substrate (0.2.0)
 
 **Design:** `docs/designs/2026-05-24-contracts-schema-substrate.md`
-**Milestone:** Strategos 2.8.0 — slice A (#36 events, #50 workflow IR) + #98 invariant models (fast-follow)
+**Milestone:** Bifrost 2.8.0 — slice A (#36 events, #50 workflow IR) + #98 invariant models (fast-follow)
 **Stack:** net10.0 · TUnit 1.2.11 · TypeSpec (`@typespec/compiler`, `@typespec/json-schema`) · NJsonSchema (fallback)
 **Test invocation (TUnit):** `dotnet run --project <test.csproj> -- --treenode-filter "/*/*/*/Name"` — **not** `dotnet test --filter` (see memory `feedback_tunit_test_invocation`).
 
@@ -30,12 +30,12 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 ## Phase 0 — Pipeline foundation (SEQUENTIAL — blocks all families)
 
-### Task 1: Scaffold `Strategos.Contracts` project
+### Task 1: Scaffold `Bifrost.Contracts` project
 **Phase:** RED → GREEN → REFACTOR
-1. [RED] Test: `Package_Identity_IsLevelUpStrategosContracts`
+1. [RED] Test: `Package_Identity_IsLevelUpBifrostContracts`
    - File: `src/Bifrost.Platform.Contracts.Tests/PackagingTests.cs`
    - Expected failure: project + csproj do not exist.
-2. [GREEN] Create `src/Bifrost.Platform.Contracts/Strategos.Contracts.csproj` (PackageId `LevelUp.Strategos.Contracts`, net10.0), add to `strategos.sln`, add test project. CPM entries in `Directory.Packages.props`: `NJsonSchema`.
+2. [GREEN] Create `src/Bifrost.Platform.Contracts/Bifrost.Platform.Contracts.csproj` (PackageId `LevelUp.Bifrost.Contracts`, net10.0), add to `bifrost.sln`, add test project. CPM entries in `Directory.Packages.props`: `NJsonSchema`.
 3. [REFACTOR] Align csproj with house props (copyright header, stylecop).
 
 **Dependencies:** None · **Parallelizable:** No
@@ -137,7 +137,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 **Dependencies:** T5 · **Parallelizable:** Yes (group P2)
 
 ### Task 14: `StepDefinition` discriminated + reserved `runtime`
-1. [RED] `StepDefinition_Discriminates_FiveKinds_ReservesRuntime` → `Workflow/StepDefinitionSchemaTests.cs`. Asserts kinds `skill|handler|gate|delegate|approval`; `runtime?: exarchos|strategos|remote` default `exarchos`.
+1. [RED] `StepDefinition_Discriminates_FiveKinds_ReservesRuntime` → `Workflow/StepDefinitionSchemaTests.cs`. Asserts kinds `skill|handler|gate|delegate|approval`; `runtime?: exarchos|bifrost|remote` default `exarchos`.
 2. [GREEN] `Workflow/StepDefinition.tsp`.
 
 **Dependencies:** T13 · **Parallelizable:** Yes (P2)
@@ -257,7 +257,7 @@ For TypeSpec/JS pipeline tasks the "failing test" is a build-assertion: a test t
 
 ### Task 32: NuGet 0.2.0 packaging + publish wiring
 1. [RED] `Package_Version_Is_0_2_0_WithEventsIrAndDiagnosticsContent` → `PackagingTests.cs`. Asserts version + all three families' schemas embedded + fixtures under `contentFiles/.../fixtures/`.
-2. [GREEN] version via MinVer; **set `<MinVerSkip>true</MinVerSkip>` + `<PackageVersion>0.2.0</PackageVersion>`** if pinning explicitly (see memory `project_minver_version_override`). Wire into the existing Strategos release pipeline. **Do not publish until both events + IR land** (no 0.1.0).
+2. [GREEN] version via MinVer; **set `<MinVerSkip>true</MinVerSkip>` + `<PackageVersion>0.2.0</PackageVersion>`** if pinning explicitly (see memory `project_minver_version_override`). Wire into the existing Bifrost release pipeline. **Do not publish until both events + IR land** (no 0.1.0).
 3. [REFACTOR] CHANGELOG `## Cross-product breaking changes` section.
 
 **Dependencies:** T30, T31 · **Parallelizable:** No

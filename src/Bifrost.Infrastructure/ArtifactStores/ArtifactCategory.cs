@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.ArtifactStores;
+namespace Bifrost.Infrastructure.ArtifactStores;
 
 /// <summary>
 /// Validation for the caller-supplied category of an artifact store.

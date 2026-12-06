@@ -1,6 +1,6 @@
 # U-1: Workflows lower into Wolverine + Marten via Roslyn SG
 
-Strategos's durability story is borrowed, not invented. Workflow runtime is Wolverine messages plus Marten event / document storage, emitted at compile time by `Strategos.Generators`. The DSL produces *definitions*; the source generator lowers those definitions into Wolverine saga classes (with `[SagaIdentity]`, `[Identity]`, `[Version]` markers) and DI extensions that call `services.ConfigureMarten`.
+Bifrost's durability story is borrowed, not invented. Workflow runtime is Wolverine messages plus Marten event / document storage, emitted at compile time by `Bifrost.Generators`. The DSL produces *definitions*; the source generator lowers those definitions into Wolverine saga classes (with `[SagaIdentity]`, `[Identity]`, `[Version]` markers) and DI extensions that call `services.ConfigureMarten`.
 
 Any hand-rolled durability primitive — a custom saga store, a bespoke event log, a `: Saga`-implementing class authored outside `SagaEmitter` — forks the project away from its main bet and erodes the replay, snapshot, and retry guarantees that ride on top of Wolverine + Marten.
 
@@ -28,13 +28,13 @@ This invariant specializes the named axiom dimensions. When `axiom:design` runs 
 
 - [Wolverine sagas](https://wolverinefx.net/guide/durability/sagas.html) — the `Saga` base class, `[SagaIdentity]`, message correlation
 - [Marten event sourcing](https://martendb.io/events/) — event stores, projections, snapshots
-- `Strategos.Generators` is the only project allowed to know how these two libraries compose
+- `Bifrost.Generators` is the only project allowed to know how these two libraries compose
 
 ## Severity guide
 
 - **HIGH:** A new file declares `: Saga` outside `SagaEmitter`'s output; a non-generator project adds a Wolverine/Marten `PackageReference`; the DSL grows a path that produces persistence work without going through `SagaEmitter` / `ExtensionsEmitter`.
 - **MEDIUM:** The generator emits to Wolverine + Marten correctly but introduces a *parallel* abstraction (e.g., a "lightweight workflow" that uses Marten only without saga wiring) that fragments the runtime story.
-- **LOW:** A comment or doc refers to "the Strategos runtime" as if it were independent of Wolverine and Marten.
+- **LOW:** A comment or doc refers to "the Bifrost runtime" as if it were independent of Wolverine and Marten.
 
 ## Worked example
 

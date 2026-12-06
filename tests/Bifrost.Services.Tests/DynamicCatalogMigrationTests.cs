@@ -1,7 +1,7 @@
-using Strategos.Builders;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Runtime configuration may determine identities and the number of workflows after the consumer is built.</summary>
 public sealed class DynamicCatalogMigrationTests

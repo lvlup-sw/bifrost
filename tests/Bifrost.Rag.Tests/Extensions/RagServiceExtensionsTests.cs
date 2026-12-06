@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Rag.Tests.Extensions;
+namespace Bifrost.Rag.Tests.Extensions;
 
 /// <summary>
 /// Unit tests for the <see cref="RagServiceExtensions"/> class.

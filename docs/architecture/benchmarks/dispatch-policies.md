@@ -158,7 +158,7 @@ BIFROST_BENCH_ROUNDS=19 taskset -c 0-15 dotnet run -c Release --project scripts/
 dotnet run -c Release --project scripts/benchmarks/DispatchPolicies -- 71 allocation.csv shallow 257
 dotnet run -c Release --project scripts/benchmarks/CancellationDrain -- 71 7 current --profile-gc
 
-# Set STRATEGOS_ALLOCATION_TEST_CONN to a fresh disposable PostgreSQL database.
+# Set BIFROST_ALLOCATION_TEST_CONN to a fresh disposable PostgreSQL database.
 # Preload pg_stat_statements, enable pg_stat_statements.track_planning, and create the extension.
 export BIFROST_PG_ROUND=1 BIFROST_PG_CLIENTS=4 BIFROST_PG_DISPATCH_CSV=pg.csv
 dotnet run -c Release --project tests/Bifrost.Durable.Tests -- \

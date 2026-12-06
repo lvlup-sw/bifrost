@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Linq;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Scalar domains supported by property predicates.</summary>
 public enum PredicateScalarKind

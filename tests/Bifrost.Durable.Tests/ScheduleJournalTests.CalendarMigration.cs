@@ -1,9 +1,9 @@
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -71,7 +71,7 @@ public sealed partial class ScheduleJournalTests
             if (portable && postgres)
             {
                 await using var old = source.CreateCommand("""
-                    UPDATE strategos_schedule.schedule
+                    UPDATE bifrost_schedule.schedule
                     SET body=jsonb_set(body,'{NextAt}',to_jsonb($1::text))
                     WHERE service=$2 AND tenant=$3 AND schedule_key=$4
                     """);

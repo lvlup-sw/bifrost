@@ -1,6 +1,6 @@
 using Npgsql;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>The scope independently authorized by the host for legacy Quartz maintenance.</summary>
 public sealed record LegacyQuartzMaintenanceScope(string SchedulerName, string Tenant, string Pool);
@@ -65,7 +65,7 @@ public sealed class LegacyQuartzBridgeMaintenance
         command.Parameters.AddWithValue(reason);
         try
         {
-            return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true;
+            return await command.ExecuteScalarAsync(cancellationToken) is true;
         }
         catch (PostgresException error) when (UnknownSchema(error))
         {
@@ -127,18 +127,18 @@ public sealed class LegacyQuartzBridgeMaintenance
         command.Parameters.AddWithValue(limit);
         try
         {
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             var markers = new List<LegacyQuartzCompactionMarker>(limit);
             bool known = false;
-            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            while (await reader.ReadAsync(cancellationToken))
             {
                 known = reader.GetBoolean(0);
-                if (!await reader.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false))
+                if (!await reader.IsDBNullAsync(1, cancellationToken))
                 {
                     markers.Add(new(reader.GetInt64(1), reader.GetString(2), reader.GetGuid(3),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false),
-                        await reader.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false) ? null : reader.GetGuid(5),
-                        await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken).ConfigureAwait(false)));
+                        await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
+                        await reader.IsDBNullAsync(5, cancellationToken) ? null : reader.GetGuid(5),
+                        await reader.GetFieldValueAsync<DateTimeOffset>(6, cancellationToken)));
                 }
             }
 

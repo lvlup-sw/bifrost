@@ -13,12 +13,12 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Runtime host fixture for the compensation behavioral proof (DR-3). Stands up a
@@ -58,7 +58,7 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
 
     /// <summary>
     /// Gets the shared step-identity probe. Instrumented workflow steps record the
-    /// <see cref="Strategos.Steps.StepContext.ExecutionId"/> triple they were handed
+    /// <see cref="Bifrost.Steps.StepContext.ExecutionId"/> triple they were handed
     /// so a test can assert the durable idempotency contract.
     /// </summary>
     public StepExecutionIdProbe ExecutionIds { get; } = new();
@@ -89,7 +89,7 @@ public sealed class CompensationHostFixture : IAsyncInitializer, IAsyncDisposabl
     // readiness check; under a last-write-wins Update the loser's status
     // is clobbered and the join never fires. This is the JSON-imported
     // fork rather than the C#-authored twin because the twin does not
-    // reach its terminal step (strategos#155).
+    // reach its terminal step (bifrost#155).
     //
     // Inverse-deadline fixture: its first occurrence authors a one-second
     // deadline through Compensate<T>(inverseAction, timeout) while its inverse

@@ -861,7 +861,7 @@ invariants:
       Boundary discipline between Exarchos and Basileus. AgentHost ↔ Sandbox
       calls must route through ControlPlane (Basileus INV-1). Cross-product
       coordination uses the Ontology MCP Server (intent_register) rather than
-      bespoke RPC. Strategos.Contracts via TypeSpec governs schema.
+      bespoke RPC. Bifrost.Contracts via TypeSpec governs schema.
     references:
       - src/verbs/gates/check-invariant-conformance.ts
       - lvlup-sw/docs:exarchos/docs/research/2026-05-14-semantic-merge-queue-audit.md

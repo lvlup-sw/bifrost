@@ -14,15 +14,15 @@ using Marten.Exceptions;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Agents.Abstractions;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.ErrorHandling;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Runtime host fixture for the EVENT-SOURCED audit-event behavioral proofs

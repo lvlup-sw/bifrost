@@ -1,6 +1,6 @@
-using Strategos.Steps.Declarations;
+using Bifrost.Steps.Declarations;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>Runtime migration of externally supplied conditions, sources and modifiers, outside generator analysis.</summary>
 public sealed class StepPlanConfigurationTests

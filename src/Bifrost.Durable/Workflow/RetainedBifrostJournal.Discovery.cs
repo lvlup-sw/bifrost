@@ -1,9 +1,9 @@
 using Bifrost.Contracts;
 using Npgsql;
 using NpgsqlTypes;
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public sealed partial class RetainedBifrostJournal
 {
@@ -22,7 +22,7 @@ public sealed partial class RetainedBifrostJournal
 
         if (filter.SourceSchema != this.schema || principal.TenantId != filter.Tenant ||
             (after is not null && (after.Principal != principal || after.Filter != filter)) ||
-            !await this.access.AllowsDiscoveryAsync(principal, filter, cancellationToken).ConfigureAwait(false))
+            !await this.access.AllowsDiscoveryAsync(principal, filter, cancellationToken))
         {
             return null;
         }
@@ -50,8 +50,8 @@ public sealed partial class RetainedBifrostJournal
         query.Parameters.AddWithValue(filter.AcceptedFrom.UtcTicks % TimeSpan.TicksPerMicrosecond == 0);
         query.Parameters.AddWithValue(filter.AcceptedBefore.UtcTicks % TimeSpan.TicksPerMicrosecond != 0);
         var items = new List<ArchivedWorkSummaryV1>();
-        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             if (items.Count == filter.Limit)
             {
@@ -59,7 +59,7 @@ public sealed partial class RetainedBifrostJournal
                 return new([.. items], new(principal, filter, last.AcceptedAt, Guid.ParseExact(last.WorkId, "D")));
             }
 
-            items.Add(new(reader.GetGuid(0).ToString("D"), await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken).ConfigureAwait(false),
+            items.Add(new(reader.GetGuid(0).ToString("D"), await reader.GetFieldValueAsync<DateTimeOffset>(1, cancellationToken),
                 reader.GetInt32(2), reader.GetInt32(3), reader.GetInt64(4), Text(reader, 5)));
         }
 

@@ -1,10 +1,10 @@
 using System.Text.Json;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 public class OntologyValidateRegistrationTests
 {

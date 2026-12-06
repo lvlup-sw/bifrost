@@ -8,9 +8,9 @@ using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 /// <summary>
 /// Decides what a contract can say across an assembly boundary, and rebuilds the

@@ -3,9 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Npgsql;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests;
+namespace Bifrost.Ontology.Npgsql.Tests;
 
 public class PgVectorServiceCollectionExtensionsTests
 {

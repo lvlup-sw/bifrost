@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 internal static class LegacyQuartzBridgeSchema
 {

@@ -9,7 +9,7 @@ using System.Globalization;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.StateReduction;
+namespace Bifrost.Benchmarks.Subsystems.StateReduction;
 
 /// <summary>
 /// Multi-step state replay and parallel fork fan-in benchmarks for <c>StateReducerEmitter</c>.

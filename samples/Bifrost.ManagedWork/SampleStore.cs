@@ -1,7 +1,7 @@
 using Microsoft.Agents.AI;
 using Microsoft.EntityFrameworkCore;
 
-namespace Strategos.ManagedWork;
+namespace Bifrost.ManagedWork;
 
 public sealed record Document(string OperationId, string Text);
 

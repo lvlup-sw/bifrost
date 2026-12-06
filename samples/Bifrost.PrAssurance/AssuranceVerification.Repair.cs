@@ -1,11 +1,11 @@
 using System.Text.Json;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static partial class AssuranceVerification
 {

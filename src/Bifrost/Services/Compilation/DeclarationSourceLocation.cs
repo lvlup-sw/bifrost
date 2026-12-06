@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 /// <summary>A safe declaration location for diagnostics. C# paths use a basename, and JSON locations use RFC 6901 pointers.</summary>

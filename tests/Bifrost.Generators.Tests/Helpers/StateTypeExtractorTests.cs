@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
+using Bifrost.Generators.Helpers;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="StateTypeExtractor"/>.
@@ -163,7 +163,7 @@ public class StateTypeExtractorTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             new[] { syntaxTree },
             new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) },
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

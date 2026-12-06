@@ -1,13 +1,13 @@
 using System.Collections.Frozen;
 using System.Text;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Database-wide start rate and live operations for one named resource in a dispatcher document store.</summary>
 public sealed record DurableDependencyQuota(int MaximumConcurrent, int Burst, decimal StartsPerSecond)

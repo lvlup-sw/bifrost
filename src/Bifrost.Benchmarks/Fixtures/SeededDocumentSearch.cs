@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Benchmarks.Fixtures;
+namespace Bifrost.Benchmarks.Fixtures;
 
 internal sealed class SeededDocumentSearch
 {

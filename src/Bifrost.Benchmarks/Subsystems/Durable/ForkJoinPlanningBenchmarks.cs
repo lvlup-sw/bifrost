@@ -14,11 +14,11 @@ using System.Text.Json;
 
 using BenchmarkDotNet.Attributes;
 
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Benchmarks.Subsystems.Durable;
+namespace Bifrost.Benchmarks.Subsystems.Durable;
 
 /// <summary>
 /// Benchmarks structured fork plan resolution, multi-arm fan-out cursor and intent preparation,
@@ -135,14 +135,14 @@ public class ForkJoinPlanningBenchmarks
     internal static Assembly LoadDurableAssembly()
     {
         var loaded = AppDomain.CurrentDomain.GetAssemblies()
-            .FirstOrDefault(a => string.Equals(a.GetName().Name, "Strategos.Durable", StringComparison.Ordinal));
+            .FirstOrDefault(a => string.Equals(a.GetName().Name, "Bifrost.Durable", StringComparison.Ordinal));
         if (loaded is not null)
         {
             return loaded;
         }
 
         string baseDir = AppContext.BaseDirectory;
-        string localCandidate = Path.Combine(baseDir, "Strategos.Durable.dll");
+        string localCandidate = Path.Combine(baseDir, "Bifrost.Durable.dll");
         if (File.Exists(localCandidate))
         {
             return AssemblyLoadContext.Default.LoadFromAssemblyPath(localCandidate);
@@ -158,7 +158,7 @@ public class ForkJoinPlanningBenchmarks
 
             if (directory is not null)
             {
-                string releaseDll = Path.Combine(directory.FullName, "src", "Bifrost.Durable", "bin", "Release", "net10.0", "Strategos.Durable.dll");
+                string releaseDll = Path.Combine(directory.FullName, "src", "Bifrost.Durable", "bin", "Release", "net10.0", "Bifrost.Durable.dll");
                 string durableBinDir = Path.GetDirectoryName(releaseDll)!;
                 if (File.Exists(releaseDll))
                 {
@@ -201,7 +201,7 @@ public class ForkJoinPlanningBenchmarks
             }
         }
 
-        throw new FileNotFoundException("Could not locate compiled Strategos.Durable.dll in Release output.");
+        throw new FileNotFoundException("Could not locate compiled Bifrost.Durable.dll in Release output.");
     }
 
     private static Func<Task> BuildImmediateForkInvoker(
@@ -232,7 +232,7 @@ public class ForkJoinPlanningBenchmarks
         };
         var inputs = new WorkflowActivationInputs(CapturedAt, "{}");
 
-        var coordinatorType = durableAssembly.GetType("Strategos.Durable.Workflow.DurableCoordinator", throwOnError: true)!;
+        var coordinatorType = durableAssembly.GetType("Bifrost.Durable.Workflow.DurableCoordinator", throwOnError: true)!;
         var ctor = coordinatorType.GetConstructors(BindingFlags.Public | BindingFlags.Instance).Single();
         object coordinator = ctor.Invoke([null, null, catalog, null, null]);
 
@@ -258,7 +258,7 @@ public class ForkJoinPlanningBenchmarks
             Expression.Constant(CancellationToken.None));
         var enterDelegate = Expression.Lambda<Func<Task>>(Expression.Convert(enterCall, typeof(Task))).Compile();
 
-        var armStateType = durableAssembly.GetType("Strategos.Durable.Workflow.WorkflowForkArmState", throwOnError: true)!;
+        var armStateType = durableAssembly.GetType("Bifrost.Durable.Workflow.WorkflowForkArmState", throwOnError: true)!;
         var armStateCtor = armStateType.GetConstructors().Single();
         var createImmutableBuilder = typeof(ImmutableArray)
             .GetMethods(BindingFlags.Public | BindingFlags.Static)
@@ -282,7 +282,7 @@ public class ForkJoinPlanningBenchmarks
         }
 
         object immutableArms = builder.GetType().GetMethod("ToImmutable")!.Invoke(builder, null)!;
-        var forkDocType = durableAssembly.GetType("Strategos.Durable.Workflow.WorkflowForkDocument", throwOnError: true)!;
+        var forkDocType = durableAssembly.GetType("Bifrost.Durable.Workflow.WorkflowForkDocument", throwOnError: true)!;
         var forkDocCtor = forkDocType.GetConstructors().Single();
         object forkDoc = forkDocCtor.Invoke([FixedForkId, run, "split", "join", seed, immutableArms, false]);
 

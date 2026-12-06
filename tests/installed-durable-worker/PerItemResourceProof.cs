@@ -2,8 +2,8 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
 
 internal static class PerItemResourceProof
 {
@@ -19,7 +19,7 @@ internal static class PerItemResourceProof
         var original = Bind(input => input switch { 6000 or 6001 => first, 6002 => second, 6004 => null, _ => "unregistered" });
         var changed = Bind(_ => second);
         using var producer = build(original, false);
-        await producer.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await producer.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await producer.StartAsync(ct);
         await using var actor = producer.Services.CreateAsyncScope();
         var client = actor.ServiceProvider.GetRequiredService<IJobClient>();
@@ -30,7 +30,7 @@ internal static class PerItemResourceProof
             while ((await client.GetStatusAsync(job, id, ct))?.State != JobStateV1.Succeeded) await Task.Delay(40, ct);
         }
 
-        await producer.Services.ChangeStrategosDependencyQuotaAsync(first, quota, quota, ct);
+        await producer.Services.ChangeBifrostDependencyQuotaAsync(first, quota, quota, ct);
         if (await client.StartJobAsync(job, 6003, "resource-6003", ct) is not JobStartResult.Rejected { Reason: JobStartFailure.InvalidRequest })
             throw new InvalidOperationException("An unenrolled per-item key obtained an admission.");
         var held = await Submit(client, 6000);
@@ -65,7 +65,7 @@ internal static class PerItemResourceProof
                 AND bool_and(convert_to(v.data->'Route'->>'Dependency','UTF8') IS NOT DISTINCT FROM
                     convert_to(CASE i.work_id WHEN $3 THEN $1 WHEN $4 THEN $1 WHEN $5 THEN $2 END,'UTF8'))
                 AND bool_and((l.data->>'DependencyKey') IS NOT DISTINCT FROM (v.data->'Route'->>'Dependency'))
-                FROM strategos_allocation.intent i JOIN {pool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
+                FROM bifrost_allocation.intent i JOIN {pool}doc.mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
                 JOIN {pool}doc.mt_doc_workflowsupervisorlaunch l ON (l.data->>'WorkId')::uuid=i.work_id WHERE i.pool=$6)
             """, read);
         foreach (var value in new object[]{first, second, held, waiting, independent, pool}) check.Parameters.AddWithValue(value);

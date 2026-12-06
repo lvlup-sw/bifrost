@@ -1,6 +1,6 @@
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 /// <summary>One stable occurrence and item in the original dispatch visit.</summary>
 /// <remarks>Worker effects retain one original case owner per tenant for each distinct occurrence and item.</remarks>

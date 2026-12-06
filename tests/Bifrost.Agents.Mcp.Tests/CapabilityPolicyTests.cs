@@ -9,7 +9,7 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-namespace Strategos.Agents.Mcp.Tests;
+namespace Bifrost.Agents.Mcp.Tests;
 
 public sealed class CapabilityPolicyTests
 {

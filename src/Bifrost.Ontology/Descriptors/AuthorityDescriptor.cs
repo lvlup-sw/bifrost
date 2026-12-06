@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// A named authority literal positioned on every axis of its domain's authority lattice.

@@ -694,7 +694,7 @@ builder.Services.AddMarten(opts =>
 .IntegrateWithWolverine();
 
 // Register workflow
-builder.Services.AddStrategos()
+builder.Services.AddBifrost()
     .AddWorkflow<ContentPipelineWorkflow>();
 
 // Configure Thompson Sampling

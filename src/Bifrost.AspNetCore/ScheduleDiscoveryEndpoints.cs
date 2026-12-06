@@ -4,8 +4,8 @@ using Bifrost.Contracts;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
 
 namespace Bifrost.AspNetCore;
 
@@ -28,7 +28,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 16 * 1024, ct).ConfigureAwait(false);
+        var bytes = await ReadRequestAsync(context.Request, 16 * 1024, ct);
         if (bytes is null)
         {
             context.Response.StatusCode = 413;
@@ -50,8 +50,8 @@ public static partial class JobHttpEndpoints
         var access = context.RequestServices.GetRequiredService<IScheduleOperatorAccess>();
         ValueTask<bool> CanRead(string key) => access.AllowsAsync(actor, new ScheduleScope(query.Service, actor.TenantId, key),
             new ScheduleOperatorRequestV1(1, query.Service, actor.TenantId, key, ScheduleOperatorActionV1.State), ct);
-        if (actor.TenantId != query.Tenant || !(query.Name is { } name ? await CanRead(name).ConfigureAwait(false) :
-            await access.AllowsListingAsync(actor, query.Service, actor.TenantId, ct).ConfigureAwait(false)))
+        if (actor.TenantId != query.Tenant || !(query.Name is { } name ? await CanRead(name) :
+            await access.AllowsListingAsync(actor, query.Service, actor.TenantId, ct)))
         {
             context.Response.StatusCode = 404;
             return;
@@ -77,7 +77,7 @@ public static partial class JobHttpEndpoints
         string? continuation = null;
         if (query.Name is not null)
         {
-            visible.AddRange(await store.DiscoverAsync(query.Service, query.Tenant, query.Name, null, 1, ct).ConfigureAwait(false));
+            visible.AddRange(await store.DiscoverAsync(query.Service, query.Tenant, query.Name, null, 1, ct));
         }
         else
         {
@@ -86,11 +86,11 @@ public static partial class JobHttpEndpoints
             long used = 0;
             while (continuation is null)
             {
-                var rows = await store.DiscoverAsync(query.Service, query.Tenant, null, after, batch, ct).ConfigureAwait(false);
+                var rows = await store.DiscoverAsync(query.Service, query.Tenant, null, after, batch, ct);
                 foreach (var row in rows)
                 {
                     after = row.Name;
-                    if (!await CanRead(row.Name).ConfigureAwait(false)) continue;
+                    if (!await CanRead(row.Name)) continue;
                     int size = WireJson.Serialize(row).Length + 1;
                     if (visible.Count == limit || (visible.Count != 0 && used + size > descriptorBudget))
                     {
@@ -107,6 +107,6 @@ public static partial class JobHttpEndpoints
         }
 
         var page = new ScheduleDiscoveryPageV1(1, query.Service, query.Tenant, visible.ToArray(), continuation);
-        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(page), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, 200, WireJson.Serialize(page), ct);
     }
 }

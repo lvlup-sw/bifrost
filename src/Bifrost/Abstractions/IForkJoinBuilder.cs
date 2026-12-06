@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Intermediate builder for completing a fork with a join step.

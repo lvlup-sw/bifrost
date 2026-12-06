@@ -1,8 +1,8 @@
 using System.Text;
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Binds a pool's declared fairness projection to a typed function in the local dispatcher.</summary>
 public sealed class LocalFairnessBinding

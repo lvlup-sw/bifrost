@@ -2,15 +2,15 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-using Strategos.Agents.Workers;
-using Strategos.Builders;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Agents.Workers;
+using Bifrost.Builders;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 public sealed partial class ProviderBoundDispatchTests
 {

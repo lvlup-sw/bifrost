@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Selection;
+namespace Bifrost.Selection;
 
 /// <summary>
 /// Classifies task descriptions into <see cref="TaskCategory"/> categories

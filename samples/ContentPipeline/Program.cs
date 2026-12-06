@@ -13,12 +13,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Abstractions;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Routes;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
+using Bifrost.Steps;
 
 // Create initial state
 //
@@ -70,8 +70,8 @@ var unpublishJob = Bind(ContentCatalog.Unpublish, new UnpublishContent(publishin
 
 var builder = Host.CreateApplicationBuilder();
 builder.Logging.SetMinimumLevel(LogLevel.Warning);
-builder.Services.AddStrategosHostProfile(HostProfile.Development);
-builder.Services.AddStrategosLocalExecution(compiled, bindings.Build(), new Dictionary<string, LocalPoolLimits>
+builder.Services.AddBifrostHostProfile(HostProfile.Development);
+builder.Services.AddBifrostLocalExecution(compiled, bindings.Build(), new Dictionary<string, LocalPoolLimits>
 {
     [ContentCatalog.Editorial.Key] = new(16, 16, 1, TimeSpan.Zero),
 });

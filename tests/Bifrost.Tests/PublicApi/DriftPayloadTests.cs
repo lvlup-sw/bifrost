@@ -6,9 +6,9 @@
 
 using System.Diagnostics;
 
-using Strategos.Tests.FixtureExport;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// #51 builder API-stability gate (PR-B), task T13. The cross-repo auto-issue
@@ -16,7 +16,7 @@ namespace Strategos.Tests.PublicApi;
 /// invocation when the shipped builder baseline diverges from the previous tag.
 /// This suite tests the payload-builder script (<c>build-drift-issue.sh</c>) in
 /// isolation: given a baseline diff it must emit a command targeting
-/// <c>--repo lvlup-sw/exarchos --label cross-product:strategos</c> with a diff
+/// <c>--repo lvlup-sw/exarchos --label cross-product:bifrost</c> with a diff
 /// link in the body — independent of any live token (the script prints the
 /// command in <c>--dry-run</c> mode rather than executing it).
 /// </summary>
@@ -71,7 +71,7 @@ public sealed class DriftPayloadTests
         await Assert.That(exit).IsEqualTo(0);
         await Assert.That(stdout).Contains("gh issue create");
         await Assert.That(stdout).Contains("--repo lvlup-sw/exarchos");
-        await Assert.That(stdout).Contains("--label cross-product:strategos");
+        await Assert.That(stdout).Contains("--label cross-product:bifrost");
         await Assert.That(stdout)
             .Contains("https://github.com/lvlup-sw/bifrost/compare/v2.7.0...abc1234");
     }

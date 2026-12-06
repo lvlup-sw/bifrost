@@ -8,13 +8,13 @@ using System.Globalization;
 
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Models;
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Generators.Analyzers;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Models;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Generators.Analyzers;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 /// <summary>Proves compilation-local workflow action refinements.</summary>
 internal static class WorkflowBindingProofAnalyzer

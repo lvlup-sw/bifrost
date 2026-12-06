@@ -6,14 +6,14 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.Selection;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.ThompsonSampling;
+namespace Bifrost.Benchmarks.Subsystems.ThompsonSampling;
 
 /// <summary>
 /// Benchmarks focusing on allocation behavior for <see cref="IBeliefStore"/> hot paths.

@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>
 /// Immutable state for the validation-guard behavioral fixture (#143, G-6 6.1
@@ -121,7 +121,7 @@ public sealed class ValidationNeverReachedStep(WorkflowInvocationLog log) : IWor
 
 /// <summary>
 /// The validation-proof fixture workflow definition. The
-/// <see cref="WorkflowAttribute"/> drives the Strategos source generator to emit,
+/// <see cref="WorkflowAttribute"/> drives the Bifrost source generator to emit,
 /// at build time, the Wolverine saga (<c>ValidationProofSaga</c>), the yield-based
 /// Guard-Then-Dispatch start handler for <see cref="ValidationGuardedStep"/> lowered
 /// from <c>.ValidateState(...)</c>, the <c>ValidationProofValidationFailed</c> event,

@@ -3,7 +3,7 @@ import "./Enums.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 // ─── Ontological-record layers (ADR §2.5) ────────────────────────────────────
 //

@@ -1,7 +1,7 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed class AssuranceOntology : DomainOntology
 {

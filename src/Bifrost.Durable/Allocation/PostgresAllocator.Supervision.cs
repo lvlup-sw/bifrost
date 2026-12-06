@@ -1,8 +1,8 @@
 using Npgsql;
 
-using Strategos.Execution.Continuation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 internal sealed record SupervisionCandidate(DispatchAddress Address, Guid WorkId, string Pool);
 
@@ -13,8 +13,8 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             SELECT i.tenant, i.scope, i.generation, i.invocation_id, i.work_id, i.pool
-            FROM strategos_allocation.intent AS i
-            JOIN strategos_allocation.generation AS g USING (tenant, scope, generation)
+            FROM bifrost_allocation.intent AS i
+            JOIN bifrost_allocation.generation AS g USING (tenant, scope, generation)
             WHERE i.pool = ANY($1) AND i.work_id > $2 AND i.outcome_kind IS NULL
                 AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= clock_timestamp())
                     AND (i.external_recheck_at IS NULL OR i.external_recheck_at <= clock_timestamp())
@@ -22,9 +22,9 @@ public sealed partial class PostgresAllocator
             ORDER BY i.work_id
             LIMIT $3
             """, pools.ToArray(), after, limit);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var candidates = new List<SupervisionCandidate>();
-        while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await rows.ReadAsync(cancellationToken))
         {
             candidates.Add(new(new(rows.GetString(0), rows.GetString(1), rows.GetInt64(2), rows.GetGuid(3)), rows.GetGuid(4), rows.GetString(5)));
         }
@@ -36,25 +36,25 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string tenant, Guid workId, Guid leaseId, DateTimeOffset recheckAt, CancellationToken ct)
     {
         await using var command = Command(transaction, """
-            UPDATE strategos_allocation.intent
+            UPDATE bifrost_allocation.intent
             SET external_recheck_at = $4, lease_id = NULL, lease_expires_at = NULL
             WHERE tenant = $1 AND work_id = $2 AND lease_id = $3 AND lease_expires_at > clock_timestamp()
                 AND outcome_kind IS NULL
             """, tenant, workId, leaseId, recheckAt.ToUniversalTime());
-        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+        return await command.ExecuteNonQueryAsync(ct) == 1;
     }
 
     internal static async Task<DateTimeOffset?> RenewSupervisedLeaseAsync(
         NpgsqlTransaction transaction, DispatchAddress address, Guid workId, Guid leaseId,
         TimeSpan? duration, CancellationToken cancellationToken)
     {
-        var generation = await LockGenerationAsync(transaction, address.Tenant, address.Scope, cancellationToken).ConfigureAwait(false);
+        var generation = await LockGenerationAsync(transaction, address.Tenant, address.Scope, cancellationToken);
         if (generation != address.Generation)
         {
             return null;
         }
 
-        return await RenewLockedSupervisedLeaseAsync(transaction, address, workId, leaseId, duration, cancellationToken).ConfigureAwait(false);
+        return await RenewLockedSupervisedLeaseAsync(transaction, address, workId, leaseId, duration, cancellationToken);
     }
 
     // The caller holds LockGenerationAsync for the matching address generation.
@@ -64,13 +64,13 @@ public sealed partial class PostgresAllocator
     {
         await using var command = Command(transaction, """
             WITH timing AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            UPDATE strategos_allocation.intent AS i
+            UPDATE bifrost_allocation.intent AS i
             SET lease_expires_at = GREATEST(i.lease_expires_at, timing.now + $7)
             FROM timing
             WHERE i.tenant = $1 AND i.scope = $2 AND i.generation = $3 AND i.invocation_id = $4
                 AND i.work_id = $5 AND i.lease_id = $6 AND i.lease_expires_at > timing.now AND i.outcome_kind IS NULL
             RETURNING timing.now
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, workId, leaseId, duration ?? TimeSpan.Zero);
-        return await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is DateTime now ? AsUtc(now) : null;
+        return await command.ExecuteScalarAsync(cancellationToken) is DateTime now ? AsUtc(now) : null;
     }
 }

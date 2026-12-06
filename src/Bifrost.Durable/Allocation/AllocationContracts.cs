@@ -1,6 +1,6 @@
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>An immutable dispatch request.</summary>
 /// <param name="Tenant">Authorized tenant.</param>

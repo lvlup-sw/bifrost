@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Integration tests (DR-6, CodeRabbit / epic #135 F3 + F5) proving that a
@@ -21,7 +21,7 @@ namespace Strategos.Generators.Tests.Emitters;
 ///     <c>ContextAssemblerEmitter</c> emits its <c>{Step}ContextAssembler</c>.
 ///   </description></item>
 ///   <item><description>
-///     F3: the DI registration in <see cref="Strategos.Generators.Emitters.ExtensionsEmitter"/>
+///     F3: the DI registration in <see cref="Bifrost.Generators.Emitters.ExtensionsEmitter"/>
 ///     registers the handler step's <c>{Step}ContextAssembler</c> so the worker
 ///     handler's constructor dependency resolves at runtime.
 ///   </description></item>
@@ -32,7 +32,7 @@ namespace Strategos.Generators.Tests.Emitters;
 /// <remarks>
 /// Context assembly is ontology-wired (INV-2): the retrieval source emits a
 /// <c>SimilarityExpression</c> executed through <c>IObjectSetProvider</c>; no
-/// <c>Strategos.Rag</c> type is introduced.
+/// <c>Bifrost.Rag</c> type is introduced.
 /// </remarks>
 [Property("Category", "Integration")]
 public class ContextOnHandlerStepsTests
@@ -43,11 +43,11 @@ public class ContextOnHandlerStepsTests
     /// generator to lower a <c>LogFailureContextAssembler</c> and register it.
     /// </summary>
     private const string FailureHandlerContextSource = @"
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 namespace TestApp;
 
@@ -112,11 +112,11 @@ public static partial class OrderFlowWorkflow
     /// <c>HumanReviewContextAssembler</c> and register it.
     /// </summary>
     private const string LowConfidenceHandlerContextSource = @"
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 namespace TestApp;
 
@@ -181,11 +181,11 @@ public static partial class ClassifyFlowWorkflow
     /// AND DI-registered.
     /// </summary>
     private const string BranchCaseContextSource = @"
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 namespace TestApp;
 
@@ -274,7 +274,7 @@ public static partial class BranchFlowWorkflow
         await Assert.That(assemblerSource).IsNotNull().And.IsNotEmpty();
         await Assert.That(assemblerSource).Contains("LogFailureContextAssembler");
         await Assert.That(assemblerSource).Contains("IObjectSetProvider");
-        await Assert.That(assemblerSource).DoesNotContain("Strategos.Rag");
+        await Assert.That(assemblerSource).DoesNotContain("Bifrost.Rag");
 
         await Assert.That(handlersSource).Contains("LogFailureContextAssembler");
         await Assert.That(handlersSource).Contains("AssembleAsync");

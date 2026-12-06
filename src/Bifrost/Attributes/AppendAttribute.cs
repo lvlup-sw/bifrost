@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Attributes;
+namespace Bifrost.Attributes;
 
 /// <summary>
 /// Marks a collection property for append semantics in state reduction.

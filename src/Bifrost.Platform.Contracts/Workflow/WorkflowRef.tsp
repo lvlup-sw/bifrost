@@ -2,7 +2,7 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * A reference to a workflow journey (#66) — the language-neutral wire contract

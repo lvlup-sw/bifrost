@@ -3,12 +3,12 @@ using Bifrost.Client;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -32,7 +32,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var db = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
         var registrations = new ServiceCollection();
         var callback = new DiscoveryCadence();
-        registrations.AddStrategosScheduleCadence(_ => callback);
+        registrations.AddBifrostScheduleCadence(_ => callback);
         using var services = registrations.BuildServiceProvider();
         var cadences = services.GetRequiredService<WorkflowScheduleCadences>();
         var limits = new WorkflowScheduleLimits { SchedulesPerService = 100, SchedulesPerTenant = 99 };
@@ -139,7 +139,7 @@ public sealed partial class WorkflowCoordinatorTests
         if (durable)
         {
             var healthyBindings = new ServiceCollection();
-            healthyBindings.AddStrategosScheduleCadence(_ => new DiscoveryCadence());
+            healthyBindings.AddBifrostScheduleCadence(_ => new DiscoveryCadence());
             using var peerServices = healthyBindings.BuildServiceProvider();
             var peer = new PostgresWorkflowScheduleJournal(db, null, null, null, limits,
                 peerServices.GetRequiredService<WorkflowScheduleCadences>());

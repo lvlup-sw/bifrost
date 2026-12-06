@@ -1,5 +1,5 @@
 ---
-# Strategos architectural invariants — user tier, schema-version 3.
+# Bifrost architectural invariants — user tier, schema-version 3.
 #
 # This is the machine-readable twin of docs/architecture/invariants/U-*.md. The
 # prose files carry the acceptance questions, repo-grounded checks, severity
@@ -30,7 +30,7 @@ invariants:
       - samples/**
     summary: >
       Workflows lower into Wolverine sagas and Marten event/document storage
-      through Strategos.Generators only. Sagas are emitted by SagaEmitter, never
+      through Bifrost.Generators only. Sagas are emitted by SagaEmitter, never
       hand-written; no project outside the generator takes a direct Wolverine or
       Marten reference; no workflow runtime state lives outside Marten.
     references:
@@ -46,7 +46,7 @@ invariants:
         Does the diff introduce runtime state outside Marten document or event
         storage, declare a class deriving from Wolverine's Saga anywhere except
         SagaEmitter's emitted output, add a direct Wolverine.* or Marten.*
-        PackageReference to a non-generator Strategos project, or add a
+        PackageReference to a non-generator Bifrost project, or add a
         PersistenceMode that bypasses SagaEmitter/ExtensionsEmitter with a
         parallel runtime? Cite the offending file + line.
 
@@ -73,9 +73,9 @@ invariants:
       mode: audit
       audit-prompt: >
         Does the diff add a Wolverine or Marten PackageReference or using
-        directive to any Strategos.Ontology* project, add an IIncrementalGenerator
+        directive to any Bifrost.Ontology* project, add an IIncrementalGenerator
         or ISourceGenerator (or a [Generator] class) under
-        Strategos.Ontology.Generators, or couple the ontology back into the
+        Bifrost.Ontology.Generators, or couple the ontology back into the
         workflow runtime instead of the workflow surface consuming the ontology?
         Cite the offending file + line.
 

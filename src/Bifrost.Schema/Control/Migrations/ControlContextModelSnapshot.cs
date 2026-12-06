@@ -87,9 +87,9 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasKey("Installation", "EffectId", "SendRevision")
                         .HasName("effect_send_pkey");
 
-                    b.HasIndex(new[] { "Installation", "Tenant", "Scope", "Epoch" }, "ix_strategos_recovery_effect_send_scope");
+                    b.HasIndex(new[] { "Installation", "Tenant", "Scope", "Epoch" }, "ix_bifrost_recovery_effect_send_scope");
 
-                    b.ToTable("effect_send", "strategos_recovery_control", t =>
+                    b.ToTable("effect_send", "bifrost_recovery_control", t =>
                         {
                             t.HasCheckConstraint("effect_send_send_revision_check", "(send_revision > 0)");
                         });
@@ -131,7 +131,7 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasIndex(new[] { "Installation", "EvidenceId" }, "fence_installation_evidence_id_key")
                         .IsUnique();
 
-                    b.ToTable("fence", "strategos_recovery_control");
+                    b.ToTable("fence", "bifrost_recovery_control");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Control.Installation", b =>
@@ -156,7 +156,7 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasKey("Installation1")
                         .HasName("installation_pkey");
 
-                    b.ToTable("installation", "strategos_recovery_control", t =>
+                    b.ToTable("installation", "bifrost_recovery_control", t =>
                         {
                             t.HasCheckConstraint("installation_epoch_check", "(epoch > 0)");
 
@@ -216,13 +216,13 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasKey("Id")
                         .HasName("permit_pkey");
 
-                    b.HasIndex(new[] { "Installation", "Tenant", "Scope", "Epoch" }, "ix_strategos_recovery_rewind")
+                    b.HasIndex(new[] { "Installation", "Tenant", "Scope", "Epoch" }, "ix_bifrost_recovery_rewind")
                         .HasFilter("(disposition = ANY (ARRAY[0, 1, 3]))");
 
-                    b.HasIndex(new[] { "Installation", "Epoch", "Disposition" }, "ix_strategos_recovery_unsettled")
+                    b.HasIndex(new[] { "Installation", "Epoch", "Disposition" }, "ix_bifrost_recovery_unsettled")
                         .HasFilter("(disposition = ANY (ARRAY[0, 3]))");
 
-                    b.ToTable("permit", "strategos_recovery_control", t =>
+                    b.ToTable("permit", "bifrost_recovery_control", t =>
                         {
                             t.HasCheckConstraint("permit_check", "((tenant IS NULL) = (scope IS NULL))");
 
@@ -271,7 +271,7 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasKey("Installation", "Epoch", "Tenant", "Scope1")
                         .HasName("scope_pkey");
 
-                    b.ToTable("scope", "strategos_recovery_control");
+                    b.ToTable("scope", "bifrost_recovery_control");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Control.ScopeObservation", b =>
@@ -304,7 +304,7 @@ namespace Bifrost.Schema.Control.Migrations
                     b.HasKey("Installation", "Epoch", "Tenant", "Scope", "EvidenceId")
                         .HasName("scope_observation_pkey");
 
-                    b.ToTable("scope_observation", "strategos_recovery_control");
+                    b.ToTable("scope_observation", "bifrost_recovery_control");
                 });
 
             modelBuilder.Entity("QuartzLogin", b =>
@@ -331,7 +331,7 @@ namespace Bifrost.Schema.Control.Migrations
                         .IsUnique()
                         .HasDatabaseName("quartz_login_login_oid_key");
 
-                    b.ToTable("quartz_login", "strategos_recovery_control");
+                    b.ToTable("quartz_login", "bifrost_recovery_control");
                 });
 
             modelBuilder.Entity("Bifrost.Schema.Control.EffectSend", b =>

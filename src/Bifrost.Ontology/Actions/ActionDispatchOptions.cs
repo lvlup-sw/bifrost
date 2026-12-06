@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>
 /// Options controlling action dispatch behavior. Every hard precondition is

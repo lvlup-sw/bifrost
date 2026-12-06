@@ -2,7 +2,7 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * AGWF — the workflow source-generator diagnostic codes. **Single canonical

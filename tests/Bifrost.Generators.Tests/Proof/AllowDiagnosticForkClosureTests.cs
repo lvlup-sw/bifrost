@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// Pins the composition restriction that <c>AllowDiagnosticFork</c> now carries.
@@ -101,16 +101,16 @@ public sealed class AllowDiagnosticForkClosureTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
-        using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+        using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
         namespace DiagnosticForkClosureProbe;
 

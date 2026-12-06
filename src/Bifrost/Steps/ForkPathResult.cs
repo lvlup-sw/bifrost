@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Steps;
+namespace Bifrost.Steps;
 
 /// <summary>
 /// Immutable result from a single fork path execution.

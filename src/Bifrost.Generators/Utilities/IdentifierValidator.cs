@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Utilities;
+namespace Bifrost.Generators.Utilities;
 
 /// <summary>
 /// Provides validation methods for C# identifiers and property paths used in code generation.

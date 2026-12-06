@@ -1,4 +1,4 @@
-# Strategos
+# Bifrost
 
 **A Design Document for Deterministic Agentic Workflow Orchestration**
 
@@ -32,7 +32,7 @@ Last Updated: 2025-12-26
 
 ## Executive Summary
 
-Strategos is a .NET library for building production-grade agentic workflows. It combines the ergonomics of modern agent frameworks with the reliability guarantees of enterprise workflow engines, while adding capabilities unique to AI-powered systems.
+Bifrost is a .NET library for building production-grade agentic workflows. It combines the ergonomics of modern agent frameworks with the reliability guarantees of enterprise workflow engines, while adding capabilities unique to AI-powered systems.
 
 ### Vision Statement
 
@@ -49,7 +49,7 @@ Current solutions force a choice between two unsatisfying options:
 
 ### Our Solution
 
-Strategos resolves this tension through a key insight: while agent outputs are probabilistic, the workflow itself can be deterministic if we treat each agent decision as an immutable event in an event-sourced system.
+Bifrost resolves this tension through a key insight: while agent outputs are probabilistic, the workflow itself can be deterministic if we treat each agent decision as an immutable event in an event-sourced system.
 
 The library provides:
 
@@ -875,7 +875,7 @@ Outer_Inner_Step       // Nested loop hierarchy preserved
 For each workflow, a source generator produces an enumeration of all possible phases:
 
 ```csharp
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public enum ProcessClaimPhase
 {
     NotStarted,
@@ -892,7 +892,7 @@ public enum ProcessClaimPhase
 This provides type-safe workflow position tracking and enables efficient queries.
 
 > **Coverage marking (#148).** Every generated type carries
-> `[GeneratedCode("LevelUp.Strategos", <version>)]`, and every generated
+> `[GeneratedCode("LevelUp.Bifrost", <version>)]`, and every generated
 > class/struct/record additionally carries `[ExcludeFromCodeCoverage]` (omitted from the
 > snippets in this document for brevity; the attribute is invalid on enum/interface/delegate,
 > which have no executable code to cover). These are applied **centrally** at the generator's
@@ -904,7 +904,7 @@ This provides type-safe workflow position tracking and enables efficient queries
 The generator produces a transition table for validation:
 
 ```csharp
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public static class ProcessClaimTransitions
 {
     public static readonly IReadOnlyDictionary<Phase, Phase[]>
@@ -961,7 +961,7 @@ The source generator produces the following artifacts (condensed for illustratio
 // 1. Phase Enumeration
 // ═══════════════════════════════════════════════════════════════════════
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public enum ProcessClaimPhase
 {
     NotStarted,
@@ -979,16 +979,16 @@ public enum ProcessClaimPhase
 // 2. Commands (Wolverine Messages)
 // ═══════════════════════════════════════════════════════════════════════
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public sealed record StartProcessClaimCommand(
     Guid WorkflowId,
     ClaimState InitialState);
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public sealed record ExecuteGatherContextCommand(
     [property: SagaIdentity] Guid WorkflowId);
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public sealed record ExecuteAssessClaimCommand(
     [property: SagaIdentity] Guid WorkflowId);
 
@@ -998,7 +998,7 @@ public sealed record ExecuteAssessClaimCommand(
 // 3. Saga Class
 // ═══════════════════════════════════════════════════════════════════════
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public partial class ProcessClaimSaga : Saga
 {
     [SagaIdentity]
@@ -1104,7 +1104,7 @@ public partial class ProcessClaimSaga : Saga
 // 4. Projection (Read Model)
 // ═══════════════════════════════════════════════════════════════════════
 
-[GeneratedCode("LevelUp.Strategos", "<version>")]
+[GeneratedCode("LevelUp.Bifrost", "<version>")]
 public class ProcessClaimProjection : SingleStreamProjection<ProcessClaimReadModel>
 {
     public ProcessClaimReadModel Create(ProcessClaimStarted evt) => new()
@@ -1201,7 +1201,7 @@ src/Bifrost.Generators/          (66 files, 60 types)
 
 ### Positioning
 
-Strategos occupies a unique position in the framework landscape:
+Bifrost occupies a unique position in the framework landscape:
 
 | Framework | Strengths | Gaps We Address |
 |-----------|-----------|-----------------|
@@ -1213,7 +1213,7 @@ Strategos occupies a unique position in the framework landscape:
 
 ### Unique Capabilities
 
-The following capabilities are unique to Strategos or rare among alternatives:
+The following capabilities are unique to Bifrost or rare among alternatives:
 
 - Confidence-based routing as a first-class DSL feature
 - Declarative context assembly with automatic capture
@@ -1225,7 +1225,7 @@ The following capabilities are unique to Strategos or rare among alternatives:
 
 ### Target Use Cases
 
-Strategos is ideal for:
+Bifrost is ideal for:
 
 - Production AI systems requiring reliability and auditability
 - Regulated industries needing complete decision trails
@@ -1341,7 +1341,7 @@ Managing workflow definition changes when instances are in flight: migration str
 
 ## Conclusion
 
-Strategos represents a synthesis of two previously separate domains: the ergonomics of modern agent frameworks and the reliability of enterprise workflow engines. By treating agent decisions as events in an event-sourced system, we achieve deterministic workflow behavior from probabilistic agent outputs.
+Bifrost represents a synthesis of two previously separate domains: the ergonomics of modern agent frameworks and the reliability of enterprise workflow engines. By treating agent decisions as events in an event-sourced system, we achieve deterministic workflow behavior from probabilistic agent outputs.
 
 The design prioritizes:
 

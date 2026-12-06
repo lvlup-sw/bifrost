@@ -8,9 +8,9 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Strategos.Contracts;
+using Bifrost.Contracts;
 
-namespace Strategos.Contracts.Tests.Gates;
+namespace Bifrost.Contracts.Tests.Gates;
 
 /// <summary>
 /// DR-1 (issue #150) — <c>GateClass</c>, the single typed gate identity shared
@@ -80,7 +80,7 @@ public sealed class GateClassSchemaTests
     // Deserialize snake_case wire string → member.
 
     /// <summary>
-    /// Reflects over the generated <c>Strategos.Contracts.Generated.GateClass</c>
+    /// Reflects over the generated <c>Bifrost.Contracts.Generated.GateClass</c>
     /// enum and asserts every member carries its snake_case
     /// <c>[JsonStringEnumMemberName]</c> and round-trips by VALUE (serialize →
     /// snake_case token, back → member) — the #98 emission path.
@@ -89,10 +89,10 @@ public sealed class GateClassSchemaTests
     public async Task GateClassEnum_CarriesSnakeCaseWireNames_AndRoundTripsByValue()
     {
         var enumType = typeof(ContractsMarker).Assembly
-            .GetType("Strategos.Contracts.Generated.GateClass");
+            .GetType("Bifrost.Contracts.Generated.GateClass");
 
         await Assert.That(enumType).IsNotNull()
-            .Because("the codegen must emit a Strategos.Contracts.Generated.GateClass enum.");
+            .Because("the codegen must emit a Bifrost.Contracts.Generated.GateClass enum.");
         await Assert.That(enumType!.IsEnum).IsTrue();
 
         var members = Enum.GetNames(enumType);

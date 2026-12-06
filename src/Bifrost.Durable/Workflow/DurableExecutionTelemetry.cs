@@ -1,9 +1,9 @@
 using System.Diagnostics.Metrics;
 
-using Strategos.Durable.Allocation;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 internal static class DurableExecutionTelemetry
 {
@@ -86,7 +86,7 @@ internal static class DurableExecutionTelemetry
     // An in-process measurement listener cannot change the committed receipt.
     internal static async Task<AdmissionResult> ObserveAdmissionAsync(Func<Task<AdmissionResult>> work)
     {
-        var result = await work().ConfigureAwait(false);
+        var result = await work();
         try
         {
             Admissions.Add(1, new KeyValuePair<string, object?>("outcome", result.Status.ToString()));
@@ -109,7 +109,7 @@ internal static class DurableExecutionTelemetry
     // Preserve the original committed outcome even if a listener fails.
     internal static async Task<OutcomeResult> ObserveOutcomeAsync(Func<Task<OutcomeResult>> work)
     {
-        var result = await work().ConfigureAwait(false);
+        var result = await work();
         if (result is { Status: OutcomeStatus.Applied, Receipt.Outcome.Kind: var kind })
         {
             try

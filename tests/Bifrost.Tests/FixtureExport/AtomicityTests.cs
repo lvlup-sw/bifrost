@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// T24 — fixture-export staging + recoverable publish. A failure part-way
@@ -47,7 +47,7 @@ public class AtomicityTests
     public async Task FixtureExport_SingleFailure_LeavesNoHalfWrittenArtifacts()
     {
         var destination = Path.Combine(
-            Path.GetTempPath(), "strategos-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
+            Path.GetTempPath(), "bifrost-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
         var parent = Path.GetDirectoryName(destination)!;
 
         try
@@ -133,7 +133,7 @@ public class AtomicityTests
     public async Task FixtureExport_PublishPhaseFailure_RecoversPriorExport()
     {
         var destination = Path.Combine(
-            Path.GetTempPath(), "strategos-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
+            Path.GetTempPath(), "bifrost-fixture-atomicity-" + Guid.NewGuid().ToString("N"));
         var parent = Path.GetDirectoryName(destination)!;
 
         try

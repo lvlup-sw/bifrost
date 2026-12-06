@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 /// <summary>
 /// Fluent builder for configuring ontology property descriptors.

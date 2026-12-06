@@ -4,7 +4,7 @@ import "../Ontology/ActionPredicates.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The lifecycle states of a design unit. A live unit is `approved`, `settled`

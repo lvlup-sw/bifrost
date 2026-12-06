@@ -1,12 +1,12 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.Extensions;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.Extensions;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Configuration;
+namespace Bifrost.Ontology.Configuration;
 
 /// <summary>
 /// Configuration options for registering ontology domains and providers.

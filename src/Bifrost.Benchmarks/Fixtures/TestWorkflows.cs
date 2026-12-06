@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Benchmarks.Fixtures;
+namespace Bifrost.Benchmarks.Fixtures;
 
 /// <summary>
 /// Provides test data generators for workflow-related benchmarks.

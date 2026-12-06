@@ -1109,7 +1109,7 @@ builder.Services.AddMarten(opts =>
 .IntegrateWithWolverine();
 
 // Register workflow
-builder.Services.AddStrategos()
+builder.Services.AddBifrost()
     .AddWorkflow<CodeReviewWorkflow>();
 
 // GitHub integration

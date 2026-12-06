@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Generator-internal, language-neutral identity of the ontology action performed
@@ -14,8 +14,8 @@ namespace Strategos.Generators.Models;
 /// </summary>
 /// <remarks>
 /// The source generator is an isolated netstandard2.0 analyzer and cannot reference
-/// the core Strategos assembly, so this is its name-only twin of
-/// <c>Strategos.Definitions.WorkflowActionReference</c>.
+/// the core Bifrost assembly, so this is its name-only twin of
+/// <c>Bifrost.Definitions.WorkflowActionReference</c>.
 /// </remarks>
 internal sealed record WorkflowActionReferenceModel
 {

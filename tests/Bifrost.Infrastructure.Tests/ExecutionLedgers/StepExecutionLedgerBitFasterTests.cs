@@ -4,14 +4,14 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Infrastructure.ExecutionLedgers;
+using Bifrost.Infrastructure.ExecutionLedgers;
 
 using MemoryPack;
 
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
-namespace Strategos.Infrastructure.Tests.ExecutionLedgers;
+namespace Bifrost.Infrastructure.Tests.ExecutionLedgers;
 
 /// <summary>
 /// Tests for BitFaster ConcurrentLru cache support in <see cref="InMemoryStepExecutionLedger"/>.

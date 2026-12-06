@@ -9,10 +9,10 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 namespace Bifrost.Transport.Tests;
 
@@ -42,14 +42,14 @@ public sealed class LocalPoolHealthTests
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(compiled, worker,
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(compiled, worker,
             new Dictionary<string, LocalPoolLimits>(StringComparer.Ordinal) { [pool] = new(20, 20, 1, TimeSpan.Zero) { Observation = new(1, 1, 1000) } });
         builder.Services.AddHealthChecks()
             .AddBifrostLocalWorkerHealth(pool, "workers")
             .AddBifrostLocalDeadLetterHealth(pool, "failures")
-            .AddStrategosLocalPoolHealth(pool, readiness)
-            .AddStrategosLocalPoolHealth("missing", unknown);
+            .AddBifrostLocalPoolHealth(pool, readiness)
+            .AddBifrostLocalPoolHealth("missing", unknown);
         await using var app = builder.Build();
         app.MapHealthChecks("/health/ready", new HealthCheckOptions { Predicate = registration => registration.Name == readiness });
         await app.StartAsync();
@@ -149,8 +149,8 @@ public sealed class LocalPoolHealthTests
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
             [pool] = new(8, 8, 3, TimeSpan.Zero)
             {

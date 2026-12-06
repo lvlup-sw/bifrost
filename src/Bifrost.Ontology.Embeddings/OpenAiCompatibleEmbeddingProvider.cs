@@ -2,9 +2,9 @@ using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
-using Strategos.Ontology.Embeddings;
+using Bifrost.Ontology.Embeddings;
 
-namespace Strategos.Ontology.Embeddings;
+namespace Bifrost.Ontology.Embeddings;
 
 /// <summary>
 /// An embedding provider that uses OpenAI-compatible HTTP APIs to generate text embeddings.

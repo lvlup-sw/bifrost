@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Sets process-local archive retention for one exact schedule scope.</summary>
 /// <param name="Scope">The local service, tenant and schedule selected by the host.</param>
@@ -17,7 +17,7 @@ public static class LocalScheduleRetentionRegistration
 {
     /// <summary>Archives bounded batches of confirmed deliveries from the local schedule journal.</summary>
     /// <remarks>The immutable archive retains the original receipt and replay marker for the life of the process.</remarks>
-    public static IServiceCollection AddStrategosLocalScheduleRetention(this IServiceCollection services,
+    public static IServiceCollection AddBifrostLocalScheduleRetention(this IServiceCollection services,
         IEnumerable<LocalScheduleRetentionPolicy> policies, TimeSpan sweepInterval, int batchSize = 32)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -66,7 +66,7 @@ public static class LocalScheduleRetentionRegistration
                     journal.SweepRetention(policy, settings.BatchSize, stoppingToken);
                 }
             }
-            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+            while (await timer.WaitForNextTickAsync(stoppingToken));
         }
     }
 }

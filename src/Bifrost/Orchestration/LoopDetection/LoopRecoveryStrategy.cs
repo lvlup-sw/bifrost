@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Orchestration.LoopDetection;
+namespace Bifrost.Orchestration.LoopDetection;
 
 /// <summary>
 /// Defines the strategies for recovering from detected execution loops.

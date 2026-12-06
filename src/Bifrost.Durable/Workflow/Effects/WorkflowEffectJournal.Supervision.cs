@@ -1,11 +1,11 @@
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 public sealed partial class WorkflowEffectJournal
 {
     internal async Task<IReadOnlyList<WorkflowEffectCase>?> ReadForSupervisionAsync(
         WorkflowTransactionContext context, WorkflowEffectClaim claim, int expectedCount, CancellationToken cancellationToken)
     {
-        var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken).ConfigureAwait(false);
+        var (owned, visit) = await this.OwnsAsync(context, claim, cancellationToken);
         if (!owned)
         {
             return null;
@@ -14,13 +14,13 @@ public sealed partial class WorkflowEffectJournal
         var transfer = visit!.EffectTransfer;
         var address = transfer?.Original ?? claim.Address;
         await using var query = Command(context.Transaction, $"""
-            SELECT {Fields} FROM strategos_effects.review_case
+            SELECT {Fields} FROM bifrost_effects.review_case
             WHERE tenant = $1 AND scope = $2 AND generation = $3 AND invocation_id = $4 AND kind IN ($5, $6)
             ORDER BY case_id LIMIT $7
             """, address.Tenant, address.Scope, address.Generation, address.InvocationId, External, Transactional, expectedCount + 1);
-        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
         var cases = new List<WorkflowEffectCase>();
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await reader.ReadAsync(cancellationToken))
         {
             var saved = ReadCase(reader, address).Case;
             if (transfer is not null && (saved.Id != transfer.CaseId || saved.WorkId != transfer.OriginalWorkId || saved.Intent != transfer.Intent))

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-Strategos is a .NET library for building durable agentic workflows. It provides deterministic orchestration for probabilistic AI agents through event-sourced persistence, enabling complete audit trails and reproducible decision histories.
+Bifrost is a .NET library for building durable agentic workflows. It provides deterministic orchestration for probabilistic AI agents through event-sourced persistence, enabling complete audit trails and reproducible decision histories.
 
 The library bridges agent frameworks and workflow engines by treating each agent decision as an immutable event, allowing time-travel debugging and full auditability.
 
@@ -42,7 +42,7 @@ src/
 ├── Bifrost.Agents/, .Agents.Mcp/, .Infrastructure/, .Rag/, .Identity.Abstractions/, .Benchmarks/
 └── Shared/                      # source-shared helpers
 tests/
-├── Strategos.*.Tests/              # one test project per product project (17), named for its subject
+├── Bifrost.*.Tests/              # one test project per product project (17), named for its subject
 ├── Bifrost.Architecture.Tests/   # cross-cutting: invariants catalog + deterministic checks
 └── basileus-smoke/                 # PackageReference consumer probe; own .slnx; empty props stoppers keep it outside the build tree
 samples/                         # runnable examples (ProjectReference into src/)

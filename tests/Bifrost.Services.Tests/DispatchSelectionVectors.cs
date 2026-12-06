@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 internal static class DispatchSelectionVectors
 {

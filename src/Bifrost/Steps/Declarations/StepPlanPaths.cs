@@ -1,4 +1,4 @@
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 public sealed partial class InlineStep<TState>
 {

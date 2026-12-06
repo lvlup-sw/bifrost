@@ -1,8 +1,8 @@
-using Strategos.Ontology.Npgsql;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Npgsql;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql.Tests.Vector;
+namespace Bifrost.Ontology.Npgsql.Tests.Vector;
 
 /// <summary>
 /// DR-13 (R8, #130): unit tests for the pgvector ITERATIVE-SCAN knobs (a 0.8.0

@@ -18,6 +18,6 @@ The same local host dispatches a typed probe through four ordinary pool configur
 | `keyed` | Tenant rotation with a typed fairness key and admission order inside each key |
 | `keyed-priority` | The same keyed binding with exact priority inside each key |
 
-The Bifrost FIFO and exact priority options used a pool-wide ordering. Strategos rotates eligible tenants first. The keyed pools apply their limits and priority within the tenant selected by that rotation.
+The Bifrost FIFO and exact priority options used a pool-wide ordering. Bifrost rotates eligible tenants first. The keyed pools apply their limits and priority within the tenant selected by that rotation.
 
 The sample runs with the in-process executor. The PostgreSQL workflow and schedule routes bind relaxed priority with an explicit deployment-wide topology and a recorded workflow reservation.

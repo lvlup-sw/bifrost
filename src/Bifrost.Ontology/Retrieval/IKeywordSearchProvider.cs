@@ -1,10 +1,10 @@
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// Extension point for sparse / keyword (e.g. BM25 / Lucene) search.
 /// </summary>
 /// <remarks>
-/// Strategos defines this contract and provides no default DI registration. Consumers
+/// Bifrost defines this contract and provides no default DI registration. Consumers
 /// register an implementation in their composition root and the wiring slice
 /// (<c>OntologyQueryTool</c>) consults it through optional constructor injection.
 /// Implementations must conform to the behavior table below; the contract is exercised

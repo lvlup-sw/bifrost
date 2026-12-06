@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 using System.Linq.Expressions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>An immutable query whose root and each link traversal retain the caller's visibility restrictions.</summary>
 /// <typeparam name="T">Object type in the selected descriptor.</typeparam>

@@ -1,7 +1,7 @@
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Telemetry;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Telemetry;
 
-namespace Strategos.Ontology.Tests.Telemetry;
+namespace Bifrost.Ontology.Tests.Telemetry;
 
 public class TelemetryTests
 {

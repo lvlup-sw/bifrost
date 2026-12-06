@@ -4,7 +4,7 @@ title: "Reference"
 
 # Reference
 
-Complete API reference and technical documentation for Strategos.
+Complete API reference and technical documentation for Bifrost.
 
 ## What's in this Section
 

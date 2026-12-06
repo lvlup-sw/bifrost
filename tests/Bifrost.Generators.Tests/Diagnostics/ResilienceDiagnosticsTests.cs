@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Diagnostics;
+namespace Bifrost.Generators.Tests.Diagnostics;
 
 /// <summary>
 /// DR-8 (epic #135, INV-5) — compile-time diagnostics for invalid step-resilience
@@ -354,11 +354,11 @@ public sealed class ResilienceDiagnosticsTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

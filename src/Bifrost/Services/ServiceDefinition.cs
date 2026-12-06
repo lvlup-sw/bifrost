@@ -7,10 +7,10 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-namespace Strategos.Services;
+namespace Bifrost.Services;
 #endif
 
 /// <summary>Marks a property-authored service catalog for compilation.</summary>

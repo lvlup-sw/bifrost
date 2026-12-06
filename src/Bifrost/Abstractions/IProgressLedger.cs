@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Contract for an append-only ledger that tracks workflow execution progress.

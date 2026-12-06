@@ -1,10 +1,10 @@
 using System.Text;
 
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed class ExportFileDestination(string root, string account, Func<CancellationToken, Task>? afterWrite = null)
 {

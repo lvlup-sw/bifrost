@@ -7,12 +7,12 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Authorizes disclosure of all tenant backlog and retained work counts in a physical pool across jobs.</summary>
 public interface IRemoteTenantCountAccess
@@ -24,7 +24,7 @@ public interface IRemoteTenantCountAccess
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Registers the tenant census with an explicit aggregate disclosure policy.</summary>
-    public static IServiceCollection AddStrategosDurableTenantCounts<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableTenantCounts<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteTenantCountAccess
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -46,15 +46,14 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
         _ = new OperationKey(physicalPool);
         var manifest = catalog.Current.Manifest;
         if (job.Service != manifest.Service || !manifest.Workers.Any(worker => worker.Job.Name == job.Job && worker.Job.Version == job.Version) ||
-            !await access.AllowsAsync(principal, job, physicalPool, cancellationToken).ConfigureAwait(false))
+            !await access.AllowsAsync(principal, job, physicalPool, cancellationToken))
         {
             return null;
         }
 
-        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken).ConfigureAwait(false);
-        var pending = await allocator.ReadTenantPendingAsync(tx, physicalPool, principal.TenantId, cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await dataSource.OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        var pending = await allocator.ReadTenantPendingAsync(tx, physicalPool, principal.TenantId, cancellationToken);
         await using var query = new NpgsqlCommand($"""
             SELECT count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS FALSE AND supervisor_retry_at IS NULL AND (lease_expires_at IS NULL OR lease_expires_at <= statement_timestamp())),
                    count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS FALSE AND supervisor_retry_at IS NULL AND lease_expires_at > statement_timestamp()),
@@ -65,13 +64,13 @@ internal sealed class DurableTenantCounts(NpgsqlDataSource dataSource, PostgresA
                    count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_retry_at > statement_timestamp()),
                    count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_retry_at <= statement_timestamp()),
                    count(*) FILTER (WHERE outcome_kind IS NULL AND supervisor_waiting IS NULL)
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE pool = $1 AND tenant = $2 AND work_id IS NOT NULL AND pruned_at IS NULL
             """, connection, tx);
         query.Parameters.AddWithValue(physicalPool);
         query.Parameters.AddWithValue(principal.TenantId);
-        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        await reader.ReadAsync(cancellationToken);
         return new(1, job, principal.TenantId, physicalPool, pending, reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2),
             reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5), reader.GetInt64(6), reader.GetInt64(7), reader.GetInt64(8), reader.GetInt64(9), reader.GetInt64(10));
     }

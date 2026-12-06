@@ -1,11 +1,11 @@
 using System.Reflection;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// DR-15 / T19 (#125): relate/unrelate is a WRITE and must stay gated through the

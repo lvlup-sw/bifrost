@@ -8,12 +8,12 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Steps;
-using Strategos.Tests.FixtureExport;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Steps;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// #51 builder API-stability gate (PR-B), tasks T9/T10.
@@ -21,7 +21,7 @@ namespace Strategos.Tests.PublicApi;
 /// Microsoft.CodeAnalysis.PublicApiAnalyzers tracks an explicit public surface
 /// of <c>src/Bifrost</c> against its shipped and unshipped baselines. INV-1's
 /// historical 7-entrypoint subset remains the surface exarchos's
-/// <c>strategos-api-mirror.test.ts</c> consumes. Issue #167 extends the local
+/// <c>bifrost-api-mirror.test.ts</c> consumes. Issue #167 extends the local
 /// gate to the 3 continuations changed by typed occurrence configuration, the
 /// public <see cref="WorkflowActionReference"/> value object, its
 /// <see cref="StepDefinition"/> carrier property, and issue #169's reviewed
@@ -141,7 +141,7 @@ public sealed class BuilderApiBaselineTests
     }
 
     // PublicAPI.Shipped.txt records the unbound generic name without the
-    // `1/`2 arity suffix, e.g. "Strategos.Builders.IWorkflowBuilder<TState>".
+    // `1/`2 arity suffix, e.g. "Bifrost.Builders.IWorkflowBuilder<TState>".
     [Test]
     public async Task ShippedBaseline_DeclaresAllSevenHistoricalEntrypoints()
     {
@@ -182,15 +182,15 @@ public sealed class BuilderApiBaselineTests
 
         foreach (var line in nonDirectiveLines)
         {
-            var hasReviewedOwner = line.StartsWith("Strategos.Builders.", StringComparison.Ordinal) ||
-                line.StartsWith("Strategos.Definitions.StepDefinition", StringComparison.Ordinal) ||
-                line.StartsWith("static Strategos.Definitions.StepDefinition", StringComparison.Ordinal) ||
-                line.StartsWith("Strategos.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
-                line.StartsWith("static Strategos.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
-                line.StartsWith("Strategos.Steps.StepContext", StringComparison.Ordinal) ||
-                line.StartsWith("static Strategos.Steps.StepContext", StringComparison.Ordinal) ||
-                line.StartsWith("Strategos.Definitions.WorkflowActionReference", StringComparison.Ordinal) ||
-                line.StartsWith("static Strategos.Definitions.WorkflowActionReference", StringComparison.Ordinal);
+            var hasReviewedOwner = line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Definitions.StepDefinition", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Definitions.CompensationConfiguration", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Steps.StepContext", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Steps.StepContext", StringComparison.Ordinal) ||
+                line.StartsWith("Bifrost.Definitions.WorkflowActionReference", StringComparison.Ordinal) ||
+                line.StartsWith("static Bifrost.Definitions.WorkflowActionReference", StringComparison.Ordinal);
 
             await Assert.That(hasReviewedOwner).IsTrue();
         }
@@ -201,21 +201,21 @@ public sealed class BuilderApiBaselineTests
 
         await Assert.That(typeDeclarationLines.Length).IsEqualTo(14);
         await Assert.That(typeDeclarationLines)
-            .Contains("Strategos.Definitions.StepDefinition");
+            .Contains("Bifrost.Definitions.StepDefinition");
         await Assert.That(typeDeclarationLines)
-            .Contains("Strategos.Definitions.WorkflowActionReference");
+            .Contains("Bifrost.Definitions.WorkflowActionReference");
         await Assert.That(typeDeclarationLines)
-            .Contains("Strategos.Definitions.CompensationConfiguration");
+            .Contains("Bifrost.Definitions.CompensationConfiguration");
         await Assert.That(typeDeclarationLines)
-            .Contains("Strategos.Steps.StepContext");
+            .Contains("Bifrost.Steps.StepContext");
 
         var builderDeclarations = typeDeclarationLines
-            .Where(static declaration => declaration.StartsWith("Strategos.Builders.", StringComparison.Ordinal))
+            .Where(static declaration => declaration.StartsWith("Bifrost.Builders.", StringComparison.Ordinal))
             .ToArray();
         await Assert.That(builderDeclarations.Length).IsEqualTo(10);
         foreach (var decl in builderDeclarations)
         {
-            await Assert.That(decl).StartsWith("Strategos.Builders.I");
+            await Assert.That(decl).StartsWith("Bifrost.Builders.I");
         }
     }
 
@@ -224,9 +224,9 @@ public sealed class BuilderApiBaselineTests
     {
         var shipped = await File.ReadAllLinesAsync(ShippedBaselinePath);
         var unshipped = await File.ReadAllLinesAsync(UnshippedBaselinePath);
-        var expected = shipped.Where(line => line.StartsWith("Strategos.Builders.", StringComparison.Ordinal))
+        var expected = shipped.Where(line => line.StartsWith("Bifrost.Builders.", StringComparison.Ordinal))
             .Select(line => "*REMOVED*" + line);
-        var removed = unshipped.Where(line => line.StartsWith("*REMOVED*Strategos.Builders.", StringComparison.Ordinal));
+        var removed = unshipped.Where(line => line.StartsWith("*REMOVED*Bifrost.Builders.", StringComparison.Ordinal));
         await Assert.That(removed).IsEquivalentTo(expected);
     }
 
@@ -443,10 +443,10 @@ public sealed class BuilderApiBaselineTests
     /// </summary>
     private static readonly string[] ReviewedMemberOwners =
     [
-        "Strategos.Definitions.StepDefinition.",
-        "Strategos.Definitions.CompensationConfiguration.",
-        "Strategos.Definitions.WorkflowActionReference.",
-        "Strategos.Steps.StepContext.",
+        "Bifrost.Definitions.StepDefinition.",
+        "Bifrost.Definitions.CompensationConfiguration.",
+        "Bifrost.Definitions.WorkflowActionReference.",
+        "Bifrost.Steps.StepContext.",
     ];
 
     /// <summary>
@@ -463,70 +463,70 @@ public sealed class BuilderApiBaselineTests
     /// </summary>
     private static readonly HashSet<string> ReviewedMemberLines = new(StringComparer.Ordinal)
     {
-        "Strategos.Definitions.CompensationConfiguration.CompensationStepType.get -> System.Type!",
-        "Strategos.Definitions.CompensationConfiguration.CompensationStepType.init -> void",
-        "Strategos.Definitions.CompensationConfiguration.InverseAction.get -> Strategos.Definitions.WorkflowActionReference?",
-        "Strategos.Definitions.CompensationConfiguration.InverseAction.init -> void",
-        "Strategos.Definitions.CompensationConfiguration.RequiredOnFailure.get -> bool",
-        "Strategos.Definitions.CompensationConfiguration.RequiredOnFailure.init -> void",
-        "Strategos.Definitions.CompensationConfiguration.Timeout.get -> System.TimeSpan?",
-        "Strategos.Definitions.CompensationConfiguration.Timeout.init -> void",
-        "Strategos.Definitions.CompensationConfiguration.WithTimeout(System.TimeSpan timeout) -> Strategos.Definitions.CompensationConfiguration!",
-        "Strategos.Definitions.StepDefinition.Action.get -> Strategos.Definitions.WorkflowActionReference?",
-        "Strategos.Definitions.StepDefinition.Action.init -> void",
-        "Strategos.Definitions.StepDefinition.AsLoopBodyStep(string! loopId) -> Strategos.Definitions.StepDefinition!",
-        "Strategos.Definitions.StepDefinition.AsTerminal() -> Strategos.Definitions.StepDefinition!",
-        "Strategos.Definitions.StepDefinition.Configuration.get -> Strategos.Definitions.StepConfigurationDefinition?",
-        "Strategos.Definitions.StepDefinition.Configuration.init -> void",
-        "Strategos.Definitions.StepDefinition.InstanceName.get -> string?",
-        "Strategos.Definitions.StepDefinition.InstanceName.init -> void",
-        "Strategos.Definitions.StepDefinition.IsLambdaStep.get -> bool",
-        "Strategos.Definitions.StepDefinition.IsLambdaStep.init -> void",
-        "Strategos.Definitions.StepDefinition.IsLoopBodyStep.get -> bool",
-        "Strategos.Definitions.StepDefinition.IsLoopBodyStep.init -> void",
-        "Strategos.Definitions.StepDefinition.IsTerminal.get -> bool",
-        "Strategos.Definitions.StepDefinition.IsTerminal.init -> void",
-        "Strategos.Definitions.StepDefinition.LambdaDelegate.get -> System.Delegate?",
-        "Strategos.Definitions.StepDefinition.LambdaDelegate.init -> void",
-        "Strategos.Definitions.StepDefinition.ParentLoopId.get -> string?",
-        "Strategos.Definitions.StepDefinition.ParentLoopId.init -> void",
-        "Strategos.Definitions.StepDefinition.StepId.get -> string!",
-        "Strategos.Definitions.StepDefinition.StepId.init -> void",
-        "Strategos.Definitions.StepDefinition.StepName.get -> string!",
-        "Strategos.Definitions.StepDefinition.StepName.init -> void",
-        "Strategos.Definitions.StepDefinition.StepType.get -> System.Type!",
-        "Strategos.Definitions.StepDefinition.StepType.init -> void",
-        "Strategos.Definitions.StepDefinition.StepTypeName.get -> string!",
-        "Strategos.Definitions.StepDefinition.WithConfiguration(Strategos.Definitions.StepConfigurationDefinition! configuration) -> Strategos.Definitions.StepDefinition!",
-        "Strategos.Steps.StepContext.CorrelationId.get -> string!",
-        "Strategos.Steps.StepContext.CorrelationId.init -> void",
-        "Strategos.Steps.StepContext.CurrentPhase.get -> string!",
-        "Strategos.Steps.StepContext.CurrentPhase.init -> void",
-        "Strategos.Steps.StepContext.ExecutionId.get -> System.Guid",
-        "Strategos.Steps.StepContext.ExecutionId.init -> void",
-        "Strategos.Steps.StepContext.IsCompensation.get -> bool",
-        "Strategos.Steps.StepContext.RetryCount.get -> int",
-        "Strategos.Steps.StepContext.RetryCount.init -> void",
-        "Strategos.Steps.StepContext.RollbackId.get -> System.Guid?",
-        "Strategos.Steps.StepContext.RollbackId.init -> void",
-        "Strategos.Steps.StepContext.StepName.get -> string!",
-        "Strategos.Steps.StepContext.StepName.init -> void",
-        "Strategos.Steps.StepContext.Timestamp.get -> System.DateTimeOffset",
-        "Strategos.Steps.StepContext.Timestamp.init -> void",
-        "Strategos.Steps.StepContext.WorkflowId.get -> System.Guid",
-        "Strategos.Steps.StepContext.WorkflowId.init -> void",
-        "static Strategos.Definitions.CompensationConfiguration.Create(System.Type! stepType) -> Strategos.Definitions.CompensationConfiguration!",
-        "static Strategos.Definitions.CompensationConfiguration.Create(System.Type! stepType, Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Definitions.CompensationConfiguration!",
-        "static Strategos.Definitions.CompensationConfiguration.Create<TStep>() -> Strategos.Definitions.CompensationConfiguration!",
-        "static Strategos.Definitions.CompensationConfiguration.Create<TStep>(Strategos.Definitions.WorkflowActionReference! inverseAction) -> Strategos.Definitions.CompensationConfiguration!",
-        "static Strategos.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Strategos.Definitions.StepDefinition!",
-        "static Strategos.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Strategos.Definitions.StepDefinition!",
-        "static Strategos.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Strategos.Steps.StepContext!",
-        "Strategos.Definitions.WorkflowActionReference.ActionName.get -> string!",
-        "Strategos.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void",
-        "Strategos.Definitions.WorkflowActionReference.DomainName.get -> string!",
-        "Strategos.Definitions.WorkflowActionReference.ObjectTypeName.get -> string!",
-        "Strategos.Definitions.WorkflowActionReference.WorkflowActionReference(string! domainName, string! objectTypeName, string! actionName) -> void",
+        "Bifrost.Definitions.CompensationConfiguration.CompensationStepType.get -> System.Type!",
+        "Bifrost.Definitions.CompensationConfiguration.CompensationStepType.init -> void",
+        "Bifrost.Definitions.CompensationConfiguration.InverseAction.get -> Bifrost.Definitions.WorkflowActionReference?",
+        "Bifrost.Definitions.CompensationConfiguration.InverseAction.init -> void",
+        "Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.get -> bool",
+        "Bifrost.Definitions.CompensationConfiguration.RequiredOnFailure.init -> void",
+        "Bifrost.Definitions.CompensationConfiguration.Timeout.get -> System.TimeSpan?",
+        "Bifrost.Definitions.CompensationConfiguration.Timeout.init -> void",
+        "Bifrost.Definitions.CompensationConfiguration.WithTimeout(System.TimeSpan timeout) -> Bifrost.Definitions.CompensationConfiguration!",
+        "Bifrost.Definitions.StepDefinition.Action.get -> Bifrost.Definitions.WorkflowActionReference?",
+        "Bifrost.Definitions.StepDefinition.Action.init -> void",
+        "Bifrost.Definitions.StepDefinition.AsLoopBodyStep(string! loopId) -> Bifrost.Definitions.StepDefinition!",
+        "Bifrost.Definitions.StepDefinition.AsTerminal() -> Bifrost.Definitions.StepDefinition!",
+        "Bifrost.Definitions.StepDefinition.Configuration.get -> Bifrost.Definitions.StepConfigurationDefinition?",
+        "Bifrost.Definitions.StepDefinition.Configuration.init -> void",
+        "Bifrost.Definitions.StepDefinition.InstanceName.get -> string?",
+        "Bifrost.Definitions.StepDefinition.InstanceName.init -> void",
+        "Bifrost.Definitions.StepDefinition.IsLambdaStep.get -> bool",
+        "Bifrost.Definitions.StepDefinition.IsLambdaStep.init -> void",
+        "Bifrost.Definitions.StepDefinition.IsLoopBodyStep.get -> bool",
+        "Bifrost.Definitions.StepDefinition.IsLoopBodyStep.init -> void",
+        "Bifrost.Definitions.StepDefinition.IsTerminal.get -> bool",
+        "Bifrost.Definitions.StepDefinition.IsTerminal.init -> void",
+        "Bifrost.Definitions.StepDefinition.LambdaDelegate.get -> System.Delegate?",
+        "Bifrost.Definitions.StepDefinition.LambdaDelegate.init -> void",
+        "Bifrost.Definitions.StepDefinition.ParentLoopId.get -> string?",
+        "Bifrost.Definitions.StepDefinition.ParentLoopId.init -> void",
+        "Bifrost.Definitions.StepDefinition.StepId.get -> string!",
+        "Bifrost.Definitions.StepDefinition.StepId.init -> void",
+        "Bifrost.Definitions.StepDefinition.StepName.get -> string!",
+        "Bifrost.Definitions.StepDefinition.StepName.init -> void",
+        "Bifrost.Definitions.StepDefinition.StepType.get -> System.Type!",
+        "Bifrost.Definitions.StepDefinition.StepType.init -> void",
+        "Bifrost.Definitions.StepDefinition.StepTypeName.get -> string!",
+        "Bifrost.Definitions.StepDefinition.WithConfiguration(Bifrost.Definitions.StepConfigurationDefinition! configuration) -> Bifrost.Definitions.StepDefinition!",
+        "Bifrost.Steps.StepContext.CorrelationId.get -> string!",
+        "Bifrost.Steps.StepContext.CorrelationId.init -> void",
+        "Bifrost.Steps.StepContext.CurrentPhase.get -> string!",
+        "Bifrost.Steps.StepContext.CurrentPhase.init -> void",
+        "Bifrost.Steps.StepContext.ExecutionId.get -> System.Guid",
+        "Bifrost.Steps.StepContext.ExecutionId.init -> void",
+        "Bifrost.Steps.StepContext.IsCompensation.get -> bool",
+        "Bifrost.Steps.StepContext.RetryCount.get -> int",
+        "Bifrost.Steps.StepContext.RetryCount.init -> void",
+        "Bifrost.Steps.StepContext.RollbackId.get -> System.Guid?",
+        "Bifrost.Steps.StepContext.RollbackId.init -> void",
+        "Bifrost.Steps.StepContext.StepName.get -> string!",
+        "Bifrost.Steps.StepContext.StepName.init -> void",
+        "Bifrost.Steps.StepContext.Timestamp.get -> System.DateTimeOffset",
+        "Bifrost.Steps.StepContext.Timestamp.init -> void",
+        "Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid",
+        "Bifrost.Steps.StepContext.WorkflowId.init -> void",
+        "static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType) -> Bifrost.Definitions.CompensationConfiguration!",
+        "static Bifrost.Definitions.CompensationConfiguration.Create(System.Type! stepType, Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!",
+        "static Bifrost.Definitions.CompensationConfiguration.Create<TStep>() -> Bifrost.Definitions.CompensationConfiguration!",
+        "static Bifrost.Definitions.CompensationConfiguration.Create<TStep>(Bifrost.Definitions.WorkflowActionReference! inverseAction) -> Bifrost.Definitions.CompensationConfiguration!",
+        "static Bifrost.Definitions.StepDefinition.Create(System.Type! stepType, string? customName = null, string? instanceName = null) -> Bifrost.Definitions.StepDefinition!",
+        "static Bifrost.Definitions.StepDefinition.CreateFromLambda(string! stepName, System.Delegate! lambdaDelegate) -> Bifrost.Definitions.StepDefinition!",
+        "static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!",
+        "Bifrost.Definitions.WorkflowActionReference.ActionName.get -> string!",
+        "Bifrost.Definitions.WorkflowActionReference.Deconstruct(out string! domainName, out string! objectTypeName, out string! actionName) -> void",
+        "Bifrost.Definitions.WorkflowActionReference.DomainName.get -> string!",
+        "Bifrost.Definitions.WorkflowActionReference.ObjectTypeName.get -> string!",
+        "Bifrost.Definitions.WorkflowActionReference.WorkflowActionReference(string! domainName, string! objectTypeName, string! actionName) -> void",
     };
 
     [Test]
@@ -555,7 +555,7 @@ public sealed class BuilderApiBaselineTests
     [Test]
     public async Task ReviewMemberLines_ReportsAnUnreviewedMemberAndAMissingReviewedMember()
     {
-        const string injected = "Strategos.Steps.StepContext.Unreviewed.get -> int";
+        const string injected = "Bifrost.Steps.StepContext.Unreviewed.get -> int";
         var reviewed = ReviewedMemberLines.ToList();
         var dropped = reviewed[0];
         var mutated = reviewed.Skip(1).Append(injected).ToArray();

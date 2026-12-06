@@ -2,7 +2,7 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * `ontology.abstained` audit event (DR-17) — the occurrence-side sibling of the

@@ -5,17 +5,17 @@ using Marten.Services;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Durable.Workflow.Supervisor.Runner;
+namespace Bifrost.Durable.Workflow.Supervisor.Runner;
 
 internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocumentStore documents, PostgresAllocator allocator)
 {
     internal async ValueTask<WorkflowSupervisorLaunch?> ReadAsync(Guid launchId, CancellationToken cancellationToken)
     {
         await using var session = documents.QuerySession();
-        return await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken).ConfigureAwait(false);
+        return await session.LoadAsync<WorkflowSupervisorLaunch>(launchId, cancellationToken);
     }
 
     internal async ValueTask<bool> ValidateAsync(WorkflowSupervisorLaunch expected, SupervisedClaim? claim,
@@ -32,10 +32,9 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocument
             return false;
         }
 
-        await using var connection = await workload.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        var visit = await allocator.ObserveVisitAsync(transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await workload.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var visit = await allocator.ObserveVisitAsync(transaction, address.Tenant, address.Scope, address.InvocationId, cancellationToken);
         if (visit?.WorkId != expected.WorkId || visit.VisitGeneration != address.Generation)
         {
             return false;
@@ -52,7 +51,7 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocument
         }
 
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var active = await session.LoadAsync<WorkflowSupervisorLaunch>(expected.Id, cancellationToken).ConfigureAwait(false);
+        var active = await session.LoadAsync<WorkflowSupervisorLaunch>(expected.Id, cancellationToken);
         if (active is null || active.WorkId != expected.WorkId || !EqualRequests(active.Request, expected.Request) ||
             active.Phase == SupervisorLaunchPhase.Closed || (start && active.Phase != SupervisorLaunchPhase.Reserved))
         {
@@ -60,7 +59,7 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocument
         }
 
         await using var verify = new NpgsqlCommand("""
-            SELECT 1 FROM strategos_allocation.intent
+            SELECT 1 FROM bifrost_allocation.intent
             WHERE tenant = $1 AND scope = $2 AND invocation_id = $3 AND generation = $4
                 AND work_id = $5 AND lease_id = $6 AND lease_expires_at > clock_timestamp()
                 AND outcome_kind IS NULL AND (NOT $7 OR clock_timestamp() < $8)
@@ -73,7 +72,7 @@ internal sealed class WorkerRunnerAuthority(NpgsqlDataSource workload, IDocument
         verify.Parameters.AddWithValue(claim.LeaseId);
         verify.Parameters.AddWithValue(start);
         verify.Parameters.AddWithValue(expected.Request.ExecutionDeadline.ToUniversalTime());
-        return await verify.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is int;
+        return await verify.ExecuteScalarAsync(cancellationToken) is int;
     }
 
     internal static bool EqualRequests(IsolatedWorkerRequest expected, IsolatedWorkerRequest requested) =>

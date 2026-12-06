@@ -7,7 +7,7 @@
 using System.Diagnostics;
 using System.Text;
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>Result of running an external process.</summary>
 /// <param name="ExitCode">The process exit code.</param>

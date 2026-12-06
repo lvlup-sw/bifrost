@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Abstractions;
+namespace Bifrost.Agents.Tests.Abstractions;
 
 /// <summary>
 /// Unit tests for the <see cref="IContextAssembler{TState}"/> interface.

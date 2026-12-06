@@ -6,7 +6,7 @@
 
 using System.ComponentModel.DataAnnotations;
 
-namespace Strategos.Configuration;
+namespace Bifrost.Configuration;
 
 /// <summary>
 /// Configuration options for workflow budget allocation and management.

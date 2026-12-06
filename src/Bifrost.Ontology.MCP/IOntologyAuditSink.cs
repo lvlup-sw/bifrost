@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// The audit seam for recorded abstentions (DR-17, emission half). Consumed
@@ -9,7 +9,7 @@ namespace Strategos.Ontology.MCP;
 /// union at all — so every abstention necessarily flows through this sink.
 /// </summary>
 /// <remarks>
-/// The abstraction adds NO new package dependency to <c>Strategos.Ontology.MCP</c>: the
+/// The abstraction adds NO new package dependency to <c>Bifrost.Ontology.MCP</c>: the
 /// default is the no-op <see cref="NoOpOntologyAuditSink"/>, and a host wires a concrete
 /// sink (e.g. a logging one) via its hosting bridge. The default keeps existing consumers
 /// source- and behavior-compatible.

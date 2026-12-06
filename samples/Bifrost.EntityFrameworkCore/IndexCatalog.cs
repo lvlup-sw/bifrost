@@ -1,8 +1,8 @@
 using System.Globalization;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.EntityFrameworkCore;
+namespace Bifrost.EntityFrameworkCore;
 
 [Service("ef-index")]
 internal static partial class IndexCatalog

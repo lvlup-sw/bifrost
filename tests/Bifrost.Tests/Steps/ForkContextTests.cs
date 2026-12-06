@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
-namespace Strategos.Tests.Steps;
+namespace Bifrost.Tests.Steps;
 
 /// <summary>
 /// Unit tests for <see cref="ForkContext{TState}"/>.

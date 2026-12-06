@@ -4,7 +4,7 @@ using Bifrost.Transport;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -25,7 +25,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteExternalWaitHistory>();
-        var page = await reader.FindWaitHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct).ConfigureAwait(false);
+        var page = await reader.FindWaitHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -37,7 +37,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The store returned external waits outside the authorized work receipt.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct);
     }
 
     private static async Task ReadWorkTimelineAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -55,7 +55,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteJobWorkHistory>();
-        var page = await reader.FindWorkHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct).ConfigureAwait(false);
+        var page = await reader.FindWorkHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -67,7 +67,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The store returned work history outside the authorized work receipt.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct);
     }
 
     private static async Task ReadDependencyHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -85,7 +85,7 @@ public static partial class JobHttpEndpoints
 
         var ct = context.RequestAborted;
         var reader = context.RequestServices.GetRequiredService<IRemoteJobDependencyHistory>();
-        var page = await reader.FindDependencyHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct).ConfigureAwait(false);
+        var page = await reader.FindDependencyHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit, ct);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -97,7 +97,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The store returned dependency history outside the authorized work receipt.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), ct);
     }
 
     private static async Task ReadWorkerLaunchHistoryAsync(HttpContext context, JobKeyV1 job, Guid workId)
@@ -116,7 +116,7 @@ public static partial class JobHttpEndpoints
 
         var reader = context.RequestServices.GetRequiredService<IRemoteJobWorkerLaunchHistory>();
         var page = await reader.FindWorkerLaunchHistoryAsync(new(principal.TenantId, principal.ActorId), job, workId, after, limit,
-            context.RequestAborted).ConfigureAwait(false);
+            context.RequestAborted);
         if (page is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -128,7 +128,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned launch history outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted)
-            .ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(page), context.RequestAborted);
     }
 }

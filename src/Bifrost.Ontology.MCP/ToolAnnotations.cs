@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// MCP 2026-07-28 tool annotations. Booleans are hints to the client about

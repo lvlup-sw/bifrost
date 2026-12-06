@@ -10,7 +10,7 @@ using System.Threading;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// Task 019 (#100), DR-15 + DR-3 + DR-2 — the hand-authored import-fixture family. These JSON
@@ -38,8 +38,8 @@ public sealed class HandAuthoredImportFixtureTests
     private const string StepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
 
         namespace ImportFixtureNs;
 
@@ -214,7 +214,7 @@ public sealed class HandAuthoredImportFixtureTests
             }
         }
 
-        var abstractions = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var abstractions = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(abstractions.Location))
         {
             references.Add(MetadataReference.CreateFromFile(abstractions.Location));

@@ -6,7 +6,7 @@
 
 using System.Reflection;
 
-namespace Strategos.Rag.Tests.Abstractions;
+namespace Bifrost.Rag.Tests.Abstractions;
 
 /// <summary>
 /// Unit tests for the <see cref="IVectorSearchAdapter{TCollection}"/> generic interface.

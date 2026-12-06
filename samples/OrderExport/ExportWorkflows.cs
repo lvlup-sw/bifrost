@@ -1,6 +1,6 @@
-using Strategos.Services.Routes;
+using Bifrost.Services.Routes;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 [Workflow("prepare-export", 2, StateSchema)]
 internal sealed class PrepareExport : WorkflowDefinition<PrepareExportState>

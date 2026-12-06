@@ -6,12 +6,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {
@@ -111,8 +111,8 @@ public sealed partial class LocalExecutionTests
         var clock = new FakeTimeProvider(Start);
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<TimeProvider>(clock);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(fixture.Service, worker, Limits(4, 3, 1));
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(fixture.Service, worker, Limits(4, 3, 1));
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
@@ -368,8 +368,8 @@ public sealed partial class LocalExecutionTests
             var listener = new Listener();
             var builder = Host.CreateApplicationBuilder();
             builder.Services.AddSingleton<IHostedService>(listener);
-            builder.Services.AddStrategosHostProfile(profile);
-            builder.Services.AddStrategosLocalExecution(fixture.Service, Bind(fixture, Echo), Limits(4, 3, 1));
+            builder.Services.AddBifrostHostProfile(profile);
+            builder.Services.AddBifrostLocalExecution(fixture.Service, Bind(fixture, Echo), Limits(4, 3, 1));
             var host = builder.Build();
             await using var owner = (IAsyncDisposable)host;
             try

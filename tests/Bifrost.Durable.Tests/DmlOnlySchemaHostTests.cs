@@ -5,8 +5,8 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
 
 using TUnit.Core;
 
@@ -14,7 +14,7 @@ using Wolverine;
 using Wolverine.Postgresql;
 using Wolverine.Postgresql.Transport;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [InstalledSchemaFixture]
 public sealed class DmlOnlySchemaHostTests
@@ -34,13 +34,13 @@ public sealed class DmlOnlySchemaHostTests
         using var ct = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         using (var owner = Build(source))
         {
-            await owner.Services.MigrateStrategosWorkflowStorageAsync(ct.Token);
+            await owner.Services.MigrateBifrostWorkflowStorageAsync(ct.Token);
         }
 
         await using (var setup = new NpgsqlConnection(source))
         {
             await setup.OpenAsync(ct.Token);
-            foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "strategos_allocation" })
+            foreach (var schema in new[] { "schema_test_docs", "schema_test_messages", "schema_test_queues", "bifrost_allocation" })
             {
                 await using var grant = new NpgsqlCommand($"""
                     GRANT USAGE ON SCHEMA {schema} TO {role};
@@ -50,7 +50,7 @@ public sealed class DmlOnlySchemaHostTests
                 await grant.ExecuteNonQueryAsync(ct.Token);
             }
 
-            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON strategos_allocation.migration FROM {role}", setup);
+            await using var historyProtection = new NpgsqlCommand($"REVOKE INSERT, UPDATE, DELETE ON bifrost_allocation.migration FROM {role}", setup);
             await historyProtection.ExecuteNonQueryAsync(ct.Token);
         }
 
@@ -62,7 +62,7 @@ public sealed class DmlOnlySchemaHostTests
             var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
             await using var conn = new NpgsqlConnection(restricted);
             await conn.OpenAsync(ct.Token);
-            await using var deny = new NpgsqlCommand("CREATE TABLE strategos_allocation.must_reject(i integer)", conn);
+            await using var deny = new NpgsqlCommand("CREATE TABLE bifrost_allocation.must_reject(i integer)", conn);
             var rejected = await Assert.ThrowsAsync<PostgresException>(() => deny.ExecuteNonQueryAsync(ct.Token));
             await Assert.That(rejected!.SqlState).IsEqualTo(PostgresErrorCodes.InsufficientPrivilege);
             var request = new AllocationRequest("app", "test", 1, Guid.NewGuid(), "work", "stable",
@@ -91,7 +91,7 @@ public sealed class DmlOnlySchemaHostTests
     {
         options.Discovery.DisableConventionalDiscovery();
         options.Durability.Mode = DurabilityMode.Solo;
-        options.UseStrategosWorkflowPostgresql(connection, "schema_test_docs", "schema_test_messages", "schema_test_queues",
+        options.UseBifrostWorkflowPostgresql(connection, "schema_test_docs", "schema_test_messages", "schema_test_queues",
             documents => documents.Schema.For<WorkflowTransactionVisit>());
         options.ListenToPostgresqlQueue("schema_test_ingress").UseDurableInbox();
     }).Build();

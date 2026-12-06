@@ -6,7 +6,7 @@
 
 using System.Text.RegularExpressions;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Keeps the two representations of the invariants catalog paired: the

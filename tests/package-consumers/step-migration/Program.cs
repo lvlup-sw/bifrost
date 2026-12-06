@@ -1,11 +1,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using StepMigration;
-using Strategos.Contracts;
-using Strategos.Models;
-using Strategos.Steps;
+using Bifrost.Contracts;
+using Bifrost.Models;
+using Bifrost.Steps;
 #if !FLUENT
-using Strategos.Steps.Declarations;
+using Bifrost.Steps.Declarations;
 #endif
 
 #if !FLUENT

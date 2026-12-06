@@ -20,13 +20,13 @@ DR-5 footgun removal + diagnostic (#120) ──┐
 DR-6 cardinality analyzer (#121) ──────────┘  (independent track — parallelizable; DR-6 also hosts DR-10's override diagnostic)
 ```
 
-## Invariant constraints (from `/strategos-design-invariants`, verdict: conditional)
+## Invariant constraints (from `/bifrost-design-invariants`, verdict: conditional)
 
 | Invariant | Constraint this design adopts |
 |---|---|
 | **INV-8** (HIGH) | Traversal identity flows from the `LinkDescriptor` (`TargetTypeName` / `TargetSymbolKey`), never from `typeof` at a hop. Providers consume the resolved descriptor name. SymbolKey-only path is a first-class test target, not an afterthought. |
 | **INV-5** (HIGH) | New diagnostics take the **next free monotonic AONT id verified against `OntologyDiagnosticIds.cs`** (live ceiling **AONT208**) — the tickets' `AONT037`/`AONT041` are stale. No existing id is removed/renumbered; removing `IEdgeBuilder` etc. is a PublicAPI break recorded in `PublicAPI.Unshipped.txt` + CHANGELOG **Cross-product breaking changes**. |
-| **INV-2** (HIGH) | DR-7/8 uses **raw Npgsql + pgvector only** — no Marten/Wolverine in `Strategos.Ontology*` (baseline is zero). DR-5/DR-6 stay **analyzers**, never `IIncrementalGenerator`. |
+| **INV-2** (HIGH) | DR-7/8 uses **raw Npgsql + pgvector only** — no Marten/Wolverine in `Bifrost.Ontology*` (baseline is zero). DR-5/DR-6 stay **analyzers**, never `IIncrementalGenerator`. |
 | **INV-6 / INV-7** | New edge/junction/SQL-mapping types are `sealed` records with `init`-only members; extend the `InvariantGuardTests` sealed-guard to them. |
 | **INV-3** | DR-5's edit to `OntologyExploreTool` preserves the `_meta` envelope + `OutputSchema`. |
 
@@ -117,7 +117,7 @@ Back the edge model in Postgres using raw Npgsql + pgvector; lower instance-anch
 - `SqlGenerator`/`ExpressionTranslator` lower instance-anchored traversal to `vertex ⋈ junction ⋈ vertex` joins, consuming the DR-10-resolved descriptor name (verified via generated SQL).
 - `RelateAsync`/`UnrelateAsync` + `TraverseLink` reach parity with the in-memory provider against Postgres.
 - A `pgvector` column coexists on an association table; a single query composes similarity + edge-attribute filters.
-- No Wolverine/Marten reference enters `Strategos.Ontology.Npgsql` (INV-2). New row-mapping types are `sealed` `init`-only records (INV-6/7).
+- No Wolverine/Marten reference enters `Bifrost.Ontology.Npgsql` (INV-2). New row-mapping types are `sealed` `init`-only records (INV-6/7).
 
 ### DR-9 — CLR-free rationale-ontology validation (#123, coordinates #115)
 Validate the edge layer end-to-end for a `SymbolKey`-only rationale ontology, against **both** providers.
@@ -142,9 +142,9 @@ The relationship layer fails safely and identically across backends.
 - **DR-10 / #128 regression** (in-memory): a CLR type registered under two descriptors, traversed after a hop, asserts correct-partition routing; a `SymbolKey`-only target asserts zero-reflection traversal.
 - **Cross-provider parity** (DR-9/DR-8): the `SymbolKey`-only rationale corpus is a single fixture run through *both* the in-memory and Npgsql providers, asserting identical observable relate → traverse → validate results. This one fixture simultaneously satisfies DR-8's INV-8 polyglot regression and DR-10's parity criterion.
 - **Generated-SQL assertions** (DR-7/8): traversal lowering is verified by asserting the emitted `vertex ⋈ junction ⋈ vertex` SQL shape, not only result equality, so a regression to per-hop `typeof` resolution is caught structurally.
-- **Analyzer tests** (DR-5/DR-6/DR-10): each new AONT diagnostic gets a positive (fires at the right span) and negative (conformant code is clean) test in `Strategos.Ontology.Generators.Tests`, mirroring `AONT037AnalyzerTests`.
+- **Analyzer tests** (DR-5/DR-6/DR-10): each new AONT diagnostic gets a positive (fires at the right span) and negative (conformant code is clean) test in `Bifrost.Ontology.Generators.Tests`, mirroring `AONT037AnalyzerTests`.
 - **Sealed-guard extension** (INV-6): `InvariantGuardTests` gains the new edge/junction/SQL-mapping types.
-- **Npgsql DB infra:** provider tests run against a real Postgres+pgvector instance under `Strategos.Ontology.Npgsql.Tests`; gate the suite the same way the existing Node/benchmark suites are gated in publish-verify (per the repo's CI-split convention) so the default build stays green without a database.
+- **Npgsql DB infra:** provider tests run against a real Postgres+pgvector instance under `Bifrost.Ontology.Npgsql.Tests`; gate the suite the same way the existing Node/benchmark suites are gated in publish-verify (per the repo's CI-split convention) so the default build stays green without a database.
 
 ## Out of scope (v2.9.0)
 
@@ -166,11 +166,11 @@ Keystone-first, then two parallel tracks. Suggested task slicing for `/exarchos:
 
 | Task | DR | Issue | Depends on | Surface |
 |---|---|---|---|---|
-| T1 | DR-10 | #128 | — | `Strategos.Ontology` (expression tree, both evaluators), in-memory tests |
-| T2 | DR-6 | #121 | T1 (ambiguity diagnostic) | `Strategos.Ontology.Generators` analyzer + tests |
-| T3 | DR-5 | #120 | — (parallel) | `Strategos.Ontology` + `.Generators` + `.MCP`, PublicAPI, CHANGELOG |
-| T4 | DR-7/8 | #122 | T1 | `Strategos.Ontology.Npgsql` (+ DB test infra) |
-| T5 | DR-9 + DR-8 | #123 | T1, T4 | `Strategos.Ontology(.Npgsql).Tests` cross-provider corpus |
+| T1 | DR-10 | #128 | — | `Bifrost.Ontology` (expression tree, both evaluators), in-memory tests |
+| T2 | DR-6 | #121 | T1 (ambiguity diagnostic) | `Bifrost.Ontology.Generators` analyzer + tests |
+| T3 | DR-5 | #120 | — (parallel) | `Bifrost.Ontology` + `.Generators` + `.MCP`, PublicAPI, CHANGELOG |
+| T4 | DR-7/8 | #122 | T1 | `Bifrost.Ontology.Npgsql` (+ DB test infra) |
+| T5 | DR-9 + DR-8 | #123 | T1, T4 | `Bifrost.Ontology(.Npgsql).Tests` cross-provider corpus |
 
 T3 has the widest blast radius (PublicAPI break) but no code dependency on the keystone — it can land first or in parallel. T4 is the heaviest. T5 is the milestone's proof-of-correctness and runs last.
 

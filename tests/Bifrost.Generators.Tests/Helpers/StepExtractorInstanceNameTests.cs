@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
+using Bifrost.Generators.Helpers;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// TDD Cycle 6: Tests for instance name extraction from DSL syntax.
@@ -36,11 +36,11 @@ public class StepExtractorInstanceNameTests
     public async Task ExtractRawStepInfos_WithInstanceName_ExtractsName()
     {
         const string source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -103,11 +103,11 @@ public class StepExtractorInstanceNameTests
     public async Task ExtractRawStepInfos_WithoutInstanceName_InstanceNameIsNull()
     {
         const string source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -206,11 +206,11 @@ public class StepExtractorInstanceNameTests
     public async Task ExtractRawStepInfos_ForkPathWithInstanceNames_ExtractsNames()
     {
         const string source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -286,11 +286,11 @@ public class StepExtractorInstanceNameTests
     public async Task ExtractRawStepInfos_ForkPathWithInstanceNames_EffectiveNamesDiffer()
     {
         const string source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -360,7 +360,7 @@ public class StepExtractorInstanceNameTests
         var references = GetMetadataReferences();
 
         var compilation = CSharpCompilation.Create(
-            assemblyName: "Strategos.Generators.Tests",
+            assemblyName: "Bifrost.Generators.Tests",
             syntaxTrees: [syntaxTree],
             references: references,
             options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -414,7 +414,7 @@ public class StepExtractorInstanceNameTests
             }
         }
 
-        var workflowAssembly = typeof(Strategos.Abstractions.IWorkflowState).Assembly;
+        var workflowAssembly = typeof(Bifrost.Abstractions.IWorkflowState).Assembly;
         if (!string.IsNullOrEmpty(workflowAssembly.Location))
         {
             references.Add(MetadataReference.CreateFromFile(workflowAssembly.Location));

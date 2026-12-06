@@ -5,8 +5,8 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -51,11 +51,11 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var reason = await ReadStopReasonAsync(context).ConfigureAwait(false);
+        var reason = await ReadStopReasonAsync(context);
         if (reason is null) return;
         var port = context.RequestServices.GetRequiredService<IImportedWorkStop>();
         var result = await port.RequestStopAsync(new(principal.TenantId, principal.ActorId), new(sourceSchema, pool[0]!, workId),
-            sourceRevision, nativeRevision, decision, reason, context.RequestAborted).ConfigureAwait(false);
+            sourceRevision, nativeRevision, decision, reason, context.RequestAborted);
         if (result.Status != RemoteJobWorkStopStatus.Recorded)
         {
             context.Response.StatusCode = result.Status == RemoteJobWorkStopStatus.Conflict ? StatusCodes.Status409Conflict : StatusCodes.Status404NotFound;
@@ -67,6 +67,6 @@ public static partial class JobHttpEndpoints
         if (bound.Audit.Actor != principal.ActorId ||
             !WorkActionAuditHttpProtocol.MatchesImported(sourceSchema, principal.TenantId, pool[0]!, workId, sourceRevision, nativeRevision, decision, reason, bound))
             throw new InvalidOperationException("The imported stop returned an inconsistent native audit.");
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(bound), context.RequestAborted).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(bound), context.RequestAborted);
     }
 }

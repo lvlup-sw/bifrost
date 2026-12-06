@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Ingestion;
+namespace Bifrost.Ontology.Ingestion;
 
 /// <summary>
 /// Abstraction for an ingestion pipeline that processes texts into domain objects.

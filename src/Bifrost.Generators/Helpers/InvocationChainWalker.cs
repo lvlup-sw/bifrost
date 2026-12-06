@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Walks invocation chains in fluent DSL workflow definitions.

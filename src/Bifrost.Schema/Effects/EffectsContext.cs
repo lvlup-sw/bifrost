@@ -31,7 +31,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.DecisionId }).HasName("decision_pkey");
 
-            entity.ToTable("decision", "strategos_effects");
+            entity.ToTable("decision", "bifrost_effects");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -55,7 +55,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.CaseId, e.Revision }).HasName("event_pkey");
 
-            entity.ToTable("event", "strategos_effects");
+            entity.ToTable("event", "bifrost_effects");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -80,7 +80,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => e.Version).HasName("migration_pkey");
 
-            entity.ToTable("migration", "strategos_effects");
+            entity.ToTable("migration", "bifrost_effects");
 
             entity.Property(e => e.Version)
                 .ValueGeneratedNever()
@@ -91,7 +91,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.WorkId, e.OutcomeRevision }).HasName("outcome_effect_pkey");
 
-            entity.ToTable("outcome_effect", "strategos_effects", table =>
+            entity.ToTable("outcome_effect", "bifrost_effects", table =>
             {
                 table.HasCheckConstraint("outcome_effect_generation_check", "(generation > 0)");
             });
@@ -119,7 +119,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.CaseId }).HasName("publication_anchor_pkey");
 
-            entity.ToTable("publication_anchor", "strategos_effects", table =>
+            entity.ToTable("publication_anchor", "bifrost_effects", table =>
             {
                 table.HasCheckConstraint("publication_anchor_workflow_revision_check", "(workflow_revision > 0)");
                 table.HasCheckConstraint("publication_anchor_workflow_version_check", "(workflow_version > 0)");
@@ -149,7 +149,7 @@ internal partial class EffectsContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.CaseId }).HasName("review_case_pkey");
 
-            entity.ToTable("review_case", "strategos_effects", table =>
+            entity.ToTable("review_case", "bifrost_effects", table =>
             {
                 table.HasCheckConstraint("review_case_generation_check", "(generation > 0)");
                 table.HasCheckConstraint("review_case_revision_check", "(revision > 0)");

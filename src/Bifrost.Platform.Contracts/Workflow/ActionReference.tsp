@@ -2,7 +2,7 @@ import "@typespec/json-schema";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Language-neutral identity of an ontology action performed by a workflow step

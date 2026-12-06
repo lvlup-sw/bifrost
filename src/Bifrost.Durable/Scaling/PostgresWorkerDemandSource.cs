@@ -1,5 +1,5 @@
 using Npgsql;
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor;
 
 namespace Bifrost.Durable;
 
@@ -22,13 +22,13 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
                     CASE WHEN l.work_id IS NOT NULL AND (l.key IS NULL OR (l.held AND
                         (l.wake_until IS NULL OR l.wake_until > statement_timestamp()))) THEN NULL
                         ELSE v.data->'Route'->>'Dependency' END AS key, v.data->'Route'->'DependencyQuota' AS declared
-                FROM strategos_allocation.intent i JOIN strategos_allocation.generation g USING (tenant, scope, generation)
+                FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g USING (tenant, scope, generation)
                 JOIN "{documentSchema}".mt_doc_workflowvisitdocument v ON v.id=i.invocation_id
                 LEFT JOIN launched l ON l.work_id=i.work_id
                 WHERE i.pool=$1 AND i.outcome_kind IS NULL
                     AND (i.first_grant_after IS NULL OR i.ever_leased IS TRUE OR i.first_grant_after <= statement_timestamp())
                     AND (i.work_id IS NOT NULL OR (i.deadline > statement_timestamp() AND EXISTS (
-                        SELECT 1 FROM strategos_allocation.workflow_pending p WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id)))
+                        SELECT 1 FROM bifrost_allocation.workflow_pending p WHERE p.tenant=i.tenant AND p.invocation_id=i.invocation_id)))
                     AND (i.lease_expires_at > statement_timestamp() OR (
                         (i.external_recheck_at IS NULL OR i.external_recheck_at <= statement_timestamp()) AND
                         (i.supervisor_retry_at IS NULL OR i.supervisor_retry_at <= statement_timestamp())))
@@ -66,12 +66,12 @@ internal sealed class PostgresWorkerDemandSource(NpgsqlDataSource source, string
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(tenantConcurrency);
         command.Parameters.AddWithValue((long)limits.ProviderPermits);
-        await using var rows = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var rows = await command.ExecuteReaderAsync(cancellationToken);
         var allocation = new DependencyDemand();
         long active = 0, due = 0, unkeyed = 0;
-        while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await rows.ReadAsync(cancellationToken))
         {
-            if (await rows.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false))
+            if (await rows.IsDBNullAsync(0, cancellationToken))
             {
                 active = rows.GetInt64(2);
                 due = rows.GetInt64(3);

@@ -1,4 +1,4 @@
-# Strategos architectural invariants
+# Bifrost architectural invariants
 
 One file per invariant. Each states the rule, the acceptance questions a design
 or diff must answer, the repo-grounded checks that prove the rule holds today,
@@ -44,4 +44,4 @@ issues written before that date keep the `INV-N` spelling as history; read
   agent-facing wrapper and links here).
 - The mechanical checks run as tests, so a stale deny-list fails loudly instead
   of returning zero hits (the failure mode that motivated tracking the catalog,
-  lvlup-sw/strategos#178).
+  lvlup-sw/bifrost#178).

@@ -1,8 +1,8 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.Builder;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.Builder;
 
-namespace Strategos.Ontology.Tests;
+namespace Bifrost.Ontology.Tests;
 
 public record ExtTestNote(Guid Id, string Title, string Content);
 public record ExtTestStrategy(Guid Id, string Name);

@@ -12,14 +12,14 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.MCP.Hosting;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.MCP.Hosting;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// DR-14 (#113): the ontology MCP tools registered by <see cref="OntologyMcpServerBuilderExtensions"/>

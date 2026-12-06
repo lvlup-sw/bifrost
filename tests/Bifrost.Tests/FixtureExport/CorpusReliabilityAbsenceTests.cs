@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Contracts;
+using Bifrost.Contracts;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// DR-2 (issue #150) — the AUTHORING-CHANNEL guard. Gate reliability is

@@ -6,7 +6,7 @@ sidebar:
 
 Ontology graphs may be assembled from two contribution paths: hand-authored `DomainOntology.Define()` calls and external `IOntologySource` implementations that emit ontology events at startup. Both paths feed the same `OntologyGraphBuilder`, which composes their output, applies the DR-6 cross-provenance merge, and freezes a single `OntologyGraph`. The fluent DSL exposed during `Define()` is `IOntologyBuilder`.
 
-Namespace: `Strategos.Ontology.Builder` (DSL) and `Strategos.Ontology` (source/delta types). Source: `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs`, `src/Bifrost.Ontology/Sources/`.
+Namespace: `Bifrost.Ontology.Builder` (DSL) and `Bifrost.Ontology` (source/delta types). Source: `src/Bifrost.Ontology/Builder/IOntologyBuilder.cs`, `src/Bifrost.Ontology/Sources/`.
 
 ## IOntologySource
 
@@ -22,7 +22,7 @@ Extension contract for ontology contributions from sources beyond hand-authored 
 
 `LoadAsync` replays the source's full state as a stream of deltas. Called once at `OntologyGraphBuilder.Build()` time. Implementations stream their entire current view (object types, properties, links) as `OntologyDelta` values.
 
-`SubscribeAsync` subscribes to incremental updates. Strategos 2.5.0 only consumes `LoadAsync` at startup; `SubscribeAsync` is part of the contract for forward compatibility with live invalidation (v2.6.0+). Static sources may return an immediately-completing async enumerable.
+`SubscribeAsync` subscribes to incremental updates. Bifrost 2.5.0 only consumes `LoadAsync` at startup; `SubscribeAsync` is part of the contract for forward compatibility with live invalidation (v2.6.0+). Static sources may return an immediately-completing async enumerable.
 
 Implementations are registered as transient in DI — each `LoadAsync` drain instantiates a fresh source instance:
 

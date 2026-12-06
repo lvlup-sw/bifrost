@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Verification state of a sequential composite contract.</summary>
 public enum ActionContractVerificationStatus

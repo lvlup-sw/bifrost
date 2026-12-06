@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// One matching line from a repository scan, in <c>path:line: text</c> form so a

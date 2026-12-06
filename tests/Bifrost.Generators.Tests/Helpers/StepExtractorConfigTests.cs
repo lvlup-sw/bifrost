@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Tests that the per-step resilience configuration declared via the new
@@ -118,11 +118,11 @@ public sealed class StepExtractorConfigTests
     /// </summary>
     private const string StartWithFinallyConfigWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -170,11 +170,11 @@ public sealed class StepExtractorConfigTests
     /// </summary>
     private const string StartWithNamedConfigWorkflow = """
         using System;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

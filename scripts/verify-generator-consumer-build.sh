@@ -5,7 +5,7 @@
 # G1 / F1 packed-artifact regression net.
 #
 # Builds a throwaway consumer project that PackageReferences only packed
-# Strategos artifacts from the given package source directory. The probe keeps
+# Bifrost artifacts from the given package source directory. The probe keeps
 # the original IPhaseAwareSaga dependency-flow check and compiles a typed
 # workflow/action binding with mechanically proved compensation through the
 # packaged source generator. This proves both packaged analyzer assemblies are
@@ -124,13 +124,13 @@ VERSION="$(package_metadata_value "$CORE_NUPKG" version)"
 for package_path in "$AGENTS_NUPKG" "$ONTOLOGY_NUPKG"; do
   package_version="$(package_metadata_value "$package_path" version)"
   if [[ "$package_version" != "$VERSION" ]]; then
-    echo "packed Strategos versions disagree: expected $VERSION, found $package_version in $package_path" >&2
+    echo "packed Bifrost versions disagree: expected $VERSION, found $package_version in $package_path" >&2
     exit 1
   fi
 done
 
 if [[ -z "$VERSION" ]]; then
-  echo "could not read packed Strategos version from $CORE_NUPKG" >&2
+  echo "could not read packed Bifrost version from $CORE_NUPKG" >&2
   exit 1
 fi
 CONTRACTS_VERSION="$(package_metadata_value "$CONTRACTS_NUPKG" version)"
@@ -147,7 +147,7 @@ if [[ -z "$WOLVERINE_VERSION" || -z "$WOLVERINE_MARTEN_VERSION" || -z "$MARTEN_V
   exit 1
 fi
 
-echo "Consumer probe: Strategos $VERSION from $PACKAGES_DIR"
+echo "Consumer probe: Bifrost $VERSION from $PACKAGES_DIR"
 echo "Packed artifact SHA-256:"
 sha256sum "$CORE_NUPKG" "$AGENTS_NUPKG" "$CONTRACTS_NUPKG" "$ONTOLOGY_NUPKG"
 
@@ -159,11 +159,11 @@ cat > "$PROBE_DIR/NuGet.Config" <<EOF
 <configuration>
   <packageSources>
     <clear />
-    <add key="strategos-local" value="$PACKAGES_DIR" />
+    <add key="bifrost-local" value="$PACKAGES_DIR" />
     <add key="nuget.org" value="${BIFROST_EXTERNAL_PACKAGE_SOURCE:-https://api.nuget.org/v3/index.json}" />
   </packageSources>
   <packageSourceMapping>
-    <packageSource key="strategos-local">
+    <packageSource key="bifrost-local">
       <package pattern="LevelUp.Bifrost*" />
       <package pattern="LevelUp.Bifrost.Contracts" />
     </packageSource>
@@ -195,7 +195,7 @@ cat > "$PROBE_DIR/ConsumerProbe.csproj" <<EOF
     <PackageReference Include="LevelUp.Bifrost.Agents" Version="$VERSION" />
     <PackageReference Include="LevelUp.Bifrost.Knowledge" Version="$VERSION" />
     <!-- The generated saga surface targets the same Wolverine/Marten compile-time
-         runtime as Strategos.Generators.Behavioral.Tests. These are explicit
+         runtime as Bifrost.Generators.Behavioral.Tests. These are explicit
          consumer dependencies, not dependencies of the development-only analyzer. -->
     <PackageReference Include="WolverineFx" Version="$WOLVERINE_VERSION" />
     <PackageReference Include="WolverineFx.Marten" Version="$WOLVERINE_MARTEN_VERSION" />
@@ -209,15 +209,15 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
-using Strategos.Definitions;
-using Strategos.Identity.Abstractions;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
+using Bifrost.Definitions;
+using Bifrost.Identity.Abstractions;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Steps;
 
 namespace ConsumerProbe;
 
@@ -917,7 +917,7 @@ write_producer_project() {
   local with_generator="$1"
   local remove_generator=""
   if [[ "$with_generator" != "with-generator" ]]; then
-    remove_generator='<Target Name="RemoveWorkflowGeneratorFromProbe" BeforeTargets="CoreCompile"><ItemGroup><Analyzer Remove="@(Analyzer)" Condition="%(Analyzer.Filename) == &apos;Strategos.Generators&apos;" /></ItemGroup></Target>'
+    remove_generator='<Target Name="RemoveWorkflowGeneratorFromProbe" BeforeTargets="CoreCompile"><ItemGroup><Analyzer Remove="@(Analyzer)" Condition="%(Analyzer.Filename) == &apos;Bifrost.Generators&apos;" /></ItemGroup></Target>'
   fi
 
   cat > "$XASM_DIR/producer/ProducerProbe.csproj" <<EOF
@@ -946,8 +946,8 @@ write_producer_source() {
   local receive_requires="$1"
 
   cat > "$XASM_DIR/producer/Producer.cs" <<EOF
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 namespace ProducerProbe;
 
@@ -1015,11 +1015,11 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
-using Strategos.Definitions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
+using Bifrost.Definitions;
+using Bifrost.Steps;
 
 namespace XasmConsumer;
 
@@ -1133,8 +1133,8 @@ echo "OK: a binding declared by an assembly that exports no proof catalog is ref
 EXPECTED_ANALYZER_ASSETS=(
   analyzers/dotnet/cs/Cronos.dll
   analyzers/dotnet/cs/Microsoft.Bcl.AsyncInterfaces.dll
-  analyzers/dotnet/cs/Strategos.Generators.dll
-  analyzers/dotnet/cs/Strategos.Identity.Abstractions.dll
+  analyzers/dotnet/cs/Bifrost.Generators.dll
+  analyzers/dotnet/cs/Bifrost.Identity.Abstractions.dll
   analyzers/dotnet/cs/System.Buffers.dll
   analyzers/dotnet/cs/System.Memory.dll
   analyzers/dotnet/cs/System.Runtime.CompilerServices.Unsafe.dll
@@ -1158,7 +1158,7 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
     <OutputType>Exe</OutputType>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <StrategosServiceSchemaVersion>1</StrategosServiceSchemaVersion>
+    <BifrostServiceSchemaVersion>1</BifrostServiceSchemaVersion>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LevelUp.Bifrost" Version="$VERSION" />
@@ -1167,9 +1167,9 @@ cat > "$SERVICE_DIR/ServiceProbe.csproj" <<EOF
 EOF
 
 cat > "$SERVICE_DIR/Program.cs" <<'EOF'
-using Strategos.Generated;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Generated;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 var role = Enum.Parse<ServiceRole>(args[0]);
 var json = File.ReadAllText(args[1]);
@@ -1198,7 +1198,7 @@ if (role == ServiceRole.Worker && (!manifest.Contains("orders.export.write", Str
     throw new InvalidOperationException("The worker role must receive the write handler and exclude the schedule projection.");
 }
 
-if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Strategos.Generators.dll")))
+if (File.Exists(Path.Combine(AppContext.BaseDirectory, "Bifrost.Generators.dll")))
 {
     throw new InvalidOperationException("The analyzer flowed into the consumer runtime output.");
 }
@@ -1217,7 +1217,7 @@ cp "$fixtures/OrderExportRoutes.cs.txt" "$SERVICE_DIR/Orders.cs"
 echo 'global using ExportCatalog = OrderExport.Design.Orders;' > "$SERVICE_DIR/CatalogAlias.cs"
 for role in Coordinator Dispatcher Worker; do
   if ! dotnet build "$SERVICE_DIR/ServiceProbe.csproj" --nologo -v:m -warnaserror --no-restore --no-incremental \
-       /p:StrategosServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
+       /p:BifrostServiceRole="$role" /p:RestorePackagesPath="$PROBE_GLOBAL_PACKAGES" \
        /p:NuGetPackageRoot="$PROBE_GLOBAL_PACKAGES" > "$PROBE_DIR/service-build.log" 2>&1; then
     echo "FAIL: the packed property consumer failed to compile for $role." >&2
     cat "$PROBE_DIR/service-build.log" >&2

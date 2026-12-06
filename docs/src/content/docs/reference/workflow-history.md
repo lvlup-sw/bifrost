@@ -3,7 +3,7 @@ title: Durable workflow history
 description: Follow committed approvals, isolated worker attempts, and terminal emissions for a portable workflow run.
 ---
 
-Register history on every coordinator and dispatcher that writes runs you want to observe. Include `DurableWorkflowDocuments.Configure` in the Marten store mapping and run the host's existing `MigrateStrategosWorkflowStorageAsync` provisioning step before serving traffic. Hosts with DML-only credentials use an operator-provisioned store.
+Register history on every coordinator and dispatcher that writes runs you want to observe. Include `DurableWorkflowDocuments.Configure` in the Marten store mapping and run the host's existing `MigrateBifrostWorkflowStorageAsync` provisioning step before serving traffic. Hosts with DML-only credentials use an operator-provisioned store.
 
 ```csharp
 services.AddWorkflowHistory();

@@ -1,12 +1,12 @@
-# Strategos.Ontology
+# Bifrost.Ontology
 
 Type-safe ontology definition layer for domain modeling. Map your existing C# types into a unified semantic graph of Object Types, Properties, Links, Actions, Events, and Interfaces — validated at compile time, queryable at runtime.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology
-dotnet add package LevelUp.Strategos.Ontology.Generators
+dotnet add package LevelUp.Bifrost.Ontology
+dotnet add package LevelUp.Bifrost.Ontology.Generators
 ```
 
 ## Scoped Knowledge queries
@@ -22,7 +22,7 @@ For ingestion or other writes, use the authorized action dispatcher. The action 
 ## Quick Start
 
 ```csharp
-using Strategos.Ontology;
+using Bifrost.Ontology;
 
 public class TradingOntology : DomainOntology
 {
@@ -111,7 +111,7 @@ var affected = query.GetAffectedProperties("Position", "Quantity");
 
 ## Documentation
 
-- **[Platform Architecture — Ontology Layer](https://lvlup-sw.github.io/bifrost/reference/platform-architecture#4-strategos-library)**
+- **[Platform Architecture — Ontology Layer](https://lvlup-sw.github.io/bifrost/reference/platform-architecture#4-bifrost-library)**
 - **[API Reference](https://lvlup-sw.github.io/bifrost/reference/api/ontology)**
 
 ## License

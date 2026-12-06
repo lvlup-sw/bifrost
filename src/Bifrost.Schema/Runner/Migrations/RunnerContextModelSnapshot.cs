@@ -52,7 +52,7 @@ namespace Bifrost.Schema.Runner.Migrations
                     b.HasKey("LaunchId")
                         .HasName("launch_pkey");
 
-                    b.ToTable("launch", "strategos_worker_runner", t =>
+                    b.ToTable("launch", "bifrost_worker_runner", t =>
                         {
                             t.HasCheckConstraint("launch_check", "(stopping OR (deployment IS NOT NULL))");
 

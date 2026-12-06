@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.Tests.ArtifactStores;
+namespace Bifrost.Infrastructure.Tests.ArtifactStores;
 
 /// <summary>
 /// Tests verifying that <see cref="InMemoryArtifactStore"/> returns ValueTask for

@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// T15 — the structural sub-definitions of the workflow wire IR: transitions,

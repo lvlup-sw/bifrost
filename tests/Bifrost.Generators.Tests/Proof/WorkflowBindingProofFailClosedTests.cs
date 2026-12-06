@@ -6,11 +6,11 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Proof;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Proof;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// Proves that the workflow binding proof cannot report success by accident: an internal failure
@@ -30,14 +30,14 @@ public sealed class WorkflowBindingProofFailClosedTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace FailClosedProbe;
 
@@ -109,14 +109,14 @@ public sealed class WorkflowBindingProofFailClosedTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace FailClosedTypedProbe;
 
@@ -305,11 +305,11 @@ public sealed class WorkflowBindingProofFailClosedTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace FailClosedProbe.Unbound;
 
@@ -373,8 +373,8 @@ public sealed class WorkflowBindingProofFailClosedTests
     public async Task BoundAction_InCompilationWithNoWorkflows_ExportsAndDefersTheBinding()
     {
         const string ontologyOnlySource = """
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
 
             namespace ZeroWorkflowProbe;
 
@@ -402,7 +402,7 @@ public sealed class WorkflowBindingProofFailClosedTests
 
         var catalog = result.GeneratedTrees
             .FirstOrDefault(tree => tree.FilePath.EndsWith(
-                "StrategosProofCatalog.g.cs", StringComparison.Ordinal));
+                "BifrostProofCatalog.g.cs", StringComparison.Ordinal));
         await Assert.That(catalog).IsNotNull()
             .Because("an empty workflow collection must not short-circuit the proof node: it "
                 + "still has to export the obligation it cannot discharge here.");

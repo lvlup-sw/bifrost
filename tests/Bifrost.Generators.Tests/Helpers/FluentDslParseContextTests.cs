@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Unit tests for <see cref="FluentDslParseContext"/>.
@@ -257,7 +257,7 @@ public class FluentDslParseContextTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             new[] { syntaxTree },
             new[] { MetadataReference.CreateFromFile(typeof(object).Assembly.Location) },
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

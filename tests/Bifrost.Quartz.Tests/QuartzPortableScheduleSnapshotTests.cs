@@ -1,9 +1,9 @@
 using Npgsql;
 
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -127,9 +127,9 @@ public sealed partial class QuartzWakeTests
             )
             """);
         command.Parameters.AddWithValue(applicationName);
-        while (await command.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+        while (await command.ExecuteScalarAsync(ct) is not true)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(10), ct).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMilliseconds(10), ct);
         }
     }
 }

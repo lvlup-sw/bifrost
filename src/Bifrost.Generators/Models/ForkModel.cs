@@ -6,9 +6,9 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Represents a fork construct (parallel execution) within a workflow for code generation.

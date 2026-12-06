@@ -4,12 +4,12 @@ using Bifrost.Contracts;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Source fields copied from the original writer at the approved, frozen handoff.</summary>
 public sealed record HistoricalWorkIdentity(string Tenant, RetainedBifrostWork Work, long Revision, string JobType,
@@ -50,22 +50,22 @@ public sealed class DurableImportedWorkStop : IImportedWorkStop
         ArgumentNullException.ThrowIfNull(principal);
         ArgumentNullException.ThrowIfNull(original);
         if (!this.bindings.TryGetValue((principal.TenantId, original), out var handoff) ||
-            !await this.access.AllowsAsync(principal, handoff, decision, reason, ct).ConfigureAwait(false))
+            !await this.access.AllowsAsync(principal, handoff, decision, reason, ct))
             return new(RemoteJobWorkStopStatus.NotFound);
-        var frozen = await this.archive.ReadHandoffIdentityAsync(principal, original, ct).ConfigureAwait(false);
+        var frozen = await this.archive.ReadHandoffIdentityAsync(principal, original, ct);
         if (frozen is null) return new(RemoteJobWorkStopStatus.NotFound);
         if (frozen != handoff.Historical || sourceRevision != frozen.Revision) return new(RemoteJobWorkStopStatus.Conflict);
         var authority = new HandoffStopAccess(this.nativeAccess, this.access, handoff);
         return await this.admissions.RequestWorkStopAsync(this.transactions, authority, principal, handoff.Job,
-            handoff.WorkId, decision, nativeRevision, reason, ct, handoff).ConfigureAwait(false);
+            handoff.WorkId, decision, nativeRevision, reason, ct, handoff);
     }
 
     private sealed class HandoffStopAccess(IRemoteWorkflowWorkStopAccess native, IImportedWorkStopAccess original, ImportedWorkHandoff handoff)
         : IRemoteWorkflowWorkStopAccess
     {
         public async ValueTask<bool> AllowsAsync(RemoteJobPrincipal principal, DispatchIntent intent, Guid decisionId, string reason, CancellationToken ct) =>
-            await original.AllowsAsync(principal, handoff, decisionId, reason, ct).ConfigureAwait(false) &&
-            await native.AllowsAsync(principal, intent, decisionId, reason, ct).ConfigureAwait(false);
+            await original.AllowsAsync(principal, handoff, decisionId, reason, ct) &&
+            await native.AllowsAsync(principal, intent, decisionId, reason, ct);
     }
 }
 
@@ -106,17 +106,17 @@ public sealed partial class RetainedBifrostJournal
 {
     internal async ValueTask<HistoricalWorkIdentity?> ReadHandoffIdentityAsync(RemoteJobPrincipal principal, RetainedBifrostWork work, CancellationToken ct)
     {
-        if (!await this.AllowsAsync(principal, work, true, ct).ConfigureAwait(false)) return null;
+        if (!await this.AllowsAsync(principal, work, true, ct)) return null;
         await using var query = this.source.CreateCommand($"""
             SELECT revision, job_type, schema_version, request_id, parent_work_id, root_work_id,
                 encode(sha256(convert_to(COALESCE(payload_text, payload::text), 'UTF8')), 'hex')
             FROM "{this.schema}".work WHERE pool COLLATE pg_catalog."C" = $1 AND tenant COLLATE pg_catalog."C" = $2 AND work_id = $3
             """);
         Bind(query, principal, work);
-        await using var row = await query.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await row.ReadAsync(ct).ConfigureAwait(false) || await row.IsDBNullAsync(1, ct).ConfigureAwait(false) || await row.IsDBNullAsync(3, ct).ConfigureAwait(false) || await row.IsDBNullAsync(6, ct).ConfigureAwait(false)) return null;
+        await using var row = await query.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct) || await row.IsDBNullAsync(1, ct) || await row.IsDBNullAsync(3, ct) || await row.IsDBNullAsync(6, ct)) return null;
         return new(principal.TenantId, work, row.GetInt64(0), row.GetString(1), row.GetInt32(2), row.GetString(3),
-            await row.IsDBNullAsync(4, ct).ConfigureAwait(false) ? null : row.GetGuid(4), await row.IsDBNullAsync(5, ct).ConfigureAwait(false) ? null : row.GetGuid(5), row.GetString(6));
+            await row.IsDBNullAsync(4, ct) ? null : row.GetGuid(4), await row.IsDBNullAsync(5, ct) ? null : row.GetGuid(5), row.GetString(6));
     }
 }
 
@@ -132,7 +132,7 @@ internal sealed partial class DurableRemoteJobAdmission
             intent.AdmissionDeadline != binding.Deadline || binding.Historical.PayloadSha256 != Convert.ToHexStringLower(SHA256.HashData(intent.InputBytes.AsSpan())))
             return false;
         var last = await context.Documents.Query<WorkflowSupervisorLaunch>().Where(x => x.WorkId == binding.WorkId)
-            .OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct).ConfigureAwait(false);
+            .OrderByDescending(x => x.Number).FirstOrDefaultAsync(ct);
         return (last?.Request.EffectId ?? visit.InheritedEffectId) == binding.EffectId;
     }
 }

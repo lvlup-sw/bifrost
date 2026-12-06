@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Result of a semantic (vector similarity) query operation.

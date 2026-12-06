@@ -3,10 +3,10 @@ using System.Globalization;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -27,7 +27,7 @@ public sealed partial class PostgresAllocatorTests
             FROM unnest($1::bigint[]) AS p(pos)
             CROSS JOIN unnest($2::integer[]) AS c(stripes)
             CROSS JOIN LATERAL (SELECT p.pos, c.stripes) AS s
-            CROSS JOIN LATERAL strategos_allocation.workflow_relaxed_draw(s.pos, s.stripes) AS d
+            CROSS JOIN LATERAL bifrost_allocation.workflow_relaxed_draw(s.pos, s.stripes) AS d
             """, connection);
         cmd.Parameters.AddWithValue(seeds);
         cmd.Parameters.AddWithValue(stripeCounts);
@@ -132,9 +132,9 @@ public sealed partial class PostgresAllocatorTests
             for (int i = 0; i < controlIds.Length; i++)
             {
                 await using var syncRanks = new NpgsqlCommand("""
-                    UPDATE strategos_allocation.workflow_pending AS b
+                    UPDATE bifrost_allocation.workflow_pending AS b
                     SET virtual_time = c.virtual_time
-                    FROM strategos_allocation.workflow_pending AS c
+                    FROM bifrost_allocation.workflow_pending AS c
                     WHERE b.pool = $1 AND b.invocation_id = $2
                       AND c.pool = $3 AND c.invocation_id = $4
                     """, connection);
@@ -279,16 +279,21 @@ public sealed partial class PostgresAllocatorTests
 
         await using var census = new NpgsqlCommand("""
             SELECT
-                (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.workflow_key_turn WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.outcome AS o
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT count(*) FROM strategos_allocation.attempt_event AS a
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT count(*) FROM strategos_allocation.work_history AS h
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard_key WHERE pool = $1)
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.workflow_key_turn WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.outcome AS o
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.attempt_event AS a
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.work_history AS h
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard_key WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.intent AS i
+                 CROSS JOIN LATERAL bifrost_allocation.read_work_history(i.tenant, i.work_id) AS rh
+                 WHERE i.pool = $1),
+                (SELECT bool_and(substring(i.work_id::text FROM 15 FOR 1) = '7')
+                 FROM bifrost_allocation.intent AS i WHERE i.pool = $1)
             """, connection);
         census.Parameters.AddWithValue(pool);
         await using var row = await census.ExecuteReaderAsync();
@@ -297,9 +302,11 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(row.GetInt64(1)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(2)).IsEqualTo(totalJobs);
         await Assert.That(row.GetInt64(3)).IsEqualTo(totalJobs * 2L);
-        await Assert.That(row.GetInt64(4)).IsEqualTo(totalJobs * 3L);
+        await Assert.That(row.GetInt64(4)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(5)).IsEqualTo(0L);
         await Assert.That(row.GetInt64(6)).IsEqualTo(0L);
+        await Assert.That(row.GetInt64(7)).IsEqualTo(totalJobs * 3L);
+        await Assert.That(row.GetBoolean(8)).IsTrue();
     }
 
     [Test]
@@ -339,7 +346,7 @@ public sealed partial class PostgresAllocatorTests
         });
 
         await using (var skew = new NpgsqlCommand(
-            "UPDATE strategos_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
+            "UPDATE bifrost_allocation.workflow_pending SET dispatch_stripe = 0 WHERE pool = $1",
             connection))
         {
             skew.Parameters.AddWithValue(pool);
@@ -378,10 +385,10 @@ public sealed partial class PostgresAllocatorTests
 
         await using var verify = new NpgsqlCommand("""
             SELECT
-                (SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1),
-                (SELECT coalesce(sum(active_count), 0) FROM strategos_allocation.pool_shard WHERE pool = $1),
-                (SELECT count(*) FROM strategos_allocation.outcome AS o
-                 JOIN strategos_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
+                (SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1),
+                (SELECT coalesce(sum(active_count), 0) FROM bifrost_allocation.pool_shard WHERE pool = $1),
+                (SELECT count(*) FROM bifrost_allocation.outcome AS o
+                 JOIN bifrost_allocation.intent AS i USING (tenant, work_id) WHERE i.pool = $1)
             """, connection);
         verify.Parameters.AddWithValue(pool);
         await using var reader = await verify.ExecuteReaderAsync();
@@ -390,10 +397,101 @@ public sealed partial class PostgresAllocatorTests
         await Assert.That(reader.GetInt64(1)).IsEqualTo(0L);
         await Assert.That(reader.GetInt64(2)).IsEqualTo(totalJobs);
     }
+
+    [Test]
+    public async Task FastClaimHistoryMaterializesWhenReclaimedOrOperatorDecided()
+    {
+        await using var dataSource = await this.StartAsync();
+        await using var connection = await dataSource.OpenConnectionAsync();
+
+        string pool = $"fast-claim-fallback-{Guid.NewGuid():N}";
+        string scopeName = $"scope-{pool}";
+        var limits = new AllocationLimits(8, 8)
+        {
+            RelaxedPriority = new(2, 4),
+        };
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+
+        await InTransactionAsync(connection, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, "tenant", scopeName, 1);
+            for (int i = 0; i < 2; i++)
+            {
+                var req = new AllocationRequest("tenant", scopeName, 1, Guid.NewGuid(), pool, $"op-{i}", "{}", deadline);
+                await Assert.That(await this.allocator.RecordWorkflowIntentAsync(tx, req, new(16, 16), 0, limits, default))
+                    .IsEqualTo(IntentStatus.Recorded);
+            }
+
+            return true;
+        });
+
+        var grants = await InTransactionAsync(
+            connection,
+            tx => this.allocator.GrantBatchAsync(tx, pool, 2, limits, TimeSpan.FromMilliseconds(50)));
+        await Assert.That(grants.Count).IsEqualTo(2);
+
+        Guid expiredWork = grants[0].WorkId;
+        Guid reviewWork = grants[1].WorkId;
+
+        var reviewRes = await InTransactionAsync(
+            connection,
+            tx => this.allocator.CompleteAsync(
+                tx,
+                "tenant",
+                reviewWork,
+                grants[1].Lease!.LeaseId,
+                new AllocationOutcome(AllocationOutcomeKind.ReviewRequired, Reason: "needs-operator")));
+        await Assert.That(reviewRes.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        var decideRes = await InTransactionAsync(
+            connection,
+            tx => this.allocator.DecideAsync(
+                tx,
+                "tenant",
+                reviewWork,
+                new AllocationDecision(
+                    Guid.NewGuid(),
+                    1,
+                    "operator-1",
+                    "approved",
+                    new AllocationOutcome(AllocationOutcomeKind.Succeeded, "done"))));
+        await Assert.That(decideRes.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        await Task.Delay(75);
+        var reclaimed = await InTransactionAsync(
+            connection,
+            tx => this.allocator.ClaimAsync(tx, "tenant", expiredWork, TimeSpan.FromMinutes(1)));
+        await Assert.That(reclaimed).IsNotNull();
+
+        var finishReclaimed = await InTransactionAsync(
+            connection,
+            tx => this.allocator.CompleteAsync(tx, "tenant", expiredWork, reclaimed!.LeaseId, Success));
+        await Assert.That(finishReclaimed.Status).IsEqualTo(OutcomeStatus.Applied);
+
+        await using var verifyExpired = new NpgsqlCommand(
+            "SELECT array_agg(kind ORDER BY revision) FROM bifrost_allocation.read_work_history('tenant', $1)",
+            connection);
+        verifyExpired.Parameters.AddWithValue(expiredWork);
+        string[] expiredKinds = (string[])(await verifyExpired.ExecuteScalarAsync())!;
+        await Assert.That(expiredKinds).IsEquivalentTo(["admitted", "lease-granted", "lease-expired", "lease-granted", "outcome"]);
+
+        await using var verifyReview = new NpgsqlCommand(
+            "SELECT array_agg(kind || ':' || (snapshot->>'state') ORDER BY revision) FROM bifrost_allocation.read_work_history('tenant', $1)",
+            connection);
+        verifyReview.Parameters.AddWithValue(reviewWork);
+        string[] reviewStates = (string[])(await verifyReview.ExecuteScalarAsync())!;
+        await Assert.That(reviewStates).IsEquivalentTo(
+        [
+            "admitted:pending",
+            "lease-granted:pending",
+            "outcome:review-required",
+            "outcome:succeeded",
+        ]);
+    }
 }
 
 file static class AdmissionStepExtensions
 {
-    public static Guid ReceiptOrThrow(this (Strategos.Execution.Continuation.DispatchAddress? Address, AdmissionResult Result) step) =>
+    public static Guid ReceiptOrThrow(this (Bifrost.Execution.Continuation.DispatchAddress? Address, AdmissionResult Result) step) =>
         step.Result.Receipt?.InvocationId ?? throw new InvalidOperationException("Expected an accepted workflow receipt.");
 }

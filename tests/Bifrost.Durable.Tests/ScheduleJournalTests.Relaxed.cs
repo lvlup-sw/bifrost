@@ -1,13 +1,13 @@
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -53,7 +53,7 @@ public sealed partial class ScheduleJournalTests
         var deferred = await bindings.DeliverAsync(journal, next, now, Lease);
         await Assert.That(deferred?.Status).IsEqualTo(AdmissionStatus.Full);
         await Assert.That(await Pending()).IsEqualTo(1L);
-        await Assert.That(await ReadScalarAsync(source, "SELECT relaxed_stripes FROM strategos_allocation.pool WHERE pool = $1", route.Pool))
+        await Assert.That(await ReadScalarAsync(source, "SELECT relaxed_stripes FROM bifrost_allocation.pool WHERE pool = $1", route.Pool))
             .IsEqualTo(16);
 
         var restarted = new PostgresWorkflowScheduleJournal(source, new PostgresAllocator());
@@ -80,7 +80,7 @@ public sealed partial class ScheduleJournalTests
             return (await journal.ClaimCompatibleAsync(service, [compiled.Digest], now, Lease))!;
         }
 
-        Task<object?> Pending() => ReadScalarAsync(source, "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1", route.Pool);
+        Task<object?> Pending() => ReadScalarAsync(source, "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1", route.Pool);
 
         static string ReadKey(string schedule) => schedule;
 

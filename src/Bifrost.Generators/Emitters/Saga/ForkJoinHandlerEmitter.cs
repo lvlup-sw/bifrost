@@ -6,11 +6,11 @@
 
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits handler methods for fork path completion and join synchronization in a Wolverine saga.
@@ -147,7 +147,7 @@ internal sealed class ForkJoinHandlerEmitter
 
         if (fork.HasConfidenceGate)
         {
-            sb.Append($"        if (Fork_{sanitizedId}_Path{path.PathIndex}Status != Strategos.Definitions.ForkPathStatus.InProgress");
+            sb.Append($"        if (Fork_{sanitizedId}_Path{path.PathIndex}Status != Bifrost.Definitions.ForkPathStatus.InProgress");
             if (!usesDerivedRuntime)
             {
                 var executionSlot = fork.PathPropertyPrefix(path.PathIndex) + "ExecutionId";
@@ -210,7 +210,7 @@ internal sealed class ForkJoinHandlerEmitter
         }
 
         sb.AppendLine($"        // Mark path {path.PathIndex} as completed");
-        sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.Success;");
+        sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Bifrost.Definitions.ForkPathStatus.Success;");
         sb.AppendLine();
 
         sb.AppendLine("        if (logger.IsEnabled(LogLevel.Debug))");
@@ -357,9 +357,9 @@ internal sealed class ForkJoinHandlerEmitter
                 sb.Append("            && ");
             }
 
-            sb.Append($"(Fork_{sanitizedId}_Path{i}Status is Strategos.Definitions.ForkPathStatus.Success ");
-            sb.Append($"or Strategos.Definitions.ForkPathStatus.Failed ");
-            sb.Append($"or Strategos.Definitions.ForkPathStatus.FailedWithRecovery)");
+            sb.Append($"(Fork_{sanitizedId}_Path{i}Status is Bifrost.Definitions.ForkPathStatus.Success ");
+            sb.Append($"or Bifrost.Definitions.ForkPathStatus.Failed ");
+            sb.Append($"or Bifrost.Definitions.ForkPathStatus.FailedWithRecovery)");
         }
 
         sb.AppendLine(";");

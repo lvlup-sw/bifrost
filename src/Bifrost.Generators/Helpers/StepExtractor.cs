@@ -6,16 +6,16 @@
 
 using System.Collections.Immutable;
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
-using Strategos.Generators.Utilities;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
+using Bifrost.Generators.Utilities;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Operations;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Represents the execution context in which a step appears.
@@ -1951,7 +1951,7 @@ internal static class StepExtractor
     private static bool IsStepConfigurationMethod(IMethodSymbol? method) =>
         method?.ContainingType is { Arity: 1 } containingType
         && string.Equals(containingType.Name, "IStepConfiguration", StringComparison.Ordinal)
-        && StepAnalysisGrammar.IsOperationType(containingType, "Strategos.Builders");
+        && StepAnalysisGrammar.IsOperationType(containingType, "Bifrost.Builders");
 
     private static bool IsInvocationSyntaxRootedAtParameter(
         InvocationExpressionSyntax invocation,
@@ -1997,7 +1997,7 @@ internal static class StepExtractor
             || !string.Equals(creation.Constructor?.ContainingType.Name, "WorkflowActionReference", StringComparison.Ordinal)
             || !string.Equals(
                 creation.Constructor?.ContainingType.ContainingNamespace?.ToDisplayString(),
-                "Strategos.Definitions",
+                "Bifrost.Definitions",
                 StringComparison.Ordinal))
         {
             return false;
@@ -2155,7 +2155,7 @@ internal static class StepExtractor
     // A malformed surrounding construct can leave an otherwise ordinary configure
     // callback without a target type. Preserve the parser's error-tolerant behavior only
     // when Roslyn has no competing method symbol at all; a resolved homonym never enters
-    // the Strategos configuration model.
+    // the Bifrost configuration model.
     private static bool IsStepConfigurationCall(
         InvocationExpressionSyntax invocation,
         IParameterSymbol configureParameter,
@@ -2275,14 +2275,14 @@ internal static class StepExtractor
 
     /// <summary>
     /// Determines whether <paramref name="type"/> implements
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument).
+    /// <c>Bifrost.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument).
     /// </summary>
     private static bool ImplementsWorkflowStep(INamedTypeSymbol type) =>
         type.AllInterfaces.Any(IsWorkflowStepInterface);
 
     /// <summary>
     /// Determines whether <paramref name="iface"/> is the generic
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;&gt;</c> interface (matched on its open
+    /// <c>Bifrost.Abstractions.IWorkflowStep&lt;&gt;</c> interface (matched on its open
     /// definition's metadata name + containing namespace, robust to display formatting).
     /// </summary>
     private static bool IsWorkflowStepInterface(INamedTypeSymbol iface)
@@ -2296,7 +2296,7 @@ internal static class StepExtractor
         return string.Equals(original.MetadataName, "IWorkflowStep`1", StringComparison.Ordinal)
             && string.Equals(
                 original.ContainingNamespace?.ToDisplayString(),
-                "Strategos.Abstractions",
+                "Bifrost.Abstractions",
                 StringComparison.Ordinal);
     }
 
@@ -2308,7 +2308,7 @@ internal static class StepExtractor
     /// call into the accumulating <see cref="ConfidenceModel"/>.
     /// </summary>
     /// <remarks>
-    /// The two calls are independent fluent members on <see cref="Strategos.Builders.IStepConfiguration{TState}"/>,
+    /// The two calls are independent fluent members on <see cref="Bifrost.Builders.IStepConfiguration{TState}"/>,
     /// so either may appear without the other; this merges whichever is seen into the same model.
     /// The low-confidence handler is identified by the first <c>Then&lt;THandler&gt;()</c> step declared
     /// inside the handler lambda — captured both as a simple name descriptor (consistent with INV-8) and

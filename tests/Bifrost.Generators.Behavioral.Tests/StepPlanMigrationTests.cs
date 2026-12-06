@@ -1,7 +1,7 @@
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>Compare runtime definition observations independently of the generated saga's real-host tests.</summary>
 public sealed class StepPlanMigrationTests

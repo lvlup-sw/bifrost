@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Models;
+using Bifrost.Models;
 
-namespace Strategos.Tests.Definitions;
+namespace Bifrost.Tests.Definitions;
 
 /// <summary>
 /// Unit tests for <see cref="ApprovalConfiguration"/>.

@@ -5,13 +5,13 @@
 // =============================================================================
 
 using System.Reflection;
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
-using Strategos.Definitions;
-using Strategos.Tests.Fixtures;
-using BuilderStep = Strategos.Definitions.StepDefinition;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
+using Bifrost.Definitions;
+using Bifrost.Tests.Fixtures;
+using BuilderStep = Bifrost.Definitions.StepDefinition;
 
-namespace Strategos.Tests.Contracts;
+namespace Bifrost.Tests.Contracts;
 
 /// <summary>
 /// Pins the <b>step-kind mapping</b> in
@@ -165,7 +165,7 @@ public class ProjectionStepKindMappingTests
                 Task.FromResult(StepResult<TestWorkflowState>.FromState(state)))
             .AllowDiagnosticFork(fork => fork
                 .Anchor("InlineProcess")
-                .PermitTrigger(Strategos.Contracts.Generated.ForkTrigger.RatificationFailure, "eventId")
+                .PermitTrigger(Bifrost.Contracts.Generated.ForkTrigger.RatificationFailure, "eventId")
                 .WithCompensationSeed("RollbackSeed")
                 .MaxForks(2))
             .Finally<CompleteStep>();
@@ -193,13 +193,13 @@ public class ProjectionStepKindMappingTests
     /// <summary>
     /// Invokes the private static <c>ProjectStep</c> seam.
     /// </summary>
-    private static Strategos.Contracts.Generated.StepDefinition ProjectStep(BuilderStep step)
+    private static Bifrost.Contracts.Generated.StepDefinition ProjectStep(BuilderStep step)
     {
         var method = typeof(WorkflowDefinitionProjection).GetMethod(
             "ProjectStep", BindingFlags.NonPublic | BindingFlags.Static)
             ?? throw new InvalidOperationException("ProjectStep seam not found.");
 
-        return (Strategos.Contracts.Generated.StepDefinition)method.Invoke(null, [step])!;
+        return (Bifrost.Contracts.Generated.StepDefinition)method.Invoke(null, [step])!;
     }
 
     /// <summary>

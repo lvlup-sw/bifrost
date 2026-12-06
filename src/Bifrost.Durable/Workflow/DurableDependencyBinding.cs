@@ -3,10 +3,10 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using System.Collections.Frozen;
 using System.Text;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Maps typed dispatcher input to a deployment-enrolled physical resource.</summary>
 public sealed class DurableDependencyBinding

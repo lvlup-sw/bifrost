@@ -7,7 +7,7 @@
 using System;
 using System.Collections.Generic;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Generator IR for a step's retry policy.

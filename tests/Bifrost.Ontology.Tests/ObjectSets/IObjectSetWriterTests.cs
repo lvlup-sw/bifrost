@@ -1,8 +1,8 @@
 using System.Reflection;
 
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 /// <summary>
 /// Test domain type used by the F2 explicit-name dispatch tests. Top-level so its
@@ -27,7 +27,7 @@ public class StubObjectSetWriter : IObjectSetWriter
         return Task.CompletedTask;
     }
 
-    // Explicit-name overloads added for Task F1 (Strategos 2.4.1 Ontology Descriptor-Name Dispatch).
+    // Explicit-name overloads added for Task F1 (Bifrost 2.4.1 Ontology Descriptor-Name Dispatch).
     // Real behavior is exercised by InMemoryObjectSetProvider in Task E4; this stub is only here
     // so the test fixture continues to satisfy the interface.
     public Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class
@@ -105,7 +105,7 @@ public class IObjectSetWriterTests
     /// Verifies <see cref="IObjectSetWriter"/> exposes both the default and the
     /// explicit-descriptor-name overloads of <c>StoreAsync</c> and <c>StoreBatchAsync</c>.
     /// The explicit-name overloads are required for descriptor-name dispatch
-    /// (Strategos 2.4.1 Ontology Descriptor-Name Dispatch, bug #31) so callers can
+    /// (Bifrost 2.4.1 Ontology Descriptor-Name Dispatch, bug #31) so callers can
     /// target a specific descriptor partition on the write path when a domain type
     /// is registered against multiple descriptors.
     /// </summary>
@@ -161,7 +161,7 @@ public class IObjectSetWriterTests
     /// Verifies the explicit-name <c>StoreAsync</c> overload routes the item into the
     /// supplied descriptor partition. A subsequent query under that descriptor name
     /// must see the item, while a query under any other descriptor name must not
-    /// (Strategos 2.4.1 Ontology Descriptor-Name Dispatch, bug #31).
+    /// (Bifrost 2.4.1 Ontology Descriptor-Name Dispatch, bug #31).
     /// </summary>
     [Test]
     public async Task InMemoryWriter_StoreAsync_ExplicitName_UsesSuppliedName()

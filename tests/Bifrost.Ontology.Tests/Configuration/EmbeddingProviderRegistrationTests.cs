@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Configuration;
+namespace Bifrost.Ontology.Tests.Configuration;
 
 public class StubEmbeddingProviderForDI : IEmbeddingProvider
 {

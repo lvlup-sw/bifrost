@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Diagnostics;
+using Bifrost.Agents.Diagnostics;
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
 /// Thrown when <c>AgentStepBuilder.Build()</c> detects two AIFunctions with the same name (DR-4).

@@ -2,7 +2,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using System.Globalization;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal static class ExpressionHelper
 {

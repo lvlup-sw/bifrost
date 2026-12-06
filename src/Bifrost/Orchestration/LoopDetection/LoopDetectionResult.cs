@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Orchestration.LoopDetection;
+namespace Bifrost.Orchestration.LoopDetection;
 
 /// <summary>
 /// Represents the result of loop detection analysis on the progress ledger.

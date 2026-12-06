@@ -6,13 +6,13 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Infrastructure.Configuration;
-using Strategos.Infrastructure.Extensions;
+using Bifrost.Infrastructure.Configuration;
+using Bifrost.Infrastructure.Extensions;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Infrastructure.Tests.Extensions;
+namespace Bifrost.Infrastructure.Tests.Extensions;
 
 /// <summary>
 /// Tests for the <see cref="ServiceCollectionExtensions"/> class.

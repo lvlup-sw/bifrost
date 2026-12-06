@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>
-/// Resolves well-known paths in the Strategos repository layout relative to the
+/// Resolves well-known paths in the Bifrost repository layout relative to the
 /// running test assembly. Walks up from the build output directory to the repo
 /// root (the directory containing <c>bifrost.slnx</c>).
 /// </summary>
@@ -16,7 +16,7 @@ internal static class RepoLayout
     /// <summary>Gets the repository root (the directory containing <c>bifrost.slnx</c>).</summary>
     public static string RepoRoot { get; } = FindRepoRoot();
 
-    /// <summary>Gets the absolute path to <c>src/Strategos.Contracts</c>.</summary>
+    /// <summary>Gets the absolute path to <c>src/Bifrost.Contracts</c>.</summary>
     public static string ContractsProjectDir { get; } =
         Path.Combine(RepoRoot, "src", "Bifrost.Platform.Contracts");
 

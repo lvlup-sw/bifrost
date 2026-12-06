@@ -4,17 +4,17 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Configuration;
-using Strategos.Orchestration.Ledgers;
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Abstractions;
+using Bifrost.Configuration;
+using Bifrost.Orchestration.Ledgers;
+using Bifrost.Orchestration.LoopDetection;
 
 using CommunityToolkit.HighPerformance.Buffers;
 
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Infrastructure.LoopDetection;
+namespace Bifrost.Infrastructure.LoopDetection;
 
 /// <summary>
 /// Detects execution loops in the progress ledger by analyzing recent entries

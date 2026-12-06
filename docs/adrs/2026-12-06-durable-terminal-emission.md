@@ -59,7 +59,7 @@ Only the trusted publisher holds GitHub credentials. It must verify current poli
 
 ## PostgreSQL evidence and reproduction
 
-Run against a disposable PostgreSQL database with `CREATEDB` permission. Set `STRATEGOS_ALLOCATION_TEST_CONN` to its Npgsql connection string. The crash driver creates a private database and restores a copy with PostgreSQL's database template facility. The lost-reply test interposes a loopback TCP relay on the deciding coordinator's connection. Use a TCP PostgreSQL fixture for that test.
+Run against a disposable PostgreSQL database with `CREATEDB` permission. Set `BIFROST_ALLOCATION_TEST_CONN` to its Npgsql connection string. The crash driver creates a private database and restores a copy with PostgreSQL's database template facility. The lost-reply test interposes a loopback TCP relay on the deciding coordinator's connection. Use a TCP PostgreSQL fixture for that test.
 
 ```sh
 dotnet run -c Release --project tests/Bifrost.Durable.Tests -- \

@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Internal;
+namespace Bifrost.Ontology.Internal;
 
 /// <summary>
 /// Computes a deterministic SHA-256 hash over the structural fields of an

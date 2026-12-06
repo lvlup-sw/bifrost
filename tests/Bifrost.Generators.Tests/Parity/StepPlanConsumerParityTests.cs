@@ -1,6 +1,6 @@
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>Compiles the package consumer declarations and checks the generated public surface.</summary>
 public sealed class StepPlanConsumerParityTests
@@ -15,7 +15,7 @@ public sealed class StepPlanConsumerParityTests
         await Assert.That(definitions.Length).IsEqualTo(2);
         foreach (var (_, definition) in definitions)
         {
-            await Assert.That(definition.Contains("Strategos.Builders", StringComparison.Ordinal)).IsFalse();
+            await Assert.That(definition.Contains("Bifrost.Builders", StringComparison.Ordinal)).IsFalse();
             await Assert.That(definition.Contains("BifrostStepAnalysis", StringComparison.Ordinal)).IsFalse();
         }
 

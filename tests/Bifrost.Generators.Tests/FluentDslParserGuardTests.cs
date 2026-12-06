@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Tests guard clauses for <see cref="FluentDslParser"/> public methods.
@@ -375,7 +375,7 @@ public class FluentDslParserGuardTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             [syntaxTree],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
@@ -386,7 +386,7 @@ public class FluentDslParserGuardTests
     {
         var syntaxTree = CSharpSyntaxTree.ParseText(source);
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             [syntaxTree],
             [MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

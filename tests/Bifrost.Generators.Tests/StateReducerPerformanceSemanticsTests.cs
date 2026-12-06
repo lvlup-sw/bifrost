@@ -8,12 +8,12 @@ using System.Collections.Immutable;
 using System.Reflection;
 
 using Microsoft.CodeAnalysis.Emit;
-using Strategos.Definitions;
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Definitions;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Runtime semantics tests for optimized <see cref="StateReducerEmitter"/> and <see cref="TransitionsEmitter"/> outputs.
@@ -29,8 +29,8 @@ public sealed class StateReducerPerformanceSemanticsTests
     {
         const string source = """
             using System.Collections.Generic;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -100,8 +100,8 @@ public sealed class StateReducerPerformanceSemanticsTests
         const string source = """
             using System.Collections.Generic;
             using System.Linq;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -219,8 +219,8 @@ public sealed class StateReducerPerformanceSemanticsTests
             using System.Collections.Generic;
             using System.Collections.Immutable;
             using System.Linq;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -334,8 +334,8 @@ public sealed class StateReducerPerformanceSemanticsTests
             using System.Collections;
             using System.Collections.Generic;
             using System.Collections.Immutable;
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 

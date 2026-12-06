@@ -1,6 +1,6 @@
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>Checks the current tool grant for an authenticated Knowledge scope.</summary>
 public interface IScopedOntologyToolAuthorizer

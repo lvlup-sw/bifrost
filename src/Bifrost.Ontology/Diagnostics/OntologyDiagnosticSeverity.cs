@@ -1,9 +1,9 @@
-namespace Strategos.Ontology.Diagnostics;
+namespace Bifrost.Ontology.Diagnostics;
 
 /// <summary>
 /// Severity classification for ontology diagnostics. Mirrored locally
 /// (rather than re-exporting Roslyn's <c>DiagnosticSeverity</c>) so the
-/// runtime <c>Strategos.Ontology</c> assembly does not bind to
+/// runtime <c>Bifrost.Ontology</c> assembly does not bind to
 /// <c>Microsoft.CodeAnalysis</c> at runtime.
 /// </summary>
 /// <remarks>

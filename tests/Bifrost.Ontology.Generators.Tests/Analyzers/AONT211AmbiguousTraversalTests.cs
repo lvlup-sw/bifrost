@@ -1,9 +1,9 @@
 using Microsoft.CodeAnalysis;
 
-using Strategos.Ontology.Generators.Analyzers;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// DR-10 / DR-6 (#128, #121) — AONT211 ambiguous-traversal-without-override guard.
@@ -50,9 +50,9 @@ public class AONT211AmbiguousTraversalTests
     public async Task Analyze_TraverseLinkToMultiRegisteredTargetWithoutOverride_FiresAONT211()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
 public sealed record Source(string Id);
 public sealed record Linked(string Id);
@@ -89,9 +89,9 @@ public class Query
     public async Task Analyze_TraverseLinkWithDescriptorNameOverride_DoesNotFireAONT211()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
 public sealed record Source(string Id);
 public sealed record Linked(string Id);
@@ -128,9 +128,9 @@ public class Query
     public async Task Analyze_TraverseLinkToSingleRegisteredTarget_DoesNotFireAONT211()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
 public sealed record Source(string Id);
 public sealed record Linked(string Id);
@@ -170,9 +170,9 @@ public class Query
     public async Task Analyze_SameShortNameInDifferentNamespaces_DoesNotFireAONT211()
     {
         var source = @"
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
 namespace Ns1 { public sealed record Linked(string Id); }
 namespace Ns2 { public sealed record Linked(string Id); }

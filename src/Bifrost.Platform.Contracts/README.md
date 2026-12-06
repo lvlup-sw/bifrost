@@ -1,4 +1,4 @@
-# LevelUp.Strategos.Contracts
+# LevelUp.Bifrost.Contracts
 
 Cross-product schema substrate. **TypeSpec is the single canonical source.** The
 build emits three artifacts from it:
@@ -8,7 +8,7 @@ build emits three artifacts from it:
 - **C# records** (`Generated/*.g.cs`) — compiled into this DLL. Basileus
   references the DLL.
 - **Zod modules** (`Generated/zod/*.ts`) — the TypeScript projection Remit
-  pins (#219). Strategos owns every projection of the types it authors: one
+  pins (#219). Bifrost owns every projection of the types it authors: one
   source, one emitter, one direction, one version.
 
 ```
@@ -16,13 +16,13 @@ main.tsp  (canonical)
    │ tsp compile  (@typespec/json-schema)
    ▼
 schemas/json-schema/*.json
-   ├─ Strategos.Contracts.Codegen  (raw JSON + INV-6/7 template)
+   ├─ Bifrost.Contracts.Codegen  (raw JSON + INV-6/7 template)
    │  ▼
-   │ Generated/*.g.cs   →   compiled into LevelUp.Strategos.Contracts.dll
-   ├─ scripts/emit-zod.mjs  (+ x-strategos-references-v1)
+   │ Generated/*.g.cs   →   compiled into LevelUp.Bifrost.Contracts.dll
+   ├─ scripts/emit-zod.mjs  (+ x-bifrost-references-v1)
    │  ▼
    │ Generated/zod/*.ts  →   consumed by Remit from the contracts-v* tag
-   └─ x-strategos-* metadata → ContractOntologyCatalog (Ontology adapter)
+   └─ x-bifrost-* metadata → ContractOntologyCatalog (Ontology adapter)
 ```
 
 Regenerate with `scripts/contracts-codegen.sh`. The emitted `schemas/` and
@@ -73,7 +73,7 @@ emitted shape with a template tuned to exactly `sealed record` + `{ get; init; }
 that test goes red before anything ships.
 
 **Implication for family tasks (T6+):** records are emitted by the in-repo
-`Strategos.Contracts.Codegen` tool from JSON Schema, not by a TypeSpec emitter
+`Bifrost.Contracts.Codegen` tool from JSON Schema, not by a TypeSpec emitter
 plugin. New `.tsp` models flow through `scripts/contracts-codegen.sh`
 automatically; no per-family emitter wiring is needed, but any new wire-name
 encoding (e.g. `@encodedName` kebab-case for #98) must round-trip through the
@@ -307,8 +307,8 @@ transition holds for some combination. It reads the raw JSON for extra members i
 guard, and runs `scripts/design-unit-lifecycle.mjs` on a break of each of its rules.
 
 ```ts
-import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/strategos-contracts";
-// or: import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/strategos-contracts/DesignUnitLifecycle";
+import { DESIGN_UNIT_LIFECYCLE, DesignUnitLifecycleV1Schema } from "@lvlup-sw/bifrost-contracts";
+// or: import { DESIGN_UNIT_LIFECYCLE } from "@lvlup-sw/bifrost-contracts/DesignUnitLifecycle";
 ```
 
 ### The corpus in the npm package
@@ -318,10 +318,10 @@ package specifier through the `exports` entry `./design-units/*.json`:
 
 | Specifier | Content |
 |---|---|
-| `@lvlup-sw/strategos-contracts/design-units/index.json` | the index |
-| `@lvlup-sw/strategos-contracts/design-units/<root>/<file>.json` | an example, as in `fixtures/design-units/` |
-| `@lvlup-sw/strategos-contracts/design-units/lifecycle.json` | the lifecycle table |
-| `@lvlup-sw/strategos-contracts/design-units/cases/<name>.json` | a case of `cases.json`, as a whole document |
+| `@lvlup-sw/bifrost-contracts/design-units/index.json` | the index |
+| `@lvlup-sw/bifrost-contracts/design-units/<root>/<file>.json` | an example, as in `fixtures/design-units/` |
+| `@lvlup-sw/bifrost-contracts/design-units/lifecycle.json` | the lifecycle table |
+| `@lvlup-sw/bifrost-contracts/design-units/cases/<name>.json` | a case of `cases.json`, as a whole document |
 
 `index.json` has two lists. Each entry of `examples` has a `path` relative to the index
 and a `schema`: the root model name, which is also the JSON Schema file name and the Zod
@@ -333,7 +333,7 @@ index never lists it as a document that satisfies its schema. The C# verdicts of
 
 ```ts
 const index = JSON.parse(await readFile(new URL(
-  import.meta.resolve("@lvlup-sw/strategos-contracts/design-units/index.json")), "utf8"));
+  import.meta.resolve("@lvlup-sw/bifrost-contracts/design-units/index.json")), "utf8"));
 ```
 
 The package build (`npm run build:package`, also run by `npm pack`) writes the published
@@ -355,7 +355,7 @@ representative IR against our NJsonSchema schema.
 when Remit owned the Zod derivation, so its production arm was "run our
 fixtures against Remit's published, pinned Zod snapshot" — a gate that fires
 in a different repository, at a different time, and protects the consumer rather
-than the contract. Strategos now emits the Zod itself, so there is one artifact
+than the contract. Bifrost now emits the Zod itself, so there is one artifact
 and nothing to reconcile: `scripts/verify-zod-conformance.mjs` runs the corpus
 against `Generated/zod`, the artifact Remit pins. The `--zod-source` flag
 remains for pointing the harness at an arbitrary Zod barrel.
@@ -374,7 +374,7 @@ of `scripts/published-data.mjs`: a constant typed by its root model, emitted fro
 a JSON file that must satisfy that model's schema (today `DESIGN_UNIT_LIFECYCLE`).
 The constant is frozen and its type is read-only. The output is committed and diffed by
 the same codegen guard as `Generated/*.g.cs`, so a hand-edit or a stale artifact fails
-CI. The modules ship as the npm package `@lvlup-sw/strategos-contracts`, which
+CI. The modules ship as the npm package `@lvlup-sw/bifrost-contracts`, which
 `npm run build:package` builds into `dist/`. The `contracts-v*` git tag also carries the
 schemas.
 
@@ -404,7 +404,7 @@ declares that its value must name an entry of a collection on the root document.
 The decorator rejects bad authoring at `tsp compile` time — a collection that is
 not a root-anchored JSON Pointer, a blank id field, or a target that is not a
 string (a reference is a moniker, never a typed handle; INV-8) — and emits
-`x-strategos-references-v1`. The emitter resolves the one root document that both
+`x-bifrost-references-v1`. The emitter resolves the one root document that both
 declares the collection and reaches the annotated shape, and lowers every rule
 for that root into a single `superRefine`. Three rules ship today:
 
@@ -520,7 +520,7 @@ isolation. Enforcement lives with the *consumers of the schema*, not the schema:
   import is accepted and a dangling reference is turned into a build error. No
   rejection logic lives in this schema package.
 - **The `@references` declaration** (#219) states the rule once, in TypeSpec.
-  It emits as `x-strategos-references-v1` on the property, and the Zod emitter
+  It emits as `x-bifrost-references-v1` on the property, and the Zod emitter
   lowers it into a root-level check — so the TypeScript arm rejects the same
   document, at the same position, without a hand-written `superRefine`. The
   key is inert to a generic JSON Schema validator, which still accepts a
@@ -528,7 +528,7 @@ isolation. Enforcement lives with the *consumers of the schema*, not the schema:
 
 ## Versioning & publishing (T32)
 
-The current version is pinned in `Strategos.Contracts.csproj`. Per the repo convention, MinVer derives versions from the `v*` release tag; to pin the
+The current version is pinned in `Bifrost.Contracts.csproj`. Per the repo convention, MinVer derives versions from the `v*` release tag; to pin the
 contracts version explicitly — independent of the product line — we set
 `<MinVerSkip>true</MinVerSkip>` + `<Version>` + `<PackageVersion>` (MinVer
 silently overwrites a bare `<Version>` otherwise), driven by the single
@@ -563,7 +563,7 @@ omitted; 0.11.0 adds the optional, occurrence-scoped `ActionReferenceV1` on
 workflow steps and `AGWF039`–`AGWF043` to the closed diagnostic vocabulary;
 0.12.0 adds an optional `inverseAction: ActionReferenceV1` to compensation and
 `AGWF044`–`AGWF045`. A closed authored inverse is required for static rollback
-proof because Strategos cannot reconstruct prior authoritative state from a
+proof because Bifrost cannot reconstruct prior authoritative state from a
 property frame alone. The legacy compensation shape remains valid for
 runtime-only workflows, but it cannot establish rollback safety. Typed inverse
 metadata requires `requiredOnFailure` to be true because derived prefix rollback

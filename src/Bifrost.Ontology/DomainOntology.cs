@@ -1,6 +1,6 @@
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology.Builder;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public abstract class DomainOntology
 {

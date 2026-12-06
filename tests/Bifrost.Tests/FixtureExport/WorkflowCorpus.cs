@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
-using Strategos.Tests.Fixtures;
+using Bifrost.Steps;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// The #53 fixture corpus: real builder invocations spanning every combinator,
@@ -196,7 +196,7 @@ internal static class WorkflowCorpus
     // shared ApprovalPointNaming.Derive (the SAME derivation the C#-authoring ApprovalExtractor uses),
     // keeping the GUID for identity only — so the context-free approval now lowers a saga (bucket a).
     // That the lowered approval saga COMPILES is proven on a real reference graph by the
-    // Strategos.Generators.Behavioral.Tests build (roundtrip-approval.workflow.json →
+    // Bifrost.Generators.Behavioral.Tests build (roundtrip-approval.workflow.json →
     // AddRoundtripApprovalImportWorkflow()); this corpus arm proves bucket-(a) MEMBERSHIP.
     private static IEnumerable<Case> AwaitApprovalCases()
     {

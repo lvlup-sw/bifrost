@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Builders;
+using Bifrost.Builders;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for <see cref="IWorkflowBuilder{TState}.Fork"/> and <see cref="ForkPathBuilder{TState}"/>.

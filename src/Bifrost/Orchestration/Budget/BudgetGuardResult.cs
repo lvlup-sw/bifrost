@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Orchestration.Budget;
+namespace Bifrost.Orchestration.Budget;
 
 /// <summary>
 /// Represents the result of a budget guard check.

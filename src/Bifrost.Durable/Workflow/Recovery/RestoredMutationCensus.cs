@@ -1,6 +1,6 @@
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static class RestoredMutationCensus
 {
@@ -14,8 +14,8 @@ internal static class RestoredMutationCensus
         }
 
         var local = new Dictionary<Guid, RestoredReceipt>();
-        await ReadReceiptsAsync(restored, independent, permits, local, ingress: true, cancellationToken).ConfigureAwait(false);
-        await ReadReceiptsAsync(restored, independent, permits, local, ingress: false, cancellationToken).ConfigureAwait(false);
+        await ReadReceiptsAsync(restored, independent, permits, local, ingress: true, cancellationToken);
+        await ReadReceiptsAsync(restored, independent, permits, local, ingress: false, cancellationToken);
         var supplied = independent.Mutations.Where(value => value.PermitId.HasValue)
             .ToLookup(value => value.PermitId!.Value);
         var observed = new Dictionary<Guid, RecoveryMutationEvidence>();
@@ -71,7 +71,7 @@ internal static class RestoredMutationCensus
                 }
                 else
                 {
-                    string prefix = ingress ? "strategos-ingress" : "strategos-workload";
+                    string prefix = ingress ? "bifrost-ingress" : "bifrost-workload";
                     observed.Add(permit.PermitId, new(permit.OperationId, $"{prefix}:{permit.PermitId:N}", RecoveryEvidenceDisposition.Applied,
                         true, permit.PermitId, permit.Mutation));
                 }
@@ -101,11 +101,11 @@ internal static class RestoredMutationCensus
             return;
         }
 
-        string table = ingress ? "strategos_allocation.ingress_receipt" : "strategos_allocation.workload_receipt";
+        string table = ingress ? "bifrost_allocation.ingress_receipt" : "bifrost_allocation.workload_receipt";
         await using (var exists = new NpgsqlCommand("SELECT to_regclass($1) IS NOT NULL", restored.Connection, restored))
         {
             exists.Parameters.AddWithValue(table);
-            if (await exists.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+            if (await exists.ExecuteScalarAsync(cancellationToken) is not true)
             {
                 return;
             }
@@ -121,8 +121,8 @@ internal static class RestoredMutationCensus
         command.Parameters.AddWithValue(evidence.Epoch.Installation);
         command.Parameters.AddWithValue(evidence.Scope.Tenant);
         command.Parameters.AddWithValue(evidence.Scope.Scope);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
         {
             receipts.Add(reader.GetGuid(0), new(reader.GetInt64(1), reader.GetGuid(2), reader.GetBoolean(3), (RecoveryMutation)reader.GetInt16(4)));
         }

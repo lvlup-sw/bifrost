@@ -1,4 +1,4 @@
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 /// <summary>
 /// A reified association projected as a directed graph edge (DR-4). The

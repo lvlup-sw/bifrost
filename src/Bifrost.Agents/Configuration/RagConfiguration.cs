@@ -1,4 +1,4 @@
-namespace Strategos.Agents.Configuration;
+namespace Bifrost.Agents.Configuration;
 
 /// <summary>
 /// Configuration options for Retrieval-Augmented Generation (RAG) behavior.

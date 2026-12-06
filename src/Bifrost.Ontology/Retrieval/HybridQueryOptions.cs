@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// Optional per-call configuration for the hybrid (dense + sparse) retrieval path of

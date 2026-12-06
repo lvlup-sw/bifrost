@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 /// <summary>
 /// An action a <see cref="DesignIntent"/> proposes to invoke against a target

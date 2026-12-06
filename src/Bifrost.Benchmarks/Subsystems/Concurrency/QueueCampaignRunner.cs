@@ -3,7 +3,7 @@
 
 using System.Diagnostics;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class QueueCampaignRunner
 {
@@ -98,8 +98,8 @@ internal static class QueueCampaignRunner
 
                     using var transcript = File.Create(Path.Combine(output, file));
                     using var process = Process.Start(start) ?? throw new IOException("Cannot start validation process.");
-                    await process.StandardOutput.BaseStream.CopyToAsync(transcript).ConfigureAwait(false);
-                    await process.WaitForExitAsync().ConfigureAwait(false);
+                    await process.StandardOutput.BaseStream.CopyToAsync(transcript);
+                    await process.WaitForExitAsync();
                     if (process.ExitCode != 0)
                     {
                         throw new InvalidDataException($"Validation exited {process.ExitCode}. See {Path.Combine(output, file)}.");

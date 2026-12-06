@@ -30,7 +30,7 @@ if [[ ! -f "$SMOKE_PROJECT" ]]; then
 fi
 
 FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
-SMOKE_WORK_DIR="$(mktemp -d -t strategos-basileus-smoke.XXXXXX)"
+SMOKE_WORK_DIR="$(mktemp -d -t bifrost-basileus-smoke.XXXXXX)"
 
 cleanup() {
   # SMOKE_WORK_DIR is an exact path returned by mktemp, never a caller input.
@@ -56,11 +56,11 @@ cat > "$SMOKE_NUGET_CONFIG" <<EOF
 <configuration>
   <packageSources>
     <clear />
-    <add key="strategos-local" value="$FEED_DIR_ABS" />
+    <add key="bifrost-local" value="$FEED_DIR_ABS" />
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" protocolVersion="3" />
   </packageSources>
   <packageSourceMapping>
-    <packageSource key="strategos-local">
+    <packageSource key="bifrost-local">
       <package pattern="LevelUp.Bifrost.Contracts" />
       <package pattern="LevelUp.Bifrost" />
       <package pattern="LevelUp.Bifrost.*" />
@@ -187,4 +187,4 @@ NUGET_PACKAGES="$SMOKE_GLOBAL_PACKAGES" \
     /p:BaseIntermediateOutputPath="$SMOKE_INTERMEDIATE_OUTPUT" \
     /p:BaseOutputPath="$SMOKE_BINARY_OUTPUT"
 
-echo "OK: Basileus smoke restored the freshly packed Strategos closure and passed from an isolated package directory."
+echo "OK: Basileus smoke restored the freshly packed Bifrost closure and passed from an isolated package directory."

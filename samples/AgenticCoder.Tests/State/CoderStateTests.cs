@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 using AgenticCoder.State;
 
 namespace AgenticCoder.Tests.State;

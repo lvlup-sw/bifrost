@@ -2,7 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The stable work, effect case and decision addressed by an operator.</summary>
 public sealed record EffectReviewTarget(JobKeyV1 Job, Guid WorkId, Guid CaseId, Guid DecisionId)

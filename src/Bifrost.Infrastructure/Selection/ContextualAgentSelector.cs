@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Selection;
+namespace Bifrost.Infrastructure.Selection;
 
 /// <summary>
 /// Contextual Thompson Sampling implementation of <see cref="IAgentSelector"/> with

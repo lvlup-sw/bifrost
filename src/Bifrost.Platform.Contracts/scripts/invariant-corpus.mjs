@@ -24,7 +24,7 @@ export async function loadCorpus() {
   const manifest = JSON.parse(await readFile(path.join(corpusRoot, "manifest.json"), "utf8"));
   if (manifest.catalogs?.length !== 2 ||
       JSON.stringify(manifest.catalogs.map(x => x.repository).sort()) !==
-        JSON.stringify(["lvlup-sw/exarchos", "lvlup-sw/strategos"])) {
+        JSON.stringify(["lvlup-sw/bifrost", "lvlup-sw/exarchos"])) {
     throw new Error("Expected both repository fixtures");
   }
   const cases = [];
@@ -37,7 +37,7 @@ export async function loadCorpus() {
     }
     entries.forEach(document => cases.push({ name: `${fixture.file}/${document.id}`, model: "InvariantEntry", valid: true, document }));
   }
-  const live = parseCatalog(await readFile(path.join(projectRoot, "../../.exarchos/invariants.md"), "utf8"), "live Strategos catalog");
+  const live = parseCatalog(await readFile(path.join(projectRoot, "../../.exarchos/invariants.md"), "utf8"), "live Bifrost catalog");
   if (new Set(live.map(entry => entry.id)).size !== live.length) throw new Error("Duplicate live catalog IDs");
   live.forEach(document => cases.push({ name: `live/${document.id}`, model: "InvariantEntry", valid: true, document }));
   const synthetic = JSON.parse(await readFile(path.join(corpusRoot, "cases.json"), "utf8"));

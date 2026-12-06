@@ -8,8 +8,8 @@ Start a new portable workflow with a property-authored catalog. Version 4.0 comp
 ## Read a repair route
 
 ```csharp
-using Strategos.Services;
-using R = Strategos.Services.Routes;
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
 
 [R.Workflow("repair-finding", 1, "assurance.repair-state.v1")]
 internal sealed class RepairFinding : R.WorkflowDefinition<RepairState>
@@ -64,7 +64,7 @@ Approval of spend releases one worker invocation. Success attaches its result be
 
 ## Register jobs and workflows
 
-Reference `LevelUp.Bifrost` from a .NET 10 project. The package includes the service generator. The authoring types use the `Strategos.Services` and `Strategos.Services.Routes` namespaces. Add each workflow explicitly to a top-level static partial service catalog. Here the domain supplies `RepairState`, `RepairRequest`, `Patch`, and the methods on `Bindings`.
+Reference `LevelUp.Bifrost` from a .NET 10 project. The package includes the service generator. The authoring types use the `Bifrost.Services` and `Bifrost.Services.Routes` namespaces. Add each workflow explicitly to a top-level static partial service catalog. Here the domain supplies `RepairState`, `RepairRequest`, `Patch`, and the methods on `Bindings`.
 
 ```csharp
 [Service("pr-assurance")]
@@ -106,7 +106,7 @@ var jobs = services.AddBifrost(Assurance.CompiledService, serializers).UseLocalE
 jobs.For(Assurance.Jobs.PreparePatchV1).Use<RepairWorker>();
 ```
 
-Implement `Strategos.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTask<Patch> HandleAsync(RepairRequest request, JobAttemptContext context, CancellationToken cancellationToken)`. The existing scoped binding pipeline resolves the implementation for each attempt. Register the application's start policy and all declared local jobs when starting the host. For an isolated worker registered by `AddBifrostDurableWorker`, the same `jobs.For(handle).Use<TWorker>()` syntax binds the implementation inside the issued launch’s DI scope. The worker checks the pinned activation, executable, and schema readers before calling the handler.
+Implement `Bifrost.Execution.IJobHandler<RepairRequest, Patch>` with `ValueTask<Patch> HandleAsync(RepairRequest request, JobAttemptContext context, CancellationToken cancellationToken)`. The existing scoped binding pipeline resolves the implementation for each attempt. Register the application's start policy and all declared local jobs when starting the host. For an isolated worker registered by `AddBifrostDurableWorker`, the same `jobs.For(handle).Use<TWorker>()` syntax binds the implementation inside the issued launch’s DI scope. The worker checks the pinned activation, executable, and schema readers before calling the handler.
 
 ## Migrate and verify
 
@@ -144,7 +144,7 @@ The [complete C# fixture](https://github.com/lvlup-sw/bifrost/blob/main/tests/Bi
 Run the generator's service tests to check the pinned Order Export bytes and the fixtures for policies, schedules, modules and terminal messages.
 
 ```shell
-dotnet run -c Release --project tests/Bifrost.Generators.Tests -- --treenode-filter '/*/Strategos.Generators.Tests.Services/*/*'
+dotnet run -c Release --project tests/Bifrost.Generators.Tests -- --treenode-filter '/*/Bifrost.Generators.Tests.Services/*/*'
 ```
 
 When extending the portable model, add a non-default use of each new field and every new enum member to the property and JSON fixtures. The inventory test discovers the public model recursively. Extend the property declaration and verify the canonical JSON and each role output against the reviewed fixture.
@@ -155,6 +155,6 @@ The runnable Assurance sample checks the combined review and repair graph agains
 dotnet run -c Release --project samples/Bifrost.PrAssurance -- --check-definition
 ```
 
-With `STRATEGOS_ALLOCATION_TEST_CONN` set to a disposable PostgreSQL server, run the same command with `--verify` to exercise both repair gates and the bound worker.
+With `BIFROST_ALLOCATION_TEST_CONN` set to a disposable PostgreSQL server, run the same command with `--verify` to exercise both repair gates and the bound worker.
 
 See the [route syntax reference](../../reference/workflow-routes/) for the complete supported grammar and the [two-workflow regression fixture](https://github.com/lvlup-sw/bifrost/tree/main/tests/Bifrost.Generators.Tests/Services/RouteFixtures) for the equivalent review and repair definitions.

@@ -2,7 +2,7 @@ using System.Globalization;
 
 using Npgsql;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 // Optional observation of a disposable benchmark database. Statements include lock waits.
 // Wait samples are backend observations, so neither quantity is additive with client wall time.
@@ -99,7 +99,7 @@ internal sealed class DispatchDatabaseProfile : IAsyncDisposable
         {
             this.stop.Cancel();
 #pragma warning disable VSTHRD003
-            await this.sampling.ConfigureAwait(false);
+            await this.sampling;
 #pragma warning restore VSTHRD003
             var after = await StatementsAsync(this.observer, this.ct);
             bool header = !File.Exists(this.file);

@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Diagnostics;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Diagnostics;
 
-namespace Strategos.Ontology.Tests.Exceptions;
+namespace Bifrost.Ontology.Tests.Exceptions;
 
 public class OntologyCompositionExceptionTests
 {

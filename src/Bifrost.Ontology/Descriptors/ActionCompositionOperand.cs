@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// Closed operand accepted by sequential composition: a concrete action, a

@@ -4,16 +4,16 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 using Npgsql;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Assembles persisted workload and physical-restore data against an independent recovery catalog.</summary>
 [InventoryAssemblyFixtureRequired]
 public sealed class RecoveryInventoryAssemblyTests
 {
-    internal const string TargetVariable = "STRATEGOS_INVENTORY_RECOVERY_TARGET";
+    internal const string TargetVariable = "BIFROST_INVENTORY_RECOVERY_TARGET";
 
     /// <summary>Seals exact executable and artifact requirements and rejects missing typed coverage or redirected versions.</summary>
     /// <returns>The test task.</returns>
@@ -24,9 +24,9 @@ public sealed class RecoveryInventoryAssemblyTests
         var point = new RecoveryPosition(fields[0], uint.Parse(fields[1], CultureInfo.InvariantCulture), fields[2]);
         var target = new RecoveryAssemblyTarget("physical_fixture", fields[3], point, "inventory_fixture_point",
             DateTimeOffset.Parse(fields[4], CultureInfo.InvariantCulture));
-        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_PROTECTED")!);
-        await using var isolated = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_ISOLATED")!);
-        await using var independent = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_INVENTORY_CATALOG")!);
+        await using var source = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_PROTECTED")!);
+        await using var isolated = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_ISOLATED")!);
+        await using var independent = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_INVENTORY_CATALOG")!);
         var authority = new FixtureAuthority();
         var catalog = new PostgresRecoveryCatalog(independent, new RecoveryInventoryVerifier(authority));
         await catalog.InitializeAsync(point);
@@ -117,7 +117,7 @@ public sealed class RecoveryInventoryAssemblyTests
             """);
         await restoreArtifact.ExecuteNonQueryAsync();
 
-        await using var mismatch = independent.CreateCommand("UPDATE strategos_recovery.artifact_registration SET reference = '\\x00'::bytea");
+        await using var mismatch = independent.CreateCommand("UPDATE bifrost_recovery.artifact_registration SET reference = '\\x00'::bytea");
         await mismatch.ExecuteNonQueryAsync();
         var staleReceipt = await assembly.SealAsync(target);
         await Assert.That(staleReceipt.Failures.Single().Code).IsEqualTo("artifact-registration-unverified");
@@ -149,7 +149,7 @@ public sealed class RecoveryInventoryAssemblyTests
         {
             string instance = snapshotRole == RecoverySnapshotRole.Protected ? "protected_fixture" : "isolated_fixture";
             return ValueTask.FromResult<RecoverySnapshotWitness?>(new(target, snapshotRole, instance, $"observed-{instance}", target.Position,
-                this.Horizon, new("fixture_documents", ["fixture_documents", "strategos_allocation", "fixture_bus"], ["fixture_application"]),
+                this.Horizon, new("fixture_documents", ["fixture_documents", "bifrost_allocation", "fixture_bus"], ["fixture_application"]),
                 WorkloadWritesSettled: true, SourceDenied: snapshotRole == RecoverySnapshotRole.Isolated));
         }
 

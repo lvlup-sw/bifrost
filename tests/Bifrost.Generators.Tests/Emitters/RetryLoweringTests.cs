@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Shape tests for lowering a step's <c>.WithRetry(...)</c> policy onto the

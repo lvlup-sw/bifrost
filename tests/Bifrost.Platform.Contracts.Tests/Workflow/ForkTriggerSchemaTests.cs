@@ -13,10 +13,10 @@ using System.Text.Json.Serialization;
 using NJsonSchema;
 using NJsonSchema.Validation;
 
-using Strategos.Contracts;
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// DR-8 (issue #151) — the closed <c>ForkTrigger</c> enum (declaration side) and
@@ -89,7 +89,7 @@ public sealed class ForkTriggerSchemaTests
     }
 
     /// <summary>
-    /// Reflects over the generated <c>Strategos.Contracts.Generated.ForkTrigger</c>
+    /// Reflects over the generated <c>Bifrost.Contracts.Generated.ForkTrigger</c>
     /// enum and asserts every member carries its snake_case
     /// <c>[JsonStringEnumMemberName]</c> and round-trips by VALUE (serialize →
     /// snake_case token, back → member) — the same emission path as GateClass.
@@ -98,10 +98,10 @@ public sealed class ForkTriggerSchemaTests
     public async Task ForkTriggerEnum_CarriesSnakeCaseWireNames_AndRoundTripsByValue()
     {
         var enumType = typeof(ContractsMarker).Assembly
-            .GetType("Strategos.Contracts.Generated.ForkTrigger");
+            .GetType("Bifrost.Contracts.Generated.ForkTrigger");
 
         await Assert.That(enumType).IsNotNull()
-            .Because("the codegen must emit a Strategos.Contracts.Generated.ForkTrigger enum.");
+            .Because("the codegen must emit a Bifrost.Contracts.Generated.ForkTrigger enum.");
         await Assert.That(enumType!.IsEnum).IsTrue();
 
         var members = Enum.GetNames(enumType);
@@ -331,15 +331,15 @@ public sealed class ForkTriggerSchemaTests
     public async Task ForkOccurrence_EmittedRecord_TriggerIsEnum_EvidenceIsRequiredMap_InitOnly()
     {
         var asm = typeof(ContractsMarker).Assembly;
-        var occType = asm.GetType("Strategos.Contracts.Generated.ForkOccurrence");
-        var triggerType = asm.GetType("Strategos.Contracts.Generated.ForkTrigger");
+        var occType = asm.GetType("Bifrost.Contracts.Generated.ForkOccurrence");
+        var triggerType = asm.GetType("Bifrost.Contracts.Generated.ForkTrigger");
 
         await Assert.That(occType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.ForkOccurrence.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.ForkOccurrence.");
         await Assert.That(triggerType).IsNotNull()
-            .Because("the codegen must emit Strategos.Contracts.Generated.ForkTrigger.");
+            .Because("the codegen must emit Bifrost.Contracts.Generated.ForkTrigger.");
 
-        await Assert.That(asm.GetType("Strategos.Contracts.Generated.ForkEvidence")).IsNull()
+        await Assert.That(asm.GetType("Bifrost.Contracts.Generated.ForkEvidence")).IsNull()
             .Because("the monomorphic ForkEvidence record is replaced by a field-name → value map.");
 
         await Assert.That(occType!.IsSealed).IsTrue()

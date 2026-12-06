@@ -8,7 +8,7 @@ using System.Collections.Immutable;
 using System.IO;
 using System.Reflection.PortableExecutable;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Regression tests verifying structural sequence equality on generator models, zero
@@ -22,10 +22,10 @@ public sealed class IncrementalCachingRegressionTests
         using System.Collections.Generic;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
-        using Strategos.Steps.Declarations;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
+        using Bifrost.Steps.Declarations;
 
         namespace TestIncremental;
 
@@ -169,9 +169,9 @@ public sealed class IncrementalCachingRegressionTests
     [Test]
     public async Task Diagnostics_SameSpanLineShiftAndBelowEdit_ReportFreshLineAndLiveSyntaxTree()
     {
-        const string initial = "using Strategos.Attributes;  \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
-        const string shiftedLineSameSpan = "using Strategos.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
-        const string editedBelow = "using Strategos.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-2-updated";
+        const string initial = "using Bifrost.Attributes;  \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
+        const string shiftedLineSameSpan = "using Bifrost.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-1";
+        const string editedBelow = "using Bifrost.Attributes;\n \nnamespace TestIncremental;\n[Workflow(\"\")]\npublic static partial class BadWorkflow { }\n// tail-2-updated";
 
         var tree1 = CSharpSyntaxTree.ParseText(initial, path: "Bad.cs");
         var tree2 = CSharpSyntaxTree.ParseText(shiftedLineSameSpan, path: "Bad.cs");
@@ -232,7 +232,7 @@ public sealed class IncrementalCachingRegressionTests
     public async Task ProofGate_StandaloneConditionalOrVerbatimBoundToWorkflow_FailsClosed(string callExpression)
     {
         var helperSource = $$"""
-            using Strategos.Ontology.Builder;
+            using Bifrost.Ontology.Builder;
 
             namespace TestIncremental;
 
@@ -267,8 +267,8 @@ public sealed class IncrementalCachingRegressionTests
     public async Task ProofGate_TypeAliasedUnrootedActionDescriptor_FailsClosed()
     {
         const string aliasedDescriptorSource = """
-            using Strategos.Ontology.Descriptors;
-            using AliasedActionDescriptor = Strategos.Ontology.Descriptors.ActionDescriptor;
+            using Bifrost.Ontology.Descriptors;
+            using AliasedActionDescriptor = Bifrost.Ontology.Descriptors.ActionDescriptor;
 
             namespace TestIncremental;
 

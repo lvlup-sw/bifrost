@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Diagnostics;
+using Bifrost.Agents.Diagnostics;
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
 /// Thrown when an in-process tool source fails to resolve its AIFunctions (DR-8).

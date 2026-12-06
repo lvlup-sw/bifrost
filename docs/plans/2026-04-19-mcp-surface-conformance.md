@@ -13,8 +13,8 @@
 This repo uses TUnit on Microsoft Testing Platform — `dotnet test --filter` will fail. All test runs in this plan use:
 
 ```bash
-dotnet test --project src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
-dotnet test --project src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
+dotnet test --project src/Bifrost.Ontology.MCP.Tests/Bifrost.Ontology.MCP.Tests.csproj
 ```
 
 To filter to a single test/class: append `-- --treenode-filter "/*/*/ClassName/*"`.
@@ -387,7 +387,7 @@ If we run Track B parallel-from-the-start, B1–B5 can land before A1 merges; B6
 
 ## Acceptance criteria (rolled up from design §7)
 
-- All 14 tasks complete; full test suite green for both `Strategos.Ontology.Tests` and `Strategos.Ontology.MCP.Tests`
+- All 14 tasks complete; full test suite green for both `Bifrost.Ontology.Tests` and `Bifrost.Ontology.MCP.Tests`
 - `OntologyGraph.Version` returns a 64-char lowercase hex string
 - `Version` is stable across builds and sensitive to structural mutations per §4.1
 - `Version` is INSENSITIVE to `Description` and `Warnings` mutations (regression-tested in A4)

@@ -1,8 +1,8 @@
 using System.Reflection;
 
-using Strategos.Ontology.MCP.Hosting;
+using Bifrost.Ontology.MCP.Hosting;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
 /// <summary>
 /// Structural regression guard for the Hosting bridge. INV-6 (sealed-by-default): every concrete

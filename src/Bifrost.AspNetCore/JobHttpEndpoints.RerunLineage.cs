@@ -6,7 +6,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -35,8 +35,7 @@ public static partial class JobHttpEndpoints
         }
 
         var store = context.RequestServices.GetRequiredService<IRemoteJobRerunLineage>();
-        var lineage = await store.FindRerunLineageAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted)
-            .ConfigureAwait(false);
+        var lineage = await store.FindRerunLineageAsync(new(principal.TenantId, principal.ActorId), job, workId, context.RequestAborted);
         if (lineage is null)
         {
             context.Response.StatusCode = StatusCodes.Status404NotFound;
@@ -49,7 +48,6 @@ public static partial class JobHttpEndpoints
         }
 
         await WriteJsonAsync(context.Response, StatusCodes.Status200OK,
-            RerunLineageHttpProtocol.Write(lineage), context.RequestAborted)
-            .ConfigureAwait(false);
+            RerunLineageHttpProtocol.Write(lineage), context.RequestAborted);
     }
 }

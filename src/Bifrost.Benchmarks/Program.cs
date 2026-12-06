@@ -6,10 +6,10 @@
 
 using BenchmarkDotNet.Running;
 
-using Strategos.Benchmarks.Subsystems.Concurrency;
-using Strategos.Benchmarks.Subsystems.Scheduling;
+using Bifrost.Benchmarks.Subsystems.Concurrency;
+using Bifrost.Benchmarks.Subsystems.Scheduling;
 
-namespace Strategos.Benchmarks;
+namespace Bifrost.Benchmarks;
 
 /// <summary>
 /// Entry point for the benchmark runner.
@@ -39,19 +39,19 @@ public static class Program
                     BackgroundCharts.Write(directory, Console.Out);
                     return;
                 case ["--capture-native-queue", var directory, var mode, .. var options]:
-                    await NativeQueueCapture.CollectAsync(directory, mode, options, Console.Out).ConfigureAwait(false);
+                    await NativeQueueCapture.CollectAsync(directory, mode, options, Console.Out);
                     return;
                 case [("--build-queue-jit" or "--build-unbuffered-queue") and var builder, var repository, var directory]:
-                    await QueueDiagnosticBuild.BuildAsync(repository, directory, builder == "--build-unbuffered-queue", Console.Out).ConfigureAwait(false);
+                    await QueueDiagnosticBuild.BuildAsync(repository, directory, builder == "--build-unbuffered-queue", Console.Out);
                     return;
                 case [("--run-queue-stripe" or "--summarize-queue-stripe") and var stripe, var directory]:
-                    await QueueStripeDiagnostic.RunAsync(directory, stripe == "--run-queue-stripe", Console.Out).ConfigureAwait(false);
+                    await QueueStripeDiagnostic.RunAsync(directory, stripe == "--run-queue-stripe", Console.Out);
                     return;
                 case ["--summarize-native-queue", var directory, .. var profiles]:
                     NativeQueueProfile.Write(directory, profiles, Console.Out);
                     return;
                 case ["--run-queue-campaign", var campaign, var directory, .. var modes]:
-                    await QueueCampaignRunner.RunAsync(campaign, directory, modes, Console.Out).ConfigureAwait(false);
+                    await QueueCampaignRunner.RunAsync(campaign, directory, modes, Console.Out);
                     return;
                 case ["--summarize-cpq-paired", var directory]:
                     PairedQueueSummary.Write(directory, Console.Out);
@@ -76,7 +76,7 @@ public static class Program
         if (args is ["--schedule-overhead"])
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(90));
-            await SchedulingOverheadProbe.WriteAsync(Console.Out, timeout.Token).ConfigureAwait(false);
+            await SchedulingOverheadProbe.WriteAsync(Console.Out, timeout.Token);
             return;
         }
 

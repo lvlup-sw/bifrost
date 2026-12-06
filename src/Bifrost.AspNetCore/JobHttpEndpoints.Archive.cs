@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
 namespace Bifrost.AspNetCore;
 
@@ -43,12 +43,12 @@ public static partial class JobHttpEndpoints
 
         var reader = context.RequestServices.GetRequiredService<IRetainedBifrostJournal>();
         var work = new RetainedBifrostWork(sourceSchema, pool[0]!, workId);
-        var caller = new Strategos.Execution.RemoteJobPrincipal(principal.TenantId, principal.ActorId);
+        var caller = new Bifrost.Execution.RemoteJobPrincipal(principal.TenantId, principal.ActorId);
         var ct = context.RequestAborted;
         byte[]? bytes = null;
         if (actionId is { } decision)
         {
-            var audit = await reader.ReadActionAsync(caller, work, decision, ct).ConfigureAwait(false);
+            var audit = await reader.ReadActionAsync(caller, work, decision, ct);
             if (audit is not null)
             {
                 bytes = JobHttpProtocol.Matches(work, caller.TenantId, decision, audit) ? WireJson.Serialize(audit)
@@ -57,7 +57,7 @@ public static partial class JobHttpEndpoints
         }
         else
         {
-            var page = await reader.ReadHistoryAsync(caller, work, after, limit, ct).ConfigureAwait(false);
+            var page = await reader.ReadHistoryAsync(caller, work, after, limit, ct);
             if (page is not null)
             {
                 bytes = JobHttpProtocol.Matches(work, caller.TenantId, after, limit, page) ? WireJson.Serialize(page)
@@ -71,6 +71,6 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        await WriteJsonAsync(response, StatusCodes.Status200OK, bytes, ct).ConfigureAwait(false);
+        await WriteJsonAsync(response, StatusCodes.Status200OK, bytes, ct);
     }
 }

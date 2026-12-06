@@ -1,6 +1,6 @@
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>The tenant and authenticated actor supplied by a trusted host.</summary>
 public sealed record KnowledgeScope

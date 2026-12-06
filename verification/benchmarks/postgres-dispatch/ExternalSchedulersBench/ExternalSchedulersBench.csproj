@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <!--
-    TickerQ 10.3.0 (MIT) and Hangfire 1.8.25 (LGPL-3.0) referenced solely as
-    NuGet packages for reproducible PostgreSQL comparison benchmarks; no
-    third-party source code is copied into this repository.
+    TickerQ 10.3.0 (MIT), Hangfire 1.8.25 (LGPL-3.0), and Restate.Sdk 0.5.0 (MIT)
+    referenced solely as NuGet packages for reproducible comparison benchmarks;
+    no third-party source code is copied into this repository.
   -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -19,5 +19,6 @@
     <PackageReference Include="Hangfire.PostgreSql" Version="1.21.1" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
+    <PackageReference Include="Restate.Sdk" Version="0.5.0" />
   </ItemGroup>
 </Project>

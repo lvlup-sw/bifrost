@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {
@@ -95,7 +95,7 @@ public sealed partial class ServiceDeclarationTests
             var binding = $"\"assurance.emit-{contract}\"";
             source = source.Replace($"End<{state}> {property} {{ get; }} = new();",
                 $"End<{state}, string> {property} {{ get; }} = new({schema}, 1) {{ Emit = Emit{property}.Project }};", StringComparison.Ordinal);
-            source += $"\ninternal static class Emit{property} {{ [Strategos.Services.Routes.Binding({binding})] " +
+            source += $"\ninternal static class Emit{property} {{ [Bifrost.Services.Routes.Binding({binding})] " +
                 $"public static string Project({state} state, CompletionReceipt receipt) => receipt.End; }}";
         }
 
@@ -185,10 +185,10 @@ public sealed partial class ServiceDeclarationTests
     }
 
     private static string RoleArtifact(GeneratorDriverRunResult result) =>
-        result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("StrategosService_", StringComparison.Ordinal)).ToString();
+        result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("BifrostService_", StringComparison.Ordinal)).ToString();
 
     private static string PortableJson(GeneratorDriverRunResult result) =>
-        result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("StrategosHandles_", StringComparison.Ordinal))
+        result.GeneratedTrees.Single(t => Path.GetFileName(t.FilePath).StartsWith("BifrostHandles_", StringComparison.Ordinal))
             .GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>()
             .Single(call => call.Expression.ToString().EndsWith(".CompileJson", StringComparison.Ordinal))
             .ArgumentList.Arguments.First().Expression.GetFirstToken().ValueText;

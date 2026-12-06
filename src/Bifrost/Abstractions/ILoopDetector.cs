@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Abstractions;
+namespace Bifrost.Abstractions;
 
 /// <summary>
 /// Detects execution loops in the progress ledger by analyzing recent entries

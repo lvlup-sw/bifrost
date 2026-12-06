@@ -4,7 +4,7 @@
 using System.Diagnostics;
 using System.Globalization;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 internal static class NativeQueueCapture
 {
@@ -44,14 +44,14 @@ internal static class NativeQueueCapture
             try
             {
                 var pid = profile.Id.ToString(CultureInfo.InvariantCulture);
-                await Task.Delay(TimeSpan.FromSeconds(batch ? 1 : scenario.EndsWith("sparse", StringComparison.Ordinal) ? 10 : 26)).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(batch ? 1 : scenario.EndsWith("sparse", StringComparison.Ordinal) ? 10 : 26));
                 profile.Refresh();
                 if (profile.HasExited)
                 {
                     throw new InvalidDataException($"Profile {key} ended before capture.");
                 }
 
-                await ExecuteAsync(Command(["sample", pid, "8", "1", "-file", Path.Combine(root, $"native-{key}.txt")]), Stream.Null).ConfigureAwait(false);
+                await ExecuteAsync(Command(["sample", pid, "8", "1", "-file", Path.Combine(root, $"native-{key}.txt")]), Stream.Null);
                 var trace = Path.Combine(root, $"native-map-{key}.nettrace");
                 using (var traceLog = File.Create(Path.Combine(root, $"native-map-{key}.txt")))
                 {
@@ -62,11 +62,11 @@ internal static class NativeQueueCapture
                     }
 
                     await ExecuteAsync(Command([Path.Combine(tools, "tools", "dotnet-trace"), "collect", "--profile", "dotnet-common",
-                        "--process-id", pid, "--duration", "00:00:02", "--output", trace]), traceLog).ConfigureAwait(false);
+                        "--process-id", pid, "--duration", "00:00:02", "--output", trace]), traceLog);
                 }
 
-                await profile.WaitForExitAsync().ConfigureAwait(false);
-                await copy.ConfigureAwait(false);
+                await profile.WaitForExitAsync();
+                await copy;
                 if (profile.ExitCode != 0)
                 {
                     throw new InvalidDataException($"Profile {key} exited {profile.ExitCode}.");
@@ -74,7 +74,7 @@ internal static class NativeQueueCapture
 
                 using var map = File.Create(Path.Combine(root, $"native-map-{key}.json"));
                 var reader = Command(["dotnet", Path.Combine(tools, "reader/bin/Release/net10.0/Reader.dll"), trace], mergeError: false);
-                await ExecuteAsync(reader, map).ConfigureAwait(false);
+                await ExecuteAsync(reader, map);
                 progress.WriteLine(latency ? key : key + " exit 0");
             }
             finally
@@ -84,8 +84,8 @@ internal static class NativeQueueCapture
                     profile.Kill(entireProcessTree: true);
                 }
 
-                await profile.WaitForExitAsync().ConfigureAwait(false);
-                await copy.ConfigureAwait(false);
+                await profile.WaitForExitAsync();
+                await copy;
             }
         }
     }
@@ -104,8 +104,8 @@ internal static class NativeQueueCapture
     private static async Task ExecuteAsync(ProcessStartInfo start, Stream output)
     {
         using var process = Process.Start(start) ?? throw new IOException("Cannot start profile tool.");
-        await process.StandardOutput.BaseStream.CopyToAsync(output).ConfigureAwait(false);
-        await process.WaitForExitAsync().ConfigureAwait(false);
+        await process.StandardOutput.BaseStream.CopyToAsync(output);
+        await process.WaitForExitAsync();
         if (process.ExitCode != 0)
         {
             throw new InvalidDataException($"{start.ArgumentList[3]} exited {process.ExitCode}.");

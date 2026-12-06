@@ -1,6 +1,6 @@
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public sealed class ActionCompositionContractShapeAnalyzerTests
 {
@@ -162,7 +162,7 @@ public sealed class ActionCompositionContractShapeAnalyzerTests
         OntologyDiagnosticIds.InvalidActionContract);
 
     private static string Source(string body) => $$"""
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology.Descriptors;
 
         public static class Consumer
         {

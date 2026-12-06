@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Linq;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Provides pre-computed lookup context for saga emission.

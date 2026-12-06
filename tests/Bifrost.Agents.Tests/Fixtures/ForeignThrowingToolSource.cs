@@ -5,9 +5,9 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// Bare <see cref="IToolSource"/> fixture that does NOT throw an <c>AgentException</c>

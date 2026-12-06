@@ -10,7 +10,7 @@ internal sealed class RecoveryIngress : Microsoft.EntityFrameworkCore.Migrations
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateTable(
-            name: "ingress_receipt", schema: "strategos_allocation",
+            name: "ingress_receipt", schema: "bifrost_allocation",
             columns: table => new
             {
                 permit_id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -27,7 +27,7 @@ internal sealed class RecoveryIngress : Microsoft.EntityFrameworkCore.Migrations
                 table.PrimaryKey(name: "ingress_receipt_pkey", columns: x => x.permit_id);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 4, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

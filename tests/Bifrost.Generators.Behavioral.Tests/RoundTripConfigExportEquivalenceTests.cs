@@ -6,10 +6,10 @@
 
 using System.Text.Json.Nodes;
 
-using Strategos.Contracts;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Contracts;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Task 019 (#100), DR-15 (L5) — ties the config family's behavioral round-trip to the twin's ACTUAL

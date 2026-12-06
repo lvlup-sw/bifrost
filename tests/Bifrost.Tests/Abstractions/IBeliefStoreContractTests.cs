@@ -6,10 +6,10 @@
 
 using System.Reflection;
 
-using Strategos.Primitives;
-using Strategos.Selection;
+using Bifrost.Primitives;
+using Bifrost.Selection;
 
-namespace Strategos.Tests.Abstractions;
+namespace Bifrost.Tests.Abstractions;
 
 /// <summary>
 /// Contract tests for <see cref="IBeliefStore"/> interface verifying that all async methods

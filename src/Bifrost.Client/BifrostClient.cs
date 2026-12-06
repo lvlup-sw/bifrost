@@ -4,8 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Bifrost.Transport;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.Client;
 
@@ -64,14 +64,14 @@ public sealed partial class BifrostClient
         byte[] body = WireJson.Serialize(request);
         try
         {
-            return (await this.SendAsync(request, body, lookup: false, cancellationToken).ConfigureAwait(false))!;
+            return (await this.SendAsync(request, body, lookup: false, cancellationToken))!;
         }
         catch (Exception submissionError) when (IsAmbiguous(submissionError, cancellationToken))
         {
             ReceiptV1? recovered;
             try
             {
-                recovered = await this.SendAsync(request, body, lookup: true, cancellationToken).ConfigureAwait(false);
+                recovered = await this.SendAsync(request, body, lookup: true, cancellationToken);
             }
             catch (Exception recoveryError) when (IsLookupError(recoveryError, cancellationToken))
             {
@@ -100,8 +100,8 @@ public sealed partial class BifrostClient
     {
         ArgumentNullException.ThrowIfNull(request);
         using var response = await this.SendRequestAsync(JobHttpProtocol.StatusLookup, request, WireJson.Serialize(request),
-            cancellationToken).ConfigureAwait(false);
-        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+            cancellationToken);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken);
         return status is null || JobHttpProtocol.Matches(request, status)
             ? status
             : throw new HttpRequestException("The server returned status for a different or invalid admission.");
@@ -113,9 +113,8 @@ public sealed partial class BifrostClient
         ValidateWorkId(job, workId);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkStatusPath(job, workId));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var status = await ReadJobResponseAsync<JobStatusV1>(response, MaxReceiptBytes, cancellationToken);
         return status is null || JobHttpProtocol.Matches(job, workId, status)
             ? status
             : throw new HttpRequestException("The server returned status for a different or invalid admission.");
@@ -133,9 +132,8 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkHistoryPath(job, workId, after, limit));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobOutcomeHistoryV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobOutcomeHistoryV1>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
             ? page
             : throw new HttpRequestException("The server returned outcomes for a different or invalid admission.");
@@ -153,9 +151,8 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobAttemptHistoryV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobAttemptHistoryV1>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
             ? page
             : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
@@ -173,9 +170,8 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.AttemptHistoryPath(job, workId, after, limit, includeFinished: true));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobAttemptHistoryV2>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobAttemptHistoryV2>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
             ? page
             : throw new HttpRequestException("The server returned attempt history for a different or invalid admission.");
@@ -193,9 +189,8 @@ public sealed partial class BifrostClient
 
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkerLaunchHistoryPath(job, workId, after, limit));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobWorkerLaunchHistoryV1>(response, MaxHistoryBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobWorkerLaunchHistoryV1>(response, MaxHistoryBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(job, workId, after, limit, page)
             ? page
             : throw new HttpRequestException("The server returned launch history for a different or invalid admission.");
@@ -216,9 +211,8 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(WireJson.Serialize(query)),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobScopeSearchPageV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobScopeSearchPageV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(query, page)
             ? page
             : throw new HttpRequestException("The server returned invalid scoped work search results.");
@@ -236,8 +230,8 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.ExternalWaitHistoryPath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobExternalWaitHistoryV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobExternalWaitHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid external wait history.");
     }
@@ -254,8 +248,8 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkTimelinePath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobWorkHistoryV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobWorkHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid work history.");
     }
@@ -272,8 +266,8 @@ public sealed partial class BifrostClient
         }
 
         var path = JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.DependencyHistoryPath(job, workId, after, limit);
-        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobDependencyHistoryV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.GetAsync(path, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobDependencyHistoryV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(tenant, job, workId, after, limit, page)
             ? page : throw new HttpRequestException("The server returned an invalid dependency history.");
     }
@@ -301,9 +295,8 @@ public sealed partial class BifrostClient
             Content = new ByteArrayContent(WireJson.Serialize(query)),
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var page = await ReadJobResponseAsync<JobPoolSearchPageV1>(response, MaxSearchPageBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var page = await ReadJobResponseAsync<JobPoolSearchPageV1>(response, MaxSearchPageBytes, cancellationToken);
         return page is null || JobHttpProtocol.Matches(query, page)
             ? page
             : throw new HttpRequestException("The server returned invalid pool work search results.");
@@ -318,9 +311,8 @@ public sealed partial class BifrostClient
         ArgumentException.ThrowIfNullOrWhiteSpace(physicalPool);
         string path = FormattableString.Invariant($"bifrost/v1/jobs/tenant-counts/{Uri.EscapeDataString(job.Service)}/{Uri.EscapeDataString(job.Job)}/{job.Version}/{Uri.EscapeDataString(physicalPool)}");
         using var request = new HttpRequestMessage(HttpMethod.Get, path);
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
-        var counts = await ReadJobResponseAsync<JobTenantCountsV1>(response, MaxReceiptBytes, cancellationToken).ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        var counts = await ReadJobResponseAsync<JobTenantCountsV1>(response, MaxReceiptBytes, cancellationToken);
         return counts is null || (counts.TenantId == tenant && counts.Job == job && counts.PhysicalPool == physicalPool)
             ? counts : throw new HttpRequestException("The server returned counts outside the requested tenant, pool or job scope.");
     }
@@ -349,7 +341,7 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost job response.");
         }
 
-        return WireJson.Deserialize<T>(await ReadResponseAsync(response.Content, cancellationToken, maxBytes).ConfigureAwait(false));
+        return WireJson.Deserialize<T>(await ReadResponseAsync(response.Content, cancellationToken, maxBytes));
     }
 
     private static bool IsAmbiguous(Exception exception, CancellationToken cancellationToken) =>
@@ -368,14 +360,14 @@ public sealed partial class BifrostClient
         JobRequestV1 job, byte[] body, bool lookup, CancellationToken cancellationToken)
     {
         using var response = await this.SendRequestAsync(lookup ? JobHttpProtocol.ReceiptLookup : JobHttpProtocol.Jobs,
-            job, body, cancellationToken).ConfigureAwait(false);
+            job, body, cancellationToken);
         if (lookup && response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
         }
 
         if (response.StatusCode == HttpStatusCode.Conflict &&
-            await ReadCollisionAsync(response.Content, job, cancellationToken).ConfigureAwait(false) is { } collision)
+            await ReadCollisionAsync(response.Content, job, cancellationToken) is { } collision)
         {
             throw new BifrostDispatchConflictException(collision);
         }
@@ -387,7 +379,7 @@ public sealed partial class BifrostClient
             throw new HttpRequestException("The server did not return the expected Bifrost receipt response.");
         }
 
-        var receipt = WireJson.Deserialize<ReceiptV1>(await ReadResponseAsync(response.Content, cancellationToken).ConfigureAwait(false));
+        var receipt = WireJson.Deserialize<ReceiptV1>(await ReadResponseAsync(response.Content, cancellationToken));
         if (!JobHttpProtocol.Matches(job, receipt))
         {
             throw new HttpRequestException("The server returned a receipt for a different admission.");
@@ -405,7 +397,7 @@ public sealed partial class BifrostClient
         };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
         request.Headers.Add(JobHttpProtocol.OperationHeader, job.OperationKey);
-        return await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        return await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
     }
 
     private static bool HasJsonContent(HttpContent content) =>
@@ -413,8 +405,8 @@ public sealed partial class BifrostClient
 
     private static async Task<byte[]> ReadResponseAsync(HttpContent content, CancellationToken cancellationToken, int maxBytes = MaxReceiptBytes)
     {
-        await content.LoadIntoBufferAsync(maxBytes, cancellationToken).ConfigureAwait(false);
-        return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+        await content.LoadIntoBufferAsync(maxBytes, cancellationToken);
+        return await content.ReadAsByteArrayAsync(cancellationToken);
     }
 
     // Older hosts and intermediaries can return plain or malformed 409 bodies.
@@ -430,7 +422,7 @@ public sealed partial class BifrostClient
         try
         {
             var collision = WireJson.Deserialize<DispatchConflictV2>(
-                await ReadResponseAsync(content, cancellationToken).ConfigureAwait(false));
+                await ReadResponseAsync(content, cancellationToken));
             return JobHttpProtocol.Matches(request, collision) ? collision : null;
         }
         catch (Exception error) when (IsLookupError(error, cancellationToken))

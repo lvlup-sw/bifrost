@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -33,7 +33,7 @@ public static partial class JobHttpEndpoints
 
     private static async Task ReadLegacyWorkAuditAsync(HttpContext context, string pool, Guid workId, Guid actionId)
     {
-        if (await ResolveLegacyWorkTargetAsync(context, pool, workId).ConfigureAwait(false) is not { } access)
+        if (await ResolveLegacyWorkTargetAsync(context, pool, workId) is not { } access)
         {
             return;
         }
@@ -49,17 +49,17 @@ public static partial class JobHttpEndpoints
         var services = context.RequestServices;
         var stop = services.GetService<IRemoteLegacyWorkStopAudit>();
         if (stop is not null && await stop.FindLegacyWorkStopAuditAsync(remote, target.Job, target.PhysicalPool,
-                workId, actionId, context.RequestAborted).ConfigureAwait(false) is { } stopAudit)
+                workId, actionId, context.RequestAborted) is { } stopAudit)
         {
-            await WriteLegacyWorkAuditAsync(context, stopAudit, stopAudit.Action.ActionId, actionId).ConfigureAwait(false);
+            await WriteLegacyWorkAuditAsync(context, stopAudit, stopAudit.Action.ActionId, actionId);
             return;
         }
 
         var rerun = services.GetService<IRemoteLegacyWorkRerunAudit>();
         if (rerun is not null && await rerun.FindLegacyWorkRerunAuditAsync(remote, target.Job, target.PhysicalPool,
-                workId, actionId, context.RequestAborted).ConfigureAwait(false) is { } rerunAudit)
+                workId, actionId, context.RequestAborted) is { } rerunAudit)
         {
-            await WriteLegacyWorkAuditAsync(context, rerunAudit, rerunAudit.Action.ActionId, actionId).ConfigureAwait(false);
+            await WriteLegacyWorkAuditAsync(context, rerunAudit, rerunAudit.Action.ActionId, actionId);
             return;
         }
 

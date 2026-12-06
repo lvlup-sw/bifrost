@@ -11,10 +11,10 @@ internal sealed class InitialCatalog : Microsoft.EntityFrameworkCore.Migrations.
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_recovery");
+        migrationBuilder.EnsureSchema("bifrost_recovery");
 
         migrationBuilder.CreateTable(
-            name: "point", schema: "strategos_recovery",
+            name: "point", schema: "bifrost_recovery",
             columns: table => new
             {
                 system_identifier = table.Column<string>(type: "text", nullable: false),
@@ -34,7 +34,7 @@ internal sealed class InitialCatalog : Microsoft.EntityFrameworkCore.Migrations.
             });
 
         migrationBuilder.CreateTable(
-            name: "artifact_registration", schema: "strategos_recovery",
+            name: "artifact_registration", schema: "bifrost_recovery",
             columns: table => new
             {
                 id = table.Column<string>(type: "text", nullable: false),

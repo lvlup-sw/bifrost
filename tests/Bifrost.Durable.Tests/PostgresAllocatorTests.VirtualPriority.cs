@@ -1,8 +1,8 @@
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 using TUnit.Core;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// A request to an <see cref="IKeywordSearchProvider"/>.

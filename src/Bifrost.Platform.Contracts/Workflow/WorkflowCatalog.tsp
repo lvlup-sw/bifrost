@@ -3,7 +3,7 @@ import "./WorkflowDefinitionV1.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * A single published catalog entry (#65): a `(workflowId, catalogVersion)`

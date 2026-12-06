@@ -10,7 +10,7 @@ using Wolverine.Attributes;
 using Wolverine.EntityFrameworkCore;
 using Wolverine.Persistence;
 
-namespace Strategos.Wolverine;
+namespace Bifrost.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {

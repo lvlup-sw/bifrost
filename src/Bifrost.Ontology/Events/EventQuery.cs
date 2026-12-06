@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Events;
+namespace Bifrost.Ontology.Events;
 
 /// <summary>
 /// Describes criteria for querying ontology events.

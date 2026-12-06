@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Bifrost.Benchmarks.Tests" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <PackageReference Include="BenchmarkDotNet.Diagnostics.Windows"
+                      Condition="$([MSBuild]::IsOSPlatform('Windows'))" />
+    <PackageReference Include="MemoryPack" />
+    <PackageReference Include="BitFaster.Caching" />
+    <PackageReference Include="CommunityToolkit.HighPerformance" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bifrost.Infrastructure\Bifrost.Infrastructure.csproj" />
+    <ProjectReference Include="..\Bifrost.Ontology\Bifrost.Ontology.csproj" />
+    <ProjectReference Include="..\Bifrost\Bifrost.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Fixtures/OctoberChartTitles.json" LogicalName="OctoberChartTitles.json" />
+    <EmbeddedResource Include="Fixtures/OctoberCampaign.md" LogicalName="OctoberCampaign.md" />
+    <EmbeddedResource Include="Fixtures/XeonCharts/*.svg" LogicalName="XeonCharts.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

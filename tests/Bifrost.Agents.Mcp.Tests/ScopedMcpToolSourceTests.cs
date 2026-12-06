@@ -7,9 +7,9 @@ using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Mcp.Tests;
+namespace Bifrost.Agents.Mcp.Tests;
 
 public sealed class ScopedMcpToolSourceTests
 {

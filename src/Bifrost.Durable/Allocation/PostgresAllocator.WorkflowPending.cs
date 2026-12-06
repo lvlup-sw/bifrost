@@ -4,10 +4,10 @@ using System.Security.Cryptography;
 using Npgsql;
 using NpgsqlTypes;
 
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Allocation;
+namespace Bifrost.Durable.Allocation;
 
 /// <summary>Bounds pending workflow admission separately from live worker capacity.</summary>
 public readonly record struct WorkflowPendingLimits(int Pool, int PerTenant)
@@ -58,16 +58,16 @@ internal readonly record struct PendingIntentFacts(
 public sealed partial class PostgresAllocator
 {
     private const string ReadTenantPendingSql =
-        "SELECT count(*) FROM strategos_allocation.workflow_pending WHERE pool = $1 AND tenant = $2";
+        "SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE pool = $1 AND tenant = $2";
 
     private const string ReadBoundedPoolPendingSql = """
         SELECT count(*)::integer
-        FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $1 LIMIT $2) AS pending_rows
+        FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $1 LIMIT $2) AS pending_rows
         """;
 
     private const string CheckAdoptedClosedSql = """
         SELECT clock_timestamp() >= $1 OR work_id IS NOT NULL OR pruned_at IS NOT NULL
-        FROM strategos_allocation.intent WHERE tenant = $2 AND invocation_id = $3
+        FROM bifrost_allocation.intent WHERE tenant = $2 AND invocation_id = $3
         """;
 
     private const string LockAndVerifyWorkflowPoolSql = """
@@ -75,44 +75,44 @@ public sealed partial class PostgresAllocator
             AND COALESCE(virtual_policy, '') = $8
             AND (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)
             AND coalesce(fairness_pending, 0) = $9 AND coalesce(fairness_concurrency, 0) = $10
-        FROM strategos_allocation.pool
+        FROM bifrost_allocation.pool
         WHERE pool = $1
         FOR UPDATE
         """;
 
     private const string ConfigureWorkflowPoolSql = """
-        UPDATE strategos_allocation.pool
+        UPDATE bifrost_allocation.pool
         SET workflow_capacity = $2, workflow_tenant_capacity = $3,
             relaxed_version = $4, relaxed_sizing_input = $5, relaxed_explicit = $6, relaxed_stripes = $7, virtual_policy = NULLIF($8, '')
         WHERE pool = $1 AND (
             (workflow_capacity IS NULL AND ($4 = 0 OR NOT EXISTS (
-                SELECT 1 FROM strategos_allocation.intent AS i
+                SELECT 1 FROM bifrost_allocation.intent AS i
                 WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)))
             OR (workflow_capacity = $2 AND workflow_tenant_capacity = $3 AND COALESCE(virtual_policy, '') = $8 AND
                 (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($4, $5, $6, $7)))
         """;
 
     private const string ExistsWorkflowPendingSql =
-        "SELECT EXISTS (SELECT 1 FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)";
+        "SELECT EXISTS (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2)";
 
     private const string ReserveWorkflowPendingSql = """
-        INSERT INTO strategos_allocation.workflow_pending
+        INSERT INTO bifrost_allocation.workflow_pending
             (tenant, invocation_id, pool, priority, virtual_time, dispatch_key, dispatch_stripe, dispatch_rank, dispatch_scope, dispatch_generation, dispatch_deadline)
         SELECT $1, $2, $3, $4, v.vt, $11, $12, coalesce(v.vt, -$4::bigint), $13, $14, $15
         FROM (SELECT CASE WHEN $9 THEN (EXTRACT(EPOCH FROM clock_timestamp()) * 1000000)::bigint + $10::bigint END AS vt) AS v
-        WHERE (SELECT count(*) FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $3 LIMIT $5) AS c1) < $5
-            AND (SELECT count(*) FROM (SELECT 1 FROM strategos_allocation.workflow_pending WHERE pool = $3 AND tenant = $1 LIMIT $6) AS c2) < $6
+        WHERE (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 LIMIT $5) AS c1) < $5
+            AND (SELECT count(*) FROM (SELECT 1 FROM bifrost_allocation.workflow_pending WHERE pool = $3 AND tenant = $1 LIMIT $6) AS c2) < $6
             AND ($7 IS NULL OR (SELECT count(*) FROM (
-                SELECT 1 FROM strategos_allocation.workflow_pending AS p
+                SELECT 1 FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = $3 AND p.tenant = $1 AND p.dispatch_key = $11 LIMIT $8) AS c3) < $8)
         """;
 
     private const string PrecheckPoolFullSql = """
         SELECT (SELECT count(*) FROM (
-            SELECT 1 FROM strategos_allocation.intent AS i
+            SELECT 1 FROM bifrost_allocation.intent AS i
             WHERE i.pool = $1 AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
             LIMIT $9) AS open_rows) >= $9
-        FROM strategos_allocation.pool AS p
+        FROM bifrost_allocation.pool AS p
         WHERE p.pool = $1 AND COALESCE(p.virtual_policy, '') = $6
             AND (p.relaxed_version, p.relaxed_sizing_input, p.relaxed_explicit, p.relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(p.fairness_pending, 0) = $7 AND coalesce(fairness_concurrency, 0) = $8
@@ -120,14 +120,14 @@ public sealed partial class PostgresAllocator
 
     private const string CheckWorkflowTopologyUnlockedSql = """
         SELECT last_workflow_tenant, last_workflow_position
-        FROM strategos_allocation.pool
+        FROM bifrost_allocation.pool
         WHERE pool = $1 AND COALESCE(virtual_policy, '') = $6 AND
             (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($2, $3, $4, $5)
         """;
 
     private const string CheckWorkflowTopologyLockedSql = """
         SELECT last_workflow_tenant, last_workflow_position
-        FROM strategos_allocation.pool
+        FROM bifrost_allocation.pool
         WHERE pool = $1 AND COALESCE(virtual_policy, '') = $6 AND
             (relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes) = ($2, $3, $4, $5)
             AND coalesce(fairness_pending, 0) = $7 AND coalesce(fairness_concurrency, 0) = $8
@@ -136,9 +136,9 @@ public sealed partial class PostgresAllocator
 
     private const string FenceSelectedWinnerMinimalSql = """
         SELECT i.deadline, i.fairness_key
-        FROM strategos_allocation.generation AS g
-        JOIN strategos_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
-        JOIN strategos_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+        FROM bifrost_allocation.generation AS g
+        JOIN bifrost_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
+        JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
         WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3 AND i.invocation_id = $4 AND p.pool = $5
         FOR SHARE OF g SKIP LOCKED
         FOR UPDATE OF i, p SKIP LOCKED
@@ -147,9 +147,9 @@ public sealed partial class PostgresAllocator
     private const string FenceSelectedWinnerSql = """
         SELECT i.deadline, i.fairness_key, i.pool, i.operation_key, i.request_fingerprint, i.first_grant_after,
                i.work_id IS NULL AND i.pruned_at IS NULL
-        FROM strategos_allocation.generation AS g
-        JOIN strategos_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
-        JOIN strategos_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
+        FROM bifrost_allocation.generation AS g
+        JOIN bifrost_allocation.intent AS i ON i.tenant = g.tenant AND i.scope = g.scope AND i.generation = g.generation
+        JOIN bifrost_allocation.workflow_pending AS p ON p.tenant = i.tenant AND p.invocation_id = i.invocation_id
         WHERE g.tenant = $1 AND g.scope = $2 AND g.generation = $3 AND i.invocation_id = $4 AND p.pool = $5
         FOR SHARE OF g SKIP LOCKED
         FOR UPDATE OF i, p SKIP LOCKED
@@ -159,14 +159,14 @@ public sealed partial class PostgresAllocator
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
             FROM (
                 SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = $1 AND p.dispatch_stripe = -2
                 ORDER BY p.position
                 LIMIT 1
@@ -175,22 +175,22 @@ public sealed partial class PostgresAllocator
             WHERE fq.deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = fq.tenant AND busy.tenant_active >= $2)
                 AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = fq.tenant AND g.scope = fq.scope AND g.generation = fq.generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = fq.tenant AND i.invocation_id = fq.invocation_id AND i.work_id IS NULL)
         ), fallback AS (
             SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-            FROM strategos_allocation.workflow_pending AS p
+            FROM bifrost_allocation.workflow_pending AS p
             LEFT JOIN activity ON activity.tenant = p.tenant AND activity.lane_key = p.dispatch_key
             WHERE NOT EXISTS (SELECT 1 FROM fast)
                 AND p.pool = $1 AND p.dispatch_stripe = -2
                 AND p.dispatch_deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
                 AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
             ORDER BY p.position
             LIMIT 1
@@ -205,14 +205,14 @@ public sealed partial class PostgresAllocator
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             GROUP BY tenant, coalesce(fairness_key, '')
         ), fast AS MATERIALIZED (
             SELECT fq.tenant, fq.lane_key, fq.scope, fq.generation, fq.invocation_id
             FROM (
                 SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = $1 AND p.dispatch_stripe = -1
                 ORDER BY p.dispatch_rank, p.position
                 LIMIT 1
@@ -221,22 +221,22 @@ public sealed partial class PostgresAllocator
             WHERE fq.deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = fq.tenant AND busy.tenant_active >= $2)
                 AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = fq.tenant AND g.scope = fq.scope AND g.generation = fq.generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = fq.tenant AND i.invocation_id = fq.invocation_id AND i.work_id IS NULL)
         ), fallback AS (
             SELECT p.tenant, p.dispatch_key AS lane_key, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-            FROM strategos_allocation.workflow_pending AS p
+            FROM bifrost_allocation.workflow_pending AS p
             LEFT JOIN activity ON activity.tenant = p.tenant AND activity.lane_key = p.dispatch_key
             WHERE NOT EXISTS (SELECT 1 FROM fast)
                 AND p.pool = $1 AND p.dispatch_stripe = -1
                 AND p.dispatch_deadline > clock_timestamp()
                 AND NOT EXISTS (SELECT 1 FROM activity AS busy WHERE busy.tenant = p.tenant AND busy.tenant_active >= $2)
                 AND ($3 = 0 OR coalesce(activity.key_active, 0) < $3)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
             ORDER BY p.dispatch_rank, p.position
             LIMIT 1
@@ -251,15 +251,15 @@ public sealed partial class PostgresAllocator
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
-            FROM strategos_allocation.workflow_key_turn AS t
+            FROM bifrost_allocation.workflow_key_turn AS t
             CROSS JOIN LATERAL (
                 SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                 ORDER BY p.position
                 LIMIT 1
@@ -277,34 +277,34 @@ public sealed partial class PostgresAllocator
             FROM turn_fast AS tf
             CROSS JOIN LATERAL (
                 SELECT p.tenant, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = 0
                 ORDER BY p.dispatch_rank, p.position
                 LIMIT 1
             ) AS c
             WHERE (NOT $4 OR (tf.deadline > clock_timestamp()
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                 WHERE g.tenant = tf.tenant AND g.scope = tf.scope AND g.generation = tf.generation)
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                 WHERE i.tenant = tf.tenant AND i.invocation_id = tf.invocation_id AND i.work_id IS NULL)))
                 AND c.deadline > clock_timestamp()
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = c.tenant AND g.scope = c.scope AND g.generation = c.generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = c.tenant AND i.invocation_id = c.invocation_id AND i.work_id IS NULL)
         ), fallback AS (
             SELECT c.tenant, te.lane_key, c.scope, c.generation, c.invocation_id
             FROM (
                 SELECT t.tenant, t.key AS lane_key
-                FROM strategos_allocation.workflow_key_turn AS t
+                FROM bifrost_allocation.workflow_key_turn AS t
                 CROSS JOIN LATERAL (
                     SELECT p.position
-                    FROM strategos_allocation.workflow_pending AS p
+                    FROM bifrost_allocation.workflow_pending AS p
                     WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                         AND p.dispatch_deadline > clock_timestamp()
-                        AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                        AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                     WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                        AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                        AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                     WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                     ORDER BY p.position
                     LIMIT 1
@@ -321,12 +321,12 @@ public sealed partial class PostgresAllocator
             ) AS te
             CROSS JOIN LATERAL (
                 SELECT p.tenant, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = 0
                     AND p.dispatch_deadline > clock_timestamp()
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                 WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                 WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                 ORDER BY p.dispatch_rank, p.position
                 LIMIT 1
@@ -342,15 +342,15 @@ public sealed partial class PostgresAllocator
         WITH activity AS MATERIALIZED (
             SELECT tenant, coalesce(fairness_key, '') AS lane_key, count(*) AS key_active,
                    sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-            FROM strategos_allocation.intent
+            FROM bifrost_allocation.intent
             WHERE pool = $1 AND work_id IS NOT NULL AND outcome_kind IS NULL
             GROUP BY tenant, coalesce(fairness_key, '')
         ), turn_fast AS MATERIALIZED (
             SELECT t.tenant, t.key AS lane_key, h.deadline, h.scope, h.generation, h.invocation_id
-            FROM strategos_allocation.workflow_key_turn AS t
+            FROM bifrost_allocation.workflow_key_turn AS t
             CROSS JOIN LATERAL (
                 SELECT p.position, p.dispatch_deadline AS deadline, p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-                FROM strategos_allocation.workflow_pending AS p
+                FROM bifrost_allocation.workflow_pending AS p
                 WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                 ORDER BY p.position
                 LIMIT 1
@@ -370,13 +370,13 @@ public sealed partial class PostgresAllocator
                 (SELECT s.scope, s.generation, s.invocation_id, s.deadline
                  FROM (
                      (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
-                      FROM strategos_allocation.workflow_pending AS p
+                      FROM bifrost_allocation.workflow_pending AS p
                       WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $6 AND p.dispatch_stripe >= 0
                       ORDER BY p.dispatch_rank, p.position
                       LIMIT 1)
                      UNION ALL
                      (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline, p.dispatch_rank AS rank, p.position
-                      FROM strategos_allocation.workflow_pending AS p
+                      FROM bifrost_allocation.workflow_pending AS p
                       WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe = $7 AND p.dispatch_stripe >= 0
                       ORDER BY p.dispatch_rank, p.position
                       LIMIT 1)
@@ -385,41 +385,41 @@ public sealed partial class PostgresAllocator
                  LIMIT 1)
                 UNION ALL
                 (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
-                 FROM strategos_allocation.workflow_pending AS p
+                 FROM bifrost_allocation.workflow_pending AS p
                  WHERE p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= $8 AND p.dispatch_stripe >= 0
                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                  LIMIT 1)
                 UNION ALL
                 (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_deadline AS deadline
-                 FROM strategos_allocation.workflow_pending AS p
+                 FROM bifrost_allocation.workflow_pending AS p
                  WHERE $8 > 0 AND p.pool = $1 AND p.tenant = tf.tenant AND p.dispatch_key = tf.lane_key AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < $8
                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                  LIMIT 1)
                 LIMIT 1
             ) AS c
             WHERE (NOT $4 OR (tf.deadline > clock_timestamp()
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                 WHERE g.tenant = tf.tenant AND g.scope = tf.scope AND g.generation = tf.generation)
-                    AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                    AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                 WHERE i.tenant = tf.tenant AND i.invocation_id = tf.invocation_id AND i.work_id IS NULL)))
                 AND c.deadline > clock_timestamp()
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                             WHERE g.tenant = tf.tenant AND g.scope = c.scope AND g.generation = c.generation)
-                AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                             WHERE i.tenant = tf.tenant AND i.invocation_id = c.invocation_id AND i.work_id IS NULL)
         ), fallback AS (
             SELECT te.tenant, te.lane_key, c.scope, c.generation, c.invocation_id
             FROM (
                 SELECT t.tenant, t.key AS lane_key
-                FROM strategos_allocation.workflow_key_turn AS t
+                FROM bifrost_allocation.workflow_key_turn AS t
                 CROSS JOIN LATERAL (
                     SELECT p.position
-                    FROM strategos_allocation.workflow_pending AS p
+                    FROM bifrost_allocation.workflow_pending AS p
                     WHERE p.pool = t.pool AND p.tenant = t.tenant AND p.dispatch_key = t.key AND p.dispatch_stripe >= 0
                         AND p.dispatch_deadline > clock_timestamp()
-                        AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                        AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                      WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                        AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                        AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                      WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                     ORDER BY p.position
                     LIMIT 1
@@ -438,23 +438,23 @@ public sealed partial class PostgresAllocator
                 (SELECT s.scope, s.generation, s.invocation_id
                  FROM (
                      (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
-                      FROM strategos_allocation.workflow_pending AS p
+                      FROM bifrost_allocation.workflow_pending AS p
                       WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $6 AND p.dispatch_stripe >= 0
                           AND p.dispatch_deadline > clock_timestamp()
-                          AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                          AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                       WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                          AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                          AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                       WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                       ORDER BY p.dispatch_rank, p.position
                       LIMIT 1)
                      UNION ALL
                      (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id, p.dispatch_rank AS rank, p.position
-                      FROM strategos_allocation.workflow_pending AS p
+                      FROM bifrost_allocation.workflow_pending AS p
                       WHERE $7 <> $6 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe = $7 AND p.dispatch_stripe >= 0
                           AND p.dispatch_deadline > clock_timestamp()
-                          AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                          AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                       WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                          AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                          AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                       WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                       ORDER BY p.dispatch_rank, p.position
                       LIMIT 1)
@@ -463,23 +463,23 @@ public sealed partial class PostgresAllocator
                  LIMIT 1)
                 UNION ALL
                 (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-                 FROM strategos_allocation.workflow_pending AS p
+                 FROM bifrost_allocation.workflow_pending AS p
                  WHERE p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= $8 AND p.dispatch_stripe >= 0
                      AND p.dispatch_deadline > clock_timestamp()
-                     AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                     AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                  WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                     AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                     AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                  LIMIT 1)
                 UNION ALL
                 (SELECT p.dispatch_scope AS scope, p.dispatch_generation AS generation, p.invocation_id
-                 FROM strategos_allocation.workflow_pending AS p
+                 FROM bifrost_allocation.workflow_pending AS p
                  WHERE $8 > 0 AND p.pool = $1 AND p.tenant = te.tenant AND p.dispatch_key = te.lane_key AND p.dispatch_stripe >= 0 AND p.dispatch_stripe < $8
                      AND p.dispatch_deadline > clock_timestamp()
-                     AND EXISTS (SELECT 1 FROM strategos_allocation.generation AS g
+                     AND EXISTS (SELECT 1 FROM bifrost_allocation.generation AS g
                                  WHERE g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation)
-                     AND EXISTS (SELECT 1 FROM strategos_allocation.intent AS i
+                     AND EXISTS (SELECT 1 FROM bifrost_allocation.intent AS i
                                  WHERE i.tenant = p.tenant AND i.invocation_id = p.invocation_id AND i.work_id IS NULL)
                  ORDER BY p.dispatch_stripe, p.dispatch_rank, p.position
                  LIMIT 1)
@@ -493,8 +493,8 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string CloseScheduledPendingSql = """
-        DELETE FROM strategos_allocation.workflow_pending AS p
-        USING strategos_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
+        DELETE FROM bifrost_allocation.workflow_pending AS p
+        USING bifrost_allocation.intent AS i, unnest($1::text[], $2::text[], $3::bigint[], $4::uuid[], $5::text[])
             AS occurrence(tenant, scope, generation, invocation, operation)
         WHERE p.tenant = i.tenant AND p.invocation_id = i.invocation_id
             AND i.tenant = occurrence.tenant AND i.scope = occurrence.scope AND i.generation = occurrence.generation
@@ -502,16 +502,16 @@ public sealed partial class PostgresAllocator
         """;
 
     private const string DeleteWorkflowPendingSql =
-        "DELETE FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2 RETURNING position";
+        "DELETE FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2 RETURNING position";
 
     private const string RotateWorkflowKeyTurnSql = """
-        UPDATE strategos_allocation.workflow_key_turn
-        SET last_turn = nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position'))
+        UPDATE bifrost_allocation.workflow_key_turn
+        SET last_turn = nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position'))
         WHERE pool = $1 AND tenant = $2 AND key = $3
         """;
 
     private const string AdvanceWorkflowPoolSql =
-        "UPDATE strategos_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1";
+        "UPDATE bifrost_allocation.pool SET last_workflow_tenant = $2, last_workflow_position = $3 WHERE pool = $1";
 
     /// <summary>Counts the exact pending reservations used by workflow admission for the trusted tenant and physical pool.</summary>
     public async Task<long> ReadTenantPendingAsync(NpgsqlTransaction transaction, string pool, string tenant,
@@ -522,7 +522,7 @@ public sealed partial class PostgresAllocator
         await using var query = ReadCommand(transaction, ReadTenantPendingSql);
         AddTextParam(query, pool);
         AddTextParam(query, tenant);
-        return (long)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        return (long)(await query.ExecuteScalarAsync(cancellationToken))!;
     }
 
     internal async Task<int> ReadBoundedPoolPendingAsync(
@@ -531,7 +531,7 @@ public sealed partial class PostgresAllocator
         await using var query = ReadCommand(transaction, ReadBoundedPoolPendingSql);
         AddTextParam(query, pool);
         AddIntParam(query, limit);
-        return (int)(await query.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        return (int)(await query.ExecuteScalarAsync(cancellationToken))!;
     }
 
     /// <summary>Records an immutable dispatch intent and reserves a bounded pending workflow slot in its physical pool.</summary>
@@ -559,12 +559,12 @@ public sealed partial class PostgresAllocator
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.Pool);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pending.PerTenant);
 
-        const string savepoint = "strategos_workflow_pending";
-        await transaction.SaveAsync(savepoint, cancellationToken).ConfigureAwait(false);
-        var recorded = await this.RecordIntentAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+        const string savepoint = "bifrost_workflow_pending";
+        await transaction.SaveAsync(savepoint, cancellationToken);
+        var recorded = await this.RecordIntentAsync(transaction, request, cancellationToken);
         if (recorded != IntentStatus.Recorded && !(adoptExisting && recorded == IntentStatus.Duplicate))
         {
-            await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
+            await transaction.ReleaseAsync(savepoint, cancellationToken);
             return recorded;
         }
 
@@ -574,9 +574,9 @@ public sealed partial class PostgresAllocator
             AddTimestampParam(closed, request.Deadline);
             AddTextParam(closed, request.Tenant);
             AddGuidParam(closed, request.InvocationId);
-            if (await closed.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+            if (await closed.ExecuteScalarAsync(cancellationToken) is true)
             {
-                await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
+                await transaction.ReleaseAsync(savepoint, cancellationToken);
                 return recorded;
             }
         }
@@ -605,11 +605,11 @@ public sealed partial class PostgresAllocator
             AddTextParam(lockVerify, orderingIdentity);
             AddIntParam(lockVerify, fairness?.Pending ?? 0);
             AddIntParam(lockVerify, fairness?.Concurrency ?? 0);
-            await using var reader = await lockVerify.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await lockVerify.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
             {
                 poolRowExists = true;
-                alreadyConfigured = !await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) && reader.GetBoolean(0);
+                alreadyConfigured = !await reader.IsDBNullAsync(0, cancellationToken) && reader.GetBoolean(0);
             }
         }
 
@@ -617,10 +617,10 @@ public sealed partial class PostgresAllocator
         {
             if (!poolRowExists)
             {
-                await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
+                await this.LockPoolAsync(transaction, request, cancellationToken);
             }
 
-            await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken).ConfigureAwait(false);
+            await CheckFairnessPolicyAsync(transaction, request, fairness, cancellationToken);
             await using (var configure = Command(transaction, ConfigureWorkflowPoolSql))
             {
                 AddTextParam(configure, request.Pool);
@@ -631,13 +631,13 @@ public sealed partial class PostgresAllocator
                 AddBoolParam(configure, explicitSizing);
                 AddIntParam(configure, stripeCount);
                 AddTextParam(configure, orderingIdentity);
-                if (await configure.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+                if (await configure.ExecuteNonQueryAsync(cancellationToken) != 1)
                 {
                     throw new InvalidOperationException("The workflow pool has different pending limits or topology, or needs to drain direct work first.");
                 }
             }
 
-            await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, orderingIdentity, cancellationToken).ConfigureAwait(false);
+            await CheckWorkflowTopologyAsync(transaction, request.Pool, topology, orderingIdentity, cancellationToken);
         }
 
         if (recorded != IntentStatus.Recorded)
@@ -645,9 +645,9 @@ public sealed partial class PostgresAllocator
             await using var find = Command(transaction, ExistsWorkflowPendingSql);
             AddTextParam(find, request.Tenant);
             AddGuidParam(find, request.InvocationId);
-            if (await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is true)
+            if (await find.ExecuteScalarAsync(cancellationToken) is true)
             {
-                await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
+                await transaction.ReleaseAsync(savepoint, cancellationToken);
                 return recorded;
             }
         }
@@ -672,16 +672,16 @@ public sealed partial class PostgresAllocator
         AddTextParam(reserve, request.Scope);
         AddLongParam(reserve, request.Generation);
         AddTimestampParam(reserve, request.Deadline);
-        if (await reserve.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) != 1)
+        if (await reserve.ExecuteNonQueryAsync(cancellationToken) != 1)
         {
-            await transaction.RollbackAsync(savepoint, cancellationToken).ConfigureAwait(false);
-            await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
+            await transaction.RollbackAsync(savepoint, cancellationToken);
+            await transaction.ReleaseAsync(savepoint, cancellationToken);
             return IntentStatus.PendingOverloaded;
         }
 
-        await transaction.ReleaseAsync(savepoint, cancellationToken).ConfigureAwait(false);
+        await transaction.ReleaseAsync(savepoint, cancellationToken);
         await this.ObserveWriteAsync(ExecutionTransaction.Request, request.InvocationId,
-            "pending-reservation", cancellationToken).ConfigureAwait(false);
+            "pending-reservation", cancellationToken);
         return recorded;
     }
 
@@ -699,7 +699,7 @@ public sealed partial class PostgresAllocator
         AddIntParam(check, fairness?.Pending ?? 0);
         AddIntParam(check, fairness?.Concurrency ?? 0);
         AddIntParam(check, poolCeiling);
-        return await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is bool full
+        return await check.ExecuteScalarAsync(cancellationToken) is bool full
             ? full
             : throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
     }
@@ -721,19 +721,19 @@ public sealed partial class PostgresAllocator
             AddIntParam(check, fairness?.Concurrency ?? 0);
         }
 
-        await using var reader = await check.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await check.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             throw new InvalidOperationException("The physical pool is configured with a different priority topology.");
         }
 
-        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken).ConfigureAwait(false) ? null : reader.GetString(0);
+        string? lastTenant = await reader.IsDBNullAsync(0, cancellationToken) ? null : reader.GetString(0);
         return new(lastTenant, reader.GetInt64(1));
     }
 
     internal static async ValueTask<bool> MatchesPendingRequestAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken) =>
-        await FindIntentAsync(transaction, request, Fingerprint(request), cancellationToken).ConfigureAwait(false)
+        await FindIntentAsync(transaction, request, Fingerprint(request), cancellationToken)
             is { Matches: true, Pruned: false, Receipt: null };
 
     // The owner authorizes the selected visit and
@@ -743,7 +743,7 @@ public sealed partial class PostgresAllocator
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
         Func<DispatchAddress, CancellationToken, ValueTask<DateTimeOffset?>> authorize, CancellationToken cancellationToken)
         => this.GrantAuthorizedWorkflowCoreAsync(transaction, pool, limits, includeFacts: false, async (address, _, ct) =>
-            await authorize(address, ct).ConfigureAwait(false) is { } cutoff ? new(limits, cutoff) : null, cancellationToken, null);
+            await authorize(address, ct) is { } cutoff ? new(limits, cutoff) : null, cancellationToken, null);
 
     internal Task<(DispatchAddress? Address, AdmissionResult Result)> GrantAuthorizedWorkflowAsync(
         NpgsqlTransaction transaction, string pool, AllocationLimits limits,
@@ -771,15 +771,14 @@ public sealed partial class PostgresAllocator
         ValidateLimits(limits);
         var topology = limits.RelaxedPriority?.Bind();
         int ceiling = Math.Max(limits.Pool, poolCeiling ?? limits.Pool);
-        if (await PrecheckPoolFullAsync(transaction, pool, topology, limits.OrderingIdentity, limits.FairnessKey, ceiling, cancellationToken)
-            .ConfigureAwait(false))
+        if (await PrecheckPoolFullAsync(transaction, pool, topology, limits.OrderingIdentity, limits.FairnessKey, ceiling, cancellationToken))
         {
             return (null, new(AdmissionStatus.Full));
         }
 
         var cursor = await CheckWorkflowTopologyAsync(transaction, pool, topology, limits.OrderingIdentity,
-            cancellationToken, lockPool: true, limits.FairnessKey).ConfigureAwait(false);
-        var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken).ConfigureAwait(false);
+            cancellationToken, lockPool: true, limits.FairnessKey);
+        var winner = await SelectNextWorkflowAsync(transaction, pool, limits, topology, cursor, cancellationToken);
         if (winner is null)
         {
             return (null, new(AdmissionStatus.Full));
@@ -794,22 +793,22 @@ public sealed partial class PostgresAllocator
         DateTimeOffset deadline;
         string? key;
         PendingIntentFacts facts = default;
-        await using (var row = await fence.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false))
+        await using (var row = await fence.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+            if (!await row.ReadAsync(cancellationToken))
             {
                 return (null, new(AdmissionStatus.Full));
             }
 
             deadline = AsUtc(row.GetDateTime(0));
-            key = await row.IsDBNullAsync(1, cancellationToken).ConfigureAwait(false) ? null : row.GetString(1);
+            key = await row.IsDBNullAsync(1, cancellationToken) ? null : row.GetString(1);
             if (includeFacts)
             {
                 string intentPool = row.GetString(2);
                 string operationKey = row.GetString(3);
                 byte[] requestFingerprint = new byte[SHA256.HashSizeInBytes];
                 _ = row.GetBytes(4, 0, requestFingerprint, 0, SHA256.HashSizeInBytes);
-                DateTimeOffset? firstGrantAfter = await row.IsDBNullAsync(5, cancellationToken).ConfigureAwait(false)
+                DateTimeOffset? firstGrantAfter = await row.IsDBNullAsync(5, cancellationToken)
                     ? null
                     : AsUtc(row.GetDateTime(5));
                 bool pendingEligible = row.GetBoolean(6);
@@ -828,7 +827,7 @@ public sealed partial class PostgresAllocator
             }
         }
 
-        var authorization = await authorize(winner, facts, cancellationToken).ConfigureAwait(false);
+        var authorization = await authorize(winner, facts, cancellationToken);
         if (authorization is not { } owner)
         {
             return (winner, new(AdmissionStatus.Full));
@@ -844,7 +843,7 @@ public sealed partial class PostgresAllocator
             }
 
             if (owner.Limits.PerTenant != limits.PerTenant &&
-                await SelectNextWorkflowAsync(transaction, pool, owner.Limits, topology, cursor, cancellationToken).ConfigureAwait(false) != winner)
+                await SelectNextWorkflowAsync(transaction, pool, owner.Limits, topology, cursor, cancellationToken) != winner)
             {
                 return (winner, new(AdmissionStatus.Full));
             }
@@ -852,7 +851,7 @@ public sealed partial class PostgresAllocator
 
         var target = new GrantTarget(winner.Tenant, winner.InvocationId, pool, key, deadline, owner.Cutoff);
         var result = await this.GrantUnderLocksAsync(transaction, target, owner.Limits,
-            AdmissionTurn.SelectedWorkflow, allowNewAllocation: true, topology, cursor, cancellationToken).ConfigureAwait(false);
+            AdmissionTurn.SelectedWorkflow, allowNewAllocation: true, topology, cursor, cancellationToken);
         return (winner, result);
     }
 
@@ -887,7 +886,7 @@ public sealed partial class PostgresAllocator
         AddTextParam(select, pool);
         AddIntParam(select, limits.PerTenant);
         AddIntParam(select, limits.FairnessKey?.Concurrency ?? 0);
-        return await ReadSelectedAddressAsync(select, rotateKeys: false, expected, cancellationToken).ConfigureAwait(false);
+        return await ReadSelectedAddressAsync(select, rotateKeys: false, expected, cancellationToken);
     }
 
     private static async Task<DispatchAddress?> SelectRotatedExactWorkflowAsync(
@@ -901,7 +900,7 @@ public sealed partial class PostgresAllocator
         AddIntParam(select, limits.FairnessKey?.Concurrency ?? 0);
         AddBoolParam(select, rotateKeys);
         AddFairnessKey(select, cursor.LastTenant);
-        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken).ConfigureAwait(false);
+        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken);
     }
 
     private static async Task<DispatchAddress?> SelectRotatedRelaxedWorkflowAsync(
@@ -922,14 +921,14 @@ public sealed partial class PostgresAllocator
         AddIntParam(select, firstStripe);
         AddIntParam(select, secondStripe);
         AddIntParam(select, origin);
-        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken).ConfigureAwait(false);
+        return await ReadSelectedAddressAsync(select, rotateKeys, expected, cancellationToken);
     }
 
     private static async Task<DispatchAddress?> ReadSelectedAddressAsync(
         NpgsqlCommand select, bool rotateKeys, GrantTarget? expected, CancellationToken cancellationToken)
     {
-        await using var selected = await select.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await selected.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var selected = await select.ExecuteReaderAsync(cancellationToken);
+        if (!await selected.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -947,8 +946,8 @@ public sealed partial class PostgresAllocator
     internal async Task CloseWorkflowPendingAsync(
         NpgsqlTransaction transaction, AllocationRequest request, CancellationToken cancellationToken)
     {
-        await this.LockPoolAsync(transaction, request, cancellationToken).ConfigureAwait(false);
-        await ReleaseWorkflowPendingAsync(transaction, new GrantTarget(request), null, cancellationToken).ConfigureAwait(false);
+        await this.LockPoolAsync(transaction, request, cancellationToken);
+        await ReleaseWorkflowPendingAsync(transaction, new GrantTarget(request), null, cancellationToken);
     }
 
     // The caller holds the occurrence locks, so a late delivery cannot reserve these rows again.
@@ -982,7 +981,7 @@ public sealed partial class PostgresAllocator
         close.Parameters.Add(new NpgsqlParameter<long[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Bigint, TypedValue = generations });
         close.Parameters.Add(new NpgsqlParameter<Guid[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Uuid, TypedValue = invocations });
         close.Parameters.Add(new NpgsqlParameter<string[]> { NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text, TypedValue = operations });
-        await close.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        await close.ExecuteNonQueryAsync(cancellationToken);
     }
 
     // New and returning keys take their turn numbers from the reservation sequence.
@@ -992,7 +991,7 @@ public sealed partial class PostgresAllocator
         await using var delete = Command(transaction, DeleteWorkflowPendingSql);
         AddTextParam(delete, request.Tenant);
         AddGuidParam(delete, request.InvocationId);
-        var position = await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        var position = await delete.ExecuteScalarAsync(cancellationToken);
 
         if (granted is { } limits && position is long admittedPosition)
         {
@@ -1002,14 +1001,14 @@ public sealed partial class PostgresAllocator
                 AddTextParam(rotate, request.Pool);
                 AddTextParam(rotate, request.Tenant);
                 AddTextParam(rotate, key);
-                await rotate.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                await rotate.ExecuteNonQueryAsync(cancellationToken);
             }
 
             await using var advance = Command(transaction, AdvanceWorkflowPoolSql);
             AddTextParam(advance, request.Pool);
             AddTextParam(advance, request.Tenant);
             AddLongParam(advance, admittedPosition);
-            await advance.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await advance.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 }

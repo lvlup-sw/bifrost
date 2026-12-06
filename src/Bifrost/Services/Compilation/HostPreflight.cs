@@ -5,20 +5,20 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
 using System.Buffers;
 using System.Numerics;
 #endif
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 /// <summary>Names deployable resources independently of physical names and provider configuration.</summary>
@@ -121,7 +121,7 @@ public static partial class HostPreflight
             return;
         }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         var regLen = registeredBindings.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, regLen * 2));
         var mask = bucketCount - 1;
@@ -288,7 +288,7 @@ public static partial class HostPreflight
             return;
         }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         var cfgLen = configured.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, cfgLen * 2));
         var mask = bucketCount - 1;
@@ -397,7 +397,7 @@ public static partial class HostPreflight
             return;
         }
 
-#if !STRATEGOS_ANALYZER
+#if !BIFROST_ANALYZER
         var regLen = registeredResources.Length;
         var bucketCount = (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, regLen * 2));
         var mask = bucketCount - 1;

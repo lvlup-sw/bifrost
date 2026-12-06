@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Event raised when a workflow reaches its terminal state.

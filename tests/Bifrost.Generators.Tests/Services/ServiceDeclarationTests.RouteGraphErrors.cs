@@ -1,4 +1,4 @@
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 public sealed partial class ServiceDeclarationTests
 {

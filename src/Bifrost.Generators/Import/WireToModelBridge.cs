@@ -11,13 +11,13 @@ using System.Linq;
 using System.Reflection;
 using System.Text;
 
-using Strategos.Contracts.Generated;
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Utilities;
+using Bifrost.Contracts.Generated;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Utilities;
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 // =============================================================================
 // DR-12 (bridge half) + DR-3 (gates tolerated), task 017 (#100) — the import
@@ -2566,7 +2566,7 @@ internal static class WireToModelBridge
 
     /// <summary>
     /// Recovers the workflow state type from a step symbol's
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> implementation. The wire IR carries
+    /// <c>Bifrost.Abstractions.IWorkflowStep&lt;TState&gt;</c> implementation. The wire IR carries
     /// no state type, so the bridge infers it from the resolved step (every step in a workflow
     /// shares one <c>TState</c>).
     /// </summary>
@@ -2583,7 +2583,7 @@ internal static class WireToModelBridge
             if (string.Equals(original.MetadataName, "IWorkflowStep`1", StringComparison.Ordinal)
                 && string.Equals(
                     original.ContainingNamespace?.ToDisplayString(),
-                    "Strategos.Abstractions",
+                    "Bifrost.Abstractions",
                     StringComparison.Ordinal))
             {
                 return iface.TypeArguments.Length == 1

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// The default no-op <see cref="IOntologyAuditSink"/>: it drops every emitted

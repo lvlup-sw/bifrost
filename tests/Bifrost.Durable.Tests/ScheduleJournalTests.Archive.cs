@@ -6,20 +6,20 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
 using Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -45,7 +45,7 @@ public sealed partial class ScheduleJournalTests
         await using var owner = (IAsyncDisposable)host;
         if (postgres)
         {
-            await host.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>().InitializeAsync(ct);
         }
 
@@ -134,7 +134,7 @@ public sealed partial class ScheduleJournalTests
             await Assert.ThrowsAsync<ArchiveFixtureException>(() =>
                 failingArchive.ArchiveDeliveredAsync(scope, ids, deadline, dryRun: false, cancellationToken: ct).AsTask());
             await Assert.That(await ReadScalarAsync(source,
-                "SELECT count(*) FROM strategos_schedule.archived_occurrence WHERE id = $1", id)).IsEqualTo(0L);
+                "SELECT count(*) FROM bifrost_schedule.archived_occurrence WHERE id = $1", id)).IsEqualTo(0L);
             await Assert.That(await archive.ArchiveDeliveredAsync(scope, ids, deadline, cancellationToken: ct)).IsEquivalentTo([id]);
         }
 
@@ -151,7 +151,7 @@ public sealed partial class ScheduleJournalTests
         if (postgres)
         {
             await Assert.That(await ReadScalarAsync(source, """
-                SELECT count(*) FROM strategos_schedule.occurrence live JOIN strategos_schedule.archived_occurrence saved USING (id)
+                SELECT count(*) FROM bifrost_schedule.occurrence live JOIN bifrost_schedule.archived_occurrence saved USING (id)
                 WHERE live.id = $1 AND live.archived AND live.body = '{}'::jsonb AND live.work_id IS NOT NULL AND saved.body IS NOT NULL
                 """, id)).IsEqualTo(1L);
             operations = new PostgresWorkflowScheduleJournal(source);
@@ -180,8 +180,8 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
-                options.Services.AddStrategosPostgresSchedules();
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.Services.AddBifrostPostgresSchedules();
             }).Build();
         }
 
@@ -190,11 +190,11 @@ public sealed partial class ScheduleJournalTests
             var local = Host.CreateApplicationBuilder();
             local.Logging.ClearProviders();
             local.Services.AddSingleton<TimeProvider>(workerOptions.Clock);
-            local.Services.AddStrategosHostProfile(HostProfile.Development);
+            local.Services.AddBifrostHostProfile(HostProfile.Development);
             var typed = TypedJob<string, string>.From(job);
             var worker = new WorkerBindings(graph.Worker, graph.Digest)
                 .Bind(typed, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
-            local.Services.AddStrategosLocalExecution(graph, worker,
+            local.Services.AddBifrostLocalExecution(graph, worker,
                 new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
                 schedules: new LocalScheduleBindings(graph.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "archive.request", typed, ProjectArchiveOccurrence)]));

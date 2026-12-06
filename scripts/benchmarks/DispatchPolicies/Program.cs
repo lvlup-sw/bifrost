@@ -2,9 +2,9 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Runtime;
 
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 int block = int.Parse(args[0], CultureInfo.InvariantCulture);
@@ -35,7 +35,7 @@ if (multitenant)
         var random = new Random(block * 1009 + round * 997);
         foreach (var (workers, tenants, policy, keys) in mtCells.OrderBy(_ => random.Next()))
         {
-            var r = await Trial.Run(mtCount, workers, keys, policy, (11 * block + round * 7) & 63, false, 0, true, tenants).ConfigureAwait(false);
+            var r = await Trial.Run(mtCount, workers, keys, policy, (11 * block + round * 7) & 63, false, 0, true, tenants);
             output.WriteLine($"{block},{round},{workers},{tenants},{keys},{policy},{mtCount},{r.Drain:F6},{r.Total:F6},{r.Submit:F6},{r.SubmitBytes},{r.DrainBytes},{r.CompletedWorkItems},{r.Pause:F6},{r.Gen0},{r.Gen1},{r.Gen2}");
         }
 
@@ -64,7 +64,7 @@ if (saturation)
         var random = new Random(block * 1009 + round * 997);
         foreach (var scenario in scenarios.OrderBy(_ => random.Next()))
         {
-            var s = await SaturationTrial.Run(scenario).ConfigureAwait(false);
+            var s = await SaturationTrial.Run(scenario);
             output.WriteLine($"{block},{round},{scenario},{s.Threads},{s.Ops},{s.ElapsedMs:F6},{s.OpsPerSec:F2},{s.AllocatedBytes},{s.BytesPerOp:F2},{s.CompletedWorkItems}");
         }
 
@@ -221,7 +221,7 @@ static class Trial
         {
             for (int i = client; i < count; i += clients)
             {
-                if (await receipts[i].ConfigureAwait(false) != i + 17) throw new InvalidOperationException("Incorrect terminal outcome.");
+                if (await receipts[i] != i + 17) throw new InvalidOperationException("Incorrect terminal outcome.");
                 observed[i] = Stopwatch.GetTimestamp();
             }
 
@@ -288,11 +288,11 @@ static class SaturationTrial
             {
                 if (dispatcher.TryDispatch(job, probe).Outcome != expected)
                     throw new InvalidOperationException("Unexpected rejection outcome.");
-            }).ConfigureAwait(false);
+            });
         }
         finally
         {
-            await dispatcher.AbortAsync().ConfigureAwait(false);
+            await dispatcher.AbortAsync();
         }
     }
 
@@ -334,11 +334,11 @@ static class SaturationTrial
             {
                 if (dispatcher.TryDispatch(job, probe).Outcome != LocalAdmissionOutcome.PoolFull)
                     throw new InvalidOperationException("Unexpected struct rejection outcome.");
-            }).ConfigureAwait(false);
+            });
         }
         finally
         {
-            await dispatcher.AbortAsync().ConfigureAwait(false);
+            await dispatcher.AbortAsync();
         }
     }
 
@@ -372,7 +372,7 @@ static class SaturationTrial
         long mtWorkBefore = ThreadPool.CompletedWorkItemCount;
         long mtStart = Stopwatch.GetTimestamp();
         go.Set();
-        var threadAllocs = await Task.WhenAll(workers).ConfigureAwait(false);
+        var threadAllocs = await Task.WhenAll(workers);
         double mtElapsedMs = Stopwatch.GetElapsedTime(mtStart).TotalMilliseconds;
         long totalAlloc = threadAllocs.Sum();
         long mtWorkItems = ThreadPool.CompletedWorkItemCount - mtWorkBefore;
@@ -419,10 +419,10 @@ static class SaturationTrial
         }
 
         dispatcher.SetPoolConcurrencyTarget(pool.Key, 4);
-        var admissions = await Task.WhenAll(waitingTasks).ConfigureAwait(false);
+        var admissions = await Task.WhenAll(waitingTasks);
 #pragma warning disable VSTHRD003
-        await Task.WhenAll(initialTickets).ConfigureAwait(false);
-        await Task.WhenAll(admissions.Select(a => a.Ticket!.Completion)).ConfigureAwait(false);
+        await Task.WhenAll(initialTickets);
+        await Task.WhenAll(admissions.Select(a => a.Ticket!.Completion));
 #pragma warning restore VSTHRD003
         double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
         long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;

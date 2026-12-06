@@ -6,10 +6,10 @@
 
 using System.Collections;
 
-using Strategos.Contracts;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// S4 (issue #65/#66) — the <c>WorkflowCatalog</c> manifest and the consumer-time

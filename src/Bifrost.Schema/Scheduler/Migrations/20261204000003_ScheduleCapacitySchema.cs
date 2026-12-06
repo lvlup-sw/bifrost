@@ -9,12 +9,12 @@ internal sealed class ScheduleCapacitySchema : Microsoft.EntityFrameworkCore.Mig
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.DropCheckConstraint(name: "occurrence_disposition_check", table: "occurrence", schema: "strategos_schedule");
+        migrationBuilder.DropCheckConstraint(name: "occurrence_disposition_check", table: "occurrence", schema: "bifrost_schedule");
 
-        migrationBuilder.AddCheckConstraint(name: "occurrence_disposition_check", schema: "strategos_schedule", table: "occurrence", sql: "((disposition >= 0) AND (disposition <= 5))");
+        migrationBuilder.AddCheckConstraint(name: "occurrence_disposition_check", schema: "bifrost_schedule", table: "occurrence", sql: "((disposition >= 0) AND (disposition <= 5))");
 
         migrationBuilder.CreateTable(
-            name: "capacity", schema: "strategos_schedule",
+            name: "capacity", schema: "bifrost_schedule",
             columns: table => new
             {
                 service = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -34,7 +34,7 @@ internal sealed class ScheduleCapacitySchema : Microsoft.EntityFrameworkCore.Mig
                 table.PrimaryKey(name: "capacity_pkey", columns: x => x.service);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 3, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

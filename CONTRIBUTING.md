@@ -1,6 +1,6 @@
-# Contributing to Strategos
+# Contributing to Bifrost
 
-Thank you for your interest in contributing to Strategos! This document provides guidelines for contributing to the project.
+Thank you for your interest in contributing to Bifrost! This document provides guidelines for contributing to the project.
 
 ## Code Style
 
@@ -43,11 +43,11 @@ carry a capture policy and the build rewriter leaves them alone.
 
 ## Cross-product API stability (builder interfaces)
 
-The 7 `Strategos.Builders` interfaces — `IWorkflowBuilder<TState>`,
+The 7 `Bifrost.Builders` interfaces — `IWorkflowBuilder<TState>`,
 `IBranchBuilder<TState>`, `ILoopBuilder<TState>`, `IForkJoinBuilder<TState>`,
 `IApprovalBuilder<TState, TApprover>`, `IFailureBuilder<TState>`, and
 `IStepConfiguration<TState>` — are a **cross-product contract**. exarchos's
-`strategos-api-mirror.test.ts` parses their signatures; an unguarded breaking
+`bifrost-api-mirror.test.ts` parses their signatures; an unguarded breaking
 change here is invisible until exarchos CI fails downstream.
 
 These interfaces are baselined in
@@ -64,7 +64,7 @@ errors for just the 7 interface files).
 
 To satisfy the gate:
 
-1. Run `dotnet format analyzers src/Bifrost/Strategos.csproj --diagnostics
+1. Run `dotnet format analyzers src/Bifrost/Bifrost.csproj --diagnostics
    RS0016` (or apply the IDE code-fix) to add the new/changed lines to
    `src/Bifrost/PublicAPI/PublicAPI.Unshipped.txt`.
 2. Add an entry under the `### Cross-product breaking changes` section of

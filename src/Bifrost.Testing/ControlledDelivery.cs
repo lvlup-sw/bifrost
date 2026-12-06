@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Testing;
+namespace Bifrost.Testing;
 
 /// <summary>A delivery that can be replayed with its original identity and body.</summary>
 /// <typeparam name="T">Message body type.</typeparam>

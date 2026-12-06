@@ -10,8 +10,8 @@ FEED_DIR_ABS="$(cd "$FEED_DIR" && pwd)"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-CORE_CSPROJ="$REPO_ROOT/src/Bifrost/Strategos.csproj"
-AGENTS_CSPROJ="$REPO_ROOT/src/Bifrost.Agents/Strategos.Agents.csproj"
+CORE_CSPROJ="$REPO_ROOT/src/Bifrost/Bifrost.csproj"
+AGENTS_CSPROJ="$REPO_ROOT/src/Bifrost.Agents/Bifrost.Agents.csproj"
 
 
 echo "Feed: $FEED_DIR_ABS"

@@ -10,18 +10,18 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
 using Cronos;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 /// <summary>Evaluates portable calendars and missed occurrences independently of the wake provider.</summary>

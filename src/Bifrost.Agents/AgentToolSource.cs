@@ -6,10 +6,10 @@
 
 using System.Reflection;
 using Microsoft.Extensions.AI;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 /// <summary>
 /// In-process <see cref="IToolSource"/> adapter (DR-8). Builds <see cref="AIFunction"/>s

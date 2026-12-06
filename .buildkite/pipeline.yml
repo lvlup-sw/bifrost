@@ -1,4 +1,4 @@
-# Strategos PR validation.
+# Bifrost PR validation.
 #
 # lvlup-sw/.github reads this file from the tip of main (never from the PR),
 # checks it against its ci/policy.json, and runs it on the tested merge in the

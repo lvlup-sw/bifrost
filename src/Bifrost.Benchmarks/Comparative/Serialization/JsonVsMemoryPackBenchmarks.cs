@@ -10,7 +10,7 @@ using BenchmarkDotNet.Attributes;
 
 using MemoryPack;
 
-namespace Strategos.Benchmarks.Comparative.Serialization;
+namespace Bifrost.Benchmarks.Comparative.Serialization;
 
 /// <summary>
 /// Compares System.Text.Json serialization with MemoryPack binary serialization.

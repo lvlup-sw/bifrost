@@ -1,9 +1,9 @@
 ---
-title: Strategos
+title: Bifrost
 description: Deterministic AI agent workflows for .NET — property-based C# declarations for typed and portable workflows
 ---
 
-# Strategos
+# Bifrost
 
 Declare a typed Wolverine saga or a portable Bifrost job workflow in C#. Start with [typed step plans](/bifrost/guide/typed-step-plans/) or [portable workflow routes](/bifrost/guide/workflow-routes/).
 

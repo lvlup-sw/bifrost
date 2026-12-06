@@ -7,10 +7,10 @@
 using System.Reflection;
 using System.Runtime.Loader;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
@@ -18,7 +18,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Source-shape tests for the typed, topology-derived compensation runtime.
@@ -2709,7 +2709,7 @@ public class DerivedCompensationRuntimeTests
         }
 
         var compilation = CSharpCompilation.Create(
-            "Strategos.Generators.Tests",
+            "Bifrost.Generators.Tests",
             syntaxTrees:
             [
                 CSharpSyntaxTree.ParseText(source),
@@ -3146,13 +3146,13 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace RuntimeCompensationExecution;
 
@@ -3320,7 +3320,7 @@ public class DerivedCompensationRuntimeTests
                 ".Finally<CStep>",
                 ".AllowDiagnosticFork(fork => fork\n"
                 + "            .Anchor(\"BStep\")\n"
-                + "            .PermitTrigger(Strategos.Contracts.Generated.ForkTrigger.OperatorExplicit, \"reason\")\n"
+                + "            .PermitTrigger(Bifrost.Contracts.Generated.ForkTrigger.OperatorExplicit, \"reason\")\n"
                 + "            .WithCompensationSeed(\"BStep\")\n"
                 + "            .MaxForks(2))\n"
                 + "        .Finally<CStep>",
@@ -3349,11 +3349,11 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace RuntimeLoopCompensationExecution;
 
@@ -3430,13 +3430,13 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace RuntimeNestedCompensationExecution;
 
@@ -3581,11 +3581,11 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace LegacyCompensationCompilation;
 
@@ -3622,11 +3622,11 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TypedForkCompensationCompilation;
 
@@ -3675,13 +3675,13 @@ public class DerivedCompensationRuntimeTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace TypedCompensationCompilation;
 

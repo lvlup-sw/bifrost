@@ -9,7 +9,7 @@ using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Value-equatable structural wrapper around an <see cref="ImmutableArray{T}"/> for incremental generator caching.

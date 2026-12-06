@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The disposition of an exact retained work stop request.</summary>
 public enum RemoteJobWorkStopStatus

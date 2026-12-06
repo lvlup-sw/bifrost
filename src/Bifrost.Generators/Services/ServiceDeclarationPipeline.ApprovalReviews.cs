@@ -1,6 +1,6 @@
-using Strategos.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel;
 
-namespace Strategos.Generators.Services;
+namespace Bifrost.Generators.Services;
 
 internal static partial class ServiceDeclarationPipeline
 {
@@ -11,7 +11,7 @@ internal static partial class ServiceDeclarationPipeline
             return;
         }
 
-        source.Append("    public static global::System.Collections.Immutable.ImmutableArray<global::Strategos.Services.Routes.ApprovalReviewContract> ApprovalReviews { get; } =\n    [\n");
+        source.Append("    public static global::System.Collections.Immutable.ImmutableArray<global::Bifrost.Services.Routes.ApprovalReviewContract> ApprovalReviews { get; } =\n    [\n");
         foreach (var review in reviews.OrderBy(review => review.Workflow.Name, StringComparer.Ordinal)
             .ThenBy(review => review.Workflow.Version).ThenBy(review => review.Node, StringComparer.Ordinal))
         {
@@ -22,7 +22,7 @@ internal static partial class ServiceDeclarationPipeline
             foreach (var option in review.Options)
             {
                 source.Append("            new(").Append(Quoted(option.OptionId)).Append(", ").Append(Quoted(option.Label)).Append(", ")
-                    .Append(Quoted(option.Description)).Append(", global::Strategos.Models.ApprovalDecision.").Append(option.Decision).Append("),\n");
+                    .Append(Quoted(option.Description)).Append(", global::Bifrost.Models.ApprovalDecision.").Append(option.Decision).Append("),\n");
             }
 
             source.Append("        ]),\n");

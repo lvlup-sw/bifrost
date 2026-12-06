@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Logging;
 
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Drives the hybrid (dense + sparse) retrieval path for

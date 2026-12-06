@@ -6,14 +6,14 @@
 
 using System.Reflection;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Standing structural regression guards for the generator's load-bearing
 /// invariants. These execute by reflecting over the shipped
-/// <c>Strategos.Generators</c> assembly, so they fail the build the moment a
+/// <c>Bifrost.Generators</c> assembly, so they fail the build the moment a
 /// future change erodes an invariant rather than at some distant integration
 /// point.
 /// </summary>
@@ -51,19 +51,19 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Generators.Models.RetryModel",
-            "Strategos.Generators.Models.TimeoutModel",
-            "Strategos.Generators.Models.CompensationModel",
-            "Strategos.Generators.Models.ConfidenceModel",
-            "Strategos.Generators.Models.WorkflowActionReferenceModel",
+            "Bifrost.Generators.Models.RetryModel",
+            "Bifrost.Generators.Models.TimeoutModel",
+            "Bifrost.Generators.Models.CompensationModel",
+            "Bifrost.Generators.Models.ConfidenceModel",
+            "Bifrost.Generators.Models.WorkflowActionReferenceModel",
 
-            "Strategos.Generators.Models.LowConfidenceHandlerChainModel",
+            "Bifrost.Generators.Models.LowConfidenceHandlerChainModel",
 
-            "Strategos.Generators.Emitters.Saga.SagaTimeoutComponentEmitter",
-            "Strategos.Generators.Emitters.Saga.SagaCompensationComponentEmitter",
+            "Bifrost.Generators.Emitters.Saga.SagaTimeoutComponentEmitter",
+            "Bifrost.Generators.Emitters.Saga.SagaCompensationComponentEmitter",
 
-            "Strategos.Generators.Helpers.ResilienceParser",
-            "Strategos.Generators.Helpers.FailureHandlerExtractor",
+            "Bifrost.Generators.Helpers.ResilienceParser",
+            "Bifrost.Generators.Helpers.FailureHandlerExtractor",
         };
 
         var offenders = new List<string>();
@@ -102,12 +102,12 @@ public class InvariantGuardTests
     {
         var names = new[]
         {
-            "Strategos.Generators.Models.RetryModel",
-            "Strategos.Generators.Models.TimeoutModel",
-            "Strategos.Generators.Models.CompensationModel",
-            "Strategos.Generators.Models.ConfidenceModel",
-            "Strategos.Generators.Models.LowConfidenceHandlerChainModel",
-            "Strategos.Generators.Models.WorkflowActionReferenceModel",
+            "Bifrost.Generators.Models.RetryModel",
+            "Bifrost.Generators.Models.TimeoutModel",
+            "Bifrost.Generators.Models.CompensationModel",
+            "Bifrost.Generators.Models.ConfidenceModel",
+            "Bifrost.Generators.Models.LowConfidenceHandlerChainModel",
+            "Bifrost.Generators.Models.WorkflowActionReferenceModel",
         };
 
         var offenders = new List<string>();
@@ -152,12 +152,12 @@ public class InvariantGuardTests
     private const string EventSourcedAuditWorkflow = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Agents.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Agents.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -226,11 +226,11 @@ public class InvariantGuardTests
     private const string DocumentModeAuditWorkflow = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -351,11 +351,11 @@ public class InvariantGuardTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -482,13 +482,13 @@ public class InvariantGuardTests
     {
         var irRecordNames = new[]
         {
-            "Strategos.Generators.Models.DiagnosticForkModel",
-            "Strategos.Generators.Models.PermittedForkTriggerModel",
+            "Bifrost.Generators.Models.DiagnosticForkModel",
+            "Bifrost.Generators.Models.PermittedForkTriggerModel",
         };
 
         var sealedOnlyNames = new[]
         {
-            "Strategos.Generators.Helpers.DiagnosticForkExtractor",
+            "Bifrost.Generators.Helpers.DiagnosticForkExtractor",
         };
 
         var offenders = new List<string>();

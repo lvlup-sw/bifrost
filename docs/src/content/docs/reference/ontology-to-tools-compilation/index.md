@@ -18,14 +18,14 @@ An ontology-to-tools compilation framework that turns an OWL/RDF ontology (T-Box
 | [supplementary](/bifrost/reference/ontology-to-tools-compilation/supplementary/) | Supplementary | 28-47 | Background/related work, MCP implementation details, meta-prompts, evaluation traces |
 | [references](/bifrost/reference/ontology-to-tools-compilation/references/) | References | 48-54 | Complete bibliography |
 
-## Relevance to Strategos Ontology Layer
+## Relevance to Bifrost Ontology Layer
 
-This paper addresses the same core problem as our `Strategos.Ontology` layer: compiling domain ontologies into typed tool interfaces that constrain LLM agent action spaces. Key parallels:
+This paper addresses the same core problem as our `Bifrost.Ontology` layer: compiling domain ontologies into typed tool interfaces that constrain LLM agent action spaces. Key parallels:
 
 - **T-Box → Tool compilation** maps directly to our `DomainOntology.Define()` → Roslyn source generator → `IOntologyQuery` pipeline
 - **Hard constraints (axioms)** parallel our `Requires()` preconditions
 - **Soft constraints (annotations)** parallel our `Description()` metadata
-- **MCP tool exposure** parallels our `Strategos.Ontology.MCP` package
+- **MCP tool exposure** parallels our `Bifrost.Ontology.MCP` package
 - **Constraint feedback loop** informs our postcondition/derivation chain staleness reasoning
 
 See [ontology-to-tools-grounding.md](/bifrost/reference/ontology-to-tools-grounding/) for the formal analysis.

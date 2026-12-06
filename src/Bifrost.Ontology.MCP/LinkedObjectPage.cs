@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>One bounded page of visible objects reached through a declared direct link.</summary>
 public sealed record LinkedObjectPage(

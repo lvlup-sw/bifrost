@@ -1,7 +1,7 @@
 using Npgsql;
 using TUnit.Assertions.Enums;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -103,7 +103,7 @@ public sealed partial class QuartzWakeTests
     private static async Task SeedPortableDeliveryFixtureAsync(NpgsqlDataSource fixture, CancellationToken ct)
     {
         var assembly = typeof(QuartzWakeTests).Assembly;
-        await using var ddl = assembly.GetManifestResourceStream("Strategos.Quartz.Tests.Fixtures.BifrostPortableDelivery.sql")
+        await using var ddl = assembly.GetManifestResourceStream("Bifrost.Quartz.Tests.Fixtures.BifrostPortableDelivery.sql")
             ?? throw new InvalidOperationException("The portable Bifrost delivery fixture is missing.");
         using var script = new StreamReader(ddl);
         await RunFixtureSqlAsync(fixture, await script.ReadToEndAsync(ct), ct);

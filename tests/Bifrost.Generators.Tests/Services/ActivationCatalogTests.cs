@@ -5,21 +5,21 @@
 // =============================================================================
 
 using System.Text.Json.Nodes;
-using Strategos.Generators.ServiceModel;
-using Strategos.Generators.ServiceModel.Compilation;
-using Strategos.Generators.Services;
+using Bifrost.Generators.ServiceModel;
+using Bifrost.Generators.ServiceModel.Compilation;
+using Bifrost.Generators.Services;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
-namespace Strategos.Generators.Tests.Services;
+namespace Bifrost.Generators.Tests.Services;
 
 /// <summary>Compares generated activation declaration metadata across the C# and JSON inputs.</summary>
 public sealed class ActivationCatalogTests
 {
     private const string Declaration = """
-        using Strategos.Services;
-        using Strategos.Services.Routes;
-        using R = Strategos.Services.Routes;
+        using Bifrost.Services;
+        using Bifrost.Services.Routes;
+        using R = Bifrost.Services.Routes;
         [Service("activation-fixture"), IncludesWorkflow(typeof(Choose)), IncludesWorkflow(typeof(Fan))]
         static partial class ActivationDeclaration
         {
@@ -270,10 +270,10 @@ public sealed class ActivationCatalogTests
     private static CSharpCompilation CreateCompilation(string source)
     {
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
-            .Append(typeof(Strategos.Services.ServiceDefinition).Assembly.Location)
+            .Append(typeof(Bifrost.Services.ServiceDefinition).Assembly.Location)
             .Distinct(StringComparer.Ordinal);
         return CSharpCompilation.Create(
-            "Strategos.ActivationFixture",
+            "Bifrost.ActivationFixture",
             [CSharpSyntaxTree.ParseText("global using System;\n" + source)],
             files.Select(path => MetadataReference.CreateFromFile(path)),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));

@@ -10,7 +10,7 @@ internal sealed class AttemptHistory : Microsoft.EntityFrameworkCore.Migrations.
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.CreateTable(
-            name: "attempt_event", schema: "strategos_allocation",
+            name: "attempt_event", schema: "bifrost_allocation",
             columns: table => new
             {
                 tenant = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -32,11 +32,11 @@ internal sealed class AttemptHistory : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "attempt_event_tenant_work_id_fkey",
                     columns: x => new { x.tenant, x.work_id },
-                    principalSchema: "strategos_allocation", principalTable: "intent",
+                    principalSchema: "bifrost_allocation", principalTable: "intent",
                     principalColumns: ["tenant", "work_id"]);
             });
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 8, schema: "strategos_allocation");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 8, schema: "bifrost_allocation");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

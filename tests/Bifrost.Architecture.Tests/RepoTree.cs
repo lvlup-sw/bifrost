@@ -7,7 +7,7 @@
 using System.Diagnostics;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>
 /// Resolves the repository root (the directory holding <c>bifrost.slnx</c>) by

@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis;
-using Strategos.Ontology.Generators.Analyzers;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Generators.Analyzers;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 /// <summary>
 /// Task t6 — AONT209 EdgePropertyAuthoringRemoved diagnostic.
@@ -67,8 +67,8 @@ public class AONT209EdgePropertyRemovalTests
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class Document { public System.Guid Id { get; set; } }
 public class Tag { public System.Guid Id { get; set; } }
@@ -98,8 +98,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class Order { public System.Guid Id { get; set; } }
 
@@ -128,8 +128,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class Instrument { public System.Guid Id { get; set; } }
 
@@ -159,8 +159,8 @@ public class TestDomain : DomainOntology
     {
         var source = @"
 using System;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
 
 public class Document { public System.Guid Id { get; set; } }
 public class Tag { public System.Guid Id { get; set; } }

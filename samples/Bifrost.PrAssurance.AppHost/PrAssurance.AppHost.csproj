@@ -7,6 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Aspire.Hosting.AppHost" />
-    <ProjectReference Include="../Bifrost.PrAssurance/Strategos.PrAssurance.csproj" />
+    <ProjectReference Include="../Bifrost.PrAssurance/Bifrost.PrAssurance.csproj" />
   </ItemGroup>
 </Project>

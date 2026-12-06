@@ -6,14 +6,14 @@ import "../Workflow/WorkflowDefinitionV1.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * The action contract as a DOCUMENT, and the portable catalog that carries it
  * across an assembly boundary (#193 kernel, consumed by #204).
  *
  * Until now the wire carried only REFERENCES to actions (`ActionReferenceV1`)
- * and the authored-TypeSpec decorators (`x-strategos-requires-v1` and its
+ * and the authored-TypeSpec decorators (`x-bifrost-requires-v1` and its
  * siblings on an operation's schema). Neither is a document a referencing
  * compilation can read: the first names an action without describing it, the
  * second describes an action authored HERE. `ActionContractV1` is the contract

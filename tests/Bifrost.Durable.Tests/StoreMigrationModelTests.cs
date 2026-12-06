@@ -2,7 +2,7 @@ using Bifrost.Schema;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed class StoreMigrationModelTests
 {

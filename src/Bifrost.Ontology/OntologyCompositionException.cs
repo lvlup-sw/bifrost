@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology.Diagnostics;
+using Bifrost.Ontology.Diagnostics;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 /// <summary>
 /// Raised when <c>OntologyGraphBuilder.Build()</c> or a runtime delta

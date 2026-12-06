@@ -1,8 +1,8 @@
 using System;
 using System.Collections.Immutable;
-using Strategos.Services;
-using Strategos.Services.Routes;
-using Routes = Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
+using Routes = Bifrost.Services.Routes;
 
 [Service("workflow-policies")]
 [IncludesWorkflow(typeof(Process))]

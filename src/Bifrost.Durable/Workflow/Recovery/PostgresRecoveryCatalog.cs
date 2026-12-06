@@ -5,7 +5,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>A verified recovery point recorded in a catalog outside the workload cluster.</summary>
 /// <param name="Inventory">The exact inventory of the verified point.</param>
@@ -29,43 +29,43 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
     public async Task InitializeAsync(RecoveryPosition workload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workload);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        if (await ReadCatalogSystemAsync(connection, cancellationToken).ConfigureAwait(false) == workload.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             throw new InvalidOperationException("The catalog shares the protected PostgreSQL system identifier.");
         }
 
-        await using var tx = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await SchemaMigrator.ApplyAsync("catalog", SchemaMigrator.CurrentTarget("catalog"), tx, cancellationToken).ConfigureAwait(false);
-        await tx.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await using var tx = await connection.BeginTransactionAsync(cancellationToken);
+        await SchemaMigrator.ApplyAsync("catalog", SchemaMigrator.CurrentTarget("catalog"), tx, cancellationToken);
+        await tx.CommitAsync(cancellationToken);
     }
 
     /// <summary>Verifies safe access to the provisioned artifact and joint-point catalog from a recovery-enabled host.</summary>
     public async Task VerifyIndependentAsync(RecoveryPosition workload, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(workload);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        if (await ReadCatalogSystemAsync(connection, cancellationToken).ConfigureAwait(false) == workload.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        if (await ReadCatalogSystemAsync(connection, cancellationToken) == workload.SystemIdentifier)
         {
             throw new RecoveryGateException("The catalog shares the protected PostgreSQL system identifier.");
         }
 
         await using var probe = new NpgsqlCommand("""
-            SELECT pg_catalog.to_regclass('strategos_recovery.point') IS NOT NULL
-                AND pg_catalog.to_regclass('strategos_recovery.artifact_registration') IS NOT NULL
+            SELECT pg_catalog.to_regclass('bifrost_recovery.point') IS NOT NULL
+                AND pg_catalog.to_regclass('bifrost_recovery.artifact_registration') IS NOT NULL
             """, connection);
-        if (await probe.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+        if (await probe.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new RecoveryGateException("The independent recovery catalog has not been provisioned.");
         }
 
         await using var access = new NpgsqlCommand("""
-            SELECT pg_catalog.has_schema_privilege(current_user, 'strategos_recovery', 'USAGE')
-                AND pg_catalog.has_table_privilege(current_user, 'strategos_recovery.point', 'SELECT')
-                AND pg_catalog.has_table_privilege(current_user, 'strategos_recovery.artifact_registration', 'SELECT')
-                AND pg_catalog.has_table_privilege(current_user, 'strategos_recovery.artifact_registration', 'INSERT')
+            SELECT pg_catalog.has_schema_privilege(current_user, 'bifrost_recovery', 'USAGE')
+                AND pg_catalog.has_table_privilege(current_user, 'bifrost_recovery.point', 'SELECT')
+                AND pg_catalog.has_table_privilege(current_user, 'bifrost_recovery.artifact_registration', 'SELECT')
+                AND pg_catalog.has_table_privilege(current_user, 'bifrost_recovery.artifact_registration', 'INSERT')
             """, connection);
-        if (await access.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+        if (await access.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new RecoveryGateException("The supervisor's catalog credential cannot read points and register artifact versions.");
         }
@@ -77,7 +77,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
         DateTimeOffset retainUntil, CancellationToken cancellationToken = default)
     {
         var horizon = NormalizeCatalogTime(retainUntil);
-        var failures = await this.verifier.VerifyAsync(proposed, isolated, horizon, cancellationToken).ConfigureAwait(false);
+        var failures = await this.verifier.VerifyAsync(proposed, isolated, horizon, cancellationToken);
         if (!failures.IsEmpty)
         {
             return new(null, failures);
@@ -92,8 +92,8 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
         var payload = JsonSerializer.SerializeToUtf8Bytes(persisted);
         var digest = Convert.ToHexStringLower(SHA256.HashData(payload));
 
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var system = await ReadCatalogSystemAsync(connection, cancellationToken).ConfigureAwait(false);
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        var system = await ReadCatalogSystemAsync(connection, cancellationToken);
         if (system == proposed.Target.SystemIdentifier)
         {
             return Failure("catalog-shares-workload-system");
@@ -101,7 +101,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
 
         await using (var command = new NpgsqlCommand("""
             WITH clock AS MATERIALIZED (SELECT clock_timestamp() AS now)
-            INSERT INTO strategos_recovery.point (system_identifier, timeline, position, payload, sha256, retain_until, sealed_at)
+            INSERT INTO bifrost_recovery.point (system_identifier, timeline, position, payload, sha256, retain_until, sealed_at)
             SELECT $1, $2, $3::pg_lsn, $4, $5, $6, clock.now FROM clock
             WHERE $6 > clock.now AND $7 <= clock.now
             ON CONFLICT DO NOTHING
@@ -113,7 +113,7 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
             command.Parameters.AddWithValue(digest);
             command.Parameters.AddWithValue(persisted.RetainUntil);
             command.Parameters.AddWithValue(normalized.RecordedAt);
-            if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is DateTime sealedAt)
+            if (await command.ExecuteScalarAsync(cancellationToken) is DateTime sealedAt)
             {
                 return new(new(normalized, isolated.ArchivedThrough, persisted.RetainUntil, sealedAt, digest), []);
             }
@@ -121,11 +121,11 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
 
         await using var existing = new NpgsqlCommand("""
             SELECT payload, sha256, retain_until, sealed_at, system_identifier, timeline, position::text
-            FROM strategos_recovery.point
+            FROM bifrost_recovery.point
             WHERE system_identifier = $1 AND timeline = $2 AND position = $3::pg_lsn AND retain_until > clock_timestamp()
             """, connection);
         AddPosition(existing, proposed.Target);
-        var point = await ReadAsync(existing, cancellationToken).ConfigureAwait(false);
+        var point = await ReadAsync(existing, cancellationToken);
         if (point is null)
         {
             return Failure("invalid-catalog-retention-or-recording-time");
@@ -139,20 +139,20 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
     public async Task<SealedRecoveryPoint?> FindLatestAsync(RecoveryPosition cutoff, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(cutoff);
-        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        if (await ReadCatalogSystemAsync(connection, cancellationToken).ConfigureAwait(false) == cutoff.SystemIdentifier)
+        await using var connection = await this.catalog.OpenConnectionAsync(cancellationToken);
+        if (await ReadCatalogSystemAsync(connection, cancellationToken) == cutoff.SystemIdentifier)
         {
             throw new InvalidOperationException("The catalog shares the protected PostgreSQL system identifier.");
         }
 
         await using var command = new NpgsqlCommand("""
             SELECT payload, sha256, retain_until, sealed_at, system_identifier, timeline, position::text
-            FROM strategos_recovery.point
+            FROM bifrost_recovery.point
             WHERE system_identifier = $1 AND timeline = $2 AND position <= $3::pg_lsn AND retain_until > clock_timestamp()
             ORDER BY position DESC LIMIT 1
             """, connection);
         AddPosition(command, cutoff);
-        return await ReadAsync(command, cancellationToken).ConfigureAwait(false);
+        return await ReadAsync(command, cancellationToken);
     }
 
     private static RecoveryCatalogResult Failure(string code) => new(null, [new(code)]);
@@ -169,19 +169,19 @@ public sealed partial class PostgresRecoveryCatalog(NpgsqlDataSource catalog, Re
     private static async Task<string> ReadCatalogSystemAsync(NpgsqlConnection connection, CancellationToken ct)
     {
         await using var command = new NpgsqlCommand("SELECT system_identifier::text FROM pg_catalog.pg_control_system()", connection);
-        return await command.ExecuteScalarAsync(ct).ConfigureAwait(false) as string
+        return await command.ExecuteScalarAsync(ct) as string
             ?? throw new InvalidOperationException("The catalog PostgreSQL system identifier is unavailable.");
     }
 
     private static async Task<SealedRecoveryPoint?> ReadAsync(NpgsqlCommand command, CancellationToken ct)
     {
-        await using var row = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await row.ReadAsync(ct).ConfigureAwait(false))
+        await using var row = await command.ExecuteReaderAsync(ct);
+        if (!await row.ReadAsync(ct))
         {
             return null;
         }
 
-        var bytes = await row.GetFieldValueAsync<byte[]>(0, ct).ConfigureAwait(false);
+        var bytes = await row.GetFieldValueAsync<byte[]>(0, ct);
         var digest = row.GetString(1);
         if (digest != Convert.ToHexStringLower(SHA256.HashData(bytes)))
         {

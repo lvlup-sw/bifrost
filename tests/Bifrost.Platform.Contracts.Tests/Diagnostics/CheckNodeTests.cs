@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>
 /// T25 — the recursive <c>CheckNode</c> combinator tree (#98). Compiles the

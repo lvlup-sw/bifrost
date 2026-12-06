@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Builder;
+using Bifrost.Ontology.Builder;
 
-namespace Strategos.Ontology.Tests.Builder;
+namespace Bifrost.Ontology.Tests.Builder;
 
 public interface ITestSearchable
 {

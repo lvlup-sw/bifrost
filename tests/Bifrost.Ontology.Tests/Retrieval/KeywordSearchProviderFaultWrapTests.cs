@@ -1,6 +1,6 @@
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// Verifies the transport-fault wrap contract: providers that catch an underlying

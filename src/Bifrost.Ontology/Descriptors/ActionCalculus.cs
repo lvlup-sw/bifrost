@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Pure composition operations over action contracts.</summary>
 public static class ActionCalculus

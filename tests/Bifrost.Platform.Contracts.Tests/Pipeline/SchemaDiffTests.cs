@@ -6,9 +6,9 @@
 
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Pipeline;
+namespace Bifrost.Contracts.Tests.Pipeline;
 
 /// <summary>
 /// T30 — breaking-change JSON Schema structural diff. A structural diff over

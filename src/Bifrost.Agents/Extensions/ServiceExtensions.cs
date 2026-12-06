@@ -4,24 +4,24 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
 using Microsoft.Extensions.DependencyInjection;
 
-namespace Strategos.Agents.Extensions;
+namespace Bifrost.Agents.Extensions;
 
 /// <summary>
-/// Extension methods for registering Strategos.Agents services.
+/// Extension methods for registering Bifrost.Agents services.
 /// </summary>
 /// <remarks>
 /// <para>
 /// This library contains only abstractions and models. Implementations
-/// (SpecialistAgent, factories, middleware) are in Strategos.Agents.
+/// (SpecialistAgent, factories, middleware) are in Bifrost.Agents.
 /// </para>
 /// <para>
 /// Consumers should:
 /// <list type="bullet">
-///   <item><description>Reference Strategos.Agents for full implementation</description></item>
+///   <item><description>Reference Bifrost.Agents for full implementation</description></item>
 ///   <item><description>Or provide their own implementations of the abstractions</description></item>
 /// </list>
 /// </para>

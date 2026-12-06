@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Agents.Diagnostics;
+namespace Bifrost.Agents.Diagnostics;
 
 /// <summary>
-/// Stable diagnostic identifiers for the Strategos.Agents runtime (INV-5 family AGAG###).
+/// Stable diagnostic identifiers for the Bifrost.Agents runtime (INV-5 family AGAG###).
 /// </summary>
 public static class AgentDiagnostics
 {

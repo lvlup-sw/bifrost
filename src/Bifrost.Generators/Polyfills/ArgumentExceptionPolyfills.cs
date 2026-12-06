@@ -8,7 +8,7 @@
 // These methods were introduced in .NET 6+ but we need them for the source generator.
 // Note: CallerArgumentExpression is not available in netstandard2.0, so paramName must be explicit.
 
-namespace Strategos.Generators.Polyfills;
+namespace Bifrost.Generators.Polyfills;
 
 /// <summary>
 /// Polyfill extensions for <see cref="ArgumentNullException"/> in netstandard2.0.

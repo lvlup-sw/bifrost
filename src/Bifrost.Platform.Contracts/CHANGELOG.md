@@ -1,7 +1,7 @@
-# Changelog — LevelUp.Strategos.Contracts
+# Changelog — LevelUp.Bifrost.Contracts
 
 All notable changes to the **cross-product schema substrate** package. This
-package is **versioned independently** of the Strategos 2.x core line: the
+package is **versioned independently** of the Bifrost 2.x core line: the
 contracts substrate is a new artifact and its first published
 release is **0.2.0** — there is intentionally **no 0.1.0**.
 
@@ -76,8 +76,8 @@ The publisher now gives npm the full path to the certified tarball. The wire for
   not, among them that a guard holds only its declared members (no `expression` text) and
   that each fact is read by a guard, and `npm run check:design-units` applies them. The
   table itself ships in the npm package as the `DESIGN_UNIT_LIFECYCLE` constant (from the
-  package root and from `@lvlup-sw/strategos-contracts/DesignUnitLifecycle`) and as
-  `@lvlup-sw/strategos-contracts/design-units/lifecycle.json`. Its one source is
+  package root and from `@lvlup-sw/bifrost-contracts/DesignUnitLifecycle`) and as
+  `@lvlup-sw/bifrost-contracts/design-units/lifecycle.json`. Its one source is
   `Design/design-unit-lifecycle.json`. The constant is frozen and its type is read-only.
   The README lists the transitions and the readings of the design that the table holds,
   and `DesignUnitLifecycleTests` checks that list against the source.
@@ -87,7 +87,7 @@ The publisher now gives npm the full path to the certified tarball. The wire for
   every other emitted file.
 - `fixtures/design-units/` holds one example per arm and the derived cases that
   `DesignUnitCorpusTests` and `npm run check:design-units` read. The npm package now ships
-  the corpus under `@lvlup-sw/strategos-contracts/design-units/`: the examples, the
+  the corpus under `@lvlup-sw/bifrost-contracts/design-units/`: the examples, the
   lifecycle table, each case as a whole document, and `index.json`, which lists each
   example with the root model it satisfies and each case with its verdict. A case can
   derive from the lifecycle table: the corpus rejects a transition without a guard, a
@@ -187,9 +187,9 @@ the C# record, which now agrees with its 0.18.0 schema.
 
 ### Added
 
-- Complete pinned Strategos and Exarchos catalog fixtures, packaged separately under
+- Complete pinned Bifrost and Exarchos catalog fixtures, packaged separately under
   `contentFiles/any/any/invariant-fixtures/`. Regression tests validate both snapshots
-  and the live Strategos catalog, then prove C# round-trips and JSON Schema/Zod agreement
+  and the live Bifrost catalog, then prove C# round-trips and JSON Schema/Zod agreement
   on positive and negative cases.
 - Exarchos adoption follow-up: https://github.com/lvlup-sw/exarchos/issues/1902.
 
@@ -210,7 +210,7 @@ against 0.13.0 unchanged.
 - **`WorkflowDefinitionV1.authority`** — the kernel's authority frame as `WorkflowAuthorityV1`:
   optional `invariants`, `goals`, `assumptions`, `delegatedDecisions` and
   `escalationBoundaries`, each a list of `WorkflowAuthorityStatementV1 { id?, statement }`.
-  **Carried, not proved.** Strategos serializes this block and checks none of it in 3.0.
+  **Carried, not proved.** Bifrost serializes this block and checks none of it in 3.0.
   Statements are a model rather than a bare string so the fields a proved statement will need
   can be added additively later.
 - **Step slots on the shared step common**, so every step kind carries them: `completion`
@@ -221,7 +221,7 @@ against 0.13.0 unchanged.
 - **The wire projection of the #165 authority lattice**, which was CLR-only: `AuthorityAxisV1`,
   `AuthorityCoordinateV1`, `AuthorityDescriptorV1`, `AuthorityLatticeV1`,
   `AuthorityRequirementV1` and the named `DomainAuthorityLatticeV1`. Before this, only the
-  `x-strategos-authority` name string crossed the wire, so a consumer could not tell whether one
+  `x-bifrost-authority` name string crossed the wire, so a consumer could not tell whether one
   authority dominated another. A coordinate is an ARRAY of `{ axis, level }` pairs ordered by
   `axis`, not a map: a JSON object has no canonical member order, so a map would let two
   producers emit two different `contentHash` values for one definition.
@@ -240,7 +240,7 @@ strict converter.
 
 Part of #193 (stage a, #209). Refs #204, #165, #168, #153.
 
-The **Zod/TypeScript projection**, emitted here rather than derived downstream. Strategos
+The **Zod/TypeScript projection**, emitted here rather than derived downstream. Bifrost
 owns every projection of the types it authors: one source, one emitter, one direction, one
 version. Exarchos consumes and pins; it does not derive, and it does not own the drift gate.
 This is the second acceptance bullet of #193, closed inside this repository.
@@ -255,7 +255,7 @@ This is the second acceptance bullet of #193, closed inside this repository.
   rules core JSON Schema cannot express. It rejects bad authoring at `tsp compile` time with
   its own library diagnostics (`contract-references-collection`,
   `contract-references-id-field`, `contract-references-target-type`), emits
-  `x-strategos-references-v1` onto the property, and the emitter lowers it into a root-level
+  `x-bifrost-references-v1` onto the property, and the emitter lowers it into a root-level
   check. Three rules ship: `GateStep.gateId` into `gates[].id` (the AGWF032 rule), and both
   `TransitionDefinition` endpoints into `steps[].stepId`.
 - **The emitter is total.** An unlowered JSON Schema keyword stops the emit. A corpus of valid
@@ -269,7 +269,7 @@ This is the second acceptance bullet of #193, closed inside this repository.
   the hand-coded check in `Import/WireToModelBridge.cs` are pinned to the same verdict at the
   same position (`$.steps[1].gateId`, naming `gX`).
 
-No wire shape changed: `x-strategos-references-v1` is an annotation a generic validator
+No wire shape changed: `x-bifrost-references-v1` is an annotation a generic validator
 ignores, and the structural schema diff reports zero changes.
 
 Part of #193 (acceptance 2, #219). Refs #209, #204, #153, exarchos#1901.
@@ -286,7 +286,7 @@ Part of #193 (acceptance 2, #219). Refs #209, #204, #153, exarchos#1901.
 
 The first Contracts release since 0.4.0. The 0.5.0 through 0.12.0 minors were pinned in
 the tree between 2026-08-07 and 2026-09-08 and never tagged separately; every entry below
-carries the minor it landed in. Ships alongside Strategos 3.0.0-rc.1, whose core package
+carries the minor it landed in. Ships alongside Bifrost 3.0.0-rc.1, whose core package
 depends on this version. Consumers upgrade first: the emitted converters throw on an
 unknown member.
 
@@ -326,7 +326,7 @@ unknown member.
 
 - **Compensation defaults and the inverse rule are on the wire (`0.12.0`):**
   `CompensationConfiguration.requiredOnFailure` now carries `"default": true` in
-  the emitted schema, so a consumer reading the contract sees the value Strategos
+  the emitted schema, so a consumer reading the contract sees the value Bifrost
   applies when the property is omitted rather than having to read the C# builder.
   The rule that a typed `inverseAction` requires `requiredOnFailure = true` — until
   now enforced only by the C# analyzer as `AGWF044` — is stated as a JSON Schema
@@ -374,13 +374,13 @@ unknown member.
   required, and the generated record rejects a whitespace-only name on read and
   write. The structural diff classifies a new `pattern` as breaking; the change
   ships under the pre-1.0 minor-bump policy. A document with a blank workflow
-  name was never loadable by Strategos, so no known producer is affected (#167).
+  name was never loadable by Bifrost, so no known producer is affected (#167).
 - **Workflow binding diagnostics (`0.11.0`):** the closed `AgwfCode` vocabulary
   adds `AGWF039`–`AGWF043` for workflow lookup, occurrence action identity,
   refuted behavioral refinement, unprovable workflow contracts, and generated
   identity collisions. The schema
   change is additive, but generated enum converters reject unknown members, so
-  Exarchos and Basileus must adopt 0.11.0 before Strategos emits these codes
+  Exarchos and Basileus must adopt 0.11.0 before Bifrost emits these codes
   (#167).
 - **Typed action contracts (`0.10.0`):** versioned, recursive
   `ActionPredicateV1` and `ActionLiteralV1` tagged unions; typed hard/soft
@@ -391,7 +391,7 @@ unknown member.
 - **Ontology action contracts:** TypeSpec `extern dec` decorators for object
   ownership, authority, relation paths, clients, confirmation, read-only, and
   idempotent semantics. The decorators emit language-neutral
-  `x-strategos-*` JSON Schema metadata; the C# extension emits immutable
+  `x-bifrost-*` JSON Schema metadata; the C# extension emits immutable
   `HandAuthoredContract` ontology descriptors. Additive, so the package moves
   0.8.0 → 0.9.0 (#170).
 - **Diagnostics family — `AGWF038` (`DuplicateCompensationSeed`, severity `error`):** a new
@@ -434,14 +434,14 @@ unknown member.
 
 ### Changed
 
-- **Approved breaking-version exception:** the Strategos v2.13 action-contract
+- **Approved breaking-version exception:** the Bifrost v2.13 action-contract
   migration intentionally removes legacy string-parsed preconditions without a
   compatibility initializer. This source break was approved for the v2.13
   minor release; the independently versioned pre-1.0 contracts package moves
   from `0.9.0` to `0.10.0`.
 - **Relation metadata:** `@relation` is now pure authoring sugar for a hard
-  `relation-holds` predicate in `x-strategos-requires-v1`. The legacy
-  `x-strategos-relation` / `x-strategos-link-path` pair is no longer emitted.
+  `relation-holds` predicate in `x-bifrost-requires-v1`. The legacy
+  `x-bifrost-relation` / `x-bifrost-link-path` pair is no longer emitted.
   Contract consumers must adopt `0.10.0` before receiving newly authored action
   schemas.
 - **Closed wire contracts:** generated enum converters now accept and emit only

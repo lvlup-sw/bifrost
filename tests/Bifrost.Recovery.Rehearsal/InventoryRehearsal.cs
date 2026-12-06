@@ -75,11 +75,11 @@ internal static class InventoryRehearsal
             Require(Query(5562, "SELECT pg_last_wal_replay_lsn()") == target, "Inventory restore reached wrong LSN.");
             foreach (var (role, port) in new[] { ("PROTECTED", 5561), ("ISOLATED", 5562), ("CATALOG", 5563) })
             {
-                Environment.SetEnvironmentVariable("STRATEGOS_INVENTORY_" + role, $"Host=/tmp;Port={port};Database=postgres;Username=postgres");
+                Environment.SetEnvironmentVariable("BIFROST_INVENTORY_" + role, $"Host=/tmp;Port={port};Database=postgres;Username=postgres");
             }
 
-            Environment.SetEnvironmentVariable("STRATEGOS_INVENTORY_RECOVERY_TARGET", $"{system}|1|{target}|{manifest}|{observed:O}");
-            var log = Run("/opt/dotnet/dotnet", "/opt/inventory/Strategos.Durable.Tests.dll", "--treenode-filter", "/*/*/RecoveryInventoryAssemblyTests/*",
+            Environment.SetEnvironmentVariable("BIFROST_INVENTORY_RECOVERY_TARGET", $"{system}|1|{target}|{manifest}|{observed:O}");
+            var log = Run("/opt/dotnet/dotnet", "/opt/inventory/Bifrost.Durable.Tests.dll", "--treenode-filter", "/*/*/RecoveryInventoryAssemblyTests/*",
                 "--results-directory", Path.Combine(root, "results"));
             Require(log.Contains("succeeded: 1", StringComparison.Ordinal), "Inventory assembly test did not execute.");
             Console.WriteLine($"Verified installed-hook physical inventory at {target} against independent PostgreSQL catalog and protected primary.");

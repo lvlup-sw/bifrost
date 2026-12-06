@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The committed ancestry of an exact replacement work receipt.</summary>
 public sealed record JobRerunLineageV1(int SchemaVersion, JobKeyV1 Job, Guid WorkId, Guid ParentWorkId, Guid RootWorkId);

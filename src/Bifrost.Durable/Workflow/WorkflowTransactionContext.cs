@@ -4,14 +4,14 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 using Marten;
 using Npgsql;
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The enlisted database operations and observation hooks within one workflow transaction.</summary>
 public sealed class WorkflowTransactionContext : IAsyncDisposable
@@ -43,7 +43,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
         this.RecordHistory = recordHistory;
     }
 
-    /// <summary>The active PostgreSQL transaction for immediate Strategos writes.</summary>
+    /// <summary>The active PostgreSQL transaction for immediate Bifrost writes.</summary>
     public NpgsqlTransaction Transaction { get; }
 
     /// <summary>The Marten session enlisted in the same transaction. The boundary saves queued documents.</summary>
@@ -67,7 +67,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         foreach (var permit in this.childScopes)
         {
-            await permit.DisposeAsync().ConfigureAwait(false);
+            await permit.DisposeAsync();
         }
     }
 
@@ -76,8 +76,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         if (this.recovery is not null)
         {
-            var permit = await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken)
-                .ConfigureAwait(false);
+            var permit = await this.recovery.EnterWorkloadAsync(scope, mutation, callId, cancellationToken);
             this.childScopes.Add(permit);
             return permit;
         }
@@ -89,9 +88,9 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         if (permit is not null)
         {
-            await permit.RecordNoMutationAsync(CancellationToken.None).ConfigureAwait(false);
+            await permit.RecordNoMutationAsync(CancellationToken.None);
             this.childScopes.Remove(permit);
-            await permit.DisposeAsync().ConfigureAwait(false);
+            await permit.DisposeAsync();
         }
     }
 
@@ -108,7 +107,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         foreach (var permit in this.childScopes)
         {
-            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(this.Transaction, permit, cancellationToken).ConfigureAwait(false);
+            await PostgresRecoveryRuntimeGate.StageWorkloadReceiptAsync(this.Transaction, permit, cancellationToken);
         }
     }
 
@@ -116,7 +115,7 @@ public sealed class WorkflowTransactionContext : IAsyncDisposable
     {
         foreach (var permit in this.childScopes)
         {
-            await permit.RecordCommittedAsync(CancellationToken.None).ConfigureAwait(false);
+            await permit.RecordCommittedAsync(CancellationToken.None);
         }
     }
 

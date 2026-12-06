@@ -31,8 +31,8 @@ internal static class LegacyStoreData
         await using (var query = new NpgsqlCommand(ForeignKeyChecks, tx.Connection, tx))
         {
             query.Parameters.AddWithValue(store.Schema);
-            await using var rows = await query.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await rows.ReadAsync(ct).ConfigureAwait(false))
+            await using var rows = await query.ExecuteReaderAsync(ct);
+            while (await rows.ReadAsync(ct))
             {
                 checks.Add((rows.GetString(0), rows.GetString(1)));
             }
@@ -41,14 +41,14 @@ internal static class LegacyStoreData
         if (store.Name == "allocator" && store.History.Take(versionCount).Any(step => step.Id == "20261204000014_LeaseProvenance"))
         {
             checks.Add(("positive-lease-provenance", """
-                SELECT EXISTS (SELECT 1 FROM strategos_allocation.intent WHERE lease_id IS NOT NULL AND ever_leased IS FALSE)
+                SELECT EXISTS (SELECT 1 FROM bifrost_allocation.intent WHERE lease_id IS NOT NULL AND ever_leased IS FALSE)
                 """));
         }
 
         foreach (var (name, sql) in checks)
         {
             await using var query = new NpgsqlCommand(sql, tx.Connection, tx);
-            if (await query.ExecuteScalarAsync(ct).ConfigureAwait(false) is true)
+            if (await query.ExecuteScalarAsync(ct) is true)
             {
                 throw new InvalidOperationException($"Legacy {store.Name} data violates {name}.");
             }

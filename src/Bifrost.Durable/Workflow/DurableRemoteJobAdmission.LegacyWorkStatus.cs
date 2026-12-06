@@ -9,18 +9,18 @@ using Npgsql;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Enables exact retained status reads for host-authorized legacy pool aliases.</summary>
-    public static IServiceCollection AddStrategosDurableLegacyWorkStatus(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableLegacyWorkStatus(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteLegacyWorkStatus, DurableLegacyWorkStatus>();
         return services;
     }
@@ -46,11 +46,11 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct);
 
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
+        var retained = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
         if (retained is null || retained.Document.Route.Pool != physicalPool)
         {
             return null;
@@ -58,14 +58,14 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var visit = retained.Document.Visit;
         var intent = visit.Intent;
-        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, ct, includeAttempts: true).ConfigureAwait(false);
+        var status = await allocator.FindStatusAsync(transaction, intent, physicalPool, ct, includeAttempts: true);
         if (status?.Receipt != retained.Receipt)
         {
             return null;
         }
 
         var lineage = lineageAccess is not null
-            ? await this.ReadRerunLineageAsync(transaction, session, principal, job, retained, lineageAccess, ct).ConfigureAwait(false)
+            ? await this.ReadRerunLineageAsync(transaction, session, principal, job, retained, lineageAccess, ct)
             : null;
         var state = status.Outcome switch
         {
@@ -82,16 +82,16 @@ internal sealed partial class DurableRemoteJobAdmission
 
     private static async ValueTask<NpgsqlTransaction> BeginLegacyWorkReadAsync(NpgsqlConnection connection, CancellationToken ct)
     {
-        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct).ConfigureAwait(false);
+        var transaction = await connection.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct);
         try
         {
             await using var command = new NpgsqlCommand("SET TRANSACTION READ ONLY", connection, transaction);
-            await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            await command.ExecuteNonQueryAsync(ct);
             return transaction;
         }
         catch
         {
-            await transaction.DisposeAsync().ConfigureAwait(false);
+            await transaction.DisposeAsync();
             throw;
         }
     }

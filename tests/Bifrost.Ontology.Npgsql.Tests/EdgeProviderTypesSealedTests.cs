@@ -1,13 +1,13 @@
 using System.Reflection;
 
-namespace Strategos.Ontology.Npgsql.Tests;
+namespace Bifrost.Ontology.Npgsql.Tests;
 
 /// <summary>
 /// Standing structural regression guard for INV-6 (sealed-by-default) over the
 /// new edge/provider plan types introduced by the v2.9.0 edge-layer completion
 /// (T9/T10/T11). Mirrors <c>EdgeStoreTypes_AreSealed</c> in
 /// <c>Bifrost.Ontology.Tests/InvariantGuardTests.cs</c>: it reflects over the
-/// shipped <c>Strategos.Ontology.Npgsql</c> assembly so the build fails the
+/// shipped <c>Bifrost.Ontology.Npgsql</c> assembly so the build fails the
 /// moment a future edit unseals one of these resolver-plan records, rather than
 /// at some distant integration point.
 /// </summary>
@@ -17,7 +17,7 @@ namespace Strategos.Ontology.Npgsql.Tests;
 /// because the provider grants <c>InternalsVisibleTo</c> to this test assembly.
 /// Their reflection <see cref="System.Type.FullName"/> uses the <c>+</c> nested-type
 /// separator. <c>EndpointCardinality</c> (T4) is deliberately excluded — it is an
-/// <c>enum</c> and lives in the core <c>Strategos.Ontology</c> assembly, not here;
+/// <c>enum</c> and lives in the core <c>Bifrost.Ontology</c> assembly, not here;
 /// enums are not sealable. The expanded <c>SqlGenerator</c> (T8–T11) is a
 /// <c>static class</c> exposing no instantiable reference types, so it has no
 /// sealable surface to guard.
@@ -62,15 +62,15 @@ public class EdgeProviderTypesSealedTests
     {
         var names = new[]
         {
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+RelateEndpoint",
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalHop",
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+AssociationRelatePlan",
-            "Strategos.Ontology.Npgsql.Schema.OntologySchemaIdentifierException",
-            "Strategos.Ontology.Npgsql.Schema.JunctionTableDescriptor",
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalStep",
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalPlan",
-            "Strategos.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalLowering",
-            "Strategos.Ontology.Npgsql.Temporal.TemporalAssociationRow",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+RelateEndpoint",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalHop",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+AssociationRelatePlan",
+            "Bifrost.Ontology.Npgsql.Schema.OntologySchemaIdentifierException",
+            "Bifrost.Ontology.Npgsql.Schema.JunctionTableDescriptor",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalStep",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalPlan",
+            "Bifrost.Ontology.Npgsql.PgVectorObjectSetProvider+TraversalLowering",
+            "Bifrost.Ontology.Npgsql.Temporal.TemporalAssociationRow",
         };
 
         var offenders = new List<string>();

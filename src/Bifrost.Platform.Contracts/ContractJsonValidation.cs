@@ -6,7 +6,7 @@
 
 using System.Text.Json;
 
-namespace Strategos.Contracts;
+namespace Bifrost.Contracts;
 
 /// <summary>Shared AOT-safe guards called by generated JSON callbacks.</summary>
 internal static class ContractJsonValidation

@@ -6,16 +6,16 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Helpers;
+namespace Bifrost.Generators.Tests.Helpers;
 
 /// <summary>
 /// Pins the pre-2.13 extraction contract for workflows that are not bound to an ontology action:
 /// the shape of the <c>Definition</c> member must not change what the generator emits.
 /// </summary>
 /// <remarks>
-/// 2.13 scopes extraction to the <c>Definition</c> value so that unrelated Strategos calls in the
+/// 2.13 scopes extraction to the <c>Definition</c> value so that unrelated Bifrost calls in the
 /// attributed type cannot leak into the proof graph. That scoping is only sound when the value is a
 /// closed direct <c>Finally&lt;TStep&gt;</c> chain. For every other shape the whole-type walk is the
 /// established behaviour; narrowing it silently produced an empty saga for a helper-method
@@ -28,11 +28,11 @@ public sealed class DefinitionShapeExtractionTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace DefinitionShapes;
 
@@ -137,21 +137,21 @@ public sealed class DefinitionShapeExtractionTests
         await Assert.That(errors).HasCount().EqualTo(1);
         await Assert.That(errors[0].Id).IsEqualTo("AGWF042");
         await Assert.That(errors[0].GetMessage())
-            .Contains("workflow Definition must end in one direct Strategos Finally<TStep> call");
+            .Contains("workflow Definition must end in one direct Bifrost Finally<TStep> call");
     }
 
     private const string BoundPrelude = """
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
+        using Bifrost.Steps;
 
         namespace BoundDefinitionShapes;
 

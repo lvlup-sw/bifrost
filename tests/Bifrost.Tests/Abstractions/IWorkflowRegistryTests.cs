@@ -6,9 +6,9 @@
 
 using System.Linq.Expressions;
 
-using Strategos.Tests.Fixtures;
+using Bifrost.Tests.Fixtures;
 
-namespace Strategos.Tests.Abstractions;
+namespace Bifrost.Tests.Abstractions;
 
 /// <summary>
 /// Unit tests for <see cref="IWorkflowRegistry"/>.

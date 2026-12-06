@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Actions;
+namespace Bifrost.Ontology.Actions;
 
 /// <summary>The three-valued outcome of evaluating an action predicate.</summary>
 public enum PredicateTruthValue

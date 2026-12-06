@@ -4,14 +4,14 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
 /// PR-B Task 16: Algebraic invariants for <see cref="RankFusion.Reciprocal"/>.
 /// Hand-rolled property tests over 20 randomized seeds (FsCheck not part of
-/// Strategos's test surface in 2.6.0 — see GlobalUsings.cs).
+/// Bifrost's test surface in 2.6.0 — see GlobalUsings.cs).
 /// </summary>
 public sealed class RankFusionReciprocalPropertyTests
 {

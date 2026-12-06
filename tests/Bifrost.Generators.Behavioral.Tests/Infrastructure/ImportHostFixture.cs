@@ -11,13 +11,13 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
 using Wolverine;
 using Wolverine.Marten;
 using Wolverine.Tracking;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Real-host fixture for the JSON import keystone (task 017). Registers BOTH the gate-bearing

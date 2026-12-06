@@ -7,12 +7,12 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>The bounded amount of admitted work one trusted dispatcher inspects and owns.</summary>
 public sealed record SupervisorPollingPolicy
@@ -56,7 +56,7 @@ internal sealed partial class SupervisorPollingService(
         {
             try
             {
-                await this.TickAsync(stoppingToken).ConfigureAwait(false);
+                await this.TickAsync(stoppingToken);
             }
             catch (WorkflowCommitUncertainException error)
             {
@@ -67,7 +67,7 @@ internal sealed partial class SupervisorPollingService(
                 LogPollFailure(logger, error);
             }
         }
-        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+        while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
     // The allocator row remains eligible when its independent recovery scope is cleared.
@@ -77,7 +77,7 @@ internal sealed partial class SupervisorPollingService(
         await using var scope = scopes.CreateAsyncScope();
         var provider = scope.ServiceProvider;
         var supervisor = provider.GetRequiredService<AttemptSupervisor>();
-        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken).ConfigureAwait(false);
+        await supervisor.SweepRetiredAsync(policy.ScanBatch, cancellationToken);
         var graphs = this.roles.Select(role => role.GraphDigest).ToHashSet(StringComparer.Ordinal);
         var pools = provider.GetRequiredService<DurableDispatchRoutes>().PoolsFor(graphs);
         var owned = this.claims.Values.ToArray();
@@ -86,7 +86,7 @@ internal sealed partial class SupervisorPollingService(
         foreach (var pool in owned.Select(item => item.Pool).Distinct(StringComparer.Ordinal))
         {
             if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
-                targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                targets[pool] = await scaler.GetTargetAsync(pool, cancellationToken);
         }
 
         foreach (var group in owned.Chunk(AdvanceBatchSize))
@@ -94,13 +94,13 @@ internal sealed partial class SupervisorPollingService(
             var advances = group.Select(item => AdvanceAsync(item.Lease, item.Pool)).ToArray();
             try
             {
-                await Task.WhenAll(advances).ConfigureAwait(false);
+                await Task.WhenAll(advances);
             }
             finally
             {
                 foreach (var advance in advances.Where(task => task.IsCompletedSuccessfully))
                 {
-                    var result = await advance.ConfigureAwait(false);
+                    var result = await advance;
                     if (result.Release) this.claims.Remove(result.Previous.WorkId);
                     if (result.Next is { } next) this.claims.Add(next.WorkId, (next, result.Pool));
                 }
@@ -121,7 +121,7 @@ internal sealed partial class SupervisorPollingService(
             try
             {
                 var advanced = await worker.ServiceProvider.GetRequiredService<AttemptSupervisor>()
-                    .AdvanceAsync(claim, cancellationToken).ConfigureAwait(false);
+                    .AdvanceAsync(claim, cancellationToken);
                 bool release = slot.Replacement is not null || advanced.Disposition is SupervisorDisposition.Committed or SupervisorDisposition.LeaseLost
                     or SupervisorDisposition.ScheduledRecheck or SupervisorDisposition.Throttled;
                 return (claim, pool, release, slot.Replacement);
@@ -147,7 +147,7 @@ internal sealed partial class SupervisorPollingService(
         {
             if (provider.GetKeyedService<IWorkerTarget>(pool) is { } scaler)
             {
-                var target = await scaler.GetTargetAsync(pool, cancellationToken).ConfigureAwait(false);
+                var target = await scaler.GetTargetAsync(pool, cancellationToken);
                 remaining[pool] = Math.Max(0, target - this.claims.Values.Count(owned => owned.Pool == pool));
             }
         }
@@ -158,7 +158,7 @@ internal sealed partial class SupervisorPollingService(
             return;
         }
 
-        var candidates = await this.ReadAsync(provider, available, cancellationToken).ConfigureAwait(false);
+        var candidates = await this.ReadAsync(provider, available, cancellationToken);
         if (candidates.Count == 0)
         {
             this.after = Guid.Empty;
@@ -174,7 +174,7 @@ internal sealed partial class SupervisorPollingService(
                     continue;
                 }
 
-                if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken).ConfigureAwait(false) is not { } claim)
+                if (await supervisor.ClaimCompatibleAsync(candidate, this.roles, cancellationToken) is not { } claim)
                 {
                     continue;
                 }
@@ -204,7 +204,7 @@ internal sealed partial class SupervisorPollingService(
             {
                 try
                 {
-                    var claim = await dispatcher.GrantAndClaimAsync(pool, this.roles, leaseDuration, cancellationToken).ConfigureAwait(false);
+                    var claim = await dispatcher.GrantAndClaimAsync(pool, this.roles, leaseDuration, cancellationToken);
                     if (claim is null) break;
                     this.claims.Add(claim.WorkId, (claim, pool));
                 }
@@ -219,11 +219,9 @@ internal sealed partial class SupervisorPollingService(
     private async Task<IReadOnlyList<SupervisionCandidate>> ReadAsync(
         IServiceProvider provider, string[] pools, CancellationToken cancellationToken)
     {
-        await using var connection = await DurableWorkflowRegistration.DataSource(provider).OpenConnectionAsync(cancellationToken)
-            .ConfigureAwait(false);
-        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-        return await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, pools, this.after, policy.ScanBatch, cancellationToken)
-            .ConfigureAwait(false);
+        await using var connection = await DurableWorkflowRegistration.DataSource(provider).OpenConnectionAsync(cancellationToken);
+        await using var tx = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        return await PostgresAllocator.ReadSupervisionCandidatesAsync(tx, pools, this.after, policy.ScanBatch, cancellationToken);
     }
 
     [LoggerMessage(EventId = 1202, Level = LogLevel.Warning,

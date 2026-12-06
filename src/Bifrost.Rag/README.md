@@ -1,6 +1,6 @@
-# Strategos.Rag
+# Bifrost.Rag
 
-This package provides vector store adapters for Strategos's RAG (Retrieval-Augmented Generation) integration.
+This package provides vector store adapters for Bifrost's RAG (Retrieval-Augmented Generation) integration.
 
 ## Implemented Adapters
 

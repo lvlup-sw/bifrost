@@ -3,7 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>A typed host tool with an explicit grant and fixed callback.</summary>
 public sealed class AgentTool
@@ -48,7 +48,7 @@ public sealed class AgentTool
                 throw new JsonException("A typed tool argument is required.");
             }
 
-            return JsonSerializer.SerializeToElement(await tool(scope, typed, cancel).ConfigureAwait(false), output);
+            return JsonSerializer.SerializeToElement(await tool(scope, typed, cancel), output);
         });
     }
 
@@ -134,7 +134,7 @@ public sealed class AgentToolSession
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(this.attemptCancellation, cancellationToken);
-        await this.gate.WaitAsync(cancellation.Token).ConfigureAwait(false);
+        await this.gate.WaitAsync(cancellation.Token);
         try
         {
             if (Volatile.Read(ref this.closed))
@@ -145,25 +145,25 @@ public sealed class AgentToolSession
             this.tools.TryGetValue(name, out var tool);
             if (tool is null || !this.attempt.Authority.Grants.Contains(tool.RequiredGrant) ||
                 this.authorizer is null ||
-                !await this.authorizer.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
+                !await this.authorizer.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token))
             {
-                await this.RecordAsync(tool?.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
+                await this.RecordAsync(tool?.Name, AgentToolStatus.Denied, cancellation.Token);
                 return new(AgentToolStatus.Denied);
             }
 
             if (this.calls >= this.limits.ToolCalls || arguments.ValueKind == JsonValueKind.Undefined ||
                 Encoding.UTF8.GetByteCount(arguments.GetRawText()) > this.limits.ToolInputBytes)
             {
-                await this.RecordAsync(tool.Name, AgentToolStatus.BudgetExceeded, cancellation.Token).ConfigureAwait(false);
+                await this.RecordAsync(tool.Name, AgentToolStatus.BudgetExceeded, cancellation.Token);
                 return new(AgentToolStatus.BudgetExceeded);
             }
 
             if (this.audit is not null)
             {
-                await this.RecordAsync(tool.Name, AgentToolStatus.Allowed, cancellation.Token).ConfigureAwait(false);
-                if (!await this.authorizer!.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token).ConfigureAwait(false))
+                await this.RecordAsync(tool.Name, AgentToolStatus.Allowed, cancellation.Token);
+                if (!await this.authorizer!.IsAllowedAsync(this.attempt, tool.RequiredGrant, cancellation.Token))
                 {
-                    await this.RecordAsync(tool.Name, AgentToolStatus.Denied, cancellation.Token).ConfigureAwait(false);
+                    await this.RecordAsync(tool.Name, AgentToolStatus.Denied, cancellation.Token);
                     return new(AgentToolStatus.Denied);
                 }
             }
@@ -175,10 +175,10 @@ public sealed class AgentToolSession
 
             cancellation.Token.ThrowIfCancellationRequested();
             this.calls++;
-            var output = await tool.InvokeAsync(this.attempt, arguments, cancellation.Token).ConfigureAwait(false);
+            var output = await tool.InvokeAsync(this.attempt, arguments, cancellation.Token);
             if (Encoding.UTF8.GetByteCount(output.GetRawText()) > this.limits.ToolOutputBytes)
             {
-                await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, cancellation.Token).ConfigureAwait(false);
+                await this.RecordAsync(tool.Name, AgentToolStatus.OutputLimitExceeded, cancellation.Token);
                 return new(AgentToolStatus.OutputLimitExceeded);
             }
 
@@ -193,7 +193,7 @@ public sealed class AgentToolSession
     internal async ValueTask CloseAsync()
     {
         Volatile.Write(ref this.closed, true);
-        await this.gate.WaitAsync().ConfigureAwait(false);
+        await this.gate.WaitAsync();
         this.gate.Release();
     }
 

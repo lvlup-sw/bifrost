@@ -8,11 +8,11 @@ using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests.Continuation;
+namespace Bifrost.Services.Tests.Continuation;
 
 /// <summary>Verifies parity and strict validation of optimized activation binding and continuation planning paths.</summary>
 public sealed class ContinuationOptimizationParityTests

@@ -8,9 +8,9 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Design;
+namespace Bifrost.Contracts.Tests.Design;
 
 /// <summary>
 /// DR-3 of "Design units in Remit": the design unit, link, state and result
@@ -76,7 +76,7 @@ public class DesignUnitCorpusTests
             {
                 var name = test.GetProperty("name").GetString()!;
                 var type = typeof(DesignUnitV1).Assembly.GetType(
-                    $"Strategos.Contracts.Generated.{test.GetProperty("model").GetString()}", throwOnError: true)!;
+                    $"Bifrost.Contracts.Generated.{test.GetProperty("model").GetString()}", throwOnError: true)!;
                 var json = test.GetProperty("document").GetRawText();
                 var valid = test.GetProperty("valid").GetBoolean();
                 var csharpValid = test.GetProperty("csharpValid").GetBoolean();

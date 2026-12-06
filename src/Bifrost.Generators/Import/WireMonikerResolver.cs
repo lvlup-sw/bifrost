@@ -6,9 +6,9 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Generators.Diagnostics;
+using Bifrost.Generators.Diagnostics;
 
-namespace Strategos.Generators.Import;
+namespace Bifrost.Generators.Import;
 
 // =============================================================================
 // DR-13 (#100) — wire-moniker → CLR step-type resolution.
@@ -17,7 +17,7 @@ namespace Strategos.Generators.Import;
 // monikers (INV-8; see WireDtos). This resolver is the ONLY place those
 // monikers are turned into a compile-time type identity: it resolves a moniker
 // to exactly one accessible INamedTypeSymbol implementing the workflow-step
-// contract (Strategos.Abstractions.IWorkflowStep<TState>) against the
+// contract (Bifrost.Abstractions.IWorkflowStep<TState>) against the
 // compilation symbol table, and surfaces a STABLE diagnostic for the two ways a
 // moniker can fail to bind — no candidate (unresolvable) or 2+ candidates
 // (ambiguous).
@@ -34,7 +34,7 @@ namespace Strategos.Generators.Import;
 /// </summary>
 internal static class WireMonikerResolver
 {
-    private const string WorkflowStepMetadataName = "Strategos.Abstractions.IWorkflowStep`1";
+    private const string WorkflowStepMetadataName = "Bifrost.Abstractions.IWorkflowStep`1";
 
     private static readonly ConditionalWeakTable<Compilation, StepMonikerIndex> IndexCache = new();
     private static readonly ConditionalWeakTable<IAssemblySymbol, INamedTypeSymbol[]> ReferencedAssemblyStepCache = new();
@@ -113,7 +113,7 @@ internal static class WireMonikerResolver
 
     /// <summary>
     /// Determines whether <paramref name="type"/> implements
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument).
+    /// <c>Bifrost.Abstractions.IWorkflowStep&lt;TState&gt;</c> (any state type argument).
     /// </summary>
     private static bool ImplementsWorkflowStep(INamedTypeSymbol type)
     {
@@ -139,7 +139,7 @@ internal static class WireMonikerResolver
 
     /// <summary>
     /// Determines whether <paramref name="iface"/> is the generic
-    /// <c>Strategos.Abstractions.IWorkflowStep&lt;&gt;</c> interface, matched on its open definition's
+    /// <c>Bifrost.Abstractions.IWorkflowStep&lt;&gt;</c> interface, matched on its open definition's
     /// metadata name + containing namespace (robust to display formatting).
     /// </summary>
     private static bool IsWorkflowStepInterface(INamedTypeSymbol iface)
@@ -151,7 +151,7 @@ internal static class WireMonikerResolver
 
         var original = iface.OriginalDefinition;
         return string.Equals(original.MetadataName, "IWorkflowStep`1", StringComparison.Ordinal)
-            && original.ContainingNamespace is { Name: "Abstractions", ContainingNamespace: { Name: "Strategos", ContainingNamespace.IsGlobalNamespace: true } };
+            && original.ContainingNamespace is { Name: "Abstractions", ContainingNamespace: { Name: "Bifrost", ContainingNamespace.IsGlobalNamespace: true } };
     }
 
     private sealed class StepMonikerIndex

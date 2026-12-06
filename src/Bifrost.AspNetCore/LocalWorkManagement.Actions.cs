@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 

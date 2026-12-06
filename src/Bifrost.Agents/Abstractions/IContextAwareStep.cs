@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Models;
+using Bifrost.Agents.Models;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Opt-in contract a workflow step implements to receive runtime

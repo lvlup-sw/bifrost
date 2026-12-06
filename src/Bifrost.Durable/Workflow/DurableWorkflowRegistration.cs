@@ -18,20 +18,20 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Bifrost.Durable;
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor;
 using Wolverine;
 using Wolverine.Postgresql;
 using Wolverine.Postgresql.Transport;
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Registers one PostgreSQL database for durable workflow documents, allocation and messaging.</summary>
 public static class DurableWorkflowRegistration
@@ -42,10 +42,10 @@ public static class DurableWorkflowRegistration
     internal static readonly TimeSpan DefaultQueuePollingInterval = TimeSpan.FromMilliseconds(100);
 
     /// <summary>The PostgreSQL queue for persisted admission wakes.</summary>
-    public const string AdmissionQueue = "strategos_workflow_admit";
+    public const string AdmissionQueue = "bifrost_workflow_admit";
 
     /// <summary>The PostgreSQL queue for committed outcome notices.</summary>
-    public const string OutcomeQueue = "strategos_workflow_outcome";
+    public const string OutcomeQueue = "bifrost_workflow_outcome";
 
     /// <summary>Registers durable workflow storage, message routes and the selected role listeners.</summary>
     /// <param name="options">Wolverine options for the durable host.</param>
@@ -55,7 +55,7 @@ public static class DurableWorkflowRegistration
     /// <param name="queueSchema">Wolverine transport schema.</param>
     /// <param name="roles">The compiled roles hosted in this process.</param>
     /// <returns>The same Wolverine options.</returns>
-    public static WolverineOptions UseStrategosDurableWorkflow(
+    public static WolverineOptions UseBifrostDurableWorkflow(
         this WolverineOptions options,
         string connectionString,
         string documentSchema,
@@ -69,7 +69,7 @@ public static class DurableWorkflowRegistration
             throw new ArgumentException("Register at least one valid durable workflow role.", nameof(roles));
         }
 
-        options.UseStrategosWorkflowPostgresql(
+        options.UseBifrostWorkflowPostgresql(
             connectionString, documentSchema, messageSchema, queueSchema, DurableWorkflowDocuments.Configure);
         options.Discovery.DisableConventionalDiscovery();
         options.Services.TryAddSingleton<DurableCapacityWakes>();
@@ -81,7 +81,7 @@ public static class DurableWorkflowRegistration
 
         foreach (var role in roles)
         {
-            options.AddStrategosDurableRole(role);
+            options.AddBifrostDurableRole(role);
         }
 
         if (roles.Any(role => role.Role == ServiceRole.Coordinator))
@@ -118,7 +118,7 @@ public static class DurableWorkflowRegistration
     /// <param name="queueSchema">Wolverine transport schema.</param>
     /// <param name="configureDocuments">Document mappings for this host.</param>
     /// <returns>The same Wolverine options for explicit role routes.</returns>
-    public static WolverineOptions UseStrategosWorkflowPostgresql(
+    public static WolverineOptions UseBifrostWorkflowPostgresql(
         this WolverineOptions options,
         string connectionString,
         string documentSchema,
@@ -178,14 +178,14 @@ public static class DurableWorkflowRegistration
     /// <param name="options">Wolverine options for the durable host.</param>
     /// <param name="activation">The role manifest and actual host registrations.</param>
     /// <returns>The same Wolverine options.</returns>
-    public static WolverineOptions AddStrategosDurableRole(
+    public static WolverineOptions AddBifrostDurableRole(
         this WolverineOptions options, HostActivationCheck activation)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(activation);
         if (!UsesWorkflowStorage(options.Services))
         {
-            throw new InvalidOperationException("Configure Strategos durable workflow storage before adding a role.");
+            throw new InvalidOperationException("Configure Bifrost durable workflow storage before adding a role.");
         }
 
         if (activation.Role == ServiceRole.Coordinator)
@@ -194,7 +194,7 @@ public static class DurableWorkflowRegistration
             options.Services.AddHostedService<TerminalMessagePreflight>();
         }
 
-        options.Services.AddStrategosHostPreflight(activation with { RequiredMode = HostExecutionMode.Durable });
+        options.Services.AddBifrostHostPreflight(activation with { RequiredMode = HostExecutionMode.Durable });
         return options;
     }
 
@@ -202,7 +202,7 @@ public static class DurableWorkflowRegistration
     /// <param name="services">The built host's service provider.</param>
     /// <param name="cancellationToken">Cancellation between schema operations.</param>
     /// <returns>A task that completes when all schemas are ready.</returns>
-    public static async Task MigrateStrategosWorkflowStorageAsync(
+    public static async Task MigrateBifrostWorkflowStorageAsync(
         this IServiceProvider services,
         CancellationToken cancellationToken = default)
     {
@@ -210,21 +210,19 @@ public static class DurableWorkflowRegistration
         await using (var scope = services.CreateAsyncScope())
         {
             var provider = scope.ServiceProvider;
-            await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
-            await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken)
-                .ConfigureAwait(false);
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            await using var connection = await DataSource(provider).OpenConnectionAsync(cancellationToken);
+            await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await provider.GetRequiredService<PostgresAllocator>().InitializeAsync(transaction, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
         }
 
         var documents = services.GetRequiredService<IDocumentStore>();
-        await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate).ConfigureAwait(false);
+        await documents.Storage.ApplyAllConfiguredChangesToDatabaseAsync(AutoCreate.CreateOrUpdate);
         cancellationToken.ThrowIfCancellationRequested();
         var runtime = services.GetRequiredService<IWolverineRuntime>();
         var transport = runtime.Options.Transports.GetOrCreate<PostgresqlTransport>(null);
-        await transport.ConfigureAsync(runtime).ConfigureAwait(false);
-        await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate).ConfigureAwait(false);
+        await transport.ConfigureAsync(runtime);
+        await runtime.Storage.Admin.MigrateAsync(AutoCreate.CreateOrUpdate);
     }
 
     private static bool UsesWorkflowStorage(IServiceCollection services) =>

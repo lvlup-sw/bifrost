@@ -4,15 +4,15 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Abstractions;
+using Bifrost.Agents.Abstractions;
 
-namespace Strategos.Rag;
+namespace Bifrost.Rag;
 
 /// <summary>
 /// Typed vector search adapter for a specific RAG collection.
 /// </summary>
 /// <typeparam name="TCollection">The collection marker type implementing <see cref="IRagCollection"/>.</typeparam>
-[Obsolete("Implement IObjectSetProvider with ExecuteSimilarityAsync. See Strategos.Ontology.ObjectSets.", false)]
+[Obsolete("Implement IObjectSetProvider with ExecuteSimilarityAsync. See Bifrost.Ontology.ObjectSets.", false)]
 public interface IVectorSearchAdapter<TCollection>
     where TCollection : IRagCollection
 {

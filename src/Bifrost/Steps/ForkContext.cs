@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Steps;
+namespace Bifrost.Steps;
 
 /// <summary>
 /// Immutable context for join steps containing results from all fork paths.

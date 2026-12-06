@@ -5,19 +5,19 @@ using Marten.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 public static partial class DurableRemoteJobRegistration
 {
     /// <summary>Enables retained effect-free replacement audits under the application's separate audit and lineage grants.</summary>
-    public static IServiceCollection AddStrategosDurableLegacyWorkRerunAudit<TAccess>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableLegacyWorkRerunAudit<TAccess>(this IServiceCollection services)
         where TAccess : class, IRemoteWorkflowActionAuditAccess
     {
         ArgumentNullException.ThrowIfNull(services);
-        services.AddStrategosDurableRemoteJobAdmission();
+        services.AddBifrostDurableRemoteJobAdmission();
         services.TryAddScoped<IRemoteWorkflowActionAuditAccess, TAccess>();
         services.TryAddScoped<IRemoteLegacyWorkRerunAudit, DurableLegacyWorkRerunAudit>();
         return services;
@@ -46,10 +46,10 @@ internal sealed partial class DurableRemoteJobAdmission
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(ct).ConfigureAwait(false);
-        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(ct);
+        await using var transaction = await BeginLegacyWorkReadAsync(connection, ct);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(transaction, shouldAutoCommit: false));
-        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct).ConfigureAwait(false);
+        var parent = await this.ReadLineageVisitAsync(transaction, session, principal, job, workId, ct);
         if (parent is null || parent.Document.Route.Pool != physicalPool || parent.Document.IssuedRerun is not { } issued ||
             issued.Request.DecisionId != actionId || issued.Request.ParentWorkId != workId)
         {
@@ -58,12 +58,12 @@ internal sealed partial class DurableRemoteJobAdmission
 
         var intent = parent.Document.Visit.Intent;
         if (issued.Request.Parent != intent.Address ||
-            !await authority.AllowsAsync(principal, intent, actionId, ct).ConfigureAwait(false))
+            !await authority.AllowsAsync(principal, intent, actionId, ct))
         {
             return null;
         }
 
-        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, ct).ConfigureAwait(false);
+        var audit = await PostgresAllocator.FindActionAuditAsync(transaction, intent, physicalPool, workId, actionId, ct);
         if (audit is not { Outcome: AllocationOutcomeKind.Failed, DecisionReason: { } reason } ||
             audit.Receipt != parent.Receipt || audit.Actor != issued.Actor || reason != issued.Request.Reason ||
             audit.ExpectedRevision != issued.Request.ExpectedWorkRevision || audit.CommittedRevision != issued.Receipt.ParentRevision ||
@@ -73,9 +73,9 @@ internal sealed partial class DurableRemoteJobAdmission
         }
 
         Guid childId = issued.Receipt.Allocation.WorkId;
-        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, childId, ct).ConfigureAwait(false);
+        var child = await this.ReadLineageVisitAsync(transaction, session, principal, job, childId, ct);
         if (child is null || child.Document.Route.Pool != physicalPool ||
-            await this.ReadRerunLineageAsync(transaction, session, principal, job, child, lineageAccess, ct).ConfigureAwait(false) is not { } lineage ||
+            await this.ReadRerunLineageAsync(transaction, session, principal, job, child, lineageAccess, ct) is not { } lineage ||
             lineage.ParentWorkId != workId)
         {
             return null;

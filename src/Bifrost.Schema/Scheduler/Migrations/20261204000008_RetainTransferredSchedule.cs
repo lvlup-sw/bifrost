@@ -10,7 +10,7 @@ internal sealed class RetainTransferredSchedule : Microsoft.EntityFrameworkCore.
     protected override void Up(MigrationBuilder migrationBuilder)
     {
         migrationBuilder.Sql("""
-            CREATE FUNCTION strategos_schedule.retain_transferred_schedule() RETURNS trigger
+            CREATE FUNCTION bifrost_schedule.retain_transferred_schedule() RETURNS trigger
             LANGUAGE plpgsql AS $body$
             BEGIN
                 RAISE EXCEPTION 'The transferred schedule is read-only' USING ERRCODE = '23514';
@@ -18,7 +18,7 @@ internal sealed class RetainTransferredSchedule : Microsoft.EntityFrameworkCore.
             $body$;
             """);
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 8, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 8, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

@@ -1,8 +1,8 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Identity;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Identity;
 
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// Resolves the materialized relation rows for a relation triple

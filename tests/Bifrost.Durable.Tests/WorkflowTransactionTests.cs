@@ -2,16 +2,16 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Testing;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Testing;
 using TUnit.Core;
 using Wolverine;
 using Wolverine.Postgresql;
 using Wolverine.Postgresql.Transport;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 public sealed class WorkflowTransactionTests
@@ -41,7 +41,7 @@ public sealed class WorkflowTransactionTests
             .UseWolverine(options =>
             {
                 options.Durability.Mode = DurabilityMode.Solo;
-                options.UseStrategosWorkflowPostgresql(database.ConnectionString, DocumentSchema, MessageSchema, QueueSchema,
+                options.UseBifrostWorkflowPostgresql(database.ConnectionString, DocumentSchema, MessageSchema, QueueSchema,
                     documents => documents.Schema.For<WorkflowTransactionVisit>());
                 options.Discovery.IncludeType(typeof(WorkflowTransactionProbeHandler));
                 options.Discovery.IncludeType(typeof(WorkflowTransactionNoticeProbeHandler));
@@ -53,7 +53,7 @@ public sealed class WorkflowTransactionTests
             .Build();
         await using var host = (IAsyncDisposable)root;
 
-        await root.Services.MigrateStrategosWorkflowStorageAsync(shutdown);
+        await root.Services.MigrateBifrostWorkflowStorageAsync(shutdown);
         await root.StartAsync(shutdown);
         try
         {
@@ -101,7 +101,7 @@ public sealed class WorkflowTransactionTests
             {
                 await WaitAtAsync(committed, successful, shutdown);
                 var receipt = await ScalarAsync<Guid?>(
-                    "SELECT work_id FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+                    "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
                     request.Tenant, request.InvocationId);
                 await Assert.That(receipt).IsNotNull();
                 committedWork = receipt!.Value;
@@ -156,7 +156,7 @@ public sealed class WorkflowTransactionTests
             async Task AssertUncommittedAsync()
             {
                 var receipt = await ScalarAsync<Guid?>(
-                    "SELECT work_id FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
+                    "SELECT work_id FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2",
                     request.Tenant, request.InvocationId);
                 await Assert.That(receipt).IsNull();
                 await using var visible = documents.QuerySession();
@@ -212,7 +212,7 @@ public sealed class WorkflowTransactionTests
 
         internal static async Task<OwnedDatabase> CreateAsync(CancellationToken cancellationToken)
         {
-            var bootstrap = Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")
+            var bootstrap = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")
                 ?? throw new InvalidOperationException("Configure a disposable PostgreSQL fixture with CREATEDB permission.");
             return await CreateAsync(bootstrap, null, cancellationToken);
         }
@@ -221,7 +221,7 @@ public sealed class WorkflowTransactionTests
 
         private static async Task<OwnedDatabase> CreateAsync(string bootstrap, string? template, CancellationToken cancellationToken)
         {
-            var name = $"strategos_tx_{Guid.NewGuid():N}";
+            var name = $"bifrost_tx_{Guid.NewGuid():N}";
             await using var connection = new NpgsqlConnection(bootstrap);
             await connection.OpenAsync(cancellationToken);
             await using var command = new NpgsqlCommand(template is null ? $"CREATE DATABASE {name}" : $"CREATE DATABASE {name} TEMPLATE {template}", connection);

@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 /// <summary>
 /// Immutable state for the timeout behavioral fixtures (DR-4).

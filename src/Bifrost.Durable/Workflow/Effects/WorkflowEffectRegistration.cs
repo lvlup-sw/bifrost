@@ -3,16 +3,16 @@ using Marten;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow.Effects;
+namespace Bifrost.Durable.Workflow.Effects;
 
 /// <summary>Registers and provisions the durable effect journal explicitly.</summary>
 public static class WorkflowEffectRegistration
 {
     /// <summary>Registers the journal and the approved tenant/account/adapter protection policies.</summary>
-    public static IServiceCollection AddStrategosWorkflowEffects(
+    public static IServiceCollection AddBifrostWorkflowEffects(
         this IServiceCollection services, IEnumerable<WorkflowEffectProtection> protections)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -36,18 +36,18 @@ public static class WorkflowEffectRegistration
     }
 
     /// <summary>Provisions the journal in the workflow database, before accepting effectful work.</summary>
-    public static async Task MigrateStrategosWorkflowEffectsAsync(
+    public static async Task MigrateBifrostWorkflowEffectsAsync(
         this IServiceProvider services, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(services);
         await using var scope = services.CreateAsyncScope();
         var source = DurableWorkflowRegistration.DataSource(scope.ServiceProvider);
         var allocator = scope.ServiceProvider.GetRequiredService<PostgresAllocator>();
-        await using var connection = await source.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-        await allocator.InitializeAsync(transaction, cancellationToken).ConfigureAwait(false);
-        await WorkflowEffectJournal.InitializeAsync(transaction, cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await using var connection = await source.OpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await allocator.InitializeAsync(transaction, cancellationToken);
+        await WorkflowEffectJournal.InitializeAsync(transaction, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 }
 

@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 internal sealed class PropertyBuilder<T>(string name, Type propertyType) : IPropertyBuilder<T>
     where T : class

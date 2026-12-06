@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.AgentFramework;
+namespace Bifrost.AgentFramework;
 
 [Service("agent-turns")]
 internal static partial class AgentTurnCatalog

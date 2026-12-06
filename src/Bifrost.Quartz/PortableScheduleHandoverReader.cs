@@ -6,10 +6,10 @@ using Cronos;
 
 using Npgsql;
 
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Checks one portable Bifrost PostgreSQL schedule against a target compiled schedule using read-only source access.</summary>
 /// <remarks>The trusted caller supplies the authorized source scope, its effective clock settings and the exact compiled target.
@@ -46,7 +46,7 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         PortableScheduleObservation? observation;
         try
         {
-            observation = await this.ObserveAsync(identity, transaction, cancellationToken).ConfigureAwait(false);
+            observation = await this.ObserveAsync(identity, transaction, cancellationToken);
         }
         catch (PostgresException e) when (e.SqlState is PostgresErrorCodes.InvalidSchemaName or PostgresErrorCodes.UndefinedTable
             or PostgresErrorCodes.UndefinedColumn)
@@ -351,14 +351,14 @@ public sealed class PortableScheduleHandoverReader(NpgsqlDataSource source)
         command.Parameters.AddWithValue(identity.ScheduleId);
         command.Parameters.AddWithValue(identity.Generation);
         command.Parameters.AddWithValue(identity.Version);
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
 
         var observation = ReadObservation(identity, reader);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? null : observation;
+        return await reader.ReadAsync(cancellationToken) ? null : observation;
     }
 
     private static PortableScheduleObservation ReadObservation(PortableScheduleSource identity, NpgsqlDataReader reader)

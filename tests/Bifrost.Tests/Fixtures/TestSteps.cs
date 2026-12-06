@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.Fixtures;
+namespace Bifrost.Tests.Fixtures;
 
 /// <summary>
 /// Test step for validation operations.

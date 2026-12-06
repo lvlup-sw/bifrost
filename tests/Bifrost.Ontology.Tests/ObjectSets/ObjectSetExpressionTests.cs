@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 public class ObjectSetExpressionTests
 {

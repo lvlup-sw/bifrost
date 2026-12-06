@@ -6,9 +6,9 @@
 
 using System.Diagnostics;
 
-using Strategos.Tests.FixtureExport;
+using Bifrost.Tests.FixtureExport;
 
-namespace Strategos.Tests.PublicApi;
+namespace Bifrost.Tests.PublicApi;
 
 /// <summary>
 /// #51 builder API-stability gate (PR-B), DIM-6. Proves the gate FAILS CLOSED on
@@ -26,7 +26,7 @@ namespace Strategos.Tests.PublicApi;
 /// script, a broken analyzer wiring, OR a baseline that stopped being enforced.
 /// </para>
 /// <para>
-/// Chosen over a stubbed-log fixture because the incremental Strategos build is
+/// Chosen over a stubbed-log fixture because the incremental Bifrost build is
 /// ~1s on a warm tree, so a real proof is affordable and strictly stronger: a
 /// stub would only test the grep branch, not that the analyzer actually raises
 /// RS0016 for a dropped member.
@@ -42,7 +42,7 @@ public sealed class GateFailClosedTests
     /// <summary>
     /// The verbatim remediation protocol the gate must print on drift. Mirrors
     /// the constant pinned in <see cref="ApiDriftRemediationMessageTests"/> and
-    /// the gate script itself — the exarchos strategos-api-mirror.test.ts
+    /// the gate script itself — the exarchos bifrost-api-mirror.test.ts
     /// consumer depends on this exact string.
     /// </summary>
     private const string Remediation =
@@ -50,7 +50,7 @@ public sealed class GateFailClosedTests
 
     /// <summary>A tracked member line guaranteed present in the baseline; dropping it is the synthetic drift.</summary>
     private const string DriftLineToRemove =
-        "Strategos.Steps.StepContext.WorkflowId.get -> System.Guid";
+        "Bifrost.Steps.StepContext.WorkflowId.get -> System.Guid";
 
     /// <summary>
     /// An Ontology member line guaranteed present in that package's shipped baseline
@@ -58,7 +58,7 @@ public sealed class GateFailClosedTests
     /// it is the synthetic drift for the second gated project.
     /// </summary>
     private const string OntologyDriftLineToRemove =
-        "Strategos.Ontology.OntologyGraphBuilder.Build() -> Strategos.Ontology.OntologyGraph!";
+        "Bifrost.Ontology.OntologyGraphBuilder.Build() -> Bifrost.Ontology.OntologyGraph!";
 
     private static string ShippedBaselinePath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "src", "Bifrost", "PublicAPI", "PublicAPI.Shipped.txt");
@@ -75,9 +75,9 @@ public sealed class GateFailClosedTests
     private static string PlacementScriptPath { get; } = Path.Combine(
         FixturePaths.RepoRoot, "scripts", "check-unshipped-against-tag.sh");
 
-    private const string StrategosProject = "src/Bifrost/Strategos.csproj";
+    private const string BifrostProject = "src/Bifrost/Bifrost.csproj";
 
-    private const string OntologyProject = "src/Bifrost.Ontology/Strategos.Ontology.csproj";
+    private const string OntologyProject = "src/Bifrost.Ontology/Bifrost.Ontology.csproj";
 
     /// <summary>The v* tag carried by the throwaway repo the placement-gate proofs run against.</summary>
     private const string FixtureTag = "v1.0.0";
@@ -87,7 +87,7 @@ public sealed class GateFailClosedTests
 
     /// <summary>A member the fixture tag's <c>PublicAPI.Shipped.txt</c> already lists.</summary>
     private const string FixtureTagShippedLine =
-        "Strategos.Builders.IBranchBuilder<TState>.Complete() -> void";
+        "Bifrost.Builders.IBranchBuilder<TState>.Complete() -> void";
 
     /// <summary>
     /// One of the three sources the gate reads out of the tag, as it stood at that tag.
@@ -96,7 +96,7 @@ public sealed class GateFailClosedTests
     /// have something real to match against.
     /// </summary>
     private const string FixtureScopedSource = """
-        namespace Strategos.Steps;
+        namespace Bifrost.Steps;
 
         public sealed record StepContext
         {
@@ -135,7 +135,7 @@ public sealed class GateFailClosedTests
                     .Where(line => line.Trim() != DriftLineToRemove));
             await File.WriteAllTextAsync(ShippedBaselinePath, drifted);
 
-            var (driftExit, driftOutput) = await RunGateAsync(StrategosProject);
+            var (driftExit, driftOutput) = await RunGateAsync(BifrostProject);
 
             await Assert.That(driftExit).IsNotEqualTo(0);
 
@@ -147,7 +147,7 @@ public sealed class GateFailClosedTests
             await File.WriteAllTextAsync(ShippedBaselinePath, original);
         }
 
-        var (cleanExit, cleanOutput) = await RunGateAsync(StrategosProject);
+        var (cleanExit, cleanOutput) = await RunGateAsync(BifrostProject);
 
         await Assert.That(cleanExit).IsEqualTo(0);
         await Assert.That(cleanOutput).Contains("Builder public API stable against baseline.");
@@ -237,9 +237,9 @@ public sealed class GateFailClosedTests
     {
         using var fixture = await GitFixture.CreateAsync(tagged: true);
 
-        const string propertyLine = "Strategos.Steps.StepContext.IdempotencyKey.get -> string?";
+        const string propertyLine = "Bifrost.Steps.StepContext.IdempotencyKey.get -> string?";
         const string methodLine =
-            "static Strategos.Steps.StepContext.Create(System.Guid workflowId, string! stepName) -> Strategos.Steps.StepContext!";
+            "static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName) -> Bifrost.Steps.StepContext!";
 
         await fixture.WriteUnshippedAsync(FixtureBaselineHeader, propertyLine, methodLine);
 
@@ -263,9 +263,9 @@ public sealed class GateFailClosedTests
 
         await fixture.WriteUnshippedAsync(
             FixtureBaselineHeader,
-            "Strategos.Builders.IBranchBuilder<TState>.Abandon() -> void",
-            "Strategos.Steps.StepContext.CompensationDeadline.get -> System.TimeSpan?",
-            "static Strategos.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Strategos.Steps.StepContext!");
+            "Bifrost.Builders.IBranchBuilder<TState>.Abandon() -> void",
+            "Bifrost.Steps.StepContext.CompensationDeadline.get -> System.TimeSpan?",
+            "static Bifrost.Steps.StepContext.Create(System.Guid workflowId, string! stepName, string! currentPhase) -> Bifrost.Steps.StepContext!");
 
         var (exitCode, output) = await RunScriptAsync(fixture.Root, PlacementScriptPath);
 
@@ -380,7 +380,7 @@ public sealed class GateFailClosedTests
         {
             var root = Path.Combine(
                 Path.GetTempPath(),
-                "strategos-placement-gate-" + Guid.NewGuid().ToString("N"));
+                "bifrost-placement-gate-" + Guid.NewGuid().ToString("N"));
             var fixture = new GitFixture(root);
 
             Directory.CreateDirectory(Path.Combine(root, "src", "Bifrost", "PublicAPI"));
@@ -450,10 +450,10 @@ public sealed class GateFailClosedTests
 
             psi.Environment["GIT_CONFIG_GLOBAL"] = "/dev/null";
             psi.Environment["GIT_CONFIG_SYSTEM"] = "/dev/null";
-            psi.Environment["GIT_AUTHOR_NAME"] = "Strategos Tests";
-            psi.Environment["GIT_AUTHOR_EMAIL"] = "tests@strategos.invalid";
-            psi.Environment["GIT_COMMITTER_NAME"] = "Strategos Tests";
-            psi.Environment["GIT_COMMITTER_EMAIL"] = "tests@strategos.invalid";
+            psi.Environment["GIT_AUTHOR_NAME"] = "Bifrost Tests";
+            psi.Environment["GIT_AUTHOR_EMAIL"] = "tests@bifrost.invalid";
+            psi.Environment["GIT_COMMITTER_NAME"] = "Bifrost Tests";
+            psi.Environment["GIT_COMMITTER_EMAIL"] = "tests@bifrost.invalid";
 
             using var proc = Process.Start(psi)!;
             var stdoutTask = proc.StandardOutput.ReadToEndAsync();

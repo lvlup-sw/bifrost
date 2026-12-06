@@ -6,7 +6,7 @@
 
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Manages conversation threads for agent workflow execution.

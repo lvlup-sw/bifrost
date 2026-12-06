@@ -7,11 +7,11 @@
 using System.Text;
 using System.Text.RegularExpressions;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Cross-emitter closure guard for <c>{stem}Completed</c> message names (G-A).
@@ -85,7 +85,7 @@ public sealed class CompletedEventClosureTests
                 Reason: "FailureHandler_{id}_{step}Completed mirrors EventsEmitter.EmitFailureHandlerStepCompletedEvent "
                     + "byte for byte; failure-handler steps are never fork-path instances, so the stem never needs "
                     + "path qualification. The closure test below still proves the pair agree.",
-                Owner: "Strategos workflow generator maintainers",
+                Owner: "Bifrost workflow generator maintainers",
                 Expiry: "when a typed CompletedStem value replaces string stems (G-A layer 1)"),
         };
 
@@ -477,10 +477,10 @@ public sealed class CompletedEventClosureTests
         using System.Collections.Generic;
         using System.Text;
 
-        using Strategos.Generators.Models;
-        using Strategos.Generators.Polyfills;
+        using Bifrost.Generators.Models;
+        using Bifrost.Generators.Polyfills;
 
-        namespace Strategos.Generators.Emitters.Saga;
+        namespace Bifrost.Generators.Emitters.Saga;
 
         internal sealed class SagaNotFoundHandlersEmitter : ISagaComponentEmitter
         {

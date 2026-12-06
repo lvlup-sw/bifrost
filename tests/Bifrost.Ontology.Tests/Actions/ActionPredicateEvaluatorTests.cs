@@ -1,7 +1,7 @@
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Tests.Actions;
+namespace Bifrost.Ontology.Tests.Actions;
 
 public sealed class ActionPredicateEvaluatorTests
 {

@@ -1,6 +1,6 @@
-using Strategos.Ontology.Actions;
+using Bifrost.Ontology.Actions;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Server-side check that a person confirmed one dispatch of an action whose descriptor

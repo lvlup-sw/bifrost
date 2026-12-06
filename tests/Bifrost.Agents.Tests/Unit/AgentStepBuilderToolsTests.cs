@@ -6,15 +6,15 @@
 
 using System.Reflection;
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
-using Strategos.Agents.Tests.Fixtures;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Agents.Tests.Fixtures;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-013: <c>AgentStepBuilder.WithTool(AIFunction)</c> accumulates tools, with

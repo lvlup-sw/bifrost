@@ -4,7 +4,7 @@ title: "Installation"
 
 # Installation
 
-This guide covers installing Strategos packages and configuring your .NET application for workflow development.
+This guide covers installing Bifrost packages and configuring your .NET application for workflow development.
 
 ## Bifrost service jobs
 

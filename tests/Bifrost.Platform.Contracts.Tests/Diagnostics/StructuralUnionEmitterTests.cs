@@ -1,6 +1,6 @@
 using System.Text.Json;
 
-namespace Strategos.Contracts.Tests.Diagnostics;
+namespace Bifrost.Contracts.Tests.Diagnostics;
 
 /// <summary>Both emitters must refuse a oneOf they cannot safely lower.</summary>
 public class StructuralUnionEmitterTests
@@ -29,7 +29,7 @@ public class StructuralUnionEmitterTests
             var zod = await Cli.RunAsync("node", "scripts/emit-zod.mjs", root);
             await Assert.That(zod.ExitCode).IsNotEqualTo(0).Because(zod.Output);
             await Assert.That(zod.Output).Contains("overlapping oneOf");
-            var project = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen", "Strategos.Contracts.Codegen.csproj");
+            var project = Path.Combine(RepoLayout.RepoRoot, "src", "Bifrost.Contracts.Codegen", "Bifrost.Contracts.Codegen.csproj");
             var csharp = await Cli.RunAsync("dotnet", $"run --project \"{project}\" -- \"{schemas}\" \"{Path.Combine(root, "generated")}\"");
             await Assert.That(csharp.ExitCode).IsNotEqualTo(0).Because(csharp.Output);
             await Assert.That(csharp.Output).Contains("overlapping oneOf");

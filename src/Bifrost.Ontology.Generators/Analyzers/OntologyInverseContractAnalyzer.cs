@@ -14,11 +14,11 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Generators.Diagnostics;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Generators.Diagnostics;
 
-namespace Strategos.Ontology.Generators.Analyzers;
+namespace Bifrost.Ontology.Generators.Analyzers;
 
 /// <summary>
 /// Proves authored ontology compensation edges against their mechanically
@@ -31,7 +31,7 @@ internal static class OntologyInverseContractAnalyzer
     // visible; this preserves the analyzer's no-false-positive contract.
     internal static void Analyze(CompilationAnalysisContext context)
     {
-        if (context.Compilation.GetTypeByMetadataName("Strategos.Ontology.DomainOntology") is null)
+        if (context.Compilation.GetTypeByMetadataName("Bifrost.Ontology.DomainOntology") is null)
         {
             return;
         }

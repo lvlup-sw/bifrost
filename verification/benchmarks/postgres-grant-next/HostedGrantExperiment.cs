@@ -1,14 +1,14 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
-using Strategos.Execution;
+using Bifrost.Execution;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution.Continuation;
 using Wolverine;
 using Wolverine.Postgresql;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -55,7 +55,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (phase == "drain")
             {
                 await using var load = new NpgsqlCommand("""
-                    SELECT tenant,scope,generation,invocation_id FROM strategos_allocation.intent
+                    SELECT tenant,scope,generation,invocation_id FROM bifrost_allocation.intent
                     WHERE pool=$1 AND work_id IS NULL
                     """, connection);
                 load.Parameters.AddWithValue(pool);
@@ -76,7 +76,7 @@ public sealed partial class WorkflowCoordinatorTests
             {
                 var ready = new List<(Guid Invocation, Guid Work)>();
                 await using (var find = new NpgsqlCommand("""
-                    SELECT invocation_id,work_id FROM strategos_allocation.intent
+                    SELECT invocation_id,work_id FROM bifrost_allocation.intent
                     WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL ORDER BY admitted_at
                     """, connection))
                 {
@@ -101,7 +101,7 @@ public sealed partial class WorkflowCoordinatorTests
             double wall = Stopwatch.GetElapsedTime(start).TotalSeconds;
             await using var measure = new NpgsqlCommand("""
                 SELECT count(*),extract(epoch FROM max(o.recorded_at)-min(o.recorded_at))::float8
-                FROM strategos_allocation.outcome o JOIN strategos_allocation.intent i USING (tenant,work_id)
+                FROM bifrost_allocation.outcome o JOIN bifrost_allocation.intent i USING (tenant,work_id)
                 WHERE i.pool=$1
                 """, connection);
             measure.Parameters.AddWithValue(pool);
@@ -112,8 +112,8 @@ public sealed partial class WorkflowCoordinatorTests
 
             await row.DisposeAsync();
             await using var claims = new NpgsqlCommand("""
-                SELECT i.invocation_id,e.recorded_at FROM strategos_allocation.intent i
-                JOIN strategos_allocation.attempt_event e USING(tenant,work_id) WHERE i.pool=$1 AND e.kind=1
+                SELECT i.invocation_id,e.recorded_at FROM bifrost_allocation.intent i
+                JOIN bifrost_allocation.attempt_event e USING(tenant,work_id) WHERE i.pool=$1 AND e.kind=1
                 ORDER BY e.recorded_at
                 """, connection);
             claims.Parameters.AddWithValue(pool);

@@ -1,12 +1,12 @@
 using Npgsql;
 using NpgsqlTypes;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal
 {
     private const string HotDeliveries = """
-        FROM strategos_schedule.occurrence
+        FROM bifrost_schedule.occurrence
         WHERE service = $1 AND tenant = $2 AND schedule_key = $3
           AND disposition = 1 AND work_id IS NOT NULL AND delivered_at IS NOT NULL AND NOT archived
 
@@ -50,8 +50,8 @@ public sealed partial class PostgresWorkflowScheduleJournal
             command.Parameters.AddWithValue(policy.AutomaticHistoryLimit);
             command.Parameters.AddWithValue(NpgsqlDbType.Interval, policy.ManualReceiptRetention);
             command.Parameters.AddWithValue(batchSize);
-            await using var rows = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            while (await rows.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var rows = await command.ExecuteReaderAsync(cancellationToken);
+            while (await rows.ReadAsync(cancellationToken))
             {
                 ids.Add(rows.GetString(0));
                 cutoff = ReadUtc(rows, 1);
@@ -60,7 +60,7 @@ public sealed partial class PostgresWorkflowScheduleJournal
 
         if (ids.Count != 0)
         {
-            await this.ArchiveDeliveredAsync(policy.Scope, ids, cutoff, dryRun: false, cancellationToken).ConfigureAwait(false);
+            await this.ArchiveDeliveredAsync(policy.Scope, ids, cutoff, dryRun: false, cancellationToken);
         }
     }
 }

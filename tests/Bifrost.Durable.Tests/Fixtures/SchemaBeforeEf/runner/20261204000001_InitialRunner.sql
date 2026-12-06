@@ -1,5 +1,5 @@
-CREATE SCHEMA IF NOT EXISTS strategos_worker_runner;
-CREATE TABLE IF NOT EXISTS strategos_worker_runner.launch (
+CREATE SCHEMA IF NOT EXISTS bifrost_worker_runner;
+CREATE TABLE IF NOT EXISTS bifrost_worker_runner.launch (
     launch_id uuid PRIMARY KEY,
     request jsonb NOT NULL,
     deployment jsonb,

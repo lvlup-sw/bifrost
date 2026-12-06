@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Primitives;
-using Strategos.Selection;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Primitives;
+using Bifrost.Selection;
+using Bifrost.Steps;
 using MultiModelRouter.State;
 using MultiModelRouter.Steps;
 using NSubstitute;

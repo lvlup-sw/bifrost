@@ -8,8 +8,8 @@ using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -32,7 +32,7 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        byte[]? body = await ReadRequestAsync(context.Request, maxBodyBytes, ct).ConfigureAwait(false);
+        byte[]? body = await ReadRequestAsync(context.Request, maxBodyBytes, ct);
         if (body is null)
         {
             response.StatusCode = StatusCodes.Status413PayloadTooLarge;
@@ -89,7 +89,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = services.GetRequiredService<IRemoteWorkflowPoolWorkSearch>();
-        var page = await reader.SearchAsync(caller, filters with { Cursor = after }, ct).ConfigureAwait(false);
+        var page = await reader.SearchAsync(caller, filters with { Cursor = after }, ct);
         if (page is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -112,6 +112,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned invalid pool work search results.");
         }
 
-        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct).ConfigureAwait(false);
+        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct);
     }
 }

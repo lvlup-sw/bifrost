@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Identity.Abstractions.Tests.Fakes;
+namespace Bifrost.Identity.Abstractions.Tests.Fakes;
 
 /// <summary>
 /// Minimal in-test implementation of <see cref="IAgentIdentityProvider"/>.

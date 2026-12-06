@@ -6,7 +6,7 @@
 
 using System.Collections.Concurrent;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Thread-safe, process-shared record of step invocations for behavioral

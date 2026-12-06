@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <CompilerVisibleProperty Include="BifrostServiceRole" />
+    <InternalsVisibleTo Include="Bifrost.SampleCatalogs.Tests" />
+    <ProjectReference Include="../../src/Bifrost.Generators/Bifrost.Generators.csproj" Targets="GetBifrostAnalyzerFiles" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+    <PackageReference Include="Microsoft.Extensions.Hosting" />
+    <ProjectReference Include="../../src/Bifrost.Durable/Bifrost.Durable.csproj" />
+  </ItemGroup>
+</Project>

@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Agents.Abstractions;
+namespace Bifrost.Agents.Abstractions;
 
 /// <summary>
 /// Generic refinement of <see cref="IWorkflowStep{TState}"/> for LLM-powered steps

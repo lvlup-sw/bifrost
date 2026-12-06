@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Diagnostics;
+namespace Bifrost.Generators.Diagnostics;
 
 /// <summary>
 /// Defines diagnostic descriptors for the state reducer source generator.
@@ -14,7 +14,7 @@ internal static class StateReducerDiagnostics
     /// <summary>
     /// Diagnostic category for all state reducer generator diagnostics.
     /// </summary>
-    public const string Category = "Strategos.StateReducer";
+    public const string Category = "Bifrost.StateReducer";
 
     /// <summary>
     /// AGSR001: [Append] attribute applied to non-collection property.

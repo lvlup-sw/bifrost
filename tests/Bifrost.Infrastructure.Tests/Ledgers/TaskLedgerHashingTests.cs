@@ -8,7 +8,7 @@ using System.Security.Cryptography;
 
 using MemoryPack;
 
-namespace Strategos.Infrastructure.Tests.Ledgers;
+namespace Bifrost.Infrastructure.Tests.Ledgers;
 
 /// <summary>
 /// Unit tests for TaskLedger content hashing using MemoryPack serialization.

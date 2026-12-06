@@ -1,13 +1,13 @@
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Chunking;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.Ingestion;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Chunking;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.Ingestion;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.Tests.Query;
+namespace Bifrost.Ontology.Tests.Query;
 
 /// <summary>
 /// End-to-end coverage for the fluent similarity chain — from

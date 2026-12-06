@@ -10,7 +10,7 @@ using MemoryPack;
 
 using Microsoft.Extensions.Logging;
 
-namespace Strategos.Infrastructure.ExecutionLedgers;
+namespace Bifrost.Infrastructure.ExecutionLedgers;
 
 /// <summary>
 /// In-memory implementation of <see cref="IStepExecutionLedger"/> for testing and development.

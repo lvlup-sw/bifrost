@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Offers a typed final candidate to the attached trusted worker completion host.</summary>
 /// <remarks>The delegate is supplied by the host and can cross a private runner boundary. Model code never receives it.</remarks>
@@ -45,7 +45,7 @@ public sealed class AgentFinalOutputConnector<TResult> : IAgentFinalOutputStore<
                 item.IndexVersion, item.RetrievalProfile, item.RetrievalModel))];
         var status = await this.publish(new WorkerInferenceCandidate(this.attempt.Authority.Tenant, this.attempt.Authority.Actor,
             this.invocationId, this.attempt.Generation, this.attemptId, this.attempt.Job, candidate.Output, candidate.ModelId,
-            evidence), cancellationToken).ConfigureAwait(false);
+            evidence), cancellationToken);
         return status switch
         {
             WorkerInferenceCommitStatus.Committed => AgentCommitStatus.Committed,

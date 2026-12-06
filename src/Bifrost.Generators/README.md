@@ -1,6 +1,6 @@
-# Strategos.Generators
+# Bifrost.Generators
 
-Roslyn source generators for Strategos. They lower a typed step plan into a Wolverine saga, Marten persistence and the dependency-injection registrations, at build time.
+Roslyn source generators for Bifrost. They lower a typed step plan into a Wolverine saga, Marten persistence and the dependency-injection registrations, at build time.
 
 The generator runs in the compiler.
 
@@ -19,18 +19,18 @@ A `.workflow.json` file passed as an `AdditionalFiles` item enters the same lowe
 
 Mark a static partial catalog class with `[Service("service-key")]`. You can also include a portable `.service.json` file. Both inputs produce the same graph digest for the same definition.
 
-Set `StrategosServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` in the host project. The generator emits that role's manifest, requirements, and job catalog. If you omit the role, the generator emits the graph digest.
+Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` in the host project. The generator emits that role's manifest, requirements, and job catalog. If you omit the role, the generator emits the graph digest.
 
 ```xml
 <PropertyGroup>
-  <StrategosServiceRole>Worker</StrategosServiceRole>
+  <BifrostServiceRole>Worker</BifrostServiceRole>
 </PropertyGroup>
 <ItemGroup>
   <AdditionalFiles Include="exports.service.json" />
 </ItemGroup>
 ```
 
-Read the emitted artifacts with `Strategos.Generated.ServiceCatalog.For("service-key")` in the host assembly. Include imported service modules as `AdditionalFiles` with a `StrategosServiceModuleVersion` value. Declare their versions and digests in the service definition.
+Read the emitted artifacts with `Bifrost.Generated.ServiceCatalog.For("service-key")` in the host assembly. Include imported service modules as `AdditionalFiles` with a `BifrostServiceModuleVersion` value. Declare their versions and digests in the service definition.
 
 Run service builds with the .NET 10 SDK. Named IANA time zones use the time-zone data available to the compiler host.
 

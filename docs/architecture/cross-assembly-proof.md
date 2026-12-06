@@ -1,14 +1,14 @@
 # Cross-assembly binding proof
 
 **Status:** merged for 3.0.0 (#204); not yet released. Manifest schema `ProofCatalogV1`
-1.0, frozen in `LevelUp.Strategos.Contracts` 0.13.0.
+1.0, frozen in `LevelUp.Bifrost.Contracts` 0.13.0.
 
 ## The hole this closes
 
 The #167 workflow-binding proof reads `Compilation.SyntaxTrees`. That is complete for a
 binding whose action contract and workflow are compiled together, and blind to one whose
 halves are not — which is the normal layout for a consumer, because basileus consumes
-Strategos as a package and its ontology and its workflows do not share a project.
+Bifrost as a package and its ontology and its workflows do not share a project.
 
 Before #204, which half lived where silently decided whether the guarantee applied:
 
@@ -39,7 +39,7 @@ The obligation travels with the contract.
 As an assembly-level attribute carrying its JSON:
 
 ```csharp
-[assembly: global::Strategos.Generated.StrategosProofCatalogAttribute("{\"schemaVersion\":\"1.0\",...}")]
+[assembly: global::Bifrost.Generated.BifrostProofCatalogAttribute("{\"schemaVersion\":\"1.0\",...}")]
 ```
 
 This is the only channel that reaches a **referencing** compilation's analyzer. A NuGet
@@ -49,9 +49,9 @@ read with Roslyn symbols — no file I/O, no reflection, no user code executed, 
 the three things #204's acceptance excludes.
 
 The attribute **type** is emitted per assembly and matched by full metadata name rather
-than by type identity. The two kinds of producing assembly reference different Strategos
+than by type identity. The two kinds of producing assembly reference different Bifrost
 packages and no assembly is common to both: an ontology-only project references
-`Strategos.Ontology`, which U-2 keeps free of dependencies. A shared attribute type would
+`Bifrost.Ontology`, which U-2 keeps free of dependencies. A shared attribute type would
 need either an assembly that does not exist or a dependency U-2 forbids.
 
 ## What the catalog carries, and what it refuses to carry
@@ -123,7 +123,7 @@ An application knows it is the last compilation, and says so:
 
 ```xml
 <PropertyGroup>
-  <StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>
+  <BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>
 </PropertyGroup>
 ```
 
@@ -133,7 +133,7 @@ discharge it. Leaf applications should set it; libraries should not.
 ## Adoption
 
 **A project that declares ontology action contracts with `BoundToWorkflow` must reference
-`LevelUp.Strategos.Generators`.** Without it, nothing exports the contract and AONT222
+`LevelUp.Bifrost.Generators`.** Without it, nothing exports the contract and AONT222
 refuses the build. The generator runs and emits nothing else for a project with no
 workflows, so the cost is a development-time package reference.
 
@@ -141,7 +141,7 @@ workflows, so the cost is a development-time package reference.
 and not the workflow generator, and `KnowledgeOntology.IngestDocument →
 BoundToWorkflow("knowledge-ingestion")` compiled silent and dangling on 3.0.0-rc.1. Add
 the generator reference; the binding is then exported and proved in whichever project
-lowers `knowledge-ingestion`. Set `StrategosProofRequireLocalBindings` in the host
+lowers `knowledge-ingestion`. Set `BifrostProofRequireLocalBindings` in the host
 application.
 
 **exarchos.** `ProofCatalogV1` is emitted JSON Schema like every other contract and is

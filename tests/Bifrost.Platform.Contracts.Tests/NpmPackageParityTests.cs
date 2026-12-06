@@ -8,7 +8,7 @@ using System.IO;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Contracts.Tests;
+namespace Bifrost.Contracts.Tests;
 
 /// <summary>
 /// The npm package and the NuGet package are two shapes of ONE contract version

@@ -6,7 +6,7 @@
 
 using System.Linq.Expressions;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Fluent builder interface for assembling RAG context from multiple sources.

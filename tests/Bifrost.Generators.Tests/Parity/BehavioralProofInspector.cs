@@ -7,7 +7,7 @@
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>
 /// The status of a named behavioral proof, as observed in the file that is claimed to

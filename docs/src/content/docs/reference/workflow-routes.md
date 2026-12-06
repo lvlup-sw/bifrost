@@ -16,9 +16,9 @@ A top-level static partial class marked with `[Service(key)]` declares a portabl
 
 `CadenceDefinition` supplies `CronExpression(expression)`, `Every(interval)`, `Every(interval, jitter, minimumSpacing)`, `Once(instant)` and `Custom(id, version, payloadJson, minimumSpacing)`. The payload text is part of a custom calendar's identity. Use the existing schedule compiler to validate a cadence and time zone.
 
-Use literal collections and descriptor constructors for nested options. For example, a worker can require `RoleContracts = [new(ServiceRole.Worker, 1, ["orders.write"])]`. For `Imports = [new(new("common", 3), digest)]`, pass the matching module JSON as an MSBuild `AdditionalFiles` item with `StrategosServiceModuleVersion="3"`. Supply transitive modules as well. The generated catalog resolves the same module versions when a host reads `CompiledService`.
+Use literal collections and descriptor constructors for nested options. For example, a worker can require `RoleContracts = [new(ServiceRole.Worker, 1, ["orders.write"])]`. For `Imports = [new(new("common", 3), digest)]`, pass the matching module JSON as an MSBuild `AdditionalFiles` item with `BifrostServiceModuleVersion="3"`. Supply transitive modules as well. The generated catalog resolves the same module versions when a host reads `CompiledService`.
 
-A local worker can use a declared job directly with `ToTypedJob()` from `Strategos.Execution`. For example, `RouterCatalog.Answer.ToTypedJob()` supplies the versioned job and both schemas to `WorkerBindings.Bind` and `LocalDispatcher.TryDispatch`. The host uses `RouterCatalog.CompiledService` for the graph and role contracts.
+A local worker can use a declared job directly with `ToTypedJob()` from `Bifrost.Execution`. For example, `RouterCatalog.Answer.ToTypedJob()` supplies the versioned job and both schemas to `WorkerBindings.Bind` and `LocalDispatcher.TryDispatch`. The host uses `RouterCatalog.CompiledService` for the graph and role contracts.
 
 ### Installation-relative schedules
 
@@ -84,7 +84,7 @@ public Approval HumanReview { get; } = new()
 };
 ```
 
-`HumanDeveloper` identifies the reviewer in application code. The explicit reviewer ID survives CLR renames. Use `ApprovalDecision` from `Strategos.Models`. The generated catalog's `ApprovalReviews` collection supplies the review client with the service, workflow version, node, required grant, prompt and ordered options. Serialize that companion contract when the client runs in another process. Deploy the review contract with the workflow version it describes. Graph JSON and role manifests carry the execution contract, so graph parity alone cannot verify the reviewer-facing text or decision mapping.
+`HumanDeveloper` identifies the reviewer in application code. The explicit reviewer ID survives CLR renames. Use `ApprovalDecision` from `Bifrost.Models`. The generated catalog's `ApprovalReviews` collection supplies the review client with the service, workflow version, node, required grant, prompt and ordered options. Serialize that companion contract when the client runs in another process. Deploy the review contract with the workflow version it describes. Graph JSON and role manifests carry the execution contract, so graph parity alone cannot verify the reviewer-facing text or decision mapping.
 
 The client submits an option ID for the pending visit. Resolve the ID against the server's matching review contract and enforce the grant against the authenticated principal. Use the approved and rejected edges declared in `Define` to choose the next node. A label such as “Request changes” has no routing effect by itself.
 
@@ -92,14 +92,14 @@ The client submits an option ID for the pending visit. Resolve the ID against th
 
 Both C# authoring forms and portable JSON feed the same graph validator and role compiler. Normalization 1 is the historical default. Normalization 2 retains declared join-source order and fills omitted default dispatch outcomes in JSON. Branch guard and fork arm order are significant under both versions. Workflows with plain ends use graph format 1. Emitting ends select format 2.
 
-Set `StrategosServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
+Set `BifrostServiceRole` to `Coordinator`, `Dispatcher`, or `Worker` for a role-specific build. Each role has its own manifest, requirements, and job catalog. The coordinator owns workflow bindings, the dispatcher owns pool selectors and schedule inputs, and the worker owns handler contracts. `<Catalog>.CompiledService` exposes the normalized graph and digest. Generated job and workflow handles preserve their typed wire contracts.
 
 The [authoring guide](../../guide/workflow-routes/) shows a complete route and a migration check. When migrating, compare canonical graph bytes, the digest, and each role artifact. Keep IDs, versions, normalization, policy values and ordered edges intact.
 
 
 ## Terminal delivery
 
-Set `StrategosServiceSchemaVersion` to 2 for a format-2 coordinator. Dispatcher and worker role manifests use schema 1 and the new graph digest. The coordinator owns the projection, both input schemas, the output codec and the `bifrost.terminal-emission.postgresql.v1` capability. Workflow versions, normalization versions and message versions are independent.
+Set `BifrostServiceSchemaVersion` to 2 for a format-2 coordinator. Dispatcher and worker role manifests use schema 1 and the new graph digest. The coordinator owns the projection, both input schemas, the output codec and the `bifrost.terminal-emission.postgresql.v1` capability. Workflow versions, normalization versions and message versions are independent.
 
 In portable JSON the End has zero edges and carries the following descriptor.
 
@@ -139,7 +139,7 @@ public End<RepairState, PatchAuthorized> Authorized { get; } =
     new(Messages.Authorized) { Emit = AuthorizePatch };
 ```
 
-The `Strategos.Durable.Hosting` namespace in `LevelUp.Bifrost.Durable` supplies host declarations. Apply a `WolverineRole` to the shared host, or select it inside an existing coordinator or dispatcher role check. `Publish<T>` and `Listener` use the named PostgreSQL queue and opt in to the durable outbox and inbox independently. `TerminalRoutes` always uses a durable outbox. Its declared codecs and reader digests participate in the same coordinator startup checks as a native terminal registration.
+The `Bifrost.Durable.Hosting` namespace in `LevelUp.Bifrost.Durable` supplies host declarations. Apply a `WolverineRole` to the shared host, or select it inside an existing coordinator or dispatcher role check. `Publish<T>` and `Listener` use the named PostgreSQL queue and opt in to the durable outbox and inbox independently. `TerminalRoutes` always uses a durable outbox. Its declared codecs and reader digests participate in the same coordinator startup checks as a native terminal registration.
 
 ```csharp
 internal static PostgresQueue Cases { get; } = new("assurance_case");
@@ -163,6 +163,6 @@ internal static MartenDefinition Documents { get; } = new("assurance_docs")
 };
 ```
 
-At startup pass `Documents.Schema` and `Documents.Apply` to `UseStrategosWorkflowPostgresql`. A document uses Marten’s identity conventions. Supply a typed callback such as `new Document<AssuranceCaseUpdate>(doc => doc.Index(update => update.RunId))` when that mapping needs a native refinement. Queue names, listener ownership, store schemas, and mappings are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
+At startup pass `Documents.Schema` and `Documents.Apply` to `UseBifrostWorkflowPostgresql`. A document uses Marten’s identity conventions. Supply a typed callback such as `new Document<AssuranceCaseUpdate>(doc => doc.Index(update => update.RunId))` when that mapping needs a native refinement. Queue names, listener ownership, store schemas, and mappings are deployment settings. Only the workflow's message schema, version and projection enter the portable graph.
 
 See [Durable workflow history](../workflow-history/) to observe approval decisions, isolated worker attempts, and terminal emissions across host restarts.

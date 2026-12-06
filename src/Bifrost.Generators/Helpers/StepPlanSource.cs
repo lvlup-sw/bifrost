@@ -1,4 +1,4 @@
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>Binds the authored expressions for analysis and emits a definition that reads the application's plan.</summary>
 internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tree, TypeDeclarationSyntax Declaration, SemanticModel Model)
@@ -18,7 +18,7 @@ internal sealed record StepPlanSource(string Hint, string Source, SyntaxTree Tre
             ? context.SemanticModel
             : compilation.GetSemanticModel(owner.SyntaxTree);
         var state = ((INamedTypeSymbol)plan.Type).TypeArguments[0].ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
-        var signature = $"public static global::Strategos.Definitions.WorkflowDefinition<{state}> Definition";
+        var signature = $"public static global::Bifrost.Definitions.WorkflowDefinition<{state}> Definition";
         var analysis = new StepPlanLowerer(authoringModel, owner, ct).Lower(plan, name);
         var hint = symbol.ToDisplayString() + ".StepPlan.g.cs";
         var analysisSource = Render(owner, $"{signature} => {analysis};", ct, analysis: true);

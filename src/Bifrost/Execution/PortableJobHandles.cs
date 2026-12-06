@@ -1,9 +1,9 @@
 using Bifrost.Contracts;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Routes;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Creates typed runtime handles from portable job declarations.</summary>
 public static class PortableJobHandles

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Architecture.Tests;
+namespace Bifrost.Architecture.Tests;
 
 /// <summary>One <c>invariants:</c> entry of <c>.exarchos/invariants.md</c>.</summary>
 /// <param name="Id">The <c>U-N</c> id.</param>

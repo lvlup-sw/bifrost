@@ -4,7 +4,7 @@ title: "Workflow API"
 
 # Workflow API
 
-Core types for defining and executing workflows in `Strategos`.
+Core types for defining and executing workflows in `Bifrost`.
 
 ## Typed workflow plans
 
@@ -69,7 +69,7 @@ public static partial class ProcessOrderWorkflow
 
 ## Workflow action identity
 
-`WorkflowActionReference` in `Strategos.Definitions` is the immutable,
+`WorkflowActionReference` in `Bifrost.Definitions` is the immutable,
 language-neutral identity of the ontology action performed by one workflow step
 occurrence.
 
@@ -193,7 +193,7 @@ Each step occurrence accepts one compensation declaration; a second call to
 either overload throws `InvalidOperationException` rather than replacing the
 first executable/inverse pair.
 
-At runtime, Strategos records an exact durable dispatch claim before each
+At runtime, Bifrost records an exact durable dispatch claim before each
 forward worker starts, consumes it into the completion journal, and derives the
 reverse plan from the completed prefix. A forged or stale execution identity
 cannot claim rollback. The failed occurrence is excluded.

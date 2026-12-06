@@ -19,9 +19,9 @@ Both treat the agent as an *operator* — it can see and touch the game, but it 
 
 The missing layer is **design-level semantics**: machine-readable descriptions of what the engine's tactical abstractions *are*, how they relate, what constraints they carry, and what the designer *intended*. This is an ontology — a typed, linked, constraint-annotated graph of the engine's design concepts.
 
-### 1.3 The key insight: Strategos.Ontology already provides this
+### 1.3 The key insight: Bifrost.Ontology already provides this
 
-The lvlup-sw Strategos library (`../strategos`) provides a production-grade ontological layer:
+The lvlup-sw Bifrost library (`../bifrost`) provides a production-grade ontological layer:
 
 - **Fluent builder** (`DomainOntology.Define(IOntologyBuilder)`) for declaring object types, properties, links, actions, events, lifecycles, interfaces, and constraints
 - **Immutable runtime graph** (`OntologyGraph`) frozen at startup, indexed for fast lookup
@@ -29,34 +29,34 @@ The lvlup-sw Strategos library (`../strategos`) provides a production-grade onto
 - **MCP tool surface** (`ontology_explore`, `ontology_query`, `ontology_action`) for agent interaction — already built
 - **Design-intent metadata**: preconditions (hard/soft), postconditions, lifecycle state machines with transitions, link cardinality, interface polymorphism
 
-Building a parallel "Design Registry" in Valkyrie would be a DIM-5 HIGH violation (divergent implementation of the same behavior) and a DIM-6 concern (two metadata registries with no reconciliation). Instead, Valkyrie integrates Strategos.Ontology as its design-knowledge layer.
+Building a parallel "Design Registry" in Valkyrie would be a DIM-5 HIGH violation (divergent implementation of the same behavior) and a DIM-6 concern (two metadata registries with no reconciliation). Instead, Valkyrie integrates Bifrost.Ontology as its design-knowledge layer.
 
 ### 1.4 The impedance mismatch (and why it's solvable)
 
-Strategos.Ontology was designed for Wolverine/Marten-backed persistence (async, document store, event sourcing). Valkyrie is a synchronous, single-threaded, zero-alloc game loop. The mismatch is real but bounded:
+Bifrost.Ontology was designed for Wolverine/Marten-backed persistence (async, document store, event sourcing). Valkyrie is a synchronous, single-threaded, zero-alloc game loop. The mismatch is real but bounded:
 
-| Strategos assumption | Valkyrie reality | Bridge |
+| Bifrost assumption | Valkyrie reality | Bridge |
 |---|---|---|
 | `IObjectSetProvider.ExecuteAsync<T>()` | In-memory component stores | Provider reads from `IFrameStateProvider` snapshot on worker thread (already async) |
 | `IActionDispatcher.DispatchAsync()` | `TacticalCommandQueue.Publish<T>()` | Dispatcher enqueues to `CommandIntakeQueue` (already cross-thread) |
 | `IEventStreamProvider.QueryAsync()` | `TacticalEventStore` ring buffer | Provider reads from `FrameState.RecentEvents` snapshot |
 | Persistent document store | Transient in-memory state | Provider implements `IObjectSetProvider` without persistence — objects live in the game loop, queryable via frame snapshots |
 
-The v1 MCP architecture already solves the async/sync bridge: MCP tool handlers run on ASP.NET Core worker threads and interact with the game loop via `IFrameStateProvider` (reads) and `CommandIntakeQueue` (writes). Strategos providers sit on the same side as tool handlers — no new bridging pattern needed.
+The v1 MCP architecture already solves the async/sync bridge: MCP tool handlers run on ASP.NET Core worker threads and interact with the game loop via `IFrameStateProvider` (reads) and `CommandIntakeQueue` (writes). Bifrost providers sit on the same side as tool handlers — no new bridging pattern needed.
 
-### 1.5 Strategos extensions required
+### 1.5 Bifrost extensions required
 
-Strategos.Ontology's provider interfaces are abstract (they're interfaces, not Wolverine/Marten-coupled), but some capabilities may need extension to serve the game-loop use case well:
+Bifrost.Ontology's provider interfaces are abstract (they're interfaces, not Wolverine/Marten-coupled), but some capabilities may need extension to serve the game-loop use case well:
 
-1. **In-memory `ObjectSetExpression` evaluator.** Strategos.Ontology.Npgsql translates expression trees to SQL. Valkyrie needs an evaluator that runs `Where`, `TraverseLink`, `OfInterface` against in-memory collections. This may warrant a `Strategos.Ontology.InMemory` package (useful beyond Valkyrie — test harnesses, embedded scenarios).
+1. **In-memory `ObjectSetExpression` evaluator.** Bifrost.Ontology.Npgsql translates expression trees to SQL. Valkyrie needs an evaluator that runs `Where`, `TraverseLink`, `OfInterface` against in-memory collections. This may warrant a `Bifrost.Ontology.InMemory` package (useful beyond Valkyrie — test harnesses, embedded scenarios).
 
-2. **Snapshot-scoped query semantics.** Strategos assumes queries see the latest persistent state. Valkyrie's queries see a point-in-time frame snapshot. The provider contract may need a `QueryContext` that carries a snapshot version/timestamp, or it may be sufficient for the Valkyrie provider to capture the snapshot at query start (consistent-read semantics via `IFrameStateProvider.Current`).
+2. **Snapshot-scoped query semantics.** Bifrost assumes queries see the latest persistent state. Valkyrie's queries see a point-in-time frame snapshot. The provider contract may need a `QueryContext` that carries a snapshot version/timestamp, or it may be sufficient for the Valkyrie provider to capture the snapshot at query start (consistent-read semantics via `IFrameStateProvider.Current`).
 
-3. **Fire-and-forget action dispatch.** Strategos' `IActionDispatcher.DispatchAsync` returns `ActionResult`. Valkyrie's v1 command pipeline is fire-and-forget (enqueue, return `{ accepted: true }`). The dispatcher implementation returns an accepted `ActionResult` immediately; v2's result-blocking variant (issue #35 item #10) maps to a future Strategos extension where dispatch can optionally await completion.
+3. **Fire-and-forget action dispatch.** Bifrost' `IActionDispatcher.DispatchAsync` returns `ActionResult`. Valkyrie's v1 command pipeline is fire-and-forget (enqueue, return `{ accepted: true }`). The dispatcher implementation returns an accepted `ActionResult` immediately; v2's result-blocking variant (issue #35 item #10) maps to a future Bifrost extension where dispatch can optionally await completion.
 
-4. **Non-persistent `IObjectSetWriter`.** Strategos' `IObjectSetWriter.StoreAsync<T>()` assumes durable writes. Valkyrie's writer would mutate in-memory game state (e.g., spawn a unit, change a formation parameter). The write semantics are "apply to current simulation" not "persist to database." This may need a documented contract clarification in Strategos.
+4. **Non-persistent `IObjectSetWriter`.** Bifrost' `IObjectSetWriter.StoreAsync<T>()` assumes durable writes. Valkyrie's writer would mutate in-memory game state (e.g., spawn a unit, change a formation parameter). The write semantics are "apply to current simulation" not "persist to database." This may need a documented contract clarification in Bifrost.
 
-These extensions are independently valuable and can be developed in Strategos in parallel with Valkyrie's integration work. Valkyrie defines the contract it needs; Strategos evolves to support it.
+These extensions are independently valuable and can be developed in Bifrost in parallel with Valkyrie's integration work. Valkyrie defines the contract it needs; Bifrost evolves to support it.
 
 ---
 
@@ -74,7 +74,7 @@ Three layers, each independently valuable, each amplifying the others:
 │  Scenario authoring, headless execution, parameter sweeps   │
 │  "Test whether a design hypothesis holds"                   │
 ├─────────────────────────────────────────────────────────────┤
-│  Layer 1: Strategos.Ontology Integration                    │
+│  Layer 1: Bifrost.Ontology Integration                    │
 │  Design-intent metadata, relationships, constraints         │
 │  "What should be true about the game's design"              │
 ├─────────────────────────────────────────────────────────────┤
@@ -89,7 +89,7 @@ Three layers, each independently valuable, each amplifying the others:
 ### 2.1 Assembly layout and dependency direction
 
 ```
-Strategos.Ontology                    (NuGet — no Wolverine/Marten dependency)
+Bifrost.Ontology                    (NuGet — no Wolverine/Marten dependency)
     ▲
     │
 Valkyrie.TacticalAI.Core             (NO ontology dependency — stays clean)
@@ -98,7 +98,7 @@ Valkyrie.TacticalAI.Core             (NO ontology dependency — stays clean)
 Valkyrie.TacticalAI.MonoGame          (existing)
     ▲
     │
-Valkyrie.TacticalAI.MonoGame.Agent    (references Core + MonoGame + Strategos.Ontology)
+Valkyrie.TacticalAI.MonoGame.Agent    (references Core + MonoGame + Bifrost.Ontology)
     ├─ TacticalOntology : DomainOntology
     ├─ GameLoopObjectSetProvider : IObjectSetProvider
     ├─ CommandQueueActionDispatcher : IActionDispatcher
@@ -107,15 +107,15 @@ Valkyrie.TacticalAI.MonoGame.Agent    (references Core + MonoGame + Strategos.On
     └─ TelemetryAggregator (Layer 3)
 ```
 
-**Key property preserved:** Core has zero ontology dependency. The ontology *describes* Core's types externally — `DomainOntology.Define()` uses CLR types as markers without requiring those types to implement any Strategos interface. A release build without the Agent assembly compiles and runs identically. The isolation property from v1 is maintained.
+**Key property preserved:** Core has zero ontology dependency. The ontology *describes* Core's types externally — `DomainOntology.Define()` uses CLR types as markers without requiring those types to implement any Bifrost interface. A release build without the Agent assembly compiles and runs identically. The isolation property from v1 is maintained.
 
 ---
 
-## 3. Layer 1: Strategos.Ontology Integration
+## 3. Layer 1: Bifrost.Ontology Integration
 
 ### 3.1 `TacticalOntology : DomainOntology`
 
-A single ontology definition class in the Agent assembly that registers Valkyrie's tactical abstractions into the Strategos graph. This is where design intent becomes machine-readable.
+A single ontology definition class in the Agent assembly that registers Valkyrie's tactical abstractions into the Bifrost graph. This is where design intent becomes machine-readable.
 
 **Domain structure:**
 
@@ -185,7 +185,7 @@ public sealed class TacticalOntology : DomainOntology
 
 ### 3.2 Provider implementations
 
-Three provider classes in the Agent assembly, each bridging Strategos' query/dispatch interfaces to Valkyrie's game-loop infrastructure:
+Three provider classes in the Agent assembly, each bridging Bifrost' query/dispatch interfaces to Valkyrie's game-loop infrastructure:
 
 #### `GameLoopObjectSetProvider : IObjectSetProvider`
 
@@ -218,7 +218,7 @@ Reads tactical events from the frame snapshot's event history.
 
 ### 3.3 MCP tool surface integration
 
-With Strategos providers wired, the three ontology MCP tools become available alongside Valkyrie's existing tools:
+With Bifrost providers wired, the three ontology MCP tools become available alongside Valkyrie's existing tools:
 
 | Tool | What agents get |
 |---|---|
@@ -433,23 +433,23 @@ Aggregated data exposed via an MCP tool (`get_telemetry_summary`) and queryable 
 
 | Assembly | Changes |
 |---|---|
-| `Valkyrie.TacticalAI.Core` | Causal event IDs on `ITacticalEvent` (Layer 3). New outcome event types. Deterministic RNG injection point for headless mode. **No Strategos dependency.** |
-| `Valkyrie.TacticalAI.MonoGame.Agent` | `TacticalOntology` definition (Layer 1). Provider implementations (Layer 1). `ScenarioRunner` + `ScenarioDefinition` (Layer 2). `TelemetryAggregator` (Layer 3). New MCP tools for all three layers. Strategos.Ontology NuGet reference. |
-| `Valkyrie.TacticalAI.Formations` | Design-intent attributes/metadata readable by the ontology definition (optional — ontology can hardcode this knowledge initially). **No Strategos dependency.** |
-| `Valkyrie.TacticalAI.Behaviors` | Same as Formations — metadata for the ontology. **No Strategos dependency.** |
+| `Valkyrie.TacticalAI.Core` | Causal event IDs on `ITacticalEvent` (Layer 3). New outcome event types. Deterministic RNG injection point for headless mode. **No Bifrost dependency.** |
+| `Valkyrie.TacticalAI.MonoGame.Agent` | `TacticalOntology` definition (Layer 1). Provider implementations (Layer 1). `ScenarioRunner` + `ScenarioDefinition` (Layer 2). `TelemetryAggregator` (Layer 3). New MCP tools for all three layers. Bifrost.Ontology NuGet reference. |
+| `Valkyrie.TacticalAI.Formations` | Design-intent attributes/metadata readable by the ontology definition (optional — ontology can hardcode this knowledge initially). **No Bifrost dependency.** |
+| `Valkyrie.TacticalAI.Behaviors` | Same as Formations — metadata for the ontology. **No Bifrost dependency.** |
 
-### 6.2 Strategos changes (parallel development)
+### 6.2 Bifrost changes (parallel development)
 
 | Package | Extension |
 |---|---|
-| `Strategos.Ontology` | Possibly: `QueryContext` for snapshot-scoped queries. Document non-persistent `IObjectSetWriter` semantics. |
-| `Strategos.Ontology.InMemory` (NEW) | In-memory `ObjectSetExpression` evaluator — `Where`/`TraverseLink`/`OfInterface` against `IReadOnlyList<T>`. Useful for Valkyrie, test harnesses, and embedded scenarios. |
-| `Strategos.Ontology.MCP` | No changes expected — tools are provider-agnostic; they query the ontology graph and dispatch through provider interfaces. |
+| `Bifrost.Ontology` | Possibly: `QueryContext` for snapshot-scoped queries. Document non-persistent `IObjectSetWriter` semantics. |
+| `Bifrost.Ontology.InMemory` (NEW) | In-memory `ObjectSetExpression` evaluator — `Where`/`TraverseLink`/`OfInterface` against `IReadOnlyList<T>`. Useful for Valkyrie, test harnesses, and embedded scenarios. |
+| `Bifrost.Ontology.MCP` | No changes expected — tools are provider-agnostic; they query the ontology graph and dispatch through provider interfaces. |
 
 ### 6.3 Dependency direction (final)
 
 ```
-Strategos.Ontology               Strategos.Ontology.InMemory (NEW)
+Bifrost.Ontology               Bifrost.Ontology.InMemory (NEW)
     ▲                                ▲
     │                                │
     └────────────────┬───────────────┘
@@ -457,21 +457,21 @@ Strategos.Ontology               Strategos.Ontology.InMemory (NEW)
 Valkyrie.TacticalAI.Core          (no external deps)
     ▲                                
     │                                
-Valkyrie.TacticalAI.MonoGame.Agent (references Core + Strategos.Ontology + .InMemory)
+Valkyrie.TacticalAI.MonoGame.Agent (references Core + Bifrost.Ontology + .InMemory)
 ```
 
-**DIM-6 compliance:** Dependencies point inward. Core has no knowledge of ontology. Agent depends on Core and Strategos. Nothing depends on Agent. Release builds without Agent compile and run identically.
+**DIM-6 compliance:** Dependencies point inward. Core has no knowledge of ontology. Agent depends on Core and Bifrost. Nothing depends on Agent. Release builds without Agent compile and run identically.
 
 ---
 
 ## 7. Phased Delivery
 
-The three layers are independently shippable. Each builds on v1/v2 infrastructure and can proceed in parallel with Strategos extensions.
+The three layers are independently shippable. Each builds on v1/v2 infrastructure and can proceed in parallel with Bifrost extensions.
 
-### Phase 1: Strategos.Ontology Integration (Layer 1)
+### Phase 1: Bifrost.Ontology Integration (Layer 1)
 
-**Depends on:** v1 MCP server shipped, `Strategos.Ontology.InMemory` package available
-**Parallel with:** Strategos.InMemory development
+**Depends on:** v1 MCP server shipped, `Bifrost.Ontology.InMemory` package available
+**Parallel with:** Bifrost.InMemory development
 
 - Define `TacticalOntology` covering the 5 formations, 4 maneuvers, 18 threat types
 - Implement `GameLoopObjectSetProvider` backed by `IFrameStateProvider`
@@ -528,7 +528,7 @@ The engine is agent-first: not because it requires an agent, but because its abs
 ## 9. Out of Scope
 
 - **Player-facing agent features.** This is developer/designer tooling. The ontology and sandbox are dev-time capabilities behind the assembly boundary.
-- **Strategos.Ontology internals.** This design specifies what Valkyrie *needs* from Strategos. The Strategos extensions themselves are designed and implemented in the Strategos repo.
+- **Bifrost.Ontology internals.** This design specifies what Valkyrie *needs* from Bifrost. The Bifrost extensions themselves are designed and implemented in the Bifrost repo.
 - **Full combat system.** The sandbox and telemetry types reference engagement resolution and casualty ratios. These require a combat system that doesn't exist yet. The framework is designed to accommodate it; the combat system itself is separate work.
 - **Persistent scenario storage.** Scenario definitions and results are in-memory for v1 of the sandbox. Persistence (save/load scenario suites, historical result comparison) is a future enhancement.
 
@@ -538,8 +538,8 @@ The engine is agent-first: not because it requires an agent, but because its abs
 
 - v1 MCP Agent Server design: `docs/designs/2026-04-11-mcp-agent-server.md`
 - v2 scope: [lvlup-sw/valkyrie#35](https://github.com/lvlup-sw/valkyrie/issues/35)
-- Strategos.Ontology: `../strategos/src/Bifrost.Ontology/`
-- Strategos ontology design: `../strategos/docs/designs/2026-02-24-ontology-layer.md`
+- Bifrost.Ontology: `../bifrost/src/Bifrost.Ontology/`
+- Bifrost ontology design: `../bifrost/docs/designs/2026-02-24-ontology-layer.md`
 - ADR-001: Event Type Semantics: `docs/architecture/adr-001-event-type-semantics.md`
 - ADR-002: Command Type Semantics: `docs/architecture/adr-002-command-type-semantics.md`
 - Axiom backend quality dimensions: `/axiom:backend-quality` reference

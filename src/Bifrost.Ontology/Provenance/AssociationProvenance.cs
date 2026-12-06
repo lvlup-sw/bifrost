@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Provenance;
+namespace Bifrost.Ontology.Provenance;
 
 /// <summary>
 /// The W3C PROV-DM core provenance attached to ONE reified association (DR-16,

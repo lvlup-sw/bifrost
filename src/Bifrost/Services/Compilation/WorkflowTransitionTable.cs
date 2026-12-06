@@ -7,16 +7,16 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Threading;
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 /// <summary>The normalized transitions used by coordinator and local runtimes.</summary>
@@ -226,7 +226,7 @@ public sealed class WorkflowTransitionTable
     public WorkflowForkPlan? FindFork(string node) => StructuredWorkflowFork.Resolve(this._nodeMap, this.RequireKind(node, NodeKind.Fork));
 
     /// <summary>Checks that every named branch has arrived under the runtime's current fork visit.</summary>
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
     public bool IsJoinReady(string node, ISet<string> arrivedFrom)
 #else
     public bool IsJoinReady(string node, IReadOnlySet<string> arrivedFrom)

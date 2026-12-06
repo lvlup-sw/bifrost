@@ -7,12 +7,12 @@
 using System.Reflection;
 using Microsoft.Extensions.AI;
 using NSubstitute;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-016: Tighten the DR-2 builder surface — <see cref="AgentStepBuilder{TState, TResult}.Build"/>

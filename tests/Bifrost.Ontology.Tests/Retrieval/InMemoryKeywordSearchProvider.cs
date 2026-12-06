@@ -1,9 +1,9 @@
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.Tests.Retrieval;
+namespace Bifrost.Ontology.Tests.Retrieval;
 
 /// <summary>
-/// Deterministic in-process <see cref="IKeywordSearchProvider"/> used by Strategos tests
+/// Deterministic in-process <see cref="IKeywordSearchProvider"/> used by Bifrost tests
 /// (and by PR-C wiring tests once <c>OntologyQueryTool</c> learns the hybrid path).
 /// </summary>
 /// <remarks>

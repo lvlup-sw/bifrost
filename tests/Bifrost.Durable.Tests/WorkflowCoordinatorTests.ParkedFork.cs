@@ -4,15 +4,15 @@ using Marten;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -111,8 +111,8 @@ public sealed partial class WorkflowCoordinatorTests
         await using var connection = await database.OpenConnectionAsync();
         await using var transaction = await connection.BeginTransactionAsync();
         await using var lockPool = new NpgsqlCommand("""
-            SELECT pool FROM strategos_allocation.pool
-            WHERE pool = (SELECT pool FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2)
+            SELECT pool FROM bifrost_allocation.pool
+            WHERE pool = (SELECT pool FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2)
             FOR UPDATE
             """, connection, transaction);
         lockPool.Parameters.AddWithValue(run.Tenant);

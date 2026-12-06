@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Bounds the MCP ontology traversal surface owns (DR-15). These are the MCP

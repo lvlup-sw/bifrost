@@ -12,9 +12,9 @@ using System.Text.RegularExpressions;
 
 using NJsonSchema;
 
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts.SchemaDiff;
 
-namespace Strategos.Contracts.Tests.Ontology;
+namespace Bifrost.Contracts.Tests.Ontology;
 
 /// <summary>
 /// Task 006 (DR-16 twin half + DR-17 event shape, #152) — the Contracts TypeSpec
@@ -23,7 +23,7 @@ namespace Strategos.Contracts.Tests.Ontology;
 /// emission path lowers <c>AbstentionResponse</c> to a <c>[JsonPolymorphic]</c>
 /// abstract record with the SAME discriminator (<c>answerKind</c>), the SAME two
 /// arms (<c>Answer</c> / <c>NoAnswerRecorded</c>), and the SAME <c>RecordRef</c>
-/// string-pair shape as <c>Strategos.Ontology.MCP.OntologyAnswerUnion</c> — so the
+/// string-pair shape as <c>Bifrost.Ontology.MCP.OntologyAnswerUnion</c> — so the
 /// C# union serializes to exactly this schema (the mechanical cross-check of that
 /// parity is task 022). Also pins the <c>ontology.abstained</c> audit event
 /// carries nearest-record COUNTS, never contents (no data exfiltration through
@@ -37,7 +37,7 @@ namespace Strategos.Contracts.Tests.Ontology;
 [NotInParallel("tsp-compile")]
 public sealed class AbstentionUnionSchemaTests
 {
-    private const string GeneratedNs = "Strategos.Contracts.Generated";
+    private const string GeneratedNs = "Bifrost.Contracts.Generated";
 
     // These constants ARE the C# union's shape (read from the task-020 files):
     // OntologyAnswerUnion pins `answerKind`; the arms are "answer" / "no_answer_recorded"

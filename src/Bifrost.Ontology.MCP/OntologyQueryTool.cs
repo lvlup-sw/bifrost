@@ -1,12 +1,12 @@
 using Microsoft.Extensions.Logging;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// MCP tool for ontology read operations.

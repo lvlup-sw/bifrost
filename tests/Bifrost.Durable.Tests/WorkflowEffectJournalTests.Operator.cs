@@ -2,15 +2,15 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution.Continuation;
 
 using Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -23,19 +23,19 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await fixture.Dispatcher.AdmitAsync(new(intent.Address))).Status).IsEqualTo(AdmissionStatus.Expired);
         var stored = (await fixture.ReadRunAsync(run))!;
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            INSERT INTO strategos_allocation.workflow_pending (tenant, invocation_id, pool, priority)
-            SELECT tenant, invocation_id, pool, 0 FROM strategos_allocation.intent WHERE tenant = $1 AND invocation_id = $2
+            INSERT INTO bifrost_allocation.workflow_pending (tenant, invocation_id, pool, priority)
+            SELECT tenant, invocation_id, pool, 0 FROM bifrost_allocation.intent WHERE tenant = $1 AND invocation_id = $2
             """, intent.Run.Tenant, intent.InvocationId);
 
         var schema = "operator" + Guid.NewGuid().ToString("N");
         using var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
         {
-            options.UseStrategosWorkflowPostgresql(Environment.GetEnvironmentVariable(ConnectionVariable)!,
+            options.UseBifrostWorkflowPostgresql(Environment.GetEnvironmentVariable(ConnectionVariable)!,
                 fixture.Documents.Options.DatabaseSchemaName, schema + "msg", schema + "queue", DurableWorkflowDocuments.Configure);
             options.Discovery.DisableConventionalDiscovery();
-            options.Services.AddStrategosWorkflowEffects([]);
+            options.Services.AddBifrostWorkflowEffects([]);
         }).Build();
-        await host.Services.MigrateStrategosWorkflowStorageAsync();
+        await host.Services.MigrateBifrostWorkflowStorageAsync();
         await host.StartAsync();
         try
         {
@@ -63,7 +63,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That((await fixture.ReadRunAsync(run))?.CurrentInvocation).IsNull();
             await Assert.That(await fixture.FindReceiptAsync(intent)).IsNull();
             await Assert.That(await fixture.ExecuteEffectFixtureSqlAsync("""
-                SELECT count(*) FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2
+                SELECT count(*) FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2
                 """, intent.Run.Tenant, intent.InvocationId)).IsEqualTo((object)0L);
         }
         finally

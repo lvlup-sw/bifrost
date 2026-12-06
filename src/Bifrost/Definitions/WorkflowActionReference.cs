@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>
 /// Language-neutral identity of an ontology action performed by one workflow step occurrence.

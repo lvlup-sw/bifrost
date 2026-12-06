@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// The cross-assembly binding proof (#204): what happens when a contract and the
@@ -73,13 +73,13 @@ public sealed class CrossAssemblyBindingHarnessTests
     {
         var producer = TwoAssemblyHarness.CompileProducer("OntologyProducer", OntologyAssembly());
 
-        await Assert.That(producer.GeneratedHintNames).Contains("StrategosProofCatalog.g.cs")
+        await Assert.That(producer.GeneratedHintNames).Contains("BifrostProofCatalog.g.cs")
             .Because("an assembly that declares action contracts exports them.");
         await Assert.That(producer.GeneratorDiagnostics.Select(diagnostic => diagnostic.Id))
             .DoesNotContain("AGWF039")
             .Because("a binding whose contract is exported is deferred, not unresolved.");
 
-        var catalog = producer.Generated("StrategosProofCatalog.g.cs")!;
+        var catalog = producer.Generated("BifrostProofCatalog.g.cs")!;
         await Assert.That(catalog).Contains("boundWorkflow")
             .Because("the catalog must carry the binding, or a reader learns the contract but "
                 + "not the claim the proof discharges.");
@@ -354,7 +354,7 @@ public sealed class CrossAssemblyBindingHarnessTests
             .Because("a binding whose contract was NOT exported is still unresolved here; "
                 + "deferral is per action, not per assembly.");
 
-        await Assert.That(producer.GeneratedHintNames).Contains("StrategosProofCatalog.g.cs")
+        await Assert.That(producer.GeneratedHintNames).Contains("BifrostProofCatalog.g.cs")
             .Because("the refusal is per action: this assembly's other two contracts still "
                 + "travel, and only the one the gate refused stays behind.");
     }
@@ -383,11 +383,11 @@ public sealed class CrossAssemblyBindingHarnessTests
         await Assert.That(producer.GeneratorDiagnostics.Select(diagnostic => diagnostic.Id))
             .Contains("AGWF046")
             .Because("the only contract this assembly declares cannot travel.");
-        await Assert.That(producer.GeneratedHintNames).Contains("StrategosProofCatalog.g.cs")
+        await Assert.That(producer.GeneratedHintNames).Contains("BifrostProofCatalog.g.cs")
             .Because("an assembly that declared a contract and exported none of them must "
                 + "still look like an assembly whose generator ran, or AONT222 blames the "
                 + "wrong thing.");
-        await Assert.That(producer.Generated("StrategosProofCatalog.g.cs")!)
+        await Assert.That(producer.Generated("BifrostProofCatalog.g.cs")!)
             .Contains("\\\"actions\\\":[]")
             .Because("the catalog carries an empty action list, not a missing one.");
     }
@@ -413,9 +413,9 @@ public sealed class CrossAssemblyBindingHarnessTests
     /// An ontology declaring exactly one action, bound, whose contract cannot travel.
     /// </summary>
     private const string SingleUnexportableActionAssembly = """
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
 
         namespace CrossAssembly.Ontology;
 
@@ -458,9 +458,9 @@ public sealed class CrossAssemblyBindingHarnessTests
         string fulfillExtra = "",
         int receiveRequires = 0,
         bool withAuthority = false) => $$"""
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Ontology.Descriptors;
 
         namespace CrossAssembly.Ontology;
 
@@ -508,11 +508,11 @@ public sealed class CrossAssemblyBindingHarnessTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps.Declarations;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps.Declarations;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace CrossAssembly.Flow;
 
@@ -556,9 +556,9 @@ public sealed class CrossAssemblyBindingHarnessTests
         WorkflowAssembly.Replace(
             "namespace CrossAssembly.Flow;",
             """
-            using Strategos.Ontology;
-            using Strategos.Ontology.Builder;
-            using Strategos.Ontology.Descriptors;
+            using Bifrost.Ontology;
+            using Bifrost.Ontology.Builder;
+            using Bifrost.Ontology.Descriptors;
 
             namespace CrossAssembly.Flow;
             """,
@@ -600,14 +600,14 @@ public sealed class CrossAssemblyBindingHarnessTests
     /// other way would mean weakening the emitter in order to test the reader.
     /// </remarks>
     private static string HandWrittenCatalogAssembly(string catalogJson) => $$"""
-        [assembly: global::Strategos.Generated.StrategosProofCatalogAttribute("{{catalogJson}}")]
+        [assembly: global::Bifrost.Generated.BifrostProofCatalogAttribute("{{catalogJson}}")]
 
-        namespace Strategos.Generated
+        namespace Bifrost.Generated
         {
             [global::System.AttributeUsage(global::System.AttributeTargets.Assembly, AllowMultiple = false)]
-            internal sealed class StrategosProofCatalogAttribute : global::System.Attribute
+            internal sealed class BifrostProofCatalogAttribute : global::System.Attribute
             {
-                public StrategosProofCatalogAttribute(string catalog)
+                public BifrostProofCatalogAttribute(string catalog)
                 {
                     this.Catalog = catalog;
                 }

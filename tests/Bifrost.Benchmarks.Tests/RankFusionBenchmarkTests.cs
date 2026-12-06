@@ -6,9 +6,9 @@
 
 using System.Diagnostics;
 
-using Strategos.Benchmarks.Subsystems.RankFusion;
+using Bifrost.Benchmarks.Subsystems.RankFusion;
 
-namespace Strategos.Benchmarks.Tests;
+namespace Bifrost.Benchmarks.Tests;
 
 /// <summary>
 /// PR-B Task 21 (step 2): TUnit smoke gate paired with the BenchmarkDotNet

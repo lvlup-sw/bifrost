@@ -8,13 +8,13 @@ using System;
 using System.Linq;
 using Microsoft.Extensions.AI;
 using NSubstitute;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Tests.Fixtures;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Tests.Fixtures;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-014: optional <c>AgentStepBuilder</c> setters — <c>WithChatOptions</c> (DR-2),

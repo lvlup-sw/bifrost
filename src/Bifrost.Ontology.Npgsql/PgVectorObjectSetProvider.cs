@@ -7,13 +7,13 @@ using Microsoft.Extensions.Options;
 using Npgsql;
 using NpgsqlTypes;
 using Pgvector;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Npgsql;
+namespace Bifrost.Ontology.Npgsql;
 
 /// <summary>
 /// PostgreSQL pgvector-backed implementation of object set provider and writer.
@@ -72,7 +72,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// Replaces the prior <c>TypeMapper.GetTableName&lt;T&gt;()</c> lookup,
     /// which silently collapsed to <c>typeof(T).Name</c> and routed queries to
     /// the wrong physical table when a CLR type was registered under multiple
-    /// ontology descriptors (bug #31 / Strategos 2.4.1).
+    /// ontology descriptors (bug #31 / Bifrost 2.4.1).
     /// </summary>
     /// <remarks>
     /// Exposed as <c>internal</c> so the three read-path methods
@@ -138,7 +138,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
     /// Replaces the prior <c>TypeMapper.GetTableName&lt;T&gt;()</c> lookup
     /// which silently collapsed to <c>typeof(T).Name</c> and routed writes
     /// to the wrong physical table when a CLR type was registered under
-    /// multiple ontology descriptors (bug #31 / Strategos 2.4.1). Throws
+    /// multiple ontology descriptors (bug #31 / Bifrost 2.4.1). Throws
     /// <see cref="InvalidOperationException"/> when the graph contains more
     /// than one descriptor for the type — the default overload cannot
     /// safely pick one and callers must use the explicit-name overload.
@@ -1466,7 +1466,7 @@ public sealed class PgVectorObjectSetProvider : IObjectSetProvider, IObjectSetWr
         await using var transaction = await connection.BeginTransactionAsync(ct);
 
         await using var command = new NpgsqlCommand(
-            "SELECT pg_advisory_xact_lock(hashtextextended('Strategos.Ontology.Npgsql.SchemaBootstrap', 0));",
+            "SELECT pg_advisory_xact_lock(hashtextextended('Bifrost.Ontology.Npgsql.SchemaBootstrap', 0));",
             connection,
             transaction);
         await command.ExecuteNonQueryAsync(ct);

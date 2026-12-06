@@ -1,15 +1,15 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
-using Strategos.Ontology;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Npgsql.Internal;
-using Strategos.Ontology.Npgsql.Schema;
-using Strategos.Ontology.Npgsql.Tests.Integration;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Tests.Integration;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Npgsql.Internal;
+using Bifrost.Ontology.Npgsql.Schema;
+using Bifrost.Ontology.Npgsql.Tests.Integration;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Tests.Integration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Parity;
+namespace Bifrost.Ontology.Npgsql.Tests.Parity;
 
 // ---------------------------------------------------------------------------
 // G-18 / DR-18 (#116) — the cross-provider PARITY PROOF for the v2.9.0 edge

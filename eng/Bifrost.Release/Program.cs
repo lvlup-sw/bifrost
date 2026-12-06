@@ -60,7 +60,7 @@ internal static partial class Program
 
                     var directory = options["--directory"];
                     var snapshot = Snapshot(directory, options["--profile"], options["--tag"], options["--commit"]);
-                    var manifest = Path.Combine(directory, "strategos-packages.json");
+                    var manifest = Path.Combine(directory, "bifrost-packages.json");
                     if (action == "record")
                     {
                         using var stream = new FileStream(manifest, FileMode.CreateNew, FileAccess.Write);
@@ -185,7 +185,7 @@ internal static partial class Program
                 "Paired wire archives contain different schemas.");
         }
 
-        var manifest = new { commit, packages, profile, schema = "lvlup-strategos-packages/v1", tag, version };
+        var manifest = new { commit, packages, profile, schema = "lvlup-bifrost-packages/v1", tag, version };
         return Encoding.UTF8.GetBytes(JsonSerializer.Serialize(manifest, Canonical) + "\n");
     }
 

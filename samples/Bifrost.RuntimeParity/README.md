@@ -7,7 +7,7 @@ dotnet run --project samples/Bifrost.RuntimeParity -- memory
 dotnet run --project samples/Bifrost.RuntimeParity -- memory full
 ```
 
-Set `STRATEGOS_PARITY_POSTGRES` to a disposable PostgreSQL connection and replace `memory` with `postgres` to use the durable journal and its hosted delivery adapter. The sample initializes the schedule and allocation schemas. Set `STRATEGOS_PARITY_REQUEST_ID` to a stable portable key when comparing PostgreSQL results across runs.
+Set `BIFROST_PARITY_POSTGRES` to a disposable PostgreSQL connection and replace `memory` with `postgres` to use the durable journal and its hosted delivery adapter. The sample initializes the schedule and allocation schemas. Set `BIFROST_PARITY_REQUEST_ID` to a stable portable key when comparing PostgreSQL results across runs.
 
 The sample registers and reads a tenant-scoped one-shot schedule due one hour after installation. It triggers the schedule early using a caller request ID, replays that trigger, and reads the committed occurrence and work ID. Both providers also check that a direct request past its admission deadline never gets a work ID. With `full`, an uncompleted allocation fills the pool and the scheduled occurrence reaches rejected state without a work ID.
 

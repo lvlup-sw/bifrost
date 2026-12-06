@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Defines the possible terminal outcomes for a workflow execution.

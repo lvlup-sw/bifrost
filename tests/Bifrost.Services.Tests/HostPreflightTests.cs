@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Builders;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Checks discovery and startup validation for independently configured roles.</summary>
 public sealed class HostPreflightTests

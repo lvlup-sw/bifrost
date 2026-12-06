@@ -1,14 +1,14 @@
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.MCP.Hosting.Tests;
+namespace Bifrost.Ontology.MCP.Hosting.Tests;
 
-// Test domain types mirroring the rich fixture used by Strategos.Ontology.MCP.Tests.
+// Test domain types mirroring the rich fixture used by Bifrost.Ontology.MCP.Tests.
 // Colocated in one fixture file (matching the sibling test project's
 // TestOntologyGraphFactory.cs); DTO-like types are immutable records, the
 // ontology classes are sealed.
-public sealed record TestPosition : Strategos.Ontology.ObjectSets.ISearchable
+public sealed record TestPosition : Bifrost.Ontology.ObjectSets.ISearchable
 {
     public string Tenant { get; init; } = "";
     public string Owner { get; init; } = "";
@@ -18,7 +18,7 @@ public sealed record TestPosition : Strategos.Ontology.ObjectSets.ISearchable
     public float[] Embedding { get; init; } = [1, 0, 0];
 }
 
-public sealed record TestOrder : Strategos.Ontology.ObjectSets.ISearchable
+public sealed record TestOrder : Bifrost.Ontology.ObjectSets.ISearchable
 {
     public string Tenant { get; init; } = "";
     public string Owner { get; init; } = "";

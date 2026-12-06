@@ -4,14 +4,14 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Rag;
+namespace Bifrost.Rag;
 
 /// <summary>
 /// Marker interface for RAG collection types.
 /// Implement this interface on a class to identify it as a RAG collection
 /// that can be used with <see cref="IVectorSearchAdapter{TCollection}"/>.
 /// </summary>
-[Obsolete("Use ontology Object Types via AddOntology(). See Strategos.Ontology package.", false)]
+[Obsolete("Use ontology Object Types via AddOntology(). See Bifrost.Ontology package.", false)]
 public interface IRagCollection
 {
 }

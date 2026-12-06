@@ -1,8 +1,8 @@
 using System.Collections.Immutable;
-using Strategos.Services;
-using Strategos.Services.Routes;
+using Bifrost.Services;
+using Bifrost.Services.Routes;
 
-namespace Strategos.Samples.OrderExport;
+namespace Bifrost.Samples.OrderExport;
 
 internal sealed record PrepareExportState(ExportState Export, bool PreviewRequested, int RowCount = 0,
     long TotalQuantity = 0, int GroupCount = 0, int CheckedRows = 0, ExportResult? Preview = null);

@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.Budget;
-using Strategos.Orchestration.Budget;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Infrastructure.Tests.Budget;
+namespace Bifrost.Infrastructure.Tests.Budget;
 
 /// <summary>
 /// Unit tests for <see cref="BudgetGuard"/> verifying resource sufficiency checks

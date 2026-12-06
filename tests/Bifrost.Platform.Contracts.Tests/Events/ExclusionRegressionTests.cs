@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Contracts.Tests.Events;
+namespace Bifrost.Contracts.Tests.Events;
 
 /// <summary>
 /// T10 — the exclusion regression (ADR §2.3.4). <c>NotificationEnvelope</c> and

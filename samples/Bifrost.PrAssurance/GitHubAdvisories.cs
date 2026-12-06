@@ -2,7 +2,7 @@ using System.Globalization;
 using System.Net.Http.Json;
 using System.Text.Json;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed record PullVersion(string Head, string Base);
 
@@ -17,9 +17,9 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
     internal async Task<PullVersion> ReadVersionAsync(ReviewSnapshot review, CancellationToken cancellationToken)
     {
         using var response = await github.GetAsync(
-            $"repos/{review.Repository}/pulls/{review.Pull.ToString(CultureInfo.InvariantCulture)}", cancellationToken).ConfigureAwait(false);
+            $"repos/{review.Repository}/pulls/{review.Pull.ToString(CultureInfo.InvariantCulture)}", cancellationToken);
         response.EnsureSuccessStatusCode();
-        using var body = await ReadAsync(response, cancellationToken).ConfigureAwait(false);
+        using var body = await ReadAsync(response, cancellationToken);
         return new(body.RootElement.GetProperty("head").GetProperty("sha").GetString()!,
             body.RootElement.GetProperty("base").GetProperty("sha").GetString()!);
     }
@@ -30,9 +30,9 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
         for (var page = 1; page <= 100; page++)
         {
             var uri = $"repos/{review.Repository}/commits/{review.Head}/check-runs?check_name={Uri.EscapeDataString(CheckName)}&app_id={appId.ToString(CultureInfo.InvariantCulture)}&filter=all&per_page=100&page={page.ToString(CultureInfo.InvariantCulture)}";
-            using var response = await github.GetAsync(uri, cancellationToken).ConfigureAwait(false);
+            using var response = await github.GetAsync(uri, cancellationToken);
             response.EnsureSuccessStatusCode();
-            using var body = await ReadAsync(response, cancellationToken).ConfigureAwait(false);
+            using var body = await ReadAsync(response, cancellationToken);
             var entries = body.RootElement.GetProperty("check_runs");
             foreach (var check in entries.EnumerateArray())
             {
@@ -85,9 +85,9 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
         {
             Content = JsonContent.Create(properties, options: AssuranceJson.Options),
         };
-        using var response = await github.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using var response = await github.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
-        using var receipt = await ReadAsync(response, cancellationToken).ConfigureAwait(false);
+        using var receipt = await ReadAsync(response, cancellationToken);
         if (!receipt.RootElement.TryGetProperty("id", out var id) || !id.TryGetInt64(out long returned) ||
             returned <= 0 || checkId is { } expected && expected != returned)
         {
@@ -112,7 +112,7 @@ internal sealed class GitHubAdvisories(HttpClient github, long appId)
 
     private static async Task<JsonDocument> ReadAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
-        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-        return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken).ConfigureAwait(false);
+        await using var body = await response.Content.ReadAsStreamAsync(cancellationToken);
+        return await JsonDocument.ParseAsync(body, cancellationToken: cancellationToken);
     }
 }

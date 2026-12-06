@@ -2,10 +2,10 @@ using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Scheduling;
 #else
-namespace Strategos.Services.Scheduling;
+namespace Bifrost.Services.Scheduling;
 #endif
 
 internal static class IntervalScheduleJitter
@@ -96,7 +96,7 @@ internal static class IntervalScheduleJitter
     private static byte[] PortableIdentity(Guid seed, long ordinal)
     {
         var bytes = new byte[24];
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         var guid = seed.ToByteArray();
         Array.Reverse(guid, 0, 4);
         Array.Reverse(guid, 4, 2);

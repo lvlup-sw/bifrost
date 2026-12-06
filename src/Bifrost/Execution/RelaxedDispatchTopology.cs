@@ -1,6 +1,6 @@
 using System.Numerics;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Versioned stripe assignment and eligible-head selection for a relaxed priority pool.</summary>
 public sealed class RelaxedDispatchTopology

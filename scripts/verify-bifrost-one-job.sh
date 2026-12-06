@@ -51,7 +51,7 @@ cp "$routes/AssuranceBindings.cs.txt" "$probe/routes/Bindings.cs"
 cp "$fixture/Routes/Program.cs" "$probe/routes/"
 cp "$fixture/Consumer.csproj.in" "$probe/routes/Consumer.csproj"
 (
-    props+=(-p:StrategosServiceRole=Coordinator)
+    props+=(-p:BifrostServiceRole=Coordinator)
     build_consumer "$probe/routes" Consumer
 )
 dotnet "$probe/routes/bin/Release/net10.0/Consumer.dll" "$repo/samples/Bifrost.PrAssurance/assurance-v1.bifrost.json"

@@ -2,9 +2,9 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Identity;
+namespace Bifrost.Ontology.Identity;
 
 /// <summary>
 /// Default <see cref="IObjectIdentityProjector"/>. Resolves an instance's id

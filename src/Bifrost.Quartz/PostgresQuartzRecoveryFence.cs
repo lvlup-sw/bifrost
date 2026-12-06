@@ -1,8 +1,8 @@
 using Npgsql;
 
-using Strategos.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Recovery;
 
-namespace Strategos.Quartz;
+namespace Bifrost.Quartz;
 
 /// <summary>Enforces the issued Quartz login epoch in the independent PostgreSQL control database.</summary>
 public static class PostgresQuartzRecoveryFence
@@ -19,10 +19,10 @@ public static class PostgresQuartzRecoveryFence
             pg_catalog.pg_has_role($2, c.relowner, 'MEMBER')
         FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
         -- PostgreSQL trigger mask 62 is BEFORE STATEMENT for INSERT, UPDATE, DELETE, and TRUNCATE.
-        LEFT JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = 'strategos_quartz_epoch'
+        LEFT JOIN pg_catalog.pg_trigger t ON t.tgrelid = c.oid AND t.tgname = 'bifrost_quartz_epoch'
             AND t.tgtype = 62 AND t.tgenabled = 'A' AND NOT t.tgisinternal AND t.tgnargs = 0
             AND t.tgqual IS NULL AND t.tgattr::text = ''
-            AND t.tgfoid = pg_catalog.to_regprocedure('strategos_recovery_control.guard_quartz_mutation()')
+            AND t.tgfoid = pg_catalog.to_regprocedure('bifrost_recovery_control.guard_quartz_mutation()')
         WHERE n.nspname = $1 AND starts_with(c.relname::text, 'qrtz_') AND c.relkind IN ('r','p','v','f')
         ORDER BY c.relname
         """;
@@ -36,65 +36,65 @@ public static class PostgresQuartzRecoveryFence
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(login);
         var schema = RequireSchema(tablePrefix);
-        await recovery.VerifyHostAsync(epoch, cancellationToken).ConfigureAwait(false);
-        await using var connection = await owner.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await recovery.VerifyControlDatabaseAsync(connection, cancellationToken).ConfigureAwait(false);
-        await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        await recovery.VerifyHostAsync(epoch, cancellationToken);
+        await using var connection = await owner.OpenConnectionAsync(cancellationToken);
+        await recovery.VerifyControlDatabaseAsync(connection, cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using (var initialize = new NpgsqlCommand("SELECT pg_advisory_xact_lock(628919204063929531)", connection, transaction))
         {
-            await initialize.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await initialize.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var enroll = new NpgsqlCommand("""
             WITH eligible AS (
                 SELECT active.installation, active.epoch, candidate.oid AS login_oid
-                FROM pg_catalog.pg_roles candidate, strategos_recovery_control.installation active
+                FROM pg_catalog.pg_roles candidate, bifrost_recovery_control.installation active
                 WHERE candidate.rolname = $2 AND candidate.rolcanlogin AND NOT candidate.rolsuper AND NOT candidate.rolcreaterole
                     AND NOT candidate.rolcreatedb AND NOT candidate.rolreplication AND NOT candidate.rolbypassrls
                     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members WHERE member = candidate.oid)
                     AND NOT pg_catalog.has_schema_privilege(candidate.oid, $1, 'CREATE')
                     AND active.installation = $3 AND active.epoch = $4 AND active.phase IN (0, 2)
-                    AND NOT EXISTS (SELECT 1 FROM strategos_recovery_control.quartz_login
+                    AND NOT EXISTS (SELECT 1 FROM bifrost_recovery_control.quartz_login
                         WHERE schema_name = $1::name AND installation <> $3)
                 FOR SHARE OF active
             ), inserted AS (
-                INSERT INTO strategos_recovery_control.quartz_login(schema_name, installation, epoch, login_oid)
+                INSERT INTO bifrost_recovery_control.quartz_login(schema_name, installation, epoch, login_oid)
                 SELECT $1::name, installation, epoch, login_oid FROM eligible
                 ON CONFLICT DO NOTHING RETURNING 1
             )
             SELECT EXISTS (SELECT 1 FROM inserted) OR EXISTS (
-                SELECT 1 FROM strategos_recovery_control.quartz_login q JOIN eligible e USING (installation, epoch, login_oid)
+                SELECT 1 FROM bifrost_recovery_control.quartz_login q JOIN eligible e USING (installation, epoch, login_oid)
                 WHERE q.schema_name = $1::name);
             """, connection, transaction);
         enroll.Parameters.AddWithValue(schema);
         enroll.Parameters.AddWithValue(login);
         enroll.Parameters.AddWithValue(epoch.Installation);
         enroll.Parameters.AddWithValue(epoch.Value);
-        if (await enroll.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
+        if (await enroll.ExecuteScalarAsync(cancellationToken) is not true)
         {
             throw new RecoveryGateException("Quartz requires a dedicated fresh login for the current recovery epoch and schema.");
         }
 
-        var tables = await InspectTablesAsync(connection, transaction, schema, login, cancellationToken).ConfigureAwait(false);
+        var tables = await InspectTablesAsync(connection, transaction, schema, login, cancellationToken);
         var role = QuoteIdentifier(login);
         foreach (var table in tables)
         {
             var name = $"{QuoteIdentifier(schema)}.{QuoteIdentifier(table.Name)}";
             var guard = table.Fenced ? string.Empty : $"""
-                CREATE OR REPLACE TRIGGER strategos_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
-                    FOR EACH STATEMENT EXECUTE FUNCTION strategos_recovery_control.guard_quartz_mutation();
-                ALTER TABLE {name} ENABLE ALWAYS TRIGGER strategos_quartz_epoch;
+                CREATE OR REPLACE TRIGGER bifrost_quartz_epoch BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON {name}
+                    FOR EACH STATEMENT EXECUTE FUNCTION bifrost_recovery_control.guard_quartz_mutation();
+                ALTER TABLE {name} ENABLE ALWAYS TRIGGER bifrost_quartz_epoch;
                 """;
             await using var initialize = new NpgsqlCommand(guard + $"GRANT SELECT, INSERT, UPDATE, DELETE ON {name} TO {role};", connection, transaction);
-            await initialize.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            await initialize.ExecuteNonQueryAsync(cancellationToken);
         }
 
         await using var grant = new NpgsqlCommand($"""
-            GRANT USAGE ON SCHEMA {QuoteIdentifier(schema)}, strategos_recovery_control TO {role};
-            GRANT EXECUTE ON FUNCTION strategos_recovery_control.quartz_issued_epoch(name) TO {role};
+            GRANT USAGE ON SCHEMA {QuoteIdentifier(schema)}, bifrost_recovery_control TO {role};
+            GRANT EXECUTE ON FUNCTION bifrost_recovery_control.quartz_issued_epoch(name) TO {role};
             """, connection, transaction);
-        await grant.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await grant.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     internal static async Task VerifyAsync(QuartzWakeOptions options, RecoveryRuntimeSession recovery, CancellationToken ct)
@@ -106,17 +106,17 @@ public static class PostgresQuartzRecoveryFence
 
         var schema = RequireSchema(options.TablePrefix);
         await using var connection = new NpgsqlConnection(options.ConnectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-        await postgres.VerifyControlDatabaseAsync(connection, ct).ConfigureAwait(false);
+        await connection.OpenAsync(ct);
+        await postgres.VerifyControlDatabaseAsync(connection, ct);
         await using var verify = new NpgsqlCommand("""
-            SELECT SESSION_USER::text FROM strategos_recovery_control.quartz_issued_epoch($1::name)
+            SELECT SESSION_USER::text FROM bifrost_recovery_control.quartz_issued_epoch($1::name)
                 WHERE installation = $2 AND epoch = $3
             """, connection);
         verify.Parameters.AddWithValue(schema);
         verify.Parameters.AddWithValue(recovery.Epoch.Installation);
         verify.Parameters.AddWithValue(recovery.Epoch.Value);
-        if (await verify.ExecuteScalarAsync(ct).ConfigureAwait(false) is not string login ||
-            (await InspectTablesAsync(connection, null, schema, login, ct).ConfigureAwait(false)).Any(table => !table.Fenced))
+        if (await verify.ExecuteScalarAsync(ct) is not string login ||
+            (await InspectTablesAsync(connection, null, schema, login, ct)).Any(table => !table.Fenced))
         {
             throw new RecoveryGateException("Quartz storage does not enforce the issued recovery epoch on every scheduler table.");
         }
@@ -130,7 +130,7 @@ public static class PostgresQuartzRecoveryFence
         }
 
         var schema = tablePrefix[..tablePrefix.IndexOf('.')];
-        return schema is "public" or "strategos_recovery_control"
+        return schema is "public" or "bifrost_recovery_control"
             ? throw new ArgumentException("Protected Quartz needs a dedicated scheduler schema.", nameof(tablePrefix))
             : schema;
     }
@@ -141,9 +141,9 @@ public static class PostgresQuartzRecoveryFence
         await using var command = new NpgsqlCommand(ReadTables, connection, transaction);
         command.Parameters.AddWithValue(schema);
         command.Parameters.AddWithValue(login);
-        await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var reader = await command.ExecuteReaderAsync(ct);
         var tables = new List<(string Name, bool Fenced)>();
-        while (await reader.ReadAsync(ct).ConfigureAwait(false))
+        while (await reader.ReadAsync(ct))
         {
             if (!reader.GetBoolean(2) || reader.GetBoolean(3))
             {

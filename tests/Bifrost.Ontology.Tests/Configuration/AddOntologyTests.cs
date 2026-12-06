@@ -1,11 +1,11 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.Configuration;
+namespace Bifrost.Ontology.Tests.Configuration;
 
 public class TestOntologyDomain : DomainOntology
 {

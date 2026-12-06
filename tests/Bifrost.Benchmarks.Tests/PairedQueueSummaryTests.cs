@@ -1,9 +1,9 @@
 // Copyright (c) Levelup Software. All rights reserved.
 // Licensed under the Apache License, Version 2.0.
 
-using Strategos.Benchmarks.Subsystems.Concurrency;
+using Bifrost.Benchmarks.Subsystems.Concurrency;
 
-namespace Strategos.Benchmarks.Tests;
+namespace Bifrost.Benchmarks.Tests;
 
 public sealed class PairedQueueSummaryTests
 {

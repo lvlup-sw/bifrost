@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Tenant, actor, and grants issued by authenticated host code to one worker invocation.</summary>
 /// <remarks>Build this value from the admitted execution scope. Do not bind it from tool arguments or model output.</remarks>

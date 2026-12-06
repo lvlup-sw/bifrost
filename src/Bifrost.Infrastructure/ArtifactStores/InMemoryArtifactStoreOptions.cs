@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.ArtifactStores;
+namespace Bifrost.Infrastructure.ArtifactStores;
 
 /// <summary>
 /// Configuration options for <see cref="InMemoryArtifactStore"/>.

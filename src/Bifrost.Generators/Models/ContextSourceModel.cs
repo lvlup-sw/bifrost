@@ -6,7 +6,7 @@
 
 using System.Collections.Generic;
 
-namespace Strategos.Generators.Models;
+namespace Bifrost.Generators.Models;
 
 /// <summary>
 /// Base type for context source models used in code generation.

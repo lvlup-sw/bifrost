@@ -13,8 +13,8 @@ dotnet add package LevelUp.Bifrost
 Given an order state and three `IWorkflowStep<OrderState>` implementations, the plan lists the steps in execution order.
 
 ```csharp
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
 [Workflow("process-order")]
 public static partial class ProcessOrderWorkflowDefinition
@@ -47,4 +47,4 @@ MIT
 
 A local host can register a `LocalScheduleRestartPolicy` singleton for its compiled schedule delivery loop. The first fault within a window retries immediately. Later faults use the configured backoff. A zero backoff uses the normal polling interval after the first restart. When the restart budget is exhausted, the schedule loop stops and writes an error. The loaded schedule cursor and delivery receipts remain available for inspection in the journal.
 
-A compiled local schedule host can opt in to `AddStrategosLocalScheduleRetention` for exact service, tenant and schedule scopes. The background sweep moves a bounded batch of confirmed deliveries out of the mutable dispatch index after their admission deadlines. It keeps the configured number of newest automatic records and honors a separate manual retention period. The immutable archive preserves occurrence IDs, work receipts and manual replay markers for the life of the process. Archive storage grows with retained evidence.
+A compiled local schedule host can opt in to `AddBifrostLocalScheduleRetention` for exact service, tenant and schedule scopes. The background sweep moves a bounded batch of confirmed deliveries out of the mutable dispatch index after their admission deadlines. It keeps the configured number of newest automatic records and honors a separate manual retention period. The immutable archive preserves occurrence IDs, work receipts and manual replay markers for the life of the process. Archive storage grows with retained evidence.

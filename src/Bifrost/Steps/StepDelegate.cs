@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
+using Bifrost.Abstractions;
 
-namespace Strategos.Steps;
+namespace Bifrost.Steps;
 
 /// <summary>
 /// Delegate for inline lambda step implementations.

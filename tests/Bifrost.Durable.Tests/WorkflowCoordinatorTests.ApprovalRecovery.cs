@@ -1,10 +1,10 @@
 using Npgsql;
 
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -25,8 +25,8 @@ public sealed partial class WorkflowCoordinatorTests
     [NotInParallel]
     public async Task ProtectedApprovalWakeRepairPreservesDeadlineAndDrainsOneNativeSuccessor()
     {
-        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN")!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(35));
         var ct = timeout.Token;
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());

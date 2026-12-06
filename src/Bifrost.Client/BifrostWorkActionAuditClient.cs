@@ -25,8 +25,7 @@ public sealed class BifrostWorkActionAuditClient
         _ = WireJson.Serialize(job);
         using var request = new HttpRequestMessage(HttpMethod.Get,
             JobHttpProtocol.Prefix.TrimStart('/') + WorkActionAuditHttpProtocol.Path(job, workId, decisionId));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -39,8 +38,8 @@ public sealed class BifrostWorkActionAuditClient
             throw new HttpRequestException("The server did not return the expected Bifrost action audit response.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
-        var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
+        var audit = WireJson.Deserialize<JobActionAuditV1>(await response.Content.ReadAsByteArrayAsync(cancellationToken));
         return WorkActionAuditHttpProtocol.Matches(job, workId, decisionId, audit)
             ? audit
             : throw new HttpRequestException("The server returned an action audit for a different or invalid admission.");

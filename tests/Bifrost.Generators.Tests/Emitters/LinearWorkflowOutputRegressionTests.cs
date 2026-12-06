@@ -6,9 +6,9 @@
 
 using System.Text.RegularExpressions;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Output-equality guard for the non-event-sourced saga emit of a linear workflow.
@@ -58,16 +58,16 @@ public sealed class LinearWorkflowOutputRegressionTests
     /// The tool-name argument of the emitted <c>[GeneratedCode(…)]</c> attribute. It sits
     /// beside the exempt version argument and is NOT exempt.
     /// </summary>
-    private const string ToolName = "LevelUp.Strategos";
+    private const string ToolName = "LevelUp.Bifrost";
 
     /// <summary>
-    /// Matches the emitted <c>[GeneratedCode("LevelUp.Strategos", "…")]</c> version argument.
+    /// Matches the emitted <c>[GeneratedCode("LevelUp.Bifrost", "…")]</c> version argument.
     /// It is resolved from the generator assembly's MinVer-stamped informational version, so
     /// it moves with every commit's height even when no generator source changes. It is the
     /// ONLY token this guard normalizes; every other byte is compared exactly.
     /// </summary>
     private static readonly Regex ToolVersionArgument = new(
-        "(?<prefix>\\[global::System\\.CodeDom\\.Compiler\\.GeneratedCode\\(\"LevelUp\\.Strategos\", \")[^\"]*(?<suffix>\"\\)\\])",
+        "(?<prefix>\\[global::System\\.CodeDom\\.Compiler\\.GeneratedCode\\(\"LevelUp\\.Bifrost\", \")[^\"]*(?<suffix>\"\\)\\])",
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(5));
 

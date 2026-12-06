@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Steps;
+using Bifrost.Steps;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Fluent builder interface for constructing workflow definitions.
@@ -28,8 +28,8 @@ namespace Strategos.Builders;
 /// </para>
 /// <para>
 /// <b>Cross-product API stability (#51).</b> This interface is one of the 7
-/// <c>Strategos.Builders</c> builder interfaces that form a cross-product
-/// contract mirrored by exarchos's <c>strategos-api-mirror.test.ts</c>. Its
+/// <c>Bifrost.Builders</c> builder interfaces that form a cross-product
+/// contract mirrored by exarchos's <c>bifrost-api-mirror.test.ts</c>. Its
 /// public surface is baselined in
 /// <c>src/Bifrost/PublicAPI/PublicAPI.Shipped.txt</c> and enforced by
 /// <c>Microsoft.CodeAnalysis.PublicApiAnalyzers</c>. A signature change that is

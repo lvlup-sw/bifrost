@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Attributes;
+namespace Bifrost.Attributes;
 
 /// <summary>
 /// Marks a dictionary property for merge semantics in state reduction.

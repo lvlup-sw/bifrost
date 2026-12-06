@@ -1,4 +1,4 @@
-CREATE INDEX occurrence_history ON strategos_schedule.occurrence
+CREATE INDEX occurrence_history ON bifrost_schedule.occurrence
     (service, tenant, schedule_key, nominal_at, id);
 
-INSERT INTO strategos_schedule.migration(version) VALUES (4);
+INSERT INTO bifrost_schedule.migration(version) VALUES (4);

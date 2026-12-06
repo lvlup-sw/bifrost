@@ -5,14 +5,14 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed class LocalScheduleRestartTests
 {
@@ -47,9 +47,9 @@ public sealed class LocalScheduleRestartTests
         builder.Services.AddSingleton<TimeProvider>(clock);
         builder.Services.AddSingleton(_ => new LocalScheduleEventLog(16));
         builder.Services.AddSingleton(new LocalScheduleRestartPolicy(2, TimeSpan.FromMinutes(1), backoff));
-        builder.Services.AddStrategosScheduleCadence(_ => cadence);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(compiled, worker,
+        builder.Services.AddBifrostScheduleCadence(_ => cadence);
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(compiled, worker,
             new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(4, 2, 1, TimeSpan.Zero) }, schedules: bindings);
 
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));

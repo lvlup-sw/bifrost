@@ -1,14 +1,14 @@
 # Slice (B) Convergence Close — AGWF single-source catalog + builder API-stability gate
 
 - **Date:** 2026-05-24
-- **Milestone:** Strategos 2.8.0 — Cross-product schema substrate
+- **Milestone:** Bifrost 2.8.0 — Cross-product schema substrate
 - **Closes:** #52 (AGWF catalog), #51 (API stability) → satisfies the #54 slice-B close-gate
 - **Workflow:** `slice-b-convergence-close`
-- **Lenses applied:** `/axiom:design` (DIM-1..8), `/strategos-design-invariants` (INV-1..8)
+- **Lenses applied:** `/axiom:design` (DIM-1..8), `/bifrost-design-invariants` (INV-1..8)
 
 ## 1. Problem
 
-Slice (A) — Strategos.Contracts 0.2.0 — shipped (#99, #101). Slice (B), the Workflow
+Slice (A) — Bifrost.Contracts 0.2.0 — shipped (#99, #101). Slice (B), the Workflow
 Builder convergence that unblocks exarchos #1256, has two children still open. Both are
 *drift-control* deliverables: they turn loosely-held conventions into mechanically-enforced
 cross-product contracts.
@@ -18,9 +18,9 @@ cross-product contracts.
   `DiagnosticDescriptor` literals, mirrored informally in tests and docs. exarchos #1256 (T6)
   needs a 1:1 mapping target it can consume to generate a TypeScript enum.
 - **#51 — the seven builder interfaces are an unguarded public surface.** exarchos's
-  `strategos-api-mirror.test.ts` parses their signatures. A breaking change on the Strategos
+  `bifrost-api-mirror.test.ts` parses their signatures. A breaking change on the Bifrost
   side is invisible until exarchos CI fails downstream. There is **no** `PublicApiAnalyzers`
-  wiring in the repo today (the `Strategos.Identity.Abstractions` `PublicAPI.*.txt` files are
+  wiring in the repo today (the `Bifrost.Identity.Abstractions` `PublicAPI.*.txt` files are
   empty vestigial stubs).
 
 Both are the milestone's "TypeSpec is the single canonical source / fail-closed on drift"
@@ -42,7 +42,7 @@ The design is seeded from the repo, not the issue prose:
 ## 3. Constraints
 
 - **Single regeneration entry point.** `scripts/contracts-codegen.sh` is the one codegen path
-  (`tsp compile` → JSON Schema → `Strategos.Contracts.Codegen` emits `Generated/*.g.cs`).
+  (`tsp compile` → JSON Schema → `Bifrost.Contracts.Codegen` emits `Generated/*.g.cs`).
   `contracts-codegen-guard.yml` already runs it and `git diff --exit-code`s the output. #52
   must ride this exact mechanism, not add a parallel generator.
 - **Diagnostic IDs are public contract (INV-5).** The 10 existing IDs, their severities, and
@@ -61,7 +61,7 @@ The design is seeded from the repo, not the issue prose:
 
 - **exarchos #1256 (T6):** consumes `agwf-catalog.json`, derives a TS enum that round-trips
   *by name* against the C# `AgwfCode` enum.
-- **exarchos `strategos-api-mirror.test.ts` (R4):** parses the 7 builder signatures; the
+- **exarchos `bifrost-api-mirror.test.ts` (R4):** parses the 7 builder signatures; the
   `PublicAPI.Shipped.txt` baseline is the thing it mirrors, and the auto-issue is what tells
   exarchos to re-baseline.
 - **Success = the #54 acceptance gate green:** all four slice-B children closed, 0.2.0 round-trip
@@ -87,7 +87,7 @@ Three ways to make `.tsp` the canonical source:
 
 **Chosen: (b).** It is the only option where the `.tsp` is the sole source of truth — the
 milestone's stated posture (DIM-3, INV-5). Cost: a ~40-line decorator definition + an emitter
-pass in `Strategos.Contracts.Codegen`. This is the load-bearing design decision; the plan should
+pass in `Bifrost.Contracts.Codegen`. This is the load-bearing design decision; the plan should
 spike the decorator-read against the compiler API first.
 
 ### 5.2 Pipeline & outputs
@@ -97,7 +97,7 @@ AgwfCatalog.tsp  ──tsp compile──▶  agwf-catalog.schema.json  (shape, i
        │                                      │
        │  (compiled program read via @typespec/compiler API)
        ▼
-Strategos.Contracts.Codegen ──┬──▶  agwf-catalog.json        (data: 10 entries; NuGet content)
+Bifrost.Contracts.Codegen ──┬──▶  agwf-catalog.json        (data: 10 entries; NuGet content)
                               ├──▶  AgwfCode.g.cs             (C# enum, [GeneratedCode])
                               └──▶  docs/diagnostics/agwf.md  (Markdown table)
 ```
@@ -137,7 +137,7 @@ Grep gate (INV-5 / the issue's AC): `grep -rn 'AGWF0[0-9]\{2\}' src/Bifrost* --i
 
 ### 6.2 CHANGELOG protocol
 
-Every release bumping `Strategos.Contracts` includes a `## Cross-product breaking changes`
+Every release bumping `Bifrost.Contracts` includes a `## Cross-product breaking changes`
 section — present even when empty (forces author intent). Documented in `CONTRIBUTING.md`;
 `IWorkflowBuilder<TState>.cs` doc-comment references the protocol.
 
@@ -149,7 +149,7 @@ push to main ──▶ public-api-drift.yml
    ├─ no change ──▶ no-op
    └─ changed ───▶ if secret EXARCHOS_ISSUES_PAT present:
                       gh issue create --repo lvlup-sw/exarchos
-                        --label cross-product:strategos  --body <diff link>
+                        --label cross-product:bifrost  --body <diff link>
                    else: log "PAT absent — skipping cross-repo notify" (warn, not fail)
 ```
 
@@ -164,7 +164,7 @@ Two independent sub-units in one workflow; recommend **#52 first** (fully self-c
 **#51** (analyzer + Action). They share no files. Either can be a separate PR under the same
 feature branch; the plan phase decides PR granularity. The #54 gate closes only when both land.
 
-## 8. Invariant conformance (`/strategos-design-invariants`)
+## 8. Invariant conformance (`/bifrost-design-invariants`)
 
 **Verdict: conditional pass** — clean by design, conditioned on the plan honoring three points.
 

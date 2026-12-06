@@ -47,7 +47,7 @@ namespace Bifrost.Schema.Catalog.Migrations
                     b.HasKey("Id")
                         .HasName("artifact_registration_pkey");
 
-                    b.ToTable("artifact_registration", "strategos_recovery", t =>
+                    b.ToTable("artifact_registration", "bifrost_recovery", t =>
                         {
                             t.HasCheckConstraint("artifact_registration_check", "(retain_until > registered_at)");
 
@@ -90,7 +90,7 @@ namespace Bifrost.Schema.Catalog.Migrations
                     b.HasKey("SystemIdentifier", "Timeline", "Position")
                         .HasName("point_pkey");
 
-                    b.ToTable("point", "strategos_recovery", t =>
+                    b.ToTable("point", "bifrost_recovery", t =>
                         {
                             t.HasCheckConstraint("point_check", "(retain_until > sealed_at)");
 

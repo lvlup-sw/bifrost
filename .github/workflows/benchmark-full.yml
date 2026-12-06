@@ -47,7 +47,7 @@ jobs:
           dotnet-quality: 'preview'
 
       - name: Restore dependencies
-        run: dotnet restore src/Bifrost.Benchmarks/Strategos.Benchmarks.csproj
+        run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
 
       - name: Run full benchmark suite
         run: |
@@ -125,7 +125,7 @@ jobs:
           dotnet-quality: 'preview'
 
       - name: Restore dependencies
-        run: dotnet restore src/Bifrost.Benchmarks/Strategos.Benchmarks.csproj
+        run: dotnet restore src/Bifrost.Benchmarks/Bifrost.Benchmarks.csproj
 
       - name: Run baseline benchmarks
         run: |

@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>
 /// Describes a property of an object type.

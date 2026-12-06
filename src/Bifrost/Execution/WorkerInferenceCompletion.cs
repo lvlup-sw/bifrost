@@ -1,9 +1,9 @@
 using System.Collections.Immutable;
 using System.Text.Json;
 
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>A retained, digest-bound evidence revision supplied to an inference model.</summary>
 public sealed record WorkerInferenceEvidence(

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Selection;
+namespace Bifrost.Selection;
 
 /// <summary>
 /// Represents the Beta distribution belief state for an (agent, task category) pair

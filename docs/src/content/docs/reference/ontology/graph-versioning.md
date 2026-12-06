@@ -6,7 +6,7 @@ sidebar:
 
 `OntologyGraph.Version` is a deterministic SHA-256 hash over the structural fields of a frozen graph. The hash is computed by `OntologyGraphHasher` at the end of `OntologyGraphBuilder.Build()` and exposed as a 64-character lowercase hex string (no algorithm prefix). Identical DSL input produces an identical hash across processes and machines. MCP responses surface it as `_meta.ontologyVersion` (with a `"sha256:"` prefix added at the wire boundary) so consumers can invalidate cached schema views when the graph changes shape.
 
-Namespace: `Strategos.Ontology`. Source: `src/Bifrost.Ontology/Internal/OntologyGraphHasher.cs`, `src/Bifrost.Ontology/OntologyGraph.cs`.
+Namespace: `Bifrost.Ontology`. Source: `src/Bifrost.Ontology/Internal/OntologyGraphHasher.cs`, `src/Bifrost.Ontology/OntologyGraph.cs`.
 
 Implements issue #44.
 
@@ -75,7 +75,7 @@ Examples that do *not* change the hash:
 
 ### Typed workflow-binding compatibility
 
-Strategos 3.0 replaces the descriptor's writable `BoundWorkflowName` string
+Bifrost 3.0 replaces the descriptor's writable `BoundWorkflowName` string
 with an immutable `WorkflowBindingReference`. This API shape change does not add
 a field to the canonical byte stream: the hasher writes exactly
 `BoundWorkflow.WorkflowId` through the existing length-prefixed string slot.
@@ -94,7 +94,7 @@ Treat `Version` as an opaque cache key. When a downstream cache (a planner's too
 The MCP surface emits `_meta.ontologyVersion` on every tool response — MCP clients should compare against their last-seen value and invalidate cached descriptors on mismatch. See [MCP integration guide](/guide/ontology/mcp-integration/) for the `_meta` envelope shape.
 
 :::caution[3.0 cache rollover]
-Strategos 3.0 intentionally changes the action canonicalization once to add
+Bifrost 3.0 intentionally changes the action canonicalization once to add
 subjects, typed predicates, guarantees, and custom-predicate identity. Every
 existing action-bearing graph therefore receives a new version on its first
 3.0 build. Invalidate caches instead of attempting to translate an older hash.

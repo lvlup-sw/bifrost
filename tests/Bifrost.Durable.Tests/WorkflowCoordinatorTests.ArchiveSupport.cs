@@ -7,11 +7,11 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
-    private const string ConnectionVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
+    private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
 
     private sealed class ProducerAuthentication(
         IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, UrlEncoder encoder)

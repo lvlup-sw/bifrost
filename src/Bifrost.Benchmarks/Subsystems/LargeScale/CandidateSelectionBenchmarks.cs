@@ -6,13 +6,13 @@
 
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Benchmarks.Fixtures;
-using Strategos.Infrastructure.Selection;
-using Strategos.Selection;
+using Bifrost.Benchmarks.Fixtures;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Selection;
 
 using BenchmarkDotNet.Attributes;
 
-namespace Strategos.Benchmarks.Subsystems.LargeScale;
+namespace Bifrost.Benchmarks.Subsystems.LargeScale;
 
 /// <summary>
 /// Large-scale benchmarks for candidate selection at production scale.
@@ -93,7 +93,7 @@ public class CandidateSelectionBenchmarks
     /// </para>
     /// </remarks>
     [Benchmark(Baseline = true)]
-    public async Task<Strategos.Primitives.Result<AgentSelection>> SelectAgent()
+    public async Task<Bifrost.Primitives.Result<AgentSelection>> SelectAgent()
     {
         return await this.selector.SelectAgentAsync(this.context);
     }

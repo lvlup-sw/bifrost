@@ -7,16 +7,16 @@
 using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 /// <summary>Validates both declaration formats and emits a deterministic service and role contracts.</summary>

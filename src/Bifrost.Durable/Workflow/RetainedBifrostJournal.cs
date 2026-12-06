@@ -2,9 +2,9 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Separately authorizes event history and audit evidence for an exact archived work item.</summary>
 public interface IRetainedBifrostJournalAccess
@@ -22,7 +22,7 @@ public interface IRetainedBifrostJournalAccess
 public static class RetainedBifrostJournalRegistration
 {
     /// <summary>Binds each scope to the host-selected archive source and its current access policy.</summary>
-    public static IServiceCollection AddStrategosRetainedBifrostJournal<TAccess>(this IServiceCollection services,
+    public static IServiceCollection AddBifrostRetainedBifrostJournal<TAccess>(this IServiceCollection services,
         NpgsqlDataSource source, string sourceSchema) where TAccess : class, IRetainedBifrostJournalAccess
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -63,13 +63,13 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         ArgumentOutOfRangeException.ThrowIfNegative(afterRevision);
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(limit, 200);
-        if (!await this.AllowsAsync(principal, work, false, cancellationToken).ConfigureAwait(false))
+        if (!await this.AllowsAsync(principal, work, false, cancellationToken))
         {
             return null;
         }
 
         var portable = this.schema != "bifrost_durable";
-        bool includeAudit = portable && await this.AllowsAsync(principal, work, true, cancellationToken).ConfigureAwait(false);
+        bool includeAudit = portable && await this.AllowsAsync(principal, work, true, cancellationToken);
         var external = portable ? ", e.failure_count, e.wait_count, e.wait_reason, e.next_eligible_at, e.external_deadline, e.dependency_permit_held, e.external_stop_actor, e.external_stop_evidence" : string.Empty;
         await using var query = this.source.CreateCommand($"""
             SELECT w.revision, w.history_expired, e.revision, e.kind, e.recorded_at, e.attempts, e.previous_state,
@@ -85,8 +85,8 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         Bind(query, principal, work);
         query.Parameters.AddWithValue(afterRevision);
         query.Parameters.AddWithValue(limit);
-        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
         {
             return null;
         }
@@ -96,17 +96,17 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         var expired = reader.GetBoolean(1);
         do
         {
-            if (!await reader.IsDBNullAsync(2, cancellationToken).ConfigureAwait(false))
+            if (!await reader.IsDBNullAsync(2, cancellationToken))
             {
                 var externalEvidence = portable ? new ArchivedWorkWaitV1(reader.GetInt32(10), reader.GetInt64(11),
                     reader.GetBoolean(15), Text(reader, 12), Optional<DateTimeOffset>(reader, 13), Optional<DateTimeOffset>(reader, 14),
                     includeAudit ? Text(reader, 16) : null, includeAudit ? Text(reader, 17) : null) : null;
-                events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken).ConfigureAwait(false),
+                events.Add(new(reader.GetInt64(2), reader.GetInt32(3), await reader.GetFieldValueAsync<DateTimeOffset>(4, cancellationToken),
                     reader.GetInt32(5), reader.GetInt32(7), Optional<int>(reader, 6), Optional<Guid>(reader, 8)?.ToString("D"),
                     Text(reader, 9), externalEvidence));
             }
         }
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false));
+        while (await reader.ReadAsync(cancellationToken));
 
         return new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), revision, expired, [.. events],
             "The original journal does not establish a pinned native executable, effect plan and replay horizon. A replacement requires the verified native work receipt.");
@@ -117,7 +117,7 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
         Guid actionId, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfEqual(actionId, Guid.Empty);
-        if (!await this.AllowsAsync(principal, work, true, cancellationToken).ConfigureAwait(false))
+        if (!await this.AllowsAsync(principal, work, true, cancellationToken))
         {
             return null;
         }
@@ -129,8 +129,8 @@ public sealed partial class RetainedBifrostJournal : IRetainedBifrostJournal, IR
             """);
         Bind(query, principal, work);
         query.Parameters.AddWithValue(actionId);
-        await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false)
+        await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
             ? new(1, this.schema, principal.TenantId, work.Pool, work.WorkId.ToString("D"), reader.GetGuid(0).ToString("D"),
                 reader.GetInt32(1), reader.GetString(2), reader.GetString(3), reader.GetInt64(7), reader.GetInt32(8),
                 Text(reader, 4), Optional<long>(reader, 5), Optional<int>(reader, 6), Optional<Guid>(reader, 9)?.ToString("D"))

@@ -6,16 +6,16 @@ using System.Text.Json;
 
 using Bifrost.Contracts;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>An existing workflow generation owns a different immutable start request.</summary>
 public sealed class WorkflowStartConflictException : InvalidOperationException
@@ -62,8 +62,7 @@ public sealed partial class DurableCoordinator(
         RemoteJobPrincipal principal, WorkflowRunIdentity run, JsonElement initialState, WorkflowActivationInputs inputs,
         CancellationToken cancellationToken = default)
     {
-        var intent = await this.StartAuthenticatedAsync(principal, run, initialState, inputs, cancellationToken)
-            .ConfigureAwait(false);
+        var intent = await this.StartAuthenticatedAsync(principal, run, initialState, inputs, cancellationToken);
         if (intent is null || intent.Run with { ActivationId = run.ActivationId } != run)
         {
             return null;
@@ -121,8 +120,8 @@ public sealed partial class DurableCoordinator(
         GenerationAdvanceResult? approvedGeneration = null)
     {
         var advance = approvedGeneration ?? await allocator.AdvanceGenerationAsync(context.Transaction, requested.Tenant, requested.Scope, requested.Generation,
-            cancellationToken).ConfigureAwait(false);
-        var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken).ConfigureAwait(false);
+            cancellationToken);
+        var existing = await context.Documents.LoadAsync<WorkflowRunDocument>(id, cancellationToken);
         if (existing is not null)
         {
             if (existing.Run with { ActivationId = requested.ActivationId } != requested ||
@@ -133,7 +132,7 @@ public sealed partial class DurableCoordinator(
             }
 
             return existing.FirstInvocation is { } first
-                ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(first, cancellationToken).ConfigureAwait(false))?.Visit.Intent
+                ? (await context.Documents.LoadAsync<WorkflowVisitDocument>(first, cancellationToken))?.Visit.Intent
                     ?? throw new InvalidOperationException("The first dispatch of the workflow generation is missing.")
                 : null;
         }
@@ -153,8 +152,7 @@ public sealed partial class DurableCoordinator(
         var run = requested with { ActivationId = activation.Manifest.Identity };
         var execution = GetExecution(activation, run, inputs, ingressActor: ingressActor);
         var cursor = ResolveCursor(execution, execution.Table.Entry, initialState, ImmutableDictionary<string, int>.Empty);
-        var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken)
-            .ConfigureAwait(false);
+        var entry = await this.EnterCursorAsync(context, execution, run, 1, cursor, null, null, inputs.CapturedAt, cancellationToken);
         var started = new WorkflowRunDocument(id, run, inputs, activation.Manifest.CanonicalJson, initialState.GetRawText(),
             entry.Cursor.State, 1, entry.FirstIntent?.InvocationId, entry.SingleIntent?.InvocationId, entry.Cursor.Node,
             entry.CursorId, entry.Cursor.Iterations)
@@ -164,12 +162,12 @@ public sealed partial class DurableCoordinator(
             TerminalOutcome = entry.Cursor.Node is null ? EdgeKind.Success : null,
         };
         context.Documents.Insert(started);
-        await context.ObserveWriteAsync("workflow-run", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, execution, entry, started, cancellationToken).ConfigureAwait(false);
+        await context.ObserveWriteAsync("workflow-run", cancellationToken);
+        await this.StageTerminalAsync(context, execution, entry, started, cancellationToken);
 
         foreach (var retired in advance.Superseded)
         {
-            var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(retired.InvocationId, cancellationToken).ConfigureAwait(false);
+            var prior = await context.Documents.LoadAsync<WorkflowVisitDocument>(retired.InvocationId, cancellationToken);
             if (prior?.Visit.Intent.Address is not { } address || address.Tenant != run.Tenant || address.Scope != run.Scope ||
                 address.Generation >= run.Generation || prior.Visit.WorkId != retired.WorkId)
             {
@@ -181,8 +179,8 @@ public sealed partial class DurableCoordinator(
                 Visit = prior.Visit with { Phase = DispatchPhase.Superseded, LastOutcomeRevision = retired.Revision },
                 WakeAt = null,
             });
-            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, retired.WorkId, retired.Revision))).ConfigureAwait(false);
-            await context.ObserveWriteAsync("superseded-notice", cancellationToken).ConfigureAwait(false);
+            await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, retired.WorkId, retired.Revision)));
+            await context.ObserveWriteAsync("superseded-notice", cancellationToken);
         }
 
         return entry.FirstIntent;
@@ -193,7 +191,7 @@ public sealed partial class DurableCoordinator(
     {
         var address = notice.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken);
         if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != notice.WorkId)
         {
             return Reconcile("The outcome does not identify this workflow visit.");
@@ -214,15 +212,14 @@ public sealed partial class DurableCoordinator(
             return new(ContinuationDisposition.Ignored);
         }
 
-        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken).ConfigureAwait(false);
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (document?.Visit.Intent.Address != address || document.Visit.WorkId != notice.WorkId)
         {
             return Reconcile("No matching workflow document is linked to the allocation.");
         }
 
         var visit = document.Visit;
-        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(visit.Intent.Run), cancellationToken)
-            .ConfigureAwait(false);
+        var run = await context.Documents.LoadAsync<WorkflowRunDocument>(WorkflowRunDocument.Key(visit.Intent.Run), cancellationToken);
         if (run is null || run.Run != visit.Intent.Run)
         {
             return Reconcile("The workflow generation is missing or does not match the visit.");
@@ -234,18 +231,17 @@ public sealed partial class DurableCoordinator(
         }
 
         var execution = this.RestoreExecution(run, receipt.RecordedAt);
-        var outcome = await ReadOutcomeAsync(context, visit.Intent, notice, receipt, cancellationToken).ConfigureAwait(false);
+        var outcome = await ReadOutcomeAsync(context, visit.Intent, notice, receipt, cancellationToken);
         if (outcome is null)
         {
             await DurableWorkflowDocuments.OpenCaseAsync(context, address, notice.Revision, "missing-or-invalid-result",
-                receipt.RecordedAt, cancellationToken).ConfigureAwait(false);
+                receipt.RecordedAt, cancellationToken);
             return Reconcile("The committed success result could not be verified.");
         }
 
         if (document.ForkArm is { } arm)
         {
-            return await this.ResumeForkArmAsync(context, run, document, execution, arm, outcome, receipt, cancellationToken)
-                .ConfigureAwait(false);
+            return await this.ResumeForkArmAsync(context, run, document, execution, arm, outcome, receipt, cancellationToken);
         }
 
         if (run.CurrentInvocation != address.InvocationId || run.CursorId != visit.Intent.CursorId || run.NextNode != visit.Intent.Node)
@@ -260,8 +256,7 @@ public sealed partial class DurableCoordinator(
             return decision;
         }
 
-        var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome, receipt.RecordedAt, cancellationToken)
-            .ConfigureAwait(false);
+        var applied = await this.StageContinuationAsync(context, run, document, execution, mutation, outcome, receipt.RecordedAt, cancellationToken);
         return decision with { Mutation = applied };
     }
 
@@ -273,7 +268,7 @@ public sealed partial class DurableCoordinator(
         if (outcome.Kind == AllocationOutcomeKind.Succeeded)
         {
             var record = await context.Documents.LoadAsync<WorkflowResultDocument>(
-                WorkflowResultDocument.Key(notice.WorkId, receipt.Revision), cancellationToken).ConfigureAwait(false);
+                WorkflowResultDocument.Key(notice.WorkId, receipt.Revision), cancellationToken);
             if (record is null || record.Address != notice.Address || record.ActivationId != intent.Run.ActivationId ||
                 record.Schema != intent.ResultSchema || record.Digest != outcome.ResultReference)
             {
@@ -329,7 +324,7 @@ public sealed partial class DurableCoordinator(
         var entry = awaitingReview
             ? new CursorEntry(cursor, run.CursorId)
             : await this.EnterCursorAsync(context, execution, run.Run, checked(run.Revision + 1), cursor, mutation.NextCursorId, mutation.NextIntent,
-                recordedAt, cancellationToken).ConfigureAwait(false);
+                recordedAt, cancellationToken);
 
         context.Documents.Store(document with { Visit = mutation.After });
         var advanced = run with
@@ -344,10 +339,10 @@ public sealed partial class DurableCoordinator(
             LastTerminalInvocation = !awaitingReview && entry.Cursor.Node is null ? document.Id : null,
         };
         context.Documents.Store(advanced);
-        await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken).ConfigureAwait(false);
-        await context.ObserveWriteAsync("workflow-continuation", cancellationToken).ConfigureAwait(false);
+        await StoreTerminalChildAsync(context, advanced, recordedAt, cancellationToken);
+        await context.ObserveWriteAsync("workflow-continuation", cancellationToken);
         await this.StageTerminalAsync(context, execution, entry, advanced, cancellationToken,
-            dispatch: outcome.Notification).ConfigureAwait(false);
+            dispatch: outcome.Notification);
 
         return mutation with
         {
@@ -365,8 +360,8 @@ public sealed partial class DurableCoordinator(
         var visit = routes.CreateVisit(intent, arm);
         var route = visit.Route;
         var outcome = await allocator.RecordWorkflowIntentAsync(context.Transaction, DurableDispatchRoutes.Request(visit),
-            route.Pending, route.Priority, route.Limits, cancellationToken).ConfigureAwait(false);
-        await StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken).ConfigureAwait(false);
+            route.Pending, route.Priority, route.Limits, cancellationToken);
+        await StageWorkflowVisitAsync(context, visit, outcome, recordedAt, cancellationToken);
     }
 
     private static async Task StageWorkflowVisitAsync(
@@ -382,7 +377,7 @@ public sealed partial class DurableCoordinator(
                 PendingOverloaded = overloaded,
             });
             await DurableWorkflowDocuments.OpenCaseAsync(context, document.Visit.Intent.Address, 0,
-                overloaded ? "pending-admission-overloaded" : "operation-key-collision", recordedAt, cancellationToken).ConfigureAwait(false);
+                overloaded ? "pending-admission-overloaded" : "operation-key-collision", recordedAt, cancellationToken);
             return;
         }
 
@@ -392,8 +387,8 @@ public sealed partial class DurableCoordinator(
         }
 
         context.Documents.Insert(document with { PendingReserved = true });
-        await context.Outbox.SendAsync(new DurableAdmissionMessage(document.Visit.Intent.Address)).ConfigureAwait(false);
-        await context.ObserveWriteAsync("admission-wake", cancellationToken).ConfigureAwait(false);
+        await context.Outbox.SendAsync(new DurableAdmissionMessage(document.Visit.Intent.Address));
+        await context.ObserveWriteAsync("admission-wake", cancellationToken);
     }
 
     private CoordinatorExecution RestoreExecution(WorkflowRunDocument run, DateTimeOffset recordedAt)

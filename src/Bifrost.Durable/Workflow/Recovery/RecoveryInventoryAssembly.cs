@@ -1,7 +1,7 @@
 using System.Collections.Immutable;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>Builds and seals a recovery inventory from the protected workload and an independent isolated restore.</summary>
 public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload, NpgsqlDataSource isolatedWorkload,
@@ -24,8 +24,8 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
 
         try
         {
-            var source = await this.WitnessAsync(target, RecoverySnapshotRole.Protected, cancellationToken).ConfigureAwait(false);
-            var isolated = await this.WitnessAsync(target, RecoverySnapshotRole.Isolated, cancellationToken).ConfigureAwait(false);
+            var source = await this.WitnessAsync(target, RecoverySnapshotRole.Protected, cancellationToken);
+            var isolated = await this.WitnessAsync(target, RecoverySnapshotRole.Isolated, cancellationToken);
             if (source.Instance == isolated.Instance || source.EvidenceId == isolated.EvidenceId ||
                 !EnrollmentsMatch(source.Enrollment, isolated.Enrollment))
             {
@@ -33,8 +33,8 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
             }
 
             var retainUntil = source.RetainUntil <= isolated.RetainUntil ? source.RetainUntil : isolated.RetainUntil;
-            var proposed = await this.ReadReferencesAsync(this.protectedWorkload, source, cancellationToken).ConfigureAwait(false);
-            var restored = await this.ReadReferencesAsync(this.isolatedWorkload, isolated, cancellationToken).ConfigureAwait(false);
+            var proposed = await this.ReadReferencesAsync(this.protectedWorkload, source, cancellationToken);
+            var restored = await this.ReadReferencesAsync(this.isolatedWorkload, isolated, cancellationToken);
             foreach (var retained in proposed.Concat(restored))
             {
                 if (retained.RetainUntil < retainUntil)
@@ -46,7 +46,7 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
             return await this.catalog.SealAsync(new(target.BackupId, target.BackupManifestSha256, target.Position, target.NamedPoint,
                 target.RecordedAt, [.. proposed.Select(value => value.Reference)]), new(target.BackupId, target.BackupManifestSha256,
                 isolated.ArchivedThrough, target.Position, target.NamedPoint, [.. restored.Select(value => value.Reference)]),
-                retainUntil, cancellationToken).ConfigureAwait(false);
+                retainUntil, cancellationToken);
         }
         catch (RecoveryAssemblyFailure error)
         {
@@ -65,7 +65,7 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
 
     private async Task<RecoverySnapshotWitness> WitnessAsync(RecoveryAssemblyTarget target, RecoverySnapshotRole role, CancellationToken ct)
     {
-        var witness = await this.authority.VerifySnapshotAsync(target, role, ct).ConfigureAwait(false);
+        var witness = await this.authority.VerifySnapshotAsync(target, role, ct);
         if (witness is null || witness.Target != target || witness.Role != role || string.IsNullOrWhiteSpace(witness.Instance)
             || string.IsNullOrWhiteSpace(witness.EvidenceId) || witness.RetainUntil <= target.RecordedAt || witness.ArchivedThrough is null
             || !witness.ArchivedThrough.IsAtLeast(target.Position) || witness.Enrollment is null
@@ -81,11 +81,11 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
     private async Task<ImmutableArray<RecoveryRetainedReference>> ReadReferencesAsync(NpgsqlDataSource database, RecoverySnapshotWitness witness,
         CancellationToken ct)
     {
-        var snapshot = await RecoveryPostgresSnapshot.ReadAsync(database, witness, this.authority, ct).ConfigureAwait(false);
+        var snapshot = await RecoveryPostgresSnapshot.ReadAsync(database, witness, this.authority, ct);
         var retained = ImmutableArray.CreateBuilder<RecoveryRetainedReference>();
         foreach (var requirement in snapshot.Components)
         {
-            var artifact = await this.authority.ResolveComponentAsync(requirement, ct).ConfigureAwait(false);
+            var artifact = await this.authority.ResolveComponentAsync(requirement, ct);
             if (artifact?.Reference is not { } reference || reference.Scope != requirement.Scope || reference.Kind != requirement.Kind
                 || reference.Sha256 != requirement.Sha256)
             {
@@ -97,7 +97,7 @@ public sealed class RecoveryInventoryAssembly(NpgsqlDataSource protectedWorkload
 
         foreach (var registration in snapshot.ArtifactRegistrations)
         {
-            if (!await this.catalog.MatchesSnapshotRegistrationAsync(witness.Target.Position, registration, ct).ConfigureAwait(false))
+            if (!await this.catalog.MatchesSnapshotRegistrationAsync(witness.Target.Position, registration, ct))
             {
                 throw new RecoveryAssemblyFailure("artifact-registration-unverified", registration.Reference.Scope, RecoveryReferenceKind.Object);
             }

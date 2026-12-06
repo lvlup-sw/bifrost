@@ -41,7 +41,7 @@ Group 3 (after Tracks A + D):
   └─ Track E: T12 → T13 → T14 ; then T15 (sealed-guard)
 ```
 
-Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Ontology` / `Strategos.Ontology.Generators`+`.MCP` / `Strategos.Ontology.Npgsql`) and are worktree-parallel-safe. Track E is integration and runs last.
+Worktree isolation: Tracks A, C, D each touch disjoint projects (`Bifrost.Ontology` / `Bifrost.Ontology.Generators`+`.MCP` / `Bifrost.Ontology.Npgsql`) and are worktree-parallel-safe. Track E is integration and runs last.
 
 ---
 
@@ -227,7 +227,7 @@ Worktree isolation: Tracks A, C, D each touch disjoint projects (`Strategos.Onto
 
 ## CI / test-gating notes
 
-- **DB-gated tests** (T9, T11, T13, and the Npgsql half of T14) require a Postgres+pgvector instance under `Strategos.Ontology.Npgsql.Tests`. Gate them out of the default publish-verify the same way the Node-toolchain/benchmark suites are skip-patterned (`038635d`), and run them in a dedicated Postgres-provisioned job so the default build stays green without a database.
+- **DB-gated tests** (T9, T11, T13, and the Npgsql half of T14) require a Postgres+pgvector instance under `Bifrost.Ontology.Npgsql.Tests`. Gate them out of the default publish-verify the same way the Node-toolchain/benchmark suites are skip-patterned (`038635d`), and run them in a dedicated Postgres-provisioned job so the default build stays green without a database.
 - **Unit/SQL-shape tests** (T1–T8, T10 shape assertions, T12, T15) run in the normal suite with no DB.
 
 ## Out of scope (tracked, not planned here)

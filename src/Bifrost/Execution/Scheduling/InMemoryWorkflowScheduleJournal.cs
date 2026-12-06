@@ -1,7 +1,7 @@
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>A process-local journal that uses the same cursor and delivery rules as a durable scheduler.</summary>
 public sealed partial class InMemoryWorkflowScheduleJournal : IWorkflowScheduleJournal, IWorkflowScheduleAdministration, IWorkflowScheduleHistory, IWorkflowScheduleArchive

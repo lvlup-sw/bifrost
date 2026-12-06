@@ -7,11 +7,11 @@
 using System.Text;
 using System.Threading;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Import;
+namespace Bifrost.Generators.Tests.Import;
 
 /// <summary>
 /// FIX-3 (#100) — import front-end robustness. Drives <see cref="WorkflowIncrementalGenerator"/>
@@ -50,9 +50,9 @@ public sealed class ImportFrontEndRobustnessTests
     private const string StepTypes = """
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Steps;
 
         namespace RobustNs;
 

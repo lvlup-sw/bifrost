@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Identifies the ontology resource family named by an action frame.</summary>
 public enum ActionResourceKind

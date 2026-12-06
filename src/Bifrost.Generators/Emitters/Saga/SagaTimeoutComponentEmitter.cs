@@ -7,11 +7,11 @@
 using System.Globalization;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Component emitter that lowers a step's <c>.WithTimeout(t)</c> into a Wolverine
@@ -219,7 +219,7 @@ internal sealed class SagaTimeoutComponentEmitter : ISagaComponentEmitter
         if (forkPaths.Count > 0)
         {
             var activePaths = string.Join(" || ", forkPaths.Select(path =>
-                $"({path}Status == Strategos.Definitions.ForkPathStatus.InProgress && {path}ExecutionId == t.ForwardExecutionId)"));
+                $"({path}Status == Bifrost.Definitions.ForkPathStatus.InProgress && {path}ExecutionId == t.ForwardExecutionId)"));
             var untaggedGuard = $"Phase != {model.PhaseEnumName}.{phaseName}";
             if (!hasUntaggedOccurrence)
             {

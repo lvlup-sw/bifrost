@@ -6,7 +6,7 @@
 
 using Bifrost.Contracts;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 internal static partial class AssuranceDeclaration
 {

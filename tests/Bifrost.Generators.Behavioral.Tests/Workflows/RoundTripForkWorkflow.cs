@@ -4,14 +4,14 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Abstractions;
-using Strategos.Attributes;
-using Strategos.Builders;
-using Strategos.Definitions;
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
+using Bifrost.Builders;
+using Bifrost.Definitions;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Steps;
 
-namespace Strategos.Generators.Behavioral.Tests.Workflows;
+namespace Bifrost.Generators.Behavioral.Tests.Workflows;
 
 // =============================================================================
 // Task 019 (#100), DR-15 — round-trip real-host proof for the fork-join importable
@@ -22,18 +22,18 @@ namespace Strategos.Generators.Behavioral.Tests.Workflows;
 // Start → {Left ‖ Right} → Join → End, each step once.
 //
 // DR-15's fork-join twin equivalence (C# .Fork().Join().Finally() twin ≡ the JSON
-// import) is DEFERRED, pending strategos#155 — machine-checked, not narrated. The
+// import) is DEFERRED, pending bifrost#155 — machine-checked, not narrated. The
 // C# twin below (RoundtripForkTwinWorkflowDefinition ⇒ AddRoundtripForkTwinWorkflow())
 // compiles and registers, but does NOT run to completion on the current generator:
 // C#-authoring's StepNames extraction APPENDS the fork-path steps AFTER the
 // top-level terminal, so the terminal is not last and its completed handler chains
-// back to a fork-path step instead of calling MarkCompleted() (strategos#155). The
+// back to a fork-path step instead of calling MarkCompleted() (bifrost#155). The
 // JSON IMPORT does not hit this: the wire export lists the fork-path steps as
 // top-level steps in document order, so the terminal ends up last and terminates
-// correctly. The equivalence claim lives — SKIPPED, pending strategos#155 — in
+// correctly. The equivalence claim lives — SKIPPED, pending bifrost#155 — in
 // RoundTripBehavioralTests.ForkJoinCSharpTwin_RunsIdentically_ToJsonImport, so it
 // goes green automatically once the terminal-detection fix lands (do NOT fix
-// strategos#155 here). The fork import's field-for-field IR fidelity + partition
+// bifrost#155 here). The fork import's field-for-field IR fidelity + partition
 // membership are proven by RoundTripIrFidelityTests / RoundTripEquivalenceTests.
 // =============================================================================
 
@@ -109,9 +109,9 @@ public sealed class RtForkImportEnd(WorkflowInvocationLog log) : IWorkflowStep<R
 }
 
 // --- Step types + definition for the C#-authored fork-join twin (DR-15 twin equivalence, DEFERRED
-// pending strategos#155). Distinct CLR types from the import's steps so the two [Workflow]/import
+// pending bifrost#155). Distinct CLR types from the import's steps so the two [Workflow]/import
 // definitions do not share a step type (CS0101). The twin's saga compiles + registers; its
-// completion is blocked by strategos#155 (see the file header + the SKIPPED
+// completion is blocked by bifrost#155 (see the file header + the SKIPPED
 // RoundTripBehavioralTests.ForkJoinCSharpTwin_RunsIdentically_ToJsonImport). ---
 
 /// <summary>Pre-fork entry step of the fork-join C# twin.</summary>
@@ -179,7 +179,7 @@ public sealed class RtForkTwinEnd(WorkflowInvocationLog log) : IWorkflowStep<Rou
 /// (<c>.Fork(left, right).Join&lt;TJoin&gt;().Finally&lt;TEnd&gt;()</c>) authored fluently. Drives the
 /// generator to emit <c>RoundtripForkTwinSaga</c>, <c>StartRoundtripForkTwinCommand</c>, and
 /// <c>AddRoundtripForkTwinWorkflow()</c>. The saga compiles + registers; its runtime completion is
-/// blocked by strategos#155 (the equivalence proof is the SKIPPED
+/// blocked by bifrost#155 (the equivalence proof is the SKIPPED
 /// <c>RoundTripBehavioralTests.ForkJoinCSharpTwin_RunsIdentically_ToJsonImport</c>).
 /// </summary>
 [Workflow("roundtrip-fork-twin")]

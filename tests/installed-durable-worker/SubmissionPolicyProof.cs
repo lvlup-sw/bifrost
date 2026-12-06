@@ -3,11 +3,11 @@ using Bifrost.Durable;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 internal static class SubmissionPolicyProof
 {
@@ -26,7 +26,7 @@ internal static class SubmissionPolicyProof
                 input switch { 9000 => 2, 9003 => 4, _ => 1 }, ReplayExpiredClaims: input == 9004);
         });
         using var first = host(binding);
-        await first.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await first.Services.MigrateBifrostWorkflowStorageAsync(ct);
         await first.StartAsync(ct);
         await using var scope = first.Services.CreateAsyncScope();
         var client = scope.ServiceProvider.GetRequiredService<IJobClient>();
@@ -65,7 +65,7 @@ internal static class SubmissionPolicyProof
         {
             var claim = await supervisor.ClaimAsync(Address(receipt), Guid.Parse(receipt.WorkId), ct)
                 ?? throw new InvalidOperationException("Initial immediate grant missing.");
-            await using var expire = new NpgsqlCommand("UPDATE strategos_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",db);
+            await using var expire = new NpgsqlCommand("UPDATE bifrost_allocation.intent SET lease_expires_at=clock_timestamp()-interval '1 second' WHERE work_id=$1 AND lease_id=$2",db);
             expire.Parameters.AddWithValue(claim.WorkId);
             expire.Parameters.AddWithValue(claim.LeaseId);
             if (await expire.ExecuteNonQueryAsync(ct) != 1) throw new InvalidOperationException("Failed to expire test grant.");

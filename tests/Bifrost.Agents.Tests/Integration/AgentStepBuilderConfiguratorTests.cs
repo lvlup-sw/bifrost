@@ -12,16 +12,16 @@ using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Configuration;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Configuration;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Integration;
+namespace Bifrost.Agents.Tests.Integration;
 
 /// <summary>
 /// T-015: DR-6 host-composition escape hatch — <c>AgentStepBuilder.ConfigureChatClient</c>
-/// applies the host configurator BEFORE <c>UseStrategosFunctions(tools)</c> and
+/// applies the host configurator BEFORE <c>UseBifrostFunctions(tools)</c> and
 /// <c>UseFunctionInvocation</c>, so host middleware (e.g. <c>UseLogging</c>) wraps
 /// everything else in the produced <see cref="IChatClient"/> pipeline.
 ///
@@ -51,7 +51,7 @@ public sealed class AgentStepBuilderConfiguratorTests
     //
     // 1. The terminal's marker was recorded — proves the call reached the inner client.
     //
-    // 2. UseStrategosFunctions registered a wrapper between host configurator and UseFunctionInvocation.
+    // 2. UseBifrostFunctions registered a wrapper between host configurator and UseFunctionInvocation.
     //    Verify by resolving the wrapper through IChatClient.GetService<T>() — the chain MUST expose it.
     //
     // 3. UseFunctionInvocation was applied with MaximumIterationsPerRequest = DefaultMaxToolIterations.
@@ -64,7 +64,7 @@ public sealed class AgentStepBuilderConfiguratorTests
     // In the lambda passed to Create:
     // Trace level so LoggingChatClient's entry/exit messages are captured.
     [Test]
-    public async Task Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeStrategosFunctionsAndFunctionInvocation()
+    public async Task Build_ConfigureChatClientHook_AppliesHostConfiguratorBeforeBifrostFunctionsAndFunctionInvocation()
     {
         var recorder = new OrderedLogRecorder();
         using var loggerFactory = LoggerFactory.Create(b =>
@@ -111,7 +111,7 @@ public sealed class AgentStepBuilderConfiguratorTests
         var terminalIdx = entries.FindIndex(e => e.Message.Contains("terminal:invoked", StringComparison.Ordinal));
         await Assert.That(terminalIdx).IsGreaterThanOrEqualTo(0);
 
-        var fnExtensionsClient = composed.GetService<StrategosFunctionsChatClient>();
+        var fnExtensionsClient = composed.GetService<BifrostFunctionsChatClient>();
         await Assert.That(fnExtensionsClient).IsNotNull();
         await Assert.That(fnExtensionsClient!.Tools.Count).IsEqualTo(1);
         await Assert.That(fnExtensionsClient.Tools[0]).IsSameReferenceAs(fakeTool);
@@ -141,10 +141,10 @@ public sealed class AgentStepBuilderConfiguratorTests
     }
 
     // Without a host configurator, the chain is still composed with
-    // UseStrategosFunctions(tools) → UseFunctionInvocation(opts) so AIFunction
+    // UseBifrostFunctions(tools) → UseFunctionInvocation(opts) so AIFunction
     // tools registered via WithTool() are surfaced for automatic invocation.
     [Test]
-    public async Task Build_NoConfigureChatClient_AppliesStrategosFunctionsAndFunctionInvocationInOrder()
+    public async Task Build_NoConfigureChatClient_AppliesBifrostFunctionsAndFunctionInvocationInOrder()
     {
         var terminalClient = Substitute.For<IChatClient>();
         terminalClient
@@ -165,7 +165,7 @@ public sealed class AgentStepBuilderConfiguratorTests
         var step = builder.Build(terminalClient);
         var composed = GetComposedChatClient(step);
 
-        var fnExtensionsClient = composed.GetService<StrategosFunctionsChatClient>();
+        var fnExtensionsClient = composed.GetService<BifrostFunctionsChatClient>();
         await Assert.That(fnExtensionsClient).IsNotNull();
         await Assert.That(fnExtensionsClient!.Tools.Count).IsEqualTo(1);
 
@@ -182,7 +182,7 @@ public sealed class AgentStepBuilderConfiguratorTests
     //
     // Pipeline composed by AgentStepBuilder.Build for this test:
     //   DistributedCachingChatClient (outermost, from host configurator)
-    //     → StrategosFunctionsChatClient
+    //     → BifrostFunctionsChatClient
     //       → FunctionInvokingChatClient
     //         → CountingChatClient (terminal — hand-rolled, NOT a mock)
     //

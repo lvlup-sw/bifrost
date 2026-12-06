@@ -5,21 +5,21 @@
 // =============================================================================
 
 using System.Collections.Immutable;
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel;
 #else
-using Strategos.Services;
+using Bifrost.Services;
 #endif
-#if STRATEGOS_ANALYZER
-using Strategos.Generators.ServiceModel.Scheduling;
+#if BIFROST_ANALYZER
+using Bifrost.Generators.ServiceModel.Scheduling;
 #else
-using Strategos.Services.Scheduling;
+using Bifrost.Services.Scheduling;
 #endif
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel.Compilation;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel.Compilation;
 #else
-namespace Strategos.Services.Compilation;
+namespace Bifrost.Services.Compilation;
 #endif
 
 internal static partial class GraphValidator
@@ -69,21 +69,21 @@ internal static partial class GraphValidator
     private static readonly Comparison<string?> CompareStrings = StringComparer.Ordinal.Compare;
 
     internal static ImmutableArray<T> WrapImmutable<T>(T[] items) =>
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         ImmutableArray.Create(items);
 #else
         System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(items);
 #endif
 
     internal static HashSet<T> CreateHashSet<T>(int capacity, IEqualityComparer<T>? comparer = null) =>
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         new HashSet<T>(comparer);
 #else
         new HashSet<T>(capacity, comparer);
 #endif
 
     internal static HashSet<string> CreateStringHashSet(int capacity) =>
-#if STRATEGOS_ANALYZER
+#if BIFROST_ANALYZER
         new HashSet<string>(StringComparer.Ordinal);
 #else
         new HashSet<string>(capacity, StringComparer.Ordinal);

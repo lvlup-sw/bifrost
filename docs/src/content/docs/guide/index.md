@@ -16,8 +16,8 @@ Start with the declaration that matches the workflow you want to run.
 With the order state and its three step classes in scope, this is the complete declaration.
 
 ```csharp
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
 [Workflow("process-order")]
 public static partial class ProcessOrderWorkflowDefinition

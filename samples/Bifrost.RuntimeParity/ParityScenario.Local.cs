@@ -1,14 +1,14 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-using static Strategos.Samples.RuntimeParity.RuntimeParityCatalog;
+using static Bifrost.Samples.RuntimeParity.RuntimeParityCatalog;
 
-namespace Strategos.Samples.RuntimeParity;
+namespace Bifrost.Samples.RuntimeParity;
 
 internal sealed partial class ParityScenario
 {
@@ -38,8 +38,8 @@ internal sealed partial class ParityScenario
                 return result;
             }).Build();
         var builder = CreateHost();
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosLocalExecution(graph, worker,
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostLocalExecution(graph, worker,
             new Dictionary<string, LocalPoolLimits> { [Reports.Key] = new(1, 1, 1, TimeSpan.Zero) },
             schedules: new LocalScheduleBindings(graph.Dispatcher, [LocalScheduleBinding.Create(ScheduleKey, Projection, job, Project)]));
         var host = builder.Build();

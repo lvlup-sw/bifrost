@@ -1,7 +1,7 @@
 using System.Text.Json;
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP.Tests.Internal;
+namespace Bifrost.Ontology.MCP.Tests.Internal;
 
 public class QueryResultUnionSchemaTests
 {

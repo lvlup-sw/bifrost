@@ -4,16 +4,16 @@ using Marten;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -141,7 +141,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedChildStartRecordsTheIndependentChildScopeAndWorkloadReceipt()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"child-permits-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(service: CompileChildWorkflow(), recovery: new(gate, epoch));
@@ -150,7 +150,7 @@ public sealed partial class WorkflowCoordinatorTests
         var parent = (await fixture.ReadRunAsync(run))!;
 
         await using var observed = control.CreateCommand("""
-            SELECT id FROM strategos_recovery_control.permit
+            SELECT id FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4
               AND mutation = 2 AND workload_receipt AND disposition = 1
             """);
@@ -163,7 +163,7 @@ public sealed partial class WorkflowCoordinatorTests
         var permit = (Guid)verifiedPermit!;
 
         await using var retained = workload.CreateCommand("""
-            SELECT scope FROM strategos_allocation.workload_receipt WHERE permit_id = $1 AND operation_id = $2
+            SELECT scope FROM bifrost_allocation.workload_receipt WHERE permit_id = $1 AND operation_id = $2
             """);
         retained.Parameters.AddWithValue(permit);
         retained.Parameters.AddWithValue(parent.CursorId.Value);
@@ -175,7 +175,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task ProtectedChildResumeUsesTheSavedParentForItsIndependentPermit()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var epoch = await gate.InitializeAsync($"child-resume-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(service: CompileChildWorkflow(approval: true), recovery: new(gate, epoch));
@@ -203,7 +203,7 @@ public sealed partial class WorkflowCoordinatorTests
         async Task<long> CountPermitsAsync(WorkflowRunIdentity target, bool committedOnly)
         {
             await using var query = control.CreateCommand("""
-                SELECT count(*) FROM strategos_recovery_control.permit
+                SELECT count(*) FROM bifrost_recovery_control.permit
                 WHERE installation = $1 AND tenant = $2 AND scope = $3 AND operation_id = $4
                   AND mutation = 2 AND workload_receipt AND (NOT $5 OR disposition = 1)
                 """);

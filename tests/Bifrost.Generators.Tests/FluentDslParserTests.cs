@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Unit tests for the Fluent DSL parser that extracts step names from workflow definitions.
@@ -135,11 +135,11 @@ public class FluentDslParserTests
     public async Task Parse_RecognizesStartWith()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 

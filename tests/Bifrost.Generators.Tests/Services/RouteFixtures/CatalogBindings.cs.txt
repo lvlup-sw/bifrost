@@ -1,11 +1,11 @@
 internal static class CatalogBindings
 {
-    [Strategos.Services.Routes.Binding("catalog.tenant")]
+    [Bifrost.Services.Routes.Binding("catalog.tenant")]
     public static string Tenant(int value) => value.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
-    [Strategos.Services.Routes.Binding("catalog.group")]
+    [Bifrost.Services.Routes.Binding("catalog.group")]
     public static string Group(string value) => value;
 
-    [Strategos.Services.Routes.Binding("catalog.input")]
-    public static int Input(Strategos.Services.ScheduleOccurrence occurrence) => occurrence.OccursAt.Day;
+    [Bifrost.Services.Routes.Binding("catalog.input")]
+    public static int Input(Bifrost.Services.ScheduleOccurrence occurrence) => occurrence.OccursAt.Day;
 }

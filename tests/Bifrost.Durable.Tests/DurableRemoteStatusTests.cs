@@ -14,12 +14,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -60,7 +60,7 @@ public sealed partial class WorkflowCoordinatorTests
         var lease = (await fixture.ClaimAsync(run.Tenant, work))!;
         await ExpectAsync(JobStateV1.Running, 0);
         await fixture.ExecuteEffectFixtureSqlAsync("""
-            UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second'
+            UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second'
             WHERE tenant = $1 AND work_id = $2 AND lease_id = $3
             """, run.Tenant, work, lease.LeaseId);
         await ExpectAsync(JobStateV1.Pending, 0);

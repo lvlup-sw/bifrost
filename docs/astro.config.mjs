@@ -25,7 +25,7 @@ export default defineConfig({
   },
   integrations: [
     starlight({
-      title: 'Strategos',
+      title: 'Bifrost',
       description: 'Deterministic, auditable AI agent workflows for .NET',
       logo: { src: './src/assets/logo.svg' },
       favicon: '/logo.svg',

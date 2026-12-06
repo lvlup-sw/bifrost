@@ -1,6 +1,6 @@
-using Strategos.Steps.Declarations;
+using Bifrost.Steps.Declarations;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 public sealed class DynamicStepPlanTests
 {
@@ -74,7 +74,7 @@ public sealed class DynamicStepPlanTests
         await Assert.That(() => plan.Compile("bad-scope")).Throws<InvalidOperationException>();
     }
 
-    private static IEnumerable<(int From, int To)> Edges(Strategos.Definitions.WorkflowDefinition<TestWorkflowState> workflow)
+    private static IEnumerable<(int From, int To)> Edges(Bifrost.Definitions.WorkflowDefinition<TestWorkflowState> workflow)
     {
         var indices = workflow.Steps.Select((s, i) => (s.StepId, i)).ToDictionary(item => item.StepId, item => item.i);
         return workflow.Transitions.Select(edge => (indices[edge.FromStepId], indices[edge.ToStepId]));

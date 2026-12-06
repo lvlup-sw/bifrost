@@ -5,12 +5,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Time.Testing;
 
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalFairnessTests
 {
@@ -47,8 +47,8 @@ public sealed partial class LocalFairnessTests
                 return item.Number;
             }).Build();
         var builder = Host.CreateApplicationBuilder();
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, Limits(stripes == 0 ? null : stripes), fairness: [fairness]);
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, Limits(stripes == 0 ? null : stripes), fairness: [fairness]);
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
         await host.StartAsync();
@@ -146,8 +146,8 @@ public sealed partial class LocalFairnessTests
             }).Build();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton<TimeProvider>(clock);
-        builder.Services.AddStrategosHostProfile(HostProfile.Development);
-        builder.Services.AddStrategosKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
+        builder.Services.AddBifrostHostProfile(HostProfile.Development);
+        builder.Services.AddBifrostKeyedLocalExecution(compiled, worker, new Dictionary<string, LocalPoolLimits>
         {
             [pool] = new(10, 10, 2, TimeSpan.Zero)
             {

@@ -6,7 +6,7 @@
 
 using System.Text.RegularExpressions;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Ratchet over the NON-validating generator/parser harness entry points (G-B).
@@ -54,8 +54,8 @@ public sealed class UnvalidatedEntryPointRatchetTests
     ];
 
     /// <summary>
-    /// Legacy call sites per test file (relative to <c>Strategos.Generators.Tests</c>) as of
-    /// 2026-09-07, PR #205. Total 350. Owner: Strategos test-infrastructure maintainers.
+    /// Legacy call sites per test file (relative to <c>Bifrost.Generators.Tests</c>) as of
+    /// 2026-09-07, PR #205. Total 350. Owner: Bifrost test-infrastructure maintainers.
     /// Expiry: each entry is deleted when its file reaches zero. Numbers only go down.
     /// </summary>
     private static readonly IReadOnlyDictionary<string, int> UnvalidatedCallCeilings =

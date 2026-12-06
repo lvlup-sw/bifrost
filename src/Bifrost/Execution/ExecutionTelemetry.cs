@@ -2,7 +2,7 @@ using System.Diagnostics.Metrics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal static class ExecutionTelemetry
 {

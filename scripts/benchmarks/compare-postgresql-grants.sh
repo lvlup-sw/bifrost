@@ -34,9 +34,9 @@ for round in {0..5}; do
             sql postgres "CREATE DATABASE $db"
             sql "$db" "CREATE EXTENSION pg_stat_statements"
             if (( round >= 4 )); then sql postgres "ALTER DATABASE $db SET log_min_duration_statement=0"; fi
-            export STRATEGOS_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=${port##*:};Database=$db;Username=postgres;Password=$POSTGRES_PASSWORD"
+            export BIFROST_ALLOCATION_TEST_CONN="Host=127.0.0.1;Port=${port##*:};Database=$db;Username=postgres;Password=$POSTGRES_PASSWORD"
             BIFROST_PG_CLIENTS="$clients" BIFROST_PG_ROUND="$round" BIFROST_PG_GRANT_MODE="$mode" \
-                BIFROST_PG_DISPATCH_CSV="$out/$db.csv" dotnet "$project/bin/Release/net10.0/Strategos.Durable.Tests.dll" \
+                BIFROST_PG_DISPATCH_CSV="$out/$db.csv" dotnet "$project/bin/Release/net10.0/Bifrost.Durable.Tests.dll" \
                 --treenode-filter '/*/*/PostgresDispatchBenchmark/MeasureDispatchPolicies' > "$out/$db.log"
         done
     done

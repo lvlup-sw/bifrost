@@ -1,7 +1,7 @@
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.ObjectSets;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.ObjectSets;
 
-namespace Strategos.Ontology.Tests.ObjectSets;
+namespace Bifrost.Ontology.Tests.ObjectSets;
 
 /// <summary>
 /// DR-13 (R6, #130): contract tests RESERVING the <c>RelateBatchAsync</c> surface
@@ -15,7 +15,7 @@ namespace Strategos.Ontology.Tests.ObjectSets;
 /// </summary>
 /// <remarks>
 /// The Npgsql throw-until-ingestion half lives in
-/// <c>Strategos.Ontology.Npgsql.Tests</c> (only that project references the
+/// <c>Bifrost.Ontology.Npgsql.Tests</c> (only that project references the
 /// Npgsql provider); this file pins the in-memory loop semantics.
 /// </remarks>
 public class RelateBatchContractTests

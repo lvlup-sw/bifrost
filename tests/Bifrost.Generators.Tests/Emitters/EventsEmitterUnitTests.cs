@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters;
+namespace Bifrost.Generators.Tests.Emitters;
 
 /// <summary>
 /// Unit tests for the <see cref="EventsEmitter"/> class.
@@ -362,7 +362,7 @@ public class EventsEmitterUnitTests
     // Assert
 
     /// <summary>
-    /// Verifies that Strategos.Agents.Abstractions namespace is imported for IProgressEvent.
+    /// Verifies that Bifrost.Agents.Abstractions namespace is imported for IProgressEvent.
     /// </summary>
     [Test]
     public async Task Emit_Events_ImportsProgressEventNamespace()
@@ -371,7 +371,7 @@ public class EventsEmitterUnitTests
 
         var source = EventsEmitter.Emit(model);
 
-        await Assert.That(source).Contains("using Strategos.Agents.Abstractions;");
+        await Assert.That(source).Contains("using Bifrost.Agents.Abstractions;");
     }
 
     // =============================================================================

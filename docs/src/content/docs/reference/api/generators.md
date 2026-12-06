@@ -4,7 +4,7 @@ title: "Source Generators"
 
 # Source Generators
 
-The `Strategos.Generators` package transforms property declarations into type-safe artifacts at compile time.
+The `Bifrost.Generators` package transforms property declarations into type-safe artifacts at compile time.
 
 ## Generated Artifacts Overview
 
@@ -240,11 +240,11 @@ public static class ProcessOrderWorkflowExtensions
 ### Usage
 
 ```csharp
-services.AddStrategos()
+services.AddBifrost()
     .AddProcessOrderWorkflow();
 
 // Or add all workflows in assembly
-services.AddStrategos()
+services.AddBifrost()
     .AddWorkflowsFromAssembly(typeof(ProcessOrderWorkflow).Assembly);
 ```
 
@@ -299,6 +299,6 @@ obj/
 ```
 
 ::: tip Viewing Generated Code
-In Visual Studio, expand Dependencies > Analyzers > Strategos.Generators to see generated files.
+In Visual Studio, expand Dependencies > Analyzers > Bifrost.Generators to see generated files.
 In Rider, use Navigate > Generated Code.
 :::

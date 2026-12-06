@@ -16,5 +16,5 @@
         "descriptor",
         "recordId"
     ],
-    "description": "The polyglot STRING identity of one ontology record (DR-16): a descriptor NAME\n(INV-8 — never a CLR type) paired with the projected record id. Citations and\nnearest-record monikers cross the wire as language-neutral string pairs a\nnon-.NET consumer (Exarchos, Basileus) can read without a shared type system.\nThe wire twin of the Strategos.Ontology.MCP `RecordRef` — same string pair, so\nthe two serialize to one shape."
+    "description": "The polyglot STRING identity of one ontology record (DR-16): a descriptor NAME\n(INV-8 — never a CLR type) paired with the projected record id. Citations and\nnearest-record monikers cross the wire as language-neutral string pairs a\nnon-.NET consumer (Exarchos, Basileus) can read without a shared type system.\nThe wire twin of the Bifrost.Ontology.MCP `RecordRef` — same string pair, so\nthe two serialize to one shape."
 }

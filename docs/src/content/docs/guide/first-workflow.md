@@ -4,7 +4,7 @@ title: "Your First Workflow"
 
 # Your First Workflow
 
-In this tutorial, you will build a complete order processing workflow that validates orders, processes payments, fulfills shipments, and sends confirmations. This example demonstrates the core patterns you will use in every Strategos application.
+In this tutorial, you will build a complete order processing workflow that validates orders, processes payments, fulfills shipments, and sends confirmations. This example demonstrates the core patterns you will use in every Bifrost application.
 
 ## What You Will Build
 
@@ -22,8 +22,8 @@ Each step receives the current state, performs work, and returns an updated stat
 Every workflow needs a state object that holds all data as the workflow progresses. State is immutable - steps create new state instances rather than modifying the original.
 
 ```csharp
-using Strategos.Abstractions;
-using Strategos.Attributes;
+using Bifrost.Abstractions;
+using Bifrost.Attributes;
 
 [WorkflowState]
 public record OrderState : IWorkflowState
@@ -57,8 +57,8 @@ The `[WorkflowState]` attribute triggers source generation, creating reducer log
 Put the steps in execution order in a static plan property. The generator adds the `Definition` property to the partial class.
 
 ```csharp
-using Strategos.Attributes;
-using Strategos.Steps.Declarations;
+using Bifrost.Attributes;
+using Bifrost.Steps.Declarations;
 
 [Workflow("process-order")]
 public static partial class ProcessOrderWorkflowDefinition
@@ -78,7 +78,7 @@ public static partial class ProcessOrderWorkflowDefinition
 
 ## Step 3: Implement the Steps
 
-Each step implements `Strategos.Abstractions.IWorkflowStep<TState>` and returns a `Strategos.Steps.StepResult<TState>`. The application supplies the validator, payment service, fulfillment service and notification service used here.
+Each step implements `Bifrost.Abstractions.IWorkflowStep<TState>` and returns a `Bifrost.Steps.StepResult<TState>`. The application supplies the validator, payment service, fulfillment service and notification service used here.
 
 ### ValidateOrder
 

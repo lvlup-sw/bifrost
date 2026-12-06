@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 /// <summary>
 /// Distribution-Based Score Fusion (DBSF, Qdrant 2024).
@@ -59,12 +59,12 @@ public static partial class RankFusion
     ///     that interval — preserved to match qdrant (no clamping).</description></item>
     ///   <item><description><b>Tie-break:</b> documents with equal fused scores are
     ///     ordered by <see cref="FusedResult.DocumentId"/> ordinal ascending —
-    ///     deterministic across runs (Strategos choice; qdrant uses insertion order).</description></item>
+    ///     deterministic across runs (Bifrost choice; qdrant uses insertion order).</description></item>
     ///   <item><description><b>Single-element list:</b> that element normalizes to <c>0.5</c>.
-    ///     <b>Strategos robustness extension</b> — qdrant raises <c>ZeroDivisionError</c>
+    ///     <b>Bifrost robustness extension</b> — qdrant raises <c>ZeroDivisionError</c>
     ///     here (variance divides by <c>N-1 = 0</c>).</description></item>
     ///   <item><description><b>Zero-variance list</b> (σ &lt; <c>1e-9</c>): every element
-    ///     normalizes to <c>0.5</c>. <b>Strategos robustness extension</b> — qdrant raises
+    ///     normalizes to <c>0.5</c>. <b>Bifrost robustness extension</b> — qdrant raises
     ///     <c>ZeroDivisionError</c> here (rescale divides by <c>high - low = 0</c>).</description></item>
     /// </list>
     /// </remarks>

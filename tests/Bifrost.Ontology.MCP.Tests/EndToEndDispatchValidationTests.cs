@@ -1,13 +1,13 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Strategos.Ontology;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 // --- Fixture domain types ---
 
@@ -112,7 +112,7 @@ file static class E2EFixture
         return graphBuilder.Build();
     }
 
-    // OntologyQueryService is internal to Strategos.Ontology. Route through the
+    // OntologyQueryService is internal to Bifrost.Ontology. Route through the
     // public DI surface (AddOntology) to obtain the real implementation without
     // requiring an InternalsVisibleTo grant. The hash is content-addressed so
     // the IOntologyQuery's internal graph Version matches _graph.Version.

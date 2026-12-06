@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.LoopDetection;
+using Bifrost.Orchestration.LoopDetection;
 
-namespace Strategos.Events;
+namespace Bifrost.Events;
 
 /// <summary>
 /// Event raised when the loop detector identifies repetitive behavior.

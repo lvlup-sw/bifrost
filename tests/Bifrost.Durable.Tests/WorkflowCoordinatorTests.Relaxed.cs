@@ -1,9 +1,9 @@
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -33,7 +33,7 @@ public sealed partial class WorkflowCoordinatorTests
         await using var read = new NpgsqlCommand("""
             SELECT relaxed_version, relaxed_sizing_input, relaxed_explicit, relaxed_stripes,
                 last_workflow_tenant, last_workflow_position
-            FROM strategos_allocation.pool WHERE pool = $1
+            FROM bifrost_allocation.pool WHERE pool = $1
             """, connection);
         read.Parameters.AddWithValue(visit.Route.Pool);
         await using (var row = await read.ExecuteReaderAsync())

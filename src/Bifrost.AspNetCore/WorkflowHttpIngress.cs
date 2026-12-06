@@ -7,8 +7,8 @@ using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 namespace Bifrost.AspNetCore;
 
@@ -63,12 +63,12 @@ public static class WorkflowHttpIngress
         var principal = new RemoteJobPrincipal(caller.TenantId, caller.ActorId);
         var resource = new WorkflowHttpStartResource(principal, run);
         var authorization = await services.GetRequiredService<IAuthorizationService>()
-            .AuthorizeAsync(authenticated, resource, policy).ConfigureAwait(false);
+            .AuthorizeAsync(authenticated, resource, policy);
         if (!authorization.Succeeded)
         {
             throw new UnauthorizedAccessException("The principal is outside the workflow start policy.");
         }
 
-        return await start(principal, run, initialState, inputs, context.RequestAborted).ConfigureAwait(false);
+        return await start(principal, run, initialState, inputs, context.RequestAborted);
     }
 }

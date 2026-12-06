@@ -1,11 +1,11 @@
 using System.Text.Json.Serialization;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Per-response metadata threaded through every ontology MCP tool result.
 /// Consumers use <see cref="OntologyVersion"/> to invalidate schema caches when
-/// the ontology graph mutates (Strategos 2.6.0 hybrid retrieval cache;
+/// the ontology graph mutates (Bifrost 2.6.0 hybrid retrieval cache;
 /// Exarchos client-side schema cache).
 /// </summary>
 /// <param name="OntologyVersion">

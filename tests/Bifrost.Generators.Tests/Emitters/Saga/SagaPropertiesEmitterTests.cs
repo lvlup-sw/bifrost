@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Unit tests for the <see cref="SagaPropertiesEmitter"/> class.
@@ -109,8 +109,8 @@ public class SagaPropertiesEmitterTests
     //
     // Assert
     // Fully qualified [JasperFx.Identity] (the Marten document-identity
-    // attribute) to avoid a CS0616 collision with the Strategos.Identity
-    // namespace in consumers that reference Strategos.Identity.Abstractions.
+    // attribute) to avoid a CS0616 collision with the Bifrost.Identity
+    // namespace in consumers that reference Bifrost.Identity.Abstractions.
 
     /// <summary>
     /// Verifies that WorkflowId has Identity attribute.

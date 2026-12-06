@@ -4,7 +4,7 @@ title: "Infrastructure Types"
 
 # Infrastructure Types
 
-The `Strategos.Infrastructure` package provides production-ready implementations of core abstractions.
+The `Bifrost.Infrastructure` package provides production-ready implementations of core abstractions.
 
 ## Thompson Sampling
 
@@ -280,7 +280,7 @@ Current budget state returned from checks.
 Complete infrastructure setup:
 
 ```csharp
-services.AddStrategos()
+services.AddBifrost()
     .AddThompsonSampling(options => options
         .WithPrior(alpha: 2, beta: 2)
         .WithBeliefStore<InMemoryBeliefStore>())

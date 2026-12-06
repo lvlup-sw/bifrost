@@ -4,7 +4,7 @@ using System.Net.Http.Headers;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.Client;
 
@@ -43,8 +43,7 @@ public sealed class BifrostEffectFreeRerunClient
             Content = new ByteArrayContent(RerunLineageHttpProtocol.Write(request)),
         };
         message.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         var status = response.StatusCode switch
         {
             HttpStatusCode.NotFound => RemoteJobEffectFreeRerunStatus.NotFound,
@@ -66,8 +65,8 @@ public sealed class BifrostEffectFreeRerunClient
             throw new HttpRequestException("The server did not return the expected replacement receipt.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
-        var receipt = RerunLineageHttpProtocol.ReadReceipt(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
+        var receipt = RerunLineageHttpProtocol.ReadReceipt(await response.Content.ReadAsByteArrayAsync(cancellationToken));
         if (!RerunLineageHttpProtocol.Matches(job, parentWorkId, decisionId, request.ExpectedRevision, receipt))
         {
             throw new HttpRequestException("The server returned a replacement receipt for a different or invalid decision.");

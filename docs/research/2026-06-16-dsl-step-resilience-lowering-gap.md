@@ -3,14 +3,14 @@
 - **Date:** 2026-06-16
 - **Workflow:** `dsl-resilience-lowering-spike` (discovery; deliverable = document, no code)
 - **Trigger:** during DR-17 (#134) implementation, the implementer found that fork-path `Then(configure)` could not lower `WithRetry`/`WithTimeout`/`Compensate` because nothing lowers them for *any* step kind — only the declarative export carries them.
-- **Method:** two independent read-only code-archaeology passes over `src/Bifrost` + `src/Bifrost.Generators` + `src/Strategos.Contracts*` + `**/*Tests*` — one mapping the capability×context lowering matrix, one checking runtime/export/test reality. Both converged.
+- **Method:** two independent read-only code-archaeology passes over `src/Bifrost` + `src/Bifrost.Generators` + `src/Bifrost.Contracts*` + `**/*Tests*` — one mapping the capability×context lowering matrix, one checking runtime/export/test reality. Both converged.
 - **Status:** **CONFIRMED, very high confidence.** A shipped, documented DSL feature (step-level resilience) is non-functional. Findings below scope the follow-up epic.
 
 ---
 
 ## 1. BLUF
 
-The Strategos workflow DSL exposes `IStepConfiguration` capabilities — `WithRetry`, `WithTimeout`, `Compensate<T>`, `RequireConfidence`, `OnLowConfidence` — and documents them as runtime behavior. **None of them lower into the emitted Wolverine+Marten saga, for any step kind.** They are parsed only far enough to reach the declarative export wire contract, then dropped before code generation. The `OnFailure`/compensation path is inert for the same root reason: the saga generates a failure-handler trigger command that is **never published at runtime**. The entire test suite is shape-only, so it passes while the feature does nothing. The XML docs and design docs advertise these as working.
+The Bifrost workflow DSL exposes `IStepConfiguration` capabilities — `WithRetry`, `WithTimeout`, `Compensate<T>`, `RequireConfidence`, `OnLowConfidence` — and documents them as runtime behavior. **None of them lower into the emitted Wolverine+Marten saga, for any step kind.** They are parsed only far enough to reach the declarative export wire contract, then dropped before code generation. The `OnFailure`/compensation path is inert for the same root reason: the saga generates a failure-handler trigger command that is **never published at runtime**. The entire test suite is shape-only, so it passes while the feature does nothing. The XML docs and design docs advertise these as working.
 
 **Only `ValidateState` (validation guard) lowers to the saga.** *(Correction, verified 2026-06-16 during the #134 fold-in: `WithContext`'s emitter `ContextAssemblerEmitter` exists with unit tests but is **never invoked** by `WorkflowIncrementalGenerator` — only test call sites — so RAG context does **not** lower in production either; it joins the declared-not-enforced set. The two tracer passes saw the emitter exists but did not verify it is wired into the generation pipeline.)* Approval timeouts (`AwaitApproval(...).OnTimeout(...)`) lower too, but that is a *separate* feature, not step `WithTimeout`.
 
@@ -50,7 +50,7 @@ The config is **EXPORT-ONLY** (not lost everywhere) because the runtime builder 
 ## 4. Runtime reality — inert beyond export
 
 - **No retry/timeout wrapping in the emitted saga.** `StepStartHandlerEmitter.cs:78-86` wraps only a validation guard; otherwise a bare handler (`EmitStandardHandler:144`) transitions phase + dispatches the worker. No retry loop, no timeout.
-- **The worker re-throws to a handler that doesn't exist.** `WorkerHandlerEmitter.cs:249-250` catches and re-throws with the comment *"let Wolverine handle retry/dead-letter"* — but a solution-wide grep for `OnException`/`RetryWithCooldown`/`ScheduleRetry`/`MaximumAttempts`/`.Policies`/`Polly`/`WolverineOptions` across `Strategos.Infrastructure`, `Strategos.Agents`, `Bifrost/Configuration` returns **zero** retry config. No per-step and no global message retry, anywhere.
+- **The worker re-throws to a handler that doesn't exist.** `WorkerHandlerEmitter.cs:249-250` catches and re-throws with the comment *"let Wolverine handle retry/dead-letter"* — but a solution-wide grep for `OnException`/`RetryWithCooldown`/`ScheduleRetry`/`MaximumAttempts`/`.Policies`/`Polly`/`WolverineOptions` across `Bifrost.Infrastructure`, `Bifrost.Agents`, `Bifrost/Configuration` returns **zero** retry config. No per-step and no global message retry, anywhere.
 - **Compensation / `OnFailure` is also inert.** The saga generates `Trigger{Name}FailureHandlerCommand` + handler (`SagaFailureHandlerComponentEmitter.cs:75-102`), but a grep for `new Trigger…`/`PublishAsync`/`SendAsync`/`InvokeAsync` referencing it (outside the generator that defines it) finds nothing — **it is never published**. The worker catch only re-throws.
 - **Confidence is telemetry, not a gate.** `WorkerHandlerEmitter.cs:218,231` set `step.confidence` as a span tag + write it to the completed event; nothing compares against `ConfidenceThreshold` or dispatches the `OnLowConfidence` path.
 

@@ -7,7 +7,7 @@
 using System.Collections.Immutable;
 using System.Reflection;
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Compiles one assembly and references it from another, so a test can observe what the
@@ -101,7 +101,7 @@ public static class TwoAssemblyHarness
     /// </param>
     /// <param name="source">The producer's C# source.</param>
     /// <param name="runGenerators">
-    /// Whether to run the Strategos generators over the producer. Pass <see langword="false"/> to
+    /// Whether to run the Bifrost generators over the producer. Pass <see langword="false"/> to
     /// model a producer built WITHOUT the emitter — the "missing manifest" case, which must fail
     /// closed on the consumer rather than silently degrade.
     /// </param>
@@ -190,7 +190,7 @@ public static class TwoAssemblyHarness
 
     /// <summary>
     /// Compiles <paramref name="source"/> against <paramref name="producers"/> and runs the
-    /// Strategos generators over it.
+    /// Bifrost generators over it.
     /// </summary>
     /// <param name="source">The consumer's C# source.</param>
     /// <param name="producers">The producer assemblies the consumer references.</param>

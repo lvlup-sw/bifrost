@@ -1,9 +1,9 @@
 using System;
 using System.Collections.Generic;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Tests.Integration;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Tests.Integration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 /// <summary>
 /// DR-9 (t13): the in-memory ORACLE side of the cross-provider parity test. A

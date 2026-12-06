@@ -1,4 +1,4 @@
-namespace Strategos.Definitions;
+namespace Bifrost.Definitions;
 
 /// <summary>Assembles the top-level graph from step and path definitions in declaration order.</summary>
 internal sealed class TypedWorkflowGraph<TState>(string name) where TState : class, IWorkflowState

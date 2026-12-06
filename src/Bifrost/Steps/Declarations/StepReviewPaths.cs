@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Steps.Declarations;
+namespace Bifrost.Steps.Declarations;
 
 /// <summary>A standalone approval rejection path with its configured step occurrences and completion flag.</summary>
 public sealed class StepRejectionPath<TState> where TState : class, IWorkflowState

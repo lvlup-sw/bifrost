@@ -1,4 +1,4 @@
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 internal static partial class StepAnalysisGrammar
 {
@@ -9,10 +9,10 @@ internal static partial class StepAnalysisGrammar
         {
             using System;
             using System.Linq.Expressions;
-            using Strategos.Abstractions;
-            using Strategos.Definitions;
-            using Strategos.Steps;
-            using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+            using Bifrost.Abstractions;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
+            using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
             file static class Workflow<TState> where TState : class, IWorkflowState
             {

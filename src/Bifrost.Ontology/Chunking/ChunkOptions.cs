@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Options controlling how text is split into chunks.

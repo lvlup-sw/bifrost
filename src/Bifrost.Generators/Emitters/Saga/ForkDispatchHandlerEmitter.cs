@@ -6,12 +6,12 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Emitters;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits handler methods for dispatching parallel fork paths in a Wolverine saga.
@@ -166,7 +166,7 @@ internal sealed class ForkDispatchHandlerEmitter
         sb.AppendLine("        // Initialize all path statuses to InProgress");
         foreach (var path in fork.Paths)
         {
-            sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.InProgress;");
+            sb.AppendLine($"        Fork_{sanitizedId}_Path{path.PathIndex}Status = Bifrost.Definitions.ForkPathStatus.InProgress;");
             if (fork.HasConfidenceGate && !CompensationTopology.UsesDerivedRuntime(model))
             {
                 sb.AppendLine($"        {fork.PathPropertyPrefix(path.PathIndex)}ExecutionId = Guid.Empty;");

@@ -3,7 +3,7 @@ using System.Net;
 using Bifrost.Contracts;
 using Bifrost.Transport;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.Client;
 
@@ -25,8 +25,7 @@ public sealed class BifrostWorkRerunLineageClient
         _ = WireJson.Serialize(job);
 
         using var request = new HttpRequestMessage(HttpMethod.Get, JobHttpProtocol.Prefix.TrimStart('/') + JobHttpProtocol.WorkRerunLineagePath(job, workId));
-        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken)
-            .ConfigureAwait(false);
+        using var response = await this.httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return null;
@@ -39,8 +38,8 @@ public sealed class BifrostWorkRerunLineageClient
             throw new HttpRequestException("The server did not return the expected work lineage.");
         }
 
-        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken).ConfigureAwait(false);
-        var lineage = RerunLineageHttpProtocol.ReadLineage(await response.Content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false));
+        await response.Content.LoadIntoBufferAsync(MaxResponseBytes, cancellationToken);
+        var lineage = RerunLineageHttpProtocol.ReadLineage(await response.Content.ReadAsByteArrayAsync(cancellationToken));
         return RerunLineageHttpProtocol.Matches(job, workId, lineage)
             ? lineage
             : throw new HttpRequestException("The server returned lineage for a different or invalid admission.");

@@ -4,12 +4,12 @@ using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Tests.TestInfrastructure;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Tests.TestInfrastructure;
 
-namespace Strategos.Ontology.Tests.Diagnostics;
+namespace Bifrost.Ontology.Tests.Diagnostics;
 
 /// <summary>
 /// DR-7 (Task 24): AONT202 is a warning-severity graph-freeze
@@ -90,7 +90,7 @@ public class AONT202Tests
 
         var aont202 = graph.NonFatalDiagnostics.FirstOrDefault(d => d.Id == "AONT202");
         await Assert.That(aont202).IsNotNull();
-        await Assert.That(aont202!.Severity).IsEqualTo(Strategos.Ontology.Diagnostics.OntologyDiagnosticSeverity.Warning);
+        await Assert.That(aont202!.Severity).IsEqualTo(Bifrost.Ontology.Diagnostics.OntologyDiagnosticSeverity.Warning);
         await Assert.That(aont202.PropertyName).IsEqualTo("Symbol");
         await Assert.That(aont202.DomainName).IsEqualTo("Trading");
         await Assert.That(aont202.TypeName).IsEqualTo("Position");

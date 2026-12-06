@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Infrastructure.Selection;
-using Strategos.Selection;
+using Bifrost.Abstractions;
+using Bifrost.Infrastructure.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Infrastructure.Tests.Selection;
+namespace Bifrost.Infrastructure.Tests.Selection;
 
 /// <summary>
 /// Unit tests for <see cref="DefaultBeliefPriorFactory"/> covering prior creation

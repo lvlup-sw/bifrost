@@ -7,7 +7,7 @@
 using System.IO;
 using System.Text.RegularExpressions;
 
-namespace Strategos.Generators.Tests.Docs;
+namespace Bifrost.Generators.Tests.Docs;
 
 /// <summary>
 /// Release gate for behaviour changes accumulated inside the unreleased window.

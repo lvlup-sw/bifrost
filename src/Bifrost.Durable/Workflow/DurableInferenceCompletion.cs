@@ -7,16 +7,16 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 using Marten;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>The supervisor's original authenticated execution claim and pinned result reader.</summary>
 public sealed record WorkerInferenceAdmission(
@@ -55,7 +55,7 @@ public sealed class DurableInferenceCompletion(
         }
 
         var committed = await writer.CompleteInferenceAsync(
-            new InferenceCompletion(admission, candidate, activations, authority), cancellationToken).ConfigureAwait(false);
+            new InferenceCompletion(admission, candidate, activations, authority), cancellationToken);
         return committed.Status switch
         {
             OutcomeStatus.Applied => WorkerInferenceCommitStatus.Committed,
@@ -82,18 +82,18 @@ public sealed class DurableInferenceCompletion(
 public static class DurableInferenceRegistration
 {
     /// <summary>Registers isolated inference with the durable ingress actor and the runner's versioned artifact store.</summary>
-    public static IServiceCollection AddStrategosIsolatedInference<TStore>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostIsolatedInference<TStore>(this IServiceCollection services)
         where TStore : class, IIsolatedInferenceArtifactStore
     {
         ArgumentNullException.ThrowIfNull(services);
         services.TryAddScoped<IIsolatedInferenceArtifactStore, TStore>();
-        return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
+        return services.AddBifrostDurableInference<PersistedInferenceAuthority>();
     }
 
     /// <summary>Registers isolated inference using the worker's authorized artifact namespace and exact-version reader.</summary>
     /// <remarks>Use provider credentials scoped to the worker result namespace. Protected operation separately
     /// registers and verifies independent retention before accepting the result.</remarks>
-    public static IServiceCollection AddStrategosIsolatedInference(this IServiceCollection services,
+    public static IServiceCollection AddBifrostIsolatedInference(this IServiceCollection services,
         IWorkerRecoveryArtifactSource source, IRecoveryArtifactReader reader)
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -105,11 +105,11 @@ public static class DurableInferenceRegistration
         }
 
         services.AddSingleton<IIsolatedInferenceArtifactStore>(new VersionedInferenceArtifactStore(source, reader));
-        return services.AddStrategosDurableInference<PersistedInferenceAuthority>();
+        return services.AddBifrostDurableInference<PersistedInferenceAuthority>();
     }
 
     /// <summary>Registers the normal leased outcome adapter and the local admission-actor resolver.</summary>
-    public static IServiceCollection AddStrategosDurableInference<TAuthority>(this IServiceCollection services)
+    public static IServiceCollection AddBifrostDurableInference<TAuthority>(this IServiceCollection services)
         where TAuthority : class, IDurableInferenceAuthority
     {
         ArgumentNullException.ThrowIfNull(services);
@@ -137,7 +137,7 @@ internal sealed record InferenceCompletion(
             this.Candidate.Job != new CompiledJobIdentity(activation.Manifest.Service, intent.Job.Name, intent.Job.Version) ||
             !Fits(this.Candidate.Actor, 256) ||
             !this.MatchesPinnedSettings(activation.Manifest.EffectiveSettings, intent, out var retrieval) ||
-            await this.Authority.FindAdmittedActorAsync(context, intent, this.Admission.WorkId, cancellationToken).ConfigureAwait(false)
+            await this.Authority.FindAdmittedActorAsync(context, intent, this.Admission.WorkId, cancellationToken)
                 != this.Candidate.Actor)
         {
             return null;
@@ -224,13 +224,13 @@ internal sealed class PersistedInferenceAuthority : IDurableInferenceAuthority
         WorkflowTransactionContext context, DispatchIntent intent, Guid workId, CancellationToken cancellationToken)
     {
         var stored = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(intent.Run), cancellationToken).ConfigureAwait(false);
+            WorkflowRunDocument.Key(intent.Run), cancellationToken);
         if (stored?.Run == intent.Run)
         {
             return stored.IngressActor;
         }
 
-        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken).ConfigureAwait(false);
+        var visit = await context.Documents.LoadAsync<WorkflowVisitDocument>(intent.InvocationId, cancellationToken);
         return visit?.Visit.Intent.Run == intent.Run && visit.Visit.WorkId == workId ? visit.Origin?.Actor : null;
     }
 }

@@ -12,12 +12,12 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -29,7 +29,7 @@ public sealed partial class WorkflowCoordinatorTests
         var operatorAccess = new FixtureAuditAccess();
         var compiled = Compile();
         await using var fixture = await Fixture.StartAsync(service: compiled, remoteAccess: operatorAccess,
-            configureProducer: services => services.AddStrategosDurableWorkHistory(),
+            configureProducer: services => services.AddBifrostDurableWorkHistory(),
             allocationLimits: new AllocationLimits(4, 4) { ReceiptRetention = TimeSpan.FromMicroseconds(1) });
 
         var builder = WebApplication.CreateSlimBuilder();
@@ -40,7 +40,7 @@ public sealed partial class WorkflowCoordinatorTests
         builder.Services.AddSingleton(fixture.Remote.GetType(), fixture.Remote);
         builder.Services.AddSingleton(fixture.WorkHistory);
         builder.Services.AddSingleton<IRemoteWorkflowActionAuditAccess>(operatorAccess);
-        builder.Services.AddStrategosDurableWorkActionAudit<FixtureAuditAccess>();
+        builder.Services.AddBifrostDurableWorkActionAudit<FixtureAuditAccess>();
         builder.Services.AddBifrostJobHttp().UseBifrostRemoteJobAdmission()
             .AddBifrostHttpJob(compiled.Dispatcher, compiled.Dispatcher.Jobs.Single().Key,
                 FixtureFairnessJson.Default.Int32, (_, _) => true);

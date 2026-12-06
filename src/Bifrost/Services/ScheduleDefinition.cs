@@ -6,10 +6,10 @@
 
 using System.Text.Json.Serialization;
 
-#if STRATEGOS_ANALYZER
-namespace Strategos.Generators.ServiceModel;
+#if BIFROST_ANALYZER
+namespace Bifrost.Generators.ServiceModel;
 #else
-namespace Strategos.Services;
+namespace Bifrost.Services;
 #endif
 
 /// <summary>Schedules typed work with a stable generation and explicit missed-fire disposition.</summary>

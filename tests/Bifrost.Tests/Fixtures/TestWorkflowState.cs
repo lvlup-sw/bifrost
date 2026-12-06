@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Tests.Fixtures;
+namespace Bifrost.Tests.Fixtures;
 
 /// <summary>
 /// Processing mode discriminator for branch testing.

@@ -4,11 +4,11 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Builders;
+using Bifrost.Builders;
 
-using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// API-shape / required-parameter tests for the <c>AllowDiagnosticFork</c> staged

@@ -6,7 +6,7 @@
 
 using System.ComponentModel.DataAnnotations;
 
-namespace Strategos.Infrastructure.Configuration;
+namespace Bifrost.Infrastructure.Configuration;
 
 /// <summary>
 /// Configuration options for <see cref="ArtifactStores.FileSystemArtifactStore"/>.

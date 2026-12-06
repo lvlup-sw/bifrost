@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads exact supervisor history for an authorized retained work receipt.</summary>
 public interface IRemoteJobWorkerLaunchHistory

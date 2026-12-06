@@ -2,10 +2,10 @@ using System.Text.Json;
 using Bifrost.Contracts;
 using Npgsql;
 using NpgsqlTypes;
-using Strategos.Execution.Scheduling;
-using Strategos.Services.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Durable.Workflow.Scheduling;
+namespace Bifrost.Durable.Workflow.Scheduling;
 
 public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleDiscovery
 {
@@ -15,8 +15,8 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
     {
         ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, afterKey, limit);
         if (name is not null) ScheduleDeliveryRules.ValidateSchedulePage(service, tenant, name, 1);
-        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        return await this.DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken).ConfigureAwait(false);
+        await using var connection = await this.dataSource.OpenConnectionAsync(cancellationToken);
+        return await this.DiscoverCoreAsync(connection, null, service, tenant, name, afterKey, limit, cancellationToken);
     }
 
     // One statement snapshots both registration and checkpoints, including receipts moved to the archive.
@@ -25,7 +25,7 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
     {
         await using var query = new NpgsqlCommand("""
             WITH page AS MATERIALIZED (
-                SELECT * FROM strategos_schedule.schedule
+                SELECT * FROM bifrost_schedule.schedule
                 WHERE service = $1 AND tenant = $2 AND ($3 IS NULL OR schedule_key = $3)
                   AND ($4 IS NULL OR schedule_key COLLATE "C" > $4)
                   AND COALESCE((body->>'Lifecycle')::integer, 0) <> $5
@@ -36,7 +36,7 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
                 WITH fires AS MATERIALIZED (
                     SELECT COALESCE(((CASE WHEN o.archived THEN a.body ELSE o.body END)->>'JitteredDueAt')::timestamptz, o.nominal_at) AS due,
                            o.disposition, o.is_manual
-                    FROM strategos_schedule.occurrence o LEFT JOIN strategos_schedule.archived_occurrence a ON a.id = o.id
+                    FROM bifrost_schedule.occurrence o LEFT JOIN bifrost_schedule.archived_occurrence a ON a.id = o.id
                     WHERE o.service = p.service AND o.tenant = p.tenant AND o.schedule_key = p.schedule_key AND o.generation = p.generation
                 ), bounds AS (
                     SELECT min(due) FILTER (WHERE disposition <> 1) AS blocked,
@@ -52,9 +52,9 @@ public sealed partial class PostgresWorkflowScheduleJournal : IWorkflowScheduleD
         query.Parameters.AddWithValue(NpgsqlDbType.Text, (object?)afterKey ?? DBNull.Value);
         query.Parameters.AddWithValue((int)ScheduleLifecycle.Removed);
         query.Parameters.AddWithValue(limit);
-        await using var row = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await using var row = await query.ExecuteReaderAsync(cancellationToken);
         var results = new List<ScheduleDescriptorV1>();
-        while (await row.ReadAsync(cancellationToken).ConfigureAwait(false))
+        while (await row.ReadAsync(cancellationToken))
         {
             var state = JsonSerializer.Deserialize(row.GetString(0), ScheduleJsonContext.Default.WorkflowScheduleState)!;
             results.Add(WorkflowScheduleDescriptor.Create(state, ReadOptionalUtc(row, 1), ReadOptionalUtc(row, 2), cadences));

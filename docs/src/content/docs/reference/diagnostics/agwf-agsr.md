@@ -4,7 +4,7 @@ sidebar:
   order: 5
 ---
 
-The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Strategos workflow source generator at compile time. They catch workflow definition errors before runtime — empty names, missing entry points, fork/join mismatches, invalid reducer attribute targets, and unsound ontology-to-workflow bindings. The AONT-prefixed diagnostics on the sibling pages cover the ontology layer; this page covers the workflow analyzer.
+The AGWF (workflow) and AGSR (state reducer) diagnostics are emitted by the Bifrost workflow source generator at compile time. They catch workflow definition errors before runtime — empty names, missing entry points, fork/join mismatches, invalid reducer attribute targets, and unsound ontology-to-workflow bindings. The AONT-prefixed diagnostics on the sibling pages cover the ontology layer; this page covers the workflow analyzer.
 
 ## Diagnostic Namespaces
 
@@ -61,7 +61,7 @@ proof results:
 | `AGWF044` | A configured inverse is legacy, dynamic, missing, ambiguous, opaque, or not semantically equivalent to the inverse derived from its forward action. | Use `.Compensate<T>(new WorkflowActionReference(...))` and give the inverse the same subject, frame, and semantic authority, the forward effective guarantee as its requirement, and the forward hard requirement as its effective guarantee. |
 | `AGWF045` | A workflow or bound action claims rollback, but a rollback-reachable non-empty-frame leaf has no proved inverse, the typed compensation program lacks one shared closed subject/binding boundary, or the workflow uses event-sourced persistence whose consumer-defined replay fold cannot be proved. | Make every state-changing leaf in the reported scope compensable. Do not mix legacy, dynamic, and typed declarations into a derived program. Typed derived compensation requires saga-document persistence in 3.0. A contract declared in a referenced assembly is read from that assembly's exported proof catalog, so it is visible here; a contract the exporter refused (`AGWF046`) is not. `AllowDiagnosticFork` is not represented in the closed proof, so remove it from a workflow that also declares typed or dynamic compensation. |
 | `AGWF046` | This assembly declares a workflow binding whose action contract cannot be projected into the portable `ProofCatalogV1` form — it carries an opaque term, or a link or relation atom whose declared read set the wire shape cannot carry. | Move the action to the closed predicate vocabulary, or keep the binding in the compilation that lowers its workflow. The diagnostic names the action and the reason. |
-| `AGWF047` | A referenced assembly's proof catalog declares an unknown `schemaVersion`, is malformed, carries an unknown predicate / literal / operator / scalar discriminator or an authority its own lattice does not define, or its `contentHash` does not match its bytes. | Rebuild the referencing project against a Strategos version that understands the catalog, or against a producer built by one this version emits. An unreadable catalog is refused, never skipped. |
+| `AGWF047` | A referenced assembly's proof catalog declares an unknown `schemaVersion`, is malformed, carries an unknown predicate / literal / operator / scalar discriminator or an authority its own lattice does not define, or its `contentHash` does not match its bytes. | Rebuild the referencing project against a Bifrost version that understands the catalog, or against a producer built by one this version emits. An unreadable catalog is refused, never skipped. |
 | `AGWF048` | One ordinal action identity is declared by two catalogs, or by a catalog and this compilation. | Give the action exactly one declaring assembly. There is no tie-break by design: preferring either side would make the proved contract depend on reference order. |
 
 ### Across an assembly boundary
@@ -76,7 +76,7 @@ exports nothing is refused with `AONT222`.
 Deferral is per action, not per assembly, and it has a limit: a library cannot know
 whether some consumer will supply the workflow, so a binding nothing ever declares is
 never proved by anyone. A leaf application says it is the last compilation with
-`<StrategosProofRequireLocalBindings>true</StrategosProofRequireLocalBindings>`, and a
+`<BifrostProofRequireLocalBindings>true</BifrostProofRequireLocalBindings>`, and a
 deferral there is an error. See
 [cross-assembly binding proof](https://github.com/lvlup-sw/bifrost/blob/main/docs/architecture/cross-assembly-proof.md)
 for the manifest, its refusals, and adoption.

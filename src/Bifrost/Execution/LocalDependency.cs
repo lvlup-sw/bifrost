@@ -1,4 +1,4 @@
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>One dispatcher owns a permit budget shared by its participating pools.</summary>
 internal sealed class LocalDependency(int capacity)

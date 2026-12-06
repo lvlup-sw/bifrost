@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Orchestration.Budget;
+using Bifrost.Orchestration.Budget;
 
-namespace Strategos.Infrastructure.Tests.Budget;
+namespace Bifrost.Infrastructure.Tests.Budget;
 
 /// <summary>
 /// Unit tests for <see cref="WorkflowBudget"/> verifying budget management

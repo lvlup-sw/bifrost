@@ -1,11 +1,11 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>One typed admission and named occurrence projection for a local schedule.</summary>
 public sealed class LocalScheduleBinding
@@ -141,13 +141,13 @@ public sealed class LocalScheduleDelivery(
         bool more;
         do
         {
-            while (await this.RunDueAsync(64, null, cancellationToken).ConfigureAwait(false))
+            while (await this.RunDueAsync(64, null, cancellationToken))
             {
                 cancellationToken.ThrowIfCancellationRequested();
             }
 
-            await dispatcher.WaitForIdleAsync(cancellationToken).ConfigureAwait(false);
-            more = await this.RunDueAsync(64, null, cancellationToken).ConfigureAwait(false);
+            await dispatcher.WaitForIdleAsync(cancellationToken);
+            more = await this.RunDueAsync(64, null, cancellationToken);
         }
         while (more);
     }
@@ -161,10 +161,10 @@ public sealed class LocalScheduleDelivery(
 
     private async Task<bool> RunDueAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
-        await this.pass.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await this.pass.WaitAsync(cancellationToken);
         try
         {
-            return await this.RunPassAsync(limit, health, cancellationToken).ConfigureAwait(false);
+            return await this.RunPassAsync(limit, health, cancellationToken);
         }
         finally
         {
@@ -175,15 +175,13 @@ public sealed class LocalScheduleDelivery(
     private async Task<bool> RunPassAsync(int limit, LocalScheduleHealth? health, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
-        await this.runner.WakeDueAsync(bindings.Service, limit, cancellationToken).ConfigureAwait(false);
+        await this.runner.WakeDueAsync(bindings.Service, limit, cancellationToken);
         for (int index = 0; index < limit; index++)
         {
-            var claim = await journal.ClaimAsync(bindings.Service, this.clock.GetUtcNow(), TimeSpan.FromSeconds(30), cancellationToken)
-                .ConfigureAwait(false);
+            var claim = await journal.ClaimAsync(bindings.Service, this.clock.GetUtcNow(), TimeSpan.FromSeconds(30), cancellationToken);
             if (claim is null)
             {
-                return index > 0 || (await journal.ReadDueAsync(bindings.Service, this.clock.GetUtcNow(), 1, cancellationToken)
-                    .ConfigureAwait(false)).Count > 0;
+                return index > 0 || (await journal.ReadDueAsync(bindings.Service, this.clock.GetUtcNow(), 1, cancellationToken)).Count > 0;
             }
 
             try
@@ -191,8 +189,7 @@ public sealed class LocalScheduleDelivery(
                 var binding = bindings.Resolve(claim.Occurrence);
                 if (binding is null)
                 {
-                    if (await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken)
-                        .ConfigureAwait(false))
+                    if (await journal.SettleAsync(claim, ScheduleSettlement.Reconcile, this.clock.GetUtcNow(), cancellationToken: cancellationToken))
                     {
                         health?.RecordOffer(success: false);
                     }

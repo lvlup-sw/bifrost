@@ -1,16 +1,16 @@
 using System.Text.Json.Serialization.Metadata;
 using Marten;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Wolverine;
 using Wolverine.Configuration;
 using Wolverine.Postgresql;
 using Wolverine.Runtime;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 /// <summary>Compares the native production registrations with the property-authored host for each deployment role.</summary>
 internal static class AssuranceHostParity
@@ -30,8 +30,8 @@ internal static class AssuranceHostParity
     {
         foreach (var role in new[] { AssuranceRole.Coordinator, AssuranceRole.Dispatcher, AssuranceRole.Publisher })
         {
-            var baseline = await ObserveAsync(role, ConfigureNative).ConfigureAwait(false);
-            var declared = await ObserveAsync(role, AssuranceHostDefinition.Apply).ConfigureAwait(false);
+            var baseline = await ObserveAsync(role, ConfigureNative);
+            var declared = await ObserveAsync(role, AssuranceHostDefinition.Apply);
             if (baseline.Schema != declared.Schema || !declared.Schema.Contains("mt_doc_assurancecaseupdate", StringComparison.Ordinal) ||
                 !declared.Schema.Contains("mt_doc_patchpublicationintent", StringComparison.Ordinal))
             {
@@ -47,7 +47,7 @@ internal static class AssuranceHostParity
         async Task<(string Schema, string[] Routes)> ObserveAsync(AssuranceRole role, Action<WolverineOptions, string, AssuranceRole> configure)
         {
             await using var host = await AssuranceHost.StartAsync(database, service, role, new(), 1, runner, evidence, limits,
-                cancellationToken: ct, configureHost: configure).ConfigureAwait(false);
+                cancellationToken: ct, configureHost: configure);
             return (host.Services.GetRequiredService<IDocumentStore>().Storage.ToDatabaseScript(), Routes(host, role).ToArray());
         }
     }
@@ -85,7 +85,7 @@ internal static class AssuranceHostParity
 
     private static void ConfigureNative(WolverineOptions options, string database, AssuranceRole role)
     {
-        options.UseStrategosWorkflowPostgresql(database, "assurance_docs", "assurance_messages", "assurance_queue", store =>
+        options.UseBifrostWorkflowPostgresql(database, "assurance_docs", "assurance_messages", "assurance_queue", store =>
         {
             DurableWorkflowDocuments.Configure(store);
             store.Schema.For<AssuranceCaseUpdate>();

@@ -1,7 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 internal sealed class RecoveryControllerObserver
 {
@@ -52,10 +52,9 @@ internal sealed class RecoveryControllerObserver
         {
             var response = ReadResponseAsync(process.StandardOutput.BaseStream, maximumResponseBytes, deadline);
             await Task.WhenAll(response, WriteRequestAsync(process, input, deadline.Token),
-                process.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token), process.WaitForExitAsync(deadline.Token))
-                .ConfigureAwait(false);
+                process.StandardError.BaseStream.CopyToAsync(Stream.Null, deadline.Token), process.WaitForExitAsync(deadline.Token));
             cancellationToken.ThrowIfCancellationRequested();
-            return process.ExitCode == 0 ? await response.ConfigureAwait(false) : null;
+            return process.ExitCode == 0 ? await response : null;
         }
         catch (Exception error) when (error is OperationCanceledException or IOException)
         {
@@ -64,7 +63,7 @@ internal sealed class RecoveryControllerObserver
         }
         finally
         {
-            await StopAsync(process).ConfigureAwait(false);
+            await StopAsync(process);
         }
     }
 
@@ -83,7 +82,7 @@ internal sealed class RecoveryControllerObserver
     private static async Task WriteRequestAsync(Process process, byte[] input, CancellationToken cancellationToken)
     {
         await using var stream = process.StandardInput.BaseStream;
-        await stream.WriteAsync(input, cancellationToken).ConfigureAwait(false);
+        await stream.WriteAsync(input, cancellationToken);
     }
 
     private static async Task<byte[]?> ReadResponseAsync(Stream output, int maximumResponseBytes, CancellationTokenSource deadline)
@@ -91,11 +90,11 @@ internal sealed class RecoveryControllerObserver
         using var response = new MemoryStream();
         var buffer = new byte[8192];
         int size;
-        while ((size = await output.ReadAsync(buffer.AsMemory(), deadline.Token).ConfigureAwait(false)) != 0)
+        while ((size = await output.ReadAsync(buffer.AsMemory(), deadline.Token)) != 0)
         {
             if (response.Length + size > maximumResponseBytes)
             {
-                await deadline.CancelAsync().ConfigureAwait(false);
+                await deadline.CancelAsync();
                 return null;
             }
 
@@ -124,7 +123,7 @@ internal sealed class RecoveryControllerObserver
         using var stopDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(2));
         try
         {
-            await process.WaitForExitAsync(stopDeadline.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(stopDeadline.Token);
         }
         catch (OperationCanceledException) when (stopDeadline.IsCancellationRequested)
         {

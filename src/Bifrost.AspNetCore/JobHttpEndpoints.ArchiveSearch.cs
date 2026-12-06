@@ -6,8 +6,8 @@ using Bifrost.Transport;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -30,7 +30,7 @@ public static partial class JobHttpEndpoints
         }
 
         var ct = context.RequestAborted;
-        var body = await ReadRequestAsync(context.Request, 4096, ct).ConfigureAwait(false);
+        var body = await ReadRequestAsync(context.Request, 4096, ct);
         if (body is null)
         {
             response.StatusCode = StatusCodes.Status413PayloadTooLarge;
@@ -88,7 +88,7 @@ public static partial class JobHttpEndpoints
         }
 
         var reader = context.RequestServices.GetRequiredService<IRetainedBifrostDiscovery>();
-        var page = await reader.SearchAsync(caller, filter, position, ct).ConfigureAwait(false);
+        var page = await reader.SearchAsync(caller, filter, position, ct);
         if (page is null)
         {
             response.StatusCode = StatusCodes.Status404NotFound;
@@ -111,6 +111,6 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The archive returned records outside the allowed query or position.");
         }
 
-        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct).ConfigureAwait(false);
+        await WriteJsonAsync(response, StatusCodes.Status200OK, WireJson.Serialize(result), ct);
     }
 }

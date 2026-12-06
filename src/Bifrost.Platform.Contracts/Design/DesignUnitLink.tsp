@@ -3,7 +3,7 @@ import "./DesignUnit.tsp";
 
 using JsonSchema;
 
-namespace LevelUp.Strategos.Contracts;
+namespace LevelUp.Bifrost.Contracts;
 
 /**
  * Fields of a link whose target is another unit. Spread into each arm of

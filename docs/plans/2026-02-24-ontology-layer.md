@@ -4,7 +4,7 @@
 Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 ## Scope
-**Target:** Sections 4-11 — all three Strategos packages (Strategos.Ontology, Strategos.Ontology.Generators, Strategos.Ontology.MCP)
+**Target:** Sections 4-11 — all three Bifrost packages (Bifrost.Ontology, Bifrost.Ontology.Generators, Bifrost.Ontology.MCP)
 **Excluded:**
 - Section 10.1 (Marten projection implementations) — Basileus consumer-side
 - Section 11.3 (OntologyMetricsView) — Marten projection, Basileus consumer-side
@@ -67,27 +67,27 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 ---
 
-### Task 001: Create Strategos.Ontology project and test project
+### Task 001: Create Bifrost.Ontology project and test project
 **Phase:** RED → GREEN
 
 **TDD Steps:**
-1. [RED] Write test: `Build_StrategosOntologyProject_Compiles`
+1. [RED] Write test: `Build_BifrostOntologyProject_Compiles`
    - File: `src/Bifrost.Ontology.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Bifrost.Ontology/Strategos.Ontology.csproj` (net10.0, PackageId, InternalsVisibleTo)
-     - `src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj` (TUnit, NSubstitute)
+     - `src/Bifrost.Ontology/Bifrost.Ontology.csproj` (net10.0, PackageId, InternalsVisibleTo)
+     - `src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj` (TUnit, NSubstitute)
      - `src/Bifrost.Ontology.Tests/GlobalUsings.cs`
-   - Add both to `src/strategos.sln`
+   - Add both to `src/bifrost.sln`
    - Add `Microsoft.Extensions.DependencyInjection.Abstractions` to Ontology csproj
    - Run: `dotnet test` — MUST PASS
 
 **Verification:**
 - [ ] Both projects compile and are in the solution
-- [ ] Test project references Strategos.Ontology
+- [ ] Test project references Bifrost.Ontology
 
 **Dependencies:** None
 **Parallelizable:** No (Phase 0 prerequisite)
@@ -95,20 +95,20 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 ---
 
-### Task 002: Create Strategos.Ontology.Generators project and test project
+### Task 002: Create Bifrost.Ontology.Generators project and test project
 **Phase:** RED → GREEN
 
 **TDD Steps:**
-1. [RED] Write test: `Build_StrategosOntologyGeneratorsProject_Compiles`
+1. [RED] Write test: `Build_BifrostOntologyGeneratorsProject_Compiles`
    - File: `src/Bifrost.Ontology.Generators.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Bifrost.Ontology.Generators/Strategos.Ontology.Generators.csproj` (netstandard2.0, IsRoslynComponent, DiagnosticAnalyzer pack config)
-     - `src/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj` (TUnit, references Generators as Analyzer + ReferenceOutputAssembly, references Strategos.Ontology)
-   - Add both to `src/strategos.sln`
+     - `src/Bifrost.Ontology.Generators/Bifrost.Ontology.Generators.csproj` (netstandard2.0, IsRoslynComponent, DiagnosticAnalyzer pack config)
+     - `src/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj` (TUnit, references Generators as Analyzer + ReferenceOutputAssembly, references Bifrost.Ontology)
+   - Add both to `src/bifrost.sln`
    - Run: `dotnet test` — MUST PASS
 
 **Dependencies:** 001
@@ -117,20 +117,20 @@ Link: `docs/designs/2026-02-24-ontology-layer.md`
 
 ---
 
-### Task 003: Create Strategos.Ontology.MCP project and test project
+### Task 003: Create Bifrost.Ontology.MCP project and test project
 **Phase:** RED → GREEN
 
 **TDD Steps:**
-1. [RED] Write test: `Build_StrategosOntologyMcpProject_Compiles`
+1. [RED] Write test: `Build_BifrostOntologyMcpProject_Compiles`
    - File: `src/Bifrost.Ontology.MCP.Tests/ProjectSetupTests.cs`
    - Expected failure: Project does not exist
    - Run: `dotnet test` — MUST FAIL
 
 2. [GREEN] Create project structure
    - Files:
-     - `src/Bifrost.Ontology.MCP/Strategos.Ontology.MCP.csproj` (net10.0, references Strategos.Ontology)
-     - `src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj` (TUnit, NSubstitute)
-   - Add both to `src/strategos.sln`
+     - `src/Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj` (net10.0, references Bifrost.Ontology)
+     - `src/Bifrost.Ontology.MCP.Tests/Bifrost.Ontology.MCP.Tests.csproj` (TUnit, NSubstitute)
+   - Add both to `src/bifrost.sln`
    - Run: `dotnet test` — MUST PASS
 
 **Dependencies:** 001

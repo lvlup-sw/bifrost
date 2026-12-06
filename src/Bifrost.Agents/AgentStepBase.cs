@@ -5,13 +5,13 @@
 // =============================================================================
 
 using Microsoft.Extensions.AI;
-using Strategos.Abstractions;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Configuration;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Configuration;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents;
+namespace Bifrost.Agents;
 
 /// <summary>
 /// Sealed orchestrator for LLM-powered workflow steps with typed structured results (DR-1).
@@ -30,7 +30,7 @@ public sealed class AgentStepBase<TState, TResult> : IAgentStep<TState, TResult>
 
     /// <summary>
     /// Test-only accessor for the underlying configuration. Internal-visible so
-    /// <c>Strategos.Agents.Tests</c> can inspect builder-applied configuration
+    /// <c>Bifrost.Agents.Tests</c> can inspect builder-applied configuration
     /// without reaching into private fields via reflection (white-box test smell).
     /// </summary>
     internal AgentStepConfiguration<TState, TResult> Configuration => _configuration;

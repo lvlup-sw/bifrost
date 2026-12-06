@@ -4,13 +4,13 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Verifies byte-level parity, boundary handling, and fault isolation of durable runtime hot-path optimizations.</summary>
 public sealed class DurableRuntimeOptimizationTests
@@ -96,7 +96,7 @@ public sealed class DurableRuntimeOptimizationTests
     public async Task SnapshotPropertyMatchingHandlesAsciiCaseFoldingEscapesUnicodeAndDuplicates()
     {
         var readMember = typeof(RecoveryInventory).Assembly
-            .GetType("Strategos.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
+            .GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
             .GetMethod("ReadMember", BindingFlags.NonPublic | BindingFlags.Static)!;
 
         using (var boundaryDoc = JsonDocument.Parse("""{"`":1,"{":2,"tenant":"ok"}"""))
@@ -142,7 +142,7 @@ public sealed class DurableRuntimeOptimizationTests
     public async Task SnapshotActivationCacheVerifiesCanonicalJsonAndRejectsTamperedManifests()
     {
         var readActivation = typeof(RecoveryInventory).Assembly
-            .GetType("Strategos.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
+            .GetType("Bifrost.Durable.Workflow.Recovery.RecoveryPostgresSnapshot", throwOnError: true)!
             .GetMethod("ReadActivation", BindingFlags.NonPublic | BindingFlags.Static)!;
 
         string graphDigest = new('d', 64);
@@ -312,7 +312,7 @@ public sealed class DurableRuntimeOptimizationTests
 
     private static Guid ReferenceCompensationIdentity(string kind, string tenant, Guid identity) =>
         new(SHA256.HashData(Encoding.UTF8.GetBytes(
-            string.Create(CultureInfo.InvariantCulture, $"strategos-compensation:{kind}:{tenant.Length}:{tenant}:{identity:N}"))).AsSpan(0, 16));
+            string.Create(CultureInfo.InvariantCulture, $"bifrost-compensation:{kind}:{tenant.Length}:{tenant}:{identity:N}"))).AsSpan(0, 16));
 
     private static RecoveryScopeEvidence BuildRewindEvidence(
         string[] requiredDestinations,

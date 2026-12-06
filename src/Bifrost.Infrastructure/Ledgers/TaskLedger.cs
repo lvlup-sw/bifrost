@@ -6,12 +6,12 @@
 
 using System.Security.Cryptography;
 
-using Strategos.Abstractions;
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Abstractions;
+using Bifrost.Orchestration.Ledgers;
 
 using MemoryPack;
 
-namespace Strategos.Infrastructure.Ledgers;
+namespace Bifrost.Infrastructure.Ledgers;
 
 /// <summary>
 /// Represents the immutable task ledger containing the goal specification for a workflow.

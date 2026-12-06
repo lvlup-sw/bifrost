@@ -11,23 +11,23 @@ using Microsoft.Extensions.Hosting;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 using Wolverine.Postgresql.Transport;
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 /// <summary>Verifies aligned defaults across durable PostgreSQL, Wolverine queues, batching, and sharding.</summary>
 public sealed class DurableDefaultAlignmentTests
 {
-    private const string SampleConnectionString = "Host=localhost;Port=5432;Database=strategos_defaults;Username=postgres;Password=postgres";
+    private const string SampleConnectionString = "Host=localhost;Port=5432;Database=bifrost_defaults;Username=postgres;Password=postgres";
 
     /// <summary>Verifies that omitted auto-prepare settings receive the aligned defaults.</summary>
     [Test]
@@ -66,14 +66,14 @@ public sealed class DurableDefaultAlignmentTests
 
     /// <summary>Verifies symmetric queue polling, completion batch defaults, and TypeLoadMode.Static preservation.</summary>
     [Test]
-    public async Task UseStrategosDurableWorkflow_AlignsQueuePollingCompletionBatchAndTypeLoadMode()
+    public async Task UseBifrostDurableWorkflow_AlignsQueuePollingCompletionBatchAndTypeLoadMode()
     {
         var compiled = CompileSampleService();
         var coordinatorCheck = CheckRole(compiled.Coordinator, compiled.Digest);
         var dispatcherCheck = CheckRole(compiled.Dispatcher, compiled.Digest);
 
         using var host = Host.CreateDefaultBuilder()
-            .UseWolverine(opts => opts.UseStrategosDurableWorkflow(
+            .UseWolverine(opts => opts.UseBifrostDurableWorkflow(
                 SampleConnectionString,
                 "test_docs",
                 "test_messages",
@@ -100,7 +100,7 @@ public sealed class DurableDefaultAlignmentTests
         var staticOptions = new WolverineOptions();
         staticOptions.CodeGeneration.TypeLoadMode = TypeLoadMode.Static;
         staticOptions.Services.AddSingleton(new DurableCompletionBatchOptions { MaxBatchSize = 16 });
-        staticOptions.UseStrategosDurableWorkflow(
+        staticOptions.UseBifrostDurableWorkflow(
             SampleConnectionString,
             "test_docs",
             "test_messages",
@@ -132,12 +132,12 @@ public sealed class DurableDefaultAlignmentTests
         services.AddLogging();
         await using var dataSource = NpgsqlDataSource.Create(SampleConnectionString);
         services.AddSingleton(dataSource);
-        services.AddStrategosPostgresWorkDispatcher(
+        services.AddBifrostPostgresWorkDispatcher(
             "orders",
             new AllocationLimits(16, 4) { RelaxedPriority = new DurableRelaxedPriority(4) },
             static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded)));
 
-        await Assert.That(() => services.AddStrategosPostgresWorkDispatcher(
+        await Assert.That(() => services.AddBifrostPostgresWorkDispatcher(
             "orders",
             new AllocationLimits(16, 4) { RelaxedPriority = new DurableRelaxedPriority(4) },
             static (_, _, _) => ValueTask.FromResult(new AllocationOutcome(AllocationOutcomeKind.Succeeded))))

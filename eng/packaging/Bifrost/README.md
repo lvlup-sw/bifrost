@@ -6,7 +6,7 @@ The package includes the workflow runtime, identity interfaces, and source gener
 
 ## Declare, bind and submit
 
-Declare a job as a get-only `Strategos.Services.Routes.Job<TRequest, TResult>` property on a static partial `[Service]` catalog. The generator emits a versioned handle, such as `Echo.Jobs.EchoV1`, and a compiled service catalog. Register an application `IJobStartPolicy`, the trusted caller in its DI scope, and the handler. This example uses source-generated JSON metadata for the request and result.
+Declare a job as a get-only `Bifrost.Services.Routes.Job<TRequest, TResult>` property on a static partial `[Service]` catalog. The generator emits a versioned handle, such as `Echo.Jobs.EchoV1`, and a compiled service catalog. Register an application `IJobStartPolicy`, the trusted caller in its DI scope, and the handler. This example uses source-generated JSON metadata for the request and result.
 
 ```csharp
 builder.Services.AddScoped<EchoHandler>();

@@ -2,8 +2,8 @@
 set -euo pipefail
 
 archives=$(realpath -- "${1:?Pass the assembled archive directory}")
-: "${STRATEGOS_ALLOCATION_TEST_CONN:?Set a disposable workload connection}"
-: "${STRATEGOS_RECOVERY_CONTROL_TEST_CONN:?Set an independent disposable control connection}"
+: "${BIFROST_ALLOCATION_TEST_CONN:?Set a disposable workload connection}"
+: "${BIFROST_RECOVERY_CONTROL_TEST_CONN:?Set an independent disposable control connection}"
 root=$(realpath -- "$(dirname "$0")/..")
 shopt -s nullglob
 roles=("$archives"/LevelUp.Bifrost.Testing.*.nupkg)

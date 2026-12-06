@@ -8,7 +8,7 @@ title: "Design: Ingest Ontology From Source"
 **Status:** Draft (ideate output)
 **Workflow:** `ingest-ontology-from-source` (feature, ideate phase)
 **Parent ADR:** `docs/adrs/2026-04-18-exarchos-basileus-coordination.md` §1.3, §6.2
-**Research inputs:** `docs/research/2026-04-18-strategos-ontology-gap-analysis.md`
+**Research inputs:** `docs/research/2026-04-18-bifrost-ontology-gap-analysis.md`
 
 ---
 
@@ -33,7 +33,7 @@ Stream 1 lives in source. Streams 2 and 3 live in Basileus's Marten event store 
 ### 1.2 Scope
 
 **In scope:**
-- `IOntologySource` extension point in Strategos (the one structural change)
+- `IOntologySource` extension point in Bifrost (the one structural change)
 - Runtime `OntologyBuilder` API for non-DSL descriptor contributions
 - Provenance + merge semantics on descriptors
 - `Basileus.Ontology.Ingestion` project: Roslyn analyzer, Marten source, semantic indexer, trigger adapters
@@ -129,14 +129,14 @@ Key properties:
 
 ---
 
-## 3. Strategos additions
+## 3. Bifrost additions
 
 Three additions to the ADR §2.10 refinements set. All three are backward-compatible.
 
 ### 3.1 `IOntologySource` extension point
 
 ```csharp
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public interface IOntologySource
 {
@@ -161,7 +161,7 @@ services.AddOntology(options =>
 });
 ```
 
-At app startup, Strategos:
+At app startup, Bifrost:
 1. Builds the initial graph from `DomainOntology` subclasses (current behavior)
 2. Drains `LoadAsync` from each `IOntologySource` and applies deltas
 3. Begins listening on `SubscribeAsync` for live updates
@@ -306,7 +306,7 @@ Emits an `IAsyncEnumerable<OntologyDelta>` — one pass produces a complete delt
 
 ### 4.2 `MartenOntologySource : IOntologySource` (Basileus)
 
-Implements Strategos's `IOntologySource` against a Marten event stream (`ontology-ingest-{workspaceId}`):
+Implements Bifrost's `IOntologySource` against a Marten event stream (`ontology-ingest-{workspaceId}`):
 
 - `LoadAsync` — reads all events from the stream and replays as deltas. Cached in-memory after first load.
 - `SubscribeAsync` — uses Marten `ISubscription` (same pattern Basileus uses for workflow events) to emit new deltas as they're appended.
@@ -397,7 +397,7 @@ Produces `SemanticDocument` entries (ADR §2.5 already uses this type). Chunking
 
 | Chunk level | AST boundary | Content | `SemanticDocument.ObjectType` |
 |---|---|---|---|
-| **File** | `CompilationUnitSyntax` | Full source file content (or chunked if >N tokens; SentenceBoundaryChunker from Strategos.Ontology.Chunking) | `{domain}.{primaryTypeName}` if file declares one dominant type; else `{domain}.File` |
+| **File** | `CompilationUnitSyntax` | Full source file content (or chunked if >N tokens; SentenceBoundaryChunker from Bifrost.Ontology.Chunking) | `{domain}.{primaryTypeName}` if file declares one dominant type; else `{domain}.File` |
 | **Type** | `TypeDeclarationSyntax` (class/record/struct/interface) | Type declaration + XML docs, inner implementations summarized | `{domain}.{typeName}` |
 | **Method** | `MethodDeclarationSyntax` / `ConstructorDeclarationSyntax` / `PropertyDeclarationSyntax` (get/set bodies) | Method signature + body + XML docs | `{domain}.{typeName}.{methodName}` (namespaced to parent type) |
 | **Doc comment** | `XmlElementSyntax` on the parent declaration's leading trivia | XML doc content (summary, remarks, examples) | `{domain}.{typeName}` — supplementary embedding |
@@ -439,7 +439,7 @@ Locked by the cost analysis research (§Part 4). These are the shipping defaults
   2. A Wolverine-scheduled background worker iterates `ChunkEmbeddingIndex` entries with old `ModelVersion`, re-embeds via the new model, atomically swaps the `VectorId` in the cache record.
   3. Individual `SemanticDocument` rows reference the cache by `ContentHash`, so the swap is invisible to readers.
   4. No downtime; no query regression during the refresh window (vectors match the model that produced them because the cache record pins them).
-- **Embedding provider abstraction:** `IEmbeddingProvider` in `Strategos.Ontology.Embeddings` stays unchanged; add `VoyageEmbeddingProvider` alongside the existing `OpenAiCompatibleEmbeddingProvider`. Workspace manifest's `ingestion.embedding.provider` field switches between them.
+- **Embedding provider abstraction:** `IEmbeddingProvider` in `Bifrost.Ontology.Embeddings` stays unchanged; add `VoyageEmbeddingProvider` alongside the existing `OpenAiCompatibleEmbeddingProvider`. Workspace manifest's `ingestion.embedding.provider` field switches between them.
 
 #### 4.4.2 pgvector index type
 
@@ -807,7 +807,7 @@ The hardest part. Three sources can contribute to the same `ObjectTypeDescriptor
 
 ### 5.1 Field-level provenance, not record-level
 
-Provenance is per-field, not per-record. A single `ObjectTypeDescriptor` can have hand-authored `Lifecycle`, ingested main `Properties`, and branch-delta `Properties` that add to or override main. Strategos's merge is a three-input fold:
+Provenance is per-field, not per-record. A single `ObjectTypeDescriptor` can have hand-authored `Lifecycle`, ingested main `Properties`, and branch-delta `Properties` that add to or override main. Bifrost's merge is a three-input fold:
 
 ```csharp
 // Pseudocode
@@ -889,7 +889,7 @@ The feedback loop for the inversion thesis. Agents must know when the map has ho
 
 ### 6.1 `DomainCoverage` record
 
-Extend `Strategos.Contracts`:
+Extend `Bifrost.Contracts`:
 
 ```typespec
 model DomainCoverage {
@@ -1007,7 +1007,7 @@ Cross-workspace queries require explicit opt-in (the Exarchos client sets an X-C
 
 ### 7.4 Multi-repo coordination
 
-A workspace with multiple repos (e.g., `Acme.Trading` + `Acme.Knowledge`) produces one merged `OntologyGraph`. Cross-repo links work via Strategos's existing `CrossDomainLink` — ingester infers them when a property in `acme.trading` references a type registered in `acme.knowledge`, producing a `CrossDomainLinkDelta`. No new Strategos primitive needed.
+A workspace with multiple repos (e.g., `Acme.Trading` + `Acme.Knowledge`) produces one merged `OntologyGraph`. Cross-repo links work via Bifrost's existing `CrossDomainLink` — ingester infers them when a property in `acme.trading` references a type registered in `acme.knowledge`, producing a `CrossDomainLinkDelta`. No new Bifrost primitive needed.
 
 ### 7.5 Productization surface
 
@@ -1023,7 +1023,7 @@ Today: `apps/agent-host/Basileus.AgentHost/Extensions/OntologyRegistration.cs` r
 
 Migration is additive. **Critical ordering constraint: `ChunkContentHashCache` (§4.3.1), the debouncer (§4.8), and workspace pre-warm (§4.1.1) must all land before the first dogfood ingest runs.** Landing them late means the dogfood ingests pay the naive cost ($0.09 per run × many re-ingests during development), and worse, the SLOs in §4.12 are unverified until production traffic exposes the bugs.
 
-1. **Install Strategos 2.5.0** — new `IOntologySource` interface, runtime builder API, provenance. Existing `DomainOntology` classes continue to work unchanged. No breaking changes.
+1. **Install Bifrost 2.5.0** — new `IOntologySource` interface, runtime builder API, provenance. Existing `DomainOntology` classes continue to work unchanged. No breaking changes.
 2. **Add `Basileus.Ontology.Ingestion` project** — analyzer, indexer, ingestion service. Not called by anything yet.
 3. **Land the chunk cache, debouncer, and workspace pre-warm** — the three cost-control components from §4.3.1 / §4.8 / §4.1.1. These are prerequisites, not optimizations applied after launch.
 4. **Add AgentHost HTTP routes** — `/api/ontology/ingest`, `/webhooks/vcs/github`, etc. Routes invoke the debouncer only; debouncer invokes the ingestion service.
@@ -1082,9 +1082,9 @@ Recommendation: **warn-only** initially. Strict gating will be frustrating while
 
 Quantified in §4.12 and in the cost analysis research. Summary: <$0.05/workspace/day in steady state after the chunk cache warms; ~$0.09 one-time for initial onboarding on a medium repo. Large-repo initial ingest (~500k LOC) is $1–5 one-time. Incremental ingests approach free due to the chunk cache.
 
-### 10.6 Strategos 2.5.0 release scoping
+### 10.6 Bifrost 2.5.0 release scoping
 
-This design adds three Strategos items (§3.1, §3.3, §3.4). The ADR §2.10 refinements are already planned for Strategos 2.5.0. These can ship in the same release, or 2.6.0 if 2.5 is size-constrained. The Basileus ingester waits on whichever release ships them.
+This design adds three Bifrost items (§3.1, §3.3, §3.4). The ADR §2.10 refinements are already planned for Bifrost 2.5.0. These can ship in the same release, or 2.6.0 if 2.5 is size-constrained. The Basileus ingester waits on whichever release ships them.
 
 ### 10.7 Demand-triggered re-embed (promoted from implicit to explicit)
 
@@ -1108,10 +1108,10 @@ When a workspace forks (e.g., company fork of an open-source repo), can we prepo
 
 (For the subsequent `/plan` workflow to elaborate into TDD tasks.)
 
-### Phase 1: Strategos 2.5.0 additions (§3)
+### Phase 1: Bifrost 2.5.0 additions (§3)
 
 1. `IOntologySource` interface + `AddSource` DI extension
-2. `OntologyDelta` event hierarchy in `Strategos.Contracts`
+2. `OntologyDelta` event hierarchy in `Bifrost.Contracts`
 3. Runtime `OntologyBuilder` APIs (`ObjectTypeFromDescriptor`, `ApplyDelta`)
 4. `DescriptorSource` provenance on `ObjectTypeDescriptor`, `PropertyDescriptor`, `LinkDescriptor`
 5. Merge logic in `OntologyGraphBuilder` — §5 rules
@@ -1198,9 +1198,9 @@ Exarchos repo. TypeScript/Node.
 
 Split across repos.
 
-1. `CoverageReport` contracts in `Strategos.Contracts` (strategos repo)
-2. `ValidationVerdict.Coverage` extension (strategos repo)
-3. `workspace.yml` schema authoritative definition (strategos repo — shipped as a JSON schema consumed by both Basileus parser and Exarchos client)
+1. `CoverageReport` contracts in `Bifrost.Contracts` (bifrost repo)
+2. `ValidationVerdict.Coverage` extension (bifrost repo)
+3. `workspace.yml` schema authoritative definition (bifrost repo — shipped as a JSON schema consumed by both Basileus parser and Exarchos client)
 4. Tenant-isolated Marten collections + credential resolution (basileus repo)
 5. `exarchos ingest --coverage-gate` CI helper + GitHub Action template (exarchos repo)
 
@@ -1215,9 +1215,9 @@ Split across repos.
 
 ## 12. Related
 
-- Exarchos ↔ Basileus Coordination ADR (rev) §1.3 (completeness constraint), §2.10 (Strategos refinements), §6.2 (coverage CI gate)
-- Strategos Ontology Gap Analysis — the source of the three-stream insight
-- Strategos Ontology Theoretical Grounding §4.3 (N&R Fact Database gap — partially addressed by stream 3 semantic indexing)
-- Strategos Ontology-to-Tools Grounding §3.1 (compilation pipeline — source-to-ontology ingestion is the inverse direction)
+- Exarchos ↔ Basileus Coordination ADR (rev) §1.3 (completeness constraint), §2.10 (Bifrost refinements), §6.2 (coverage CI gate)
+- Bifrost Ontology Gap Analysis — the source of the three-stream insight
+- Bifrost Ontology Theoretical Grounding §4.3 (N&R Fact Database gap — partially addressed by stream 3 semantic indexing)
+- Bifrost Ontology-to-Tools Grounding §3.1 (compilation pipeline — source-to-ontology ingestion is the inverse direction)
 - Data Fabric & Ontology Context
 - Backend Quality Dimensions — DIM-1 (single source of truth per field), DIM-5 (no dead code / dual rot surfaces)

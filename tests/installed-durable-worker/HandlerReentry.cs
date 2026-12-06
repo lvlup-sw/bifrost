@@ -3,11 +3,11 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
 internal sealed class HandlerReentry(string database, string activation) : IWorkerHandlerReentryPlan
 {
@@ -72,7 +72,7 @@ internal sealed class HandlerReentry(string database, string activation) : IWork
         using(original.Worker)
         using(original.Dispatcher)
         {
-            await original.Worker.StartAsync(ct);await original.Dispatcher.Services.MigrateStrategosWorkflowStorageAsync(ct);await original.Dispatcher.StartAsync(ct);
+            await original.Worker.StartAsync(ct);await original.Dispatcher.Services.MigrateBifrostWorkflowStorageAsync(ct);await original.Dispatcher.StartAsync(ct);
             await using var actor=original.Dispatcher.Services.CreateAsyncScope();
             var client=actor.ServiceProvider.GetRequiredService<IJobClient>();var supervisor=actor.ServiceProvider.GetRequiredService<AttemptSupervisor>();
             foreach(var input in new[]{8000,8001,8002})

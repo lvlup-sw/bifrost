@@ -7,7 +7,7 @@
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Tests.Fixtures;
+namespace Bifrost.Agents.Tests.Fixtures;
 
 /// <summary>
 /// Hand-rolled <see cref="IChatClient"/> test double that records whether the

@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Infrastructure.Tests.ArtifactStores;
+namespace Bifrost.Infrastructure.Tests.ArtifactStores;
 
 /// <summary>
 /// Tests for the <see cref="InMemoryArtifactStore"/> class.

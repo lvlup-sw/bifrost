@@ -1,10 +1,10 @@
 using Microsoft.CodeAnalysis;
 
-namespace Strategos.Ontology.Generators.Diagnostics;
+namespace Bifrost.Ontology.Generators.Diagnostics;
 
 internal static class OntologyDiagnostics
 {
-    private const string Category = "Strategos.Ontology";
+    private const string Category = "Bifrost.Ontology";
 
     public static readonly DiagnosticDescriptor ActionFrameUnsound = new(
         OntologyDiagnosticIds.ActionFrameUnsound,
@@ -99,7 +99,7 @@ internal static class OntologyDiagnostics
     public static readonly DiagnosticDescriptor BindingNotExported = new(
         OntologyDiagnosticIds.BindingNotExported,
         "Workflow binding is not exported for proof",
-        "Ontology action binds workflow '{0}', but this assembly exports no proof catalog, so no compilation can prove the binding. Reference LevelUp.Strategos.Generators so the contract is exported, or remove the binding.",
+        "Ontology action binds workflow '{0}', but this assembly exports no proof catalog, so no compilation can prove the binding. Reference LevelUp.Bifrost.Generators so the contract is exported, or remove the binding.",
         Category,
         DiagnosticSeverity.Error,
         isEnabledByDefault: true,

@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Diagnostics;
+using Bifrost.Agents.Diagnostics;
 
-namespace Strategos.Agents.Exceptions;
+namespace Bifrost.Agents.Exceptions;
 
 /// <summary>
 /// Thrown when the chat client returns null or an empty ChatResponse&lt;T&gt; (DR-10).

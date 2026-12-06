@@ -2,10 +2,10 @@ using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP;
+namespace Bifrost.Ontology.MCP;
 
 /// <summary>
 /// Discovers and enriches MCP tool descriptors from the ontology graph.

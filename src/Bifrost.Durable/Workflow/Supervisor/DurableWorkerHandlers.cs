@@ -5,11 +5,11 @@ using System.Text.Json.Serialization.Metadata;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
-using Strategos.Execution;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Execution;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Binds application handlers in an isolated worker using only its role manifest and deployment pins.</summary>
 public static class DurableWorkerRegistration
@@ -128,7 +128,7 @@ public sealed class DurableWorkerHandlerBuilder
             {
                 await using var scope = scopes.CreateAsyncScope();
                 var execute = context.PreviousYield is null ? Handler : Resume ?? throw new InvalidOperationException("No resume binding.");
-                return await execute(scope.ServiceProvider, request, context, ct).ConfigureAwait(false);
+                return await execute(scope.ServiceProvider, request, context, ct);
             });
 
         public DurableJobInvoker CreateInvoker(BoundWorker worker) => new(this.Contract, Policy,

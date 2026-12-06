@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using System.Numerics;
 
-namespace Strategos.Ontology.ActionLogic;
+namespace Bifrost.Ontology.ActionLogic;
 
 /// <summary>
 /// Canonicalizes exact base-10 values held as a significand and a scale.

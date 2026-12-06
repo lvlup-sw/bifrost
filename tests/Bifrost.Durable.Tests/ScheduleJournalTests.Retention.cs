@@ -7,16 +7,16 @@ using Microsoft.Extensions.Time.Testing;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
 using Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -26,7 +26,7 @@ public sealed partial class ScheduleJournalTests
         await using var source = DataSource();
         var builder = Host.CreateApplicationBuilder();
         builder.Services.AddSingleton(new PostgresWorkflowScheduleJournal(source));
-        builder.Services.AddStrategosPostgresScheduleRetention(
+        builder.Services.AddBifrostPostgresScheduleRetention(
             [new(ScheduleAt(DateTimeOffset.UtcNow).Scope, 4, TimeSpan.FromDays(1))], TimeSpan.FromMinutes(1));
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
@@ -39,7 +39,7 @@ public sealed partial class ScheduleJournalTests
     public async Task HostedRetentionArchivesOnlyAuthorizedBatchesAndStopsAtTheRecoveryFence()
     {
         await using var source = DataSource();
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var ct = deadline.Token;
         var gate = new PostgresRecoveryRuntimeGate(control, source, new ScheduleRevocationAuthority());
@@ -57,14 +57,14 @@ public sealed partial class ScheduleJournalTests
         }).UseWolverine(options =>
         {
             options.Discovery.DisableConventionalDiscovery();
-            options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+            options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
             options.Services.AddSingleton<TimeProvider>(clock);
             options.Services.AddSingleton(session);
-            options.Services.AddStrategosPostgresSchedules();
-            options.Services.AddStrategosPostgresScheduleRetention([new(spec.Scope, 1, TimeSpan.FromSeconds(1))], interval, batchSize: 1);
+            options.Services.AddBifrostPostgresSchedules();
+            options.Services.AddBifrostPostgresScheduleRetention([new(spec.Scope, 1, TimeSpan.FromSeconds(1))], interval, batchSize: 1);
         }).Build();
         await using var owner = (IAsyncDisposable)host;
-        await host.Services.MigrateStrategosWorkflowStorageAsync(ct);
+        await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
         var journal = host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>();
         await journal.InitializeAsync(ct);
         var now = ScheduleOccurrenceCalculator.CanonicalUtc(DateTimeOffset.UtcNow);
@@ -91,7 +91,7 @@ public sealed partial class ScheduleJournalTests
         }
 
         var withoutTime = await DeliverManualAsync(spec.Scope, "previous-schema");
-        await ExecuteFixtureAsync("UPDATE strategos_schedule.occurrence SET delivered_at = NULL WHERE id = $1",
+        await ExecuteFixtureAsync("UPDATE bifrost_schedule.occurrence SET delivered_at = NULL WHERE id = $1",
             withoutTime.Occurrence.Id);
 
         var foreignScope = spec.Scope with { Tenant = "other-" + Guid.NewGuid().ToString("N") };
@@ -172,11 +172,11 @@ public sealed partial class ScheduleJournalTests
         }
 
         async Task<bool> IsArchivedAsync(string id) => await ReadScalarAsync(source, """
-            SELECT archived FROM strategos_schedule.occurrence WHERE id = $1
+            SELECT archived FROM bifrost_schedule.occurrence WHERE id = $1
             """, id) is true;
 
         async Task<long> ArchivedCountAsync() => (long)(await ReadScalarAsync(source, """
-            SELECT count(*) FROM strategos_schedule.occurrence WHERE service = $1 AND archived
+            SELECT count(*) FROM bifrost_schedule.occurrence WHERE service = $1 AND archived
             """, spec.Scope.Service))!;
 
         async Task ExecuteFixtureAsync(string sql, string id)

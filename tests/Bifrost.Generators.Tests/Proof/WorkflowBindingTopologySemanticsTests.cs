@@ -6,11 +6,11 @@
 
 using Microsoft.CodeAnalysis;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Proof;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Proof;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// Exercises workflow/action refinement against the real graph extracted for each
@@ -1073,13 +1073,13 @@ public sealed class WorkflowBindingTopologySemanticsTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace BindingProof;
 

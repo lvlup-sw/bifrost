@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits the Phase enum source code for a workflow.

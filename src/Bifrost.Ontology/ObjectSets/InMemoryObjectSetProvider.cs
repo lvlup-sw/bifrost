@@ -1,12 +1,12 @@
 using System.Collections.Concurrent;
 using System.Linq.Expressions;
 using System.Runtime.CompilerServices;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Embeddings;
-using Strategos.Ontology.Identity;
-using Strategos.Ontology.Knowledge;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Embeddings;
+using Bifrost.Ontology.Identity;
+using Bifrost.Ontology.Knowledge;
 
-namespace Strategos.Ontology.ObjectSets;
+namespace Bifrost.Ontology.ObjectSets;
 
 /// <summary>
 /// In-memory implementation of <see cref="IObjectSetProvider"/> and <see cref="IObjectSetWriter"/>
@@ -31,7 +31,7 @@ public sealed partial class InMemoryObjectSetProvider : IObjectSetProvider, IObj
     // trading_documents vs. knowledge_documents, both backed by
     // SemanticDocument); each descriptor must own its own partition so
     // queries routed to one do not accidentally see items from another
-    // (bug #31 / Strategos 2.4.1). The default partition key for a
+    // (bug #31 / Bifrost 2.4.1). The default partition key for a
     // Seed<T>(item, content) call with no explicit descriptor name is
     // typeof(T).Name, which matches the default root expression built by
     // ObjectSet<T> when no descriptor name is supplied.

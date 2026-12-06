@@ -10,9 +10,9 @@ using System.Text.Json.Nodes;
 
 using NJsonSchema;
 
-using Strategos.Ontology.MCP.Internal;
+using Bifrost.Ontology.MCP.Internal;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
 /// Pins the MCP-local predicate DTOs to the Contracts 0.10 schema files without
@@ -254,7 +254,7 @@ public sealed class ActionPredicateContractConformanceTests
         foreach (var referenced in typeof(ActionPredicateV1).Assembly.GetReferencedAssemblies())
         {
             var name = referenced.Name ?? string.Empty;
-            await Assert.That(name.Contains("Strategos.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse();
+            await Assert.That(name.Contains("Bifrost.Contracts", StringComparison.OrdinalIgnoreCase)).IsFalse();
             await Assert.That(name.Contains("NJsonSchema", StringComparison.OrdinalIgnoreCase)).IsFalse();
         }
     }

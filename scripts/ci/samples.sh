@@ -14,7 +14,7 @@ done
 echo "--- Checking sample catalog graph and role parity"
 dotnet run --project tests/Bifrost.SampleCatalogs.Tests --configuration Release
 
-for project in samples/OrderExport/OrderExport.csproj samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj; do
+for project in samples/OrderExport/OrderExport.csproj samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj; do
   echo "--- Checking service definitions in $project"
   dotnet run --project "$project" --configuration Release -- --check-definition
 done
@@ -41,4 +41,4 @@ dotnet run --project samples/Bifrost.RelaxedDispatch --configuration Release -- 
 
 echo "--- Verifying local durable work replay through Wolverine"
 dotnet build samples/Bifrost.ManagedWork --configuration Release
-dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Strategos.ManagedWork.dll verify-replay --runtime wolverine
+dotnet samples/Bifrost.ManagedWork/bin/Release/net10.0/Bifrost.ManagedWork.dll verify-replay --runtime wolverine

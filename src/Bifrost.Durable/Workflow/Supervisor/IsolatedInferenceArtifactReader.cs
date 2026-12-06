@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow.Supervisor;
+namespace Bifrost.Durable.Workflow.Supervisor;
 
 /// <summary>Opens the exact version of a private result artifact within the runner's authorized object namespace.</summary>
 public interface IIsolatedInferenceArtifactStore
@@ -21,14 +21,14 @@ internal sealed class VersionedInferenceArtifactStore(
     public async ValueTask<Stream?> OpenAsync(
         IsolatedWorkerRequest request, WorkerResultArtifact artifact, CancellationToken cancellationToken)
     {
-        var retained = await source.FindAsync(request, artifact, cancellationToken).ConfigureAwait(false);
+        var retained = await source.FindAsync(request, artifact, cancellationToken);
         if (retained?.Reference is not { } reference ||
             !RecoveryWorkerArtifactRegistrar.Matches(request.Address, artifact, reference))
         {
             return null;
         }
 
-        var opened = await reader.OpenVerifiedVersionAsync(reference, cancellationToken).ConfigureAwait(false);
+        var opened = await reader.OpenVerifiedVersionAsync(reference, cancellationToken);
         return opened is RecoveryArtifactRead.Available available ? available.Content : null;
     }
 }
@@ -49,15 +49,14 @@ internal sealed class IsolatedInferenceArtifactReader(IIsolatedInferenceArtifact
 
         try
         {
-            await using var stream = await store.OpenAsync(request, artifact, ct).ConfigureAwait(false);
+            await using var stream = await store.OpenAsync(request, artifact, ct);
             if (stream is null)
             {
                 return null;
             }
 
             var bytes = new byte[(int)reference.Length + 1];
-            var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct)
-                .ConfigureAwait(false);
+            var length = await stream.ReadAtLeastAsync(bytes, bytes.Length, false, ct);
             if (length != reference.Length ||
                 Convert.ToHexStringLower(SHA256.HashData(bytes.AsSpan(0, length))) != reference.Sha256)
             {

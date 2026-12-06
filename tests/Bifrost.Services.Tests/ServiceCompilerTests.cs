@@ -7,10 +7,10 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 
-using Strategos.Builders;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 /// <summary>Compares typed and portable service graphs and their lowered artifacts.</summary>
 public sealed class ServiceCompilerTests

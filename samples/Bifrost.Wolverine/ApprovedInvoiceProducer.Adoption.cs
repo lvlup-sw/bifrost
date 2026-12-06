@@ -5,7 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 using Wolverine.EntityFrameworkCore;
 
-namespace Strategos.Wolverine;
+namespace Bifrost.Wolverine;
 
 public static partial class ApprovedInvoiceProducer
 {

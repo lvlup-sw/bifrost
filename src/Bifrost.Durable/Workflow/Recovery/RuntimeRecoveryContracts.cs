@@ -1,4 +1,4 @@
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 /// <summary>A tenant-owned workflow scope in the independent recovery control store.</summary>
 public sealed record RecoveryScope(string Tenant, string Scope);

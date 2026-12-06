@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits Wolverine worker handler classes for workflow steps.
@@ -40,7 +40,7 @@ internal static class WorkerHandlerEmitter
     // Context assembler wiring (DR-6): only pulled in when at least one step
     // declared .WithContext(...). IContextAwareStep is the opt-in delivery
     // contract a step implements to receive AssembledContext; both live in
-    // Strategos.Agents. Guarded so a context-free workflow keeps its prior
+    // Bifrost.Agents. Guarded so a context-free workflow keeps its prior
     // handler file unchanged.
     //
     // Add step type namespaces from the model
@@ -89,8 +89,8 @@ internal static class WorkerHandlerEmitter
             "System.Diagnostics",
             "System.Threading",
             "System.Threading.Tasks",
-            "Strategos.Steps",
-            "Strategos.Agents.Telemetry",
+            "Bifrost.Steps",
+            "Bifrost.Agents.Telemetry",
             "Microsoft.Extensions.Logging",
         };
 
@@ -104,8 +104,8 @@ internal static class WorkerHandlerEmitter
 
         if (model.Steps is not null && model.Steps.Any(s => s.Context is not null && s.Context.Sources.Count > 0))
         {
-            usings.Add("Strategos.Agents.Abstractions");
-            usings.Add("Strategos.Agents.Models");
+            usings.Add("Bifrost.Agents.Abstractions");
+            usings.Add("Bifrost.Agents.Models");
         }
 
         if (model.Steps is not null)

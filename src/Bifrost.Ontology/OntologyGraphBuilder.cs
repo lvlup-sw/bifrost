@@ -4,15 +4,15 @@ using System.Globalization;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
-using Strategos.Ontology.ActionLogic;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Diagnostics;
-using Strategos.Ontology.Extensions;
-using Strategos.Ontology.Internal;
+using Bifrost.Ontology.ActionLogic;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Diagnostics;
+using Bifrost.Ontology.Extensions;
+using Bifrost.Ontology.Internal;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public sealed class OntologyGraphBuilder
 {

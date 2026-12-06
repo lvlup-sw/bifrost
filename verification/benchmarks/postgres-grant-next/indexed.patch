@@ -72,13 +72,13 @@ index bceb5388..62a933d1 100644
 +    private const string IndexedFront = """
 +        WITH activity AS MATERIALIZED (
 +            SELECT tenant, fairness_key, count(*) AS key_active, sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-+            FROM strategos_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
++            FROM bifrost_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
 +            GROUP BY tenant, fairness_key
 +        ), winner AS MATERIALIZED (
-+            SELECT t.*, head.invocation_id FROM strategos_allocation.bench_turn t
-+            JOIN strategos_allocation.pool pool ON pool.pool=t.pool
++            SELECT t.*, head.invocation_id FROM bifrost_allocation.bench_turn t
++            JOIN bifrost_allocation.pool pool ON pool.pool=t.pool
 +            CROSS JOIN LATERAL (
-+                SELECT p.position,p.invocation_id FROM strategos_allocation.workflow_pending p
++                SELECT p.position,p.invocation_id FROM bifrost_allocation.workflow_pending p
 +                WHERE (p.pool,p.tenant,p.bench_key)=(t.pool,t.tenant,t.key)
 +                ORDER BY p.position LIMIT 1
 +            ) head
@@ -89,16 +89,16 @@ index bceb5388..62a933d1 100644
 +                t.tenant, greatest(head.position,t.last_turn) LIMIT 1
 +        )
 +        SELECT w.tenant,h.invocation_id,h.rank,h.position,w.key,h.bench_scope,h.bench_generation,
-+            (EXISTS (SELECT 1 FROM strategos_allocation.intent i JOIN strategos_allocation.generation g
++            (EXISTS (SELECT 1 FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g
 +                ON (i.tenant,i.scope,i.generation)=(g.tenant,g.scope,g.generation)
 +                WHERE (i.tenant,i.invocation_id)=(w.tenant,w.invocation_id) AND i.work_id IS NULL AND i.deadline>clock_timestamp())
-+             AND EXISTS (SELECT 1 FROM strategos_allocation.intent i JOIN strategos_allocation.generation g
++             AND EXISTS (SELECT 1 FROM bifrost_allocation.intent i JOIN bifrost_allocation.generation g
 +                ON (i.tenant,i.scope,i.generation)=(g.tenant,g.scope,g.generation)
 +                WHERE (i.tenant,i.invocation_id)=(w.tenant,h.invocation_id) AND i.work_id IS NULL AND i.deadline>clock_timestamp()))
 +        FROM winner w CROSS JOIN generate_series(0,$4-1) stripe
 +        CROSS JOIN LATERAL (
 +            SELECT p.invocation_id,coalesce(p.virtual_time,-p.priority::bigint) AS rank,p.position,p.bench_scope,p.bench_generation
-+            FROM strategos_allocation.workflow_pending p
++            FROM bifrost_allocation.workflow_pending p
 +            WHERE (p.pool,p.tenant,p.bench_key,p.bench_stripe)=(w.pool,w.tenant,w.key,stripe)
 +            ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
 +        ) h
@@ -107,18 +107,18 @@ index bceb5388..62a933d1 100644
 +    private const string IndexedHeads = """
 +        WITH activity AS MATERIALIZED (
 +            SELECT tenant, fairness_key, count(*) AS key_active, sum(count(*)) OVER (PARTITION BY tenant) AS tenant_active
-+            FROM strategos_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
++            FROM bifrost_allocation.intent WHERE pool=$1 AND work_id IS NOT NULL AND outcome_kind IS NULL
 +            GROUP BY tenant, fairness_key
 +        ), winner AS MATERIALIZED (
-+            SELECT t.* FROM strategos_allocation.bench_turn t
-+            JOIN strategos_allocation.pool pool ON pool.pool=t.pool
++            SELECT t.* FROM bifrost_allocation.bench_turn t
++            JOIN bifrost_allocation.pool pool ON pool.pool=t.pool
 +            CROSS JOIN LATERAL (
-+                SELECT p.position FROM strategos_allocation.workflow_pending p
++                SELECT p.position FROM bifrost_allocation.workflow_pending p
 +                WHERE (p.pool,p.tenant,p.bench_key)=(t.pool,t.tenant,t.key)
 +                    AND p.bench_deadline>clock_timestamp()
-+                    AND p.bench_generation=(SELECT g.generation FROM strategos_allocation.generation g
++                    AND p.bench_generation=(SELECT g.generation FROM bifrost_allocation.generation g
 +                        WHERE (g.tenant,g.scope)=(p.tenant,p.bench_scope))
-+                    AND (SELECT i.work_id IS NULL FROM strategos_allocation.intent i
++                    AND (SELECT i.work_id IS NULL FROM bifrost_allocation.intent i
 +                        WHERE (i.tenant,i.invocation_id)=(p.tenant,p.invocation_id))
 +                ORDER BY p.position LIMIT 1
 +            ) head
@@ -132,12 +132,12 @@ index bceb5388..62a933d1 100644
 +        FROM winner w CROSS JOIN generate_series(0,$4-1) stripe
 +        CROSS JOIN LATERAL (
 +            SELECT p.invocation_id, coalesce(p.virtual_time,-p.priority::bigint) AS rank,p.position,p.bench_scope AS scope,p.bench_generation AS generation
-+            FROM strategos_allocation.workflow_pending p
++            FROM bifrost_allocation.workflow_pending p
 +            WHERE (p.pool,p.tenant,p.bench_key,p.bench_stripe)=(w.pool,w.tenant,w.key,stripe)
 +                AND p.bench_deadline>clock_timestamp()
-+                    AND p.bench_generation=(SELECT g.generation FROM strategos_allocation.generation g
++                    AND p.bench_generation=(SELECT g.generation FROM bifrost_allocation.generation g
 +                        WHERE (g.tenant,g.scope)=(p.tenant,p.bench_scope))
-+                    AND (SELECT i.work_id IS NULL FROM strategos_allocation.intent i
++                    AND (SELECT i.work_id IS NULL FROM bifrost_allocation.intent i
 +                        WHERE (i.tenant,i.invocation_id)=(p.tenant,p.invocation_id))
 +            ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
 +        ) h
@@ -152,9 +152,9 @@ index bceb5388..62a933d1 100644
              {
 -                await using var rotate = Command(transaction, """
 +                await using var rotate = Command(transaction, IndexedTurns && limits.RelaxedPriority is not null ? """
-+                    UPDATE strategos_allocation.bench_turn SET last_turn=nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending','position'))
++                    UPDATE bifrost_allocation.bench_turn SET last_turn=nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending','position'))
 +                    WHERE pool=$1 AND tenant=$2 AND key=$3
 +                    """ : """
                      WITH turn AS MATERIALIZED (
-                         SELECT nextval(pg_get_serial_sequence('strategos_allocation.workflow_pending', 'position')) AS position)
-                     UPDATE strategos_allocation.workflow_pending AS p SET key_turn = turn.position
+                         SELECT nextval(pg_get_serial_sequence('bifrost_allocation.workflow_pending', 'position')) AS position)
+                     UPDATE bifrost_allocation.workflow_pending AS p SET key_turn = turn.position

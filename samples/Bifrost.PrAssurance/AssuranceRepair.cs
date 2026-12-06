@@ -1,8 +1,8 @@
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
+using Bifrost.Durable.Workflow;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 // Trusted operator entry points. Both workflows share the PR's generation fence.
 internal sealed class AssuranceRepair(AssuranceHost host)
@@ -12,9 +12,9 @@ internal sealed class AssuranceRepair(AssuranceHost host)
     {
         RequireScope(snapshot, authority, AssuranceIngress.Grant);
         var reads = host.StateReader();
-        var review = await reads.ReadAsync(snapshot, ct).ConfigureAwait(false);
+        var review = await reads.ReadAsync(snapshot, ct);
         if (review is not { Evidence: not null, ReceivedAt: { } received } || !review.Summary.Contains('\t') ||
-            !await reads.IsCurrentAsync(snapshot, ct).ConfigureAwait(false))
+            !await reads.IsCurrentAsync(snapshot, ct))
         {
             throw new InvalidOperationException("Repair requires a current, completed review with the summary-tabs finding.");
         }
@@ -24,7 +24,7 @@ internal sealed class AssuranceRepair(AssuranceHost host)
         var producer = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();
         producer.AuthorizeRepair(state, actor);
         var result = await scope.ServiceProvider.GetRequiredService<IWorkflowClient>().StartWorkflowAsync(
-            AssuranceDefinition.Workflows.RepairFindingV1, state, producer.Delivery, ct).ConfigureAwait(false);
+            AssuranceDefinition.Workflows.RepairFindingV1, state, producer.Delivery, ct);
         return result is WorkflowStartResult.Accepted accepted ? accepted.Receipt :
             throw new InvalidOperationException($"Repair start was rejected: {result}.");
     }
@@ -44,13 +44,13 @@ internal sealed class AssuranceRepair(AssuranceHost host)
         }
 
         RequireScope(snapshot, authority, grant);
-        var row = await this.LoadAsync(snapshot, ct).ConfigureAwait(false);
+        var row = await this.LoadAsync(snapshot, ct);
         return await host.Services.GetRequiredService<DurableCoordinator>().DecideApprovalAsync(row.Run, cursorId,
-            new WorkflowApprovalDecision(decisionId, actor, approve, new HashSet<string> { grant }), ct).ConfigureAwait(false);
+            new WorkflowApprovalDecision(decisionId, actor, approve, new HashSet<string> { grant }), ct);
     }
 
     private async Task<WorkflowRunDocument> LoadAsync(ReviewSnapshot snapshot, CancellationToken ct) =>
-        await host.StateReader().ReadRepairAsync(snapshot, ct).ConfigureAwait(false) ??
+        await host.StateReader().ReadRepairAsync(snapshot, ct) ??
             throw new InvalidOperationException("No repair exists for this review snapshot.");
 
     private static void RequireScope(ReviewSnapshot snapshot, AssuranceAuthority authority, string grant)

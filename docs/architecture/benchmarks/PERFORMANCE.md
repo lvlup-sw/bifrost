@@ -1,6 +1,6 @@
 # Performance Targets and Baselines
 
-This document defines performance targets for Strategos subsystems, documents current baseline measurements, and specifies optimization trigger conditions.
+This document defines performance targets for Bifrost subsystems, documents current baseline measurements, and specifies optimization trigger conditions.
 
 ## Performance Targets
 
@@ -112,11 +112,11 @@ This document defines performance targets for Strategos subsystems, documents cu
 
 | Engine / Policy | Mode | Drain (/sec) | Commits / Job | SQL Stmts / Job | WAL KB / Job | DB ms / Job |
 |-----------------|------|-------------:|--------------:|----------------:|-------------:|------------:|
-| **Strategos `Relaxed`** | `default` (`options: null`, 2 shards) | **14,057.1** | 0.0117 | 7.23 | 9.65 | 0.288 |
-| **Strategos `KeyedRelaxed`** | `default` (8 keys + cap, 2 shards) | **11,398.5** | 0.0092 | 7.22 | 9.88 | 0.345 |
-| **Strategos `Fifo`** | `default` (`options: null`) | **7,780.2** | 0.0074 | 7.15 | 14.16 | 0.369 |
-| **Strategos `Exact`** | `default` (`options: null`) | **7,678.3** | 0.0065 | 7.15 | 13.69 | 0.381 |
-| **Strategos `KeyedExact`** | `default` (8 keys + cap) | **6,167.8** | 0.0076 | 8.17 | 13.94 | 0.467 |
+| **Bifrost `Relaxed`** | `default` (`options: null`, 2 shards) | **14,057.1** | 0.0117 | 7.23 | 9.65 | 0.288 |
+| **Bifrost `KeyedRelaxed`** | `default` (8 keys + cap, 2 shards) | **11,398.5** | 0.0092 | 7.22 | 9.88 | 0.345 |
+| **Bifrost `Fifo`** | `default` (`options: null`) | **7,780.2** | 0.0074 | 7.15 | 14.16 | 0.369 |
+| **Bifrost `Exact`** | `default` (`options: null`) | **7,678.3** | 0.0065 | 7.15 | 13.69 | 0.381 |
+| **Bifrost `KeyedExact`** | `default` (8 keys + cap) | **6,167.8** | 0.0076 | 8.17 | 13.94 | 0.467 |
 | **Warp `prefetch`** | 4 workers (`PrefetchCount = 4`) | 5,060.3 | 0.2009 | 0.56 | 1.95 | 0.058 |
 | **TickerQ 10.3.0** | `unpaced64` (live in-process `AddBatchAsync`) | 4,973.1 | 2.1665 | 3.16 | 1.41 | 0.341 |
 | **Warp `default`** | 4 workers (0 prefetch) | 687.0 | 0.4155 | 1.18 | 1.95 | 0.143 |

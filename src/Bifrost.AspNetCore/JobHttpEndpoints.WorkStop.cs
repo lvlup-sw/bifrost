@@ -9,7 +9,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Execution;
+using Bifrost.Execution;
 
 namespace Bifrost.AspNetCore;
 
@@ -52,7 +52,7 @@ public static partial class JobHttpEndpoints
             return;
         }
 
-        var reason = await ReadStopReasonAsync(context).ConfigureAwait(false);
+        var reason = await ReadStopReasonAsync(context);
         if (reason is null) return;
 
         var stop = context.RequestServices.GetRequiredService<IRemoteJobWorkStop>();
@@ -64,8 +64,8 @@ public static partial class JobHttpEndpoints
 
         var actor = new RemoteJobPrincipal(principal.TenantId, principal.ActorId);
         var result = expectedRevision is { } revision
-            ? await ((IRemoteRevisionCheckedJobWorkStop)stop).RequestStopAsync(actor, job, workId, decisionId, revision, reason!, context.RequestAborted).ConfigureAwait(false)
-            : await stop.RequestStopAsync(actor, job, workId, decisionId, reason!, context.RequestAborted).ConfigureAwait(false);
+            ? await ((IRemoteRevisionCheckedJobWorkStop)stop).RequestStopAsync(actor, job, workId, decisionId, revision, reason!, context.RequestAborted)
+            : await stop.RequestStopAsync(actor, job, workId, decisionId, reason!, context.RequestAborted);
         if (result.Status != RemoteJobWorkStopStatus.Recorded)
         {
             context.Response.StatusCode = result.Status == RemoteJobWorkStopStatus.Conflict
@@ -82,7 +82,7 @@ public static partial class JobHttpEndpoints
             throw new InvalidOperationException("The job store returned a stop receipt outside the requested admission scope.");
         }
 
-        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(audit), context.RequestAborted).ConfigureAwait(false);
+        await WriteJsonAsync(context.Response, StatusCodes.Status200OK, WireJson.Serialize(audit), context.RequestAborted);
     }
 
     private static async Task<string?> ReadStopReasonAsync(HttpContext context)
@@ -93,7 +93,7 @@ public static partial class JobHttpEndpoints
             return null;
         }
 
-        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted).ConfigureAwait(false);
+        var bytes = await ReadRequestAsync(context.Request, 8192, context.RequestAborted);
         if (bytes is null)
         {
             context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;

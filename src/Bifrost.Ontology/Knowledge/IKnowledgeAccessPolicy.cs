@@ -1,7 +1,7 @@
 using System.Linq.Expressions;
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Knowledge;
+namespace Bifrost.Ontology.Knowledge;
 
 /// <summary>Supplies row visibility to the query engine.</summary>
 public interface IKnowledgeAccessPolicy

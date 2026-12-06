@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Tests for diagnostic reporting in the workflow generator.
@@ -32,7 +32,7 @@ public class DiagnosticTests
     public async Task Diagnostic_EmptyWorkflowName_ReportsAGWF001()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -62,7 +62,7 @@ public class DiagnosticTests
     public async Task Diagnostic_WhitespaceWorkflowName_ReportsAGWF001()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -95,7 +95,7 @@ public class DiagnosticTests
     public async Task Diagnostic_NoStepsFound_ReportsAGWF002Warning()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -130,7 +130,7 @@ public class DiagnosticTests
     public async Task Diagnostic_HasCorrectSourceLocation()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 
@@ -209,11 +209,11 @@ public class DiagnosticTests
     public async Task Diagnostic_DuplicateInLinearFlow_ReportsAGWF003()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -302,11 +302,11 @@ public class DiagnosticTests
     public async Task Diagnostic_DuplicateInForkPaths_ReportsAGWF003()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -379,11 +379,11 @@ public class DiagnosticTests
     public async Task Diagnostic_DuplicateAcrossLinearAndFork_ReportsAGWF003()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -454,11 +454,11 @@ public class DiagnosticTests
     public async Task Diagnostic_DuplicateInBranchPaths_EmitsLiveCaseHandle()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -522,11 +522,11 @@ public class DiagnosticTests
     public async Task Diagnostic_SharedInteriorBranchStep_RoutesByLiveCase()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -607,11 +607,11 @@ public class DiagnosticTests
     public async Task Diagnostic_SharedLastStepNameMixedTerminality_RoutesByLiveCase()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -704,11 +704,11 @@ public class DiagnosticTests
     public async Task Diagnostic_InstanceNamedForkPathEnds_EmitsQualifiedHandles()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -785,11 +785,11 @@ public class DiagnosticTests
     public async Task Diagnostic_InstanceNamedForkInteriors_EmitsQualifiedHandles()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -877,11 +877,11 @@ public class DiagnosticTests
     public async Task Diagnostic_InstanceNamedAnalyzeStepAcrossForks_EmitsQualifiedHandles()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -977,11 +977,11 @@ public class DiagnosticTests
     public async Task Diagnostic_InstanceNamedBranchCases_RoutesByLivePhase()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1053,11 +1053,11 @@ public class DiagnosticTests
     public async Task Diagnostic_SameInstanceName_StillReportsAGWF003()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1131,11 +1131,11 @@ public class DiagnosticTests
     public async Task Diagnostic_InstanceNameMatchesStepName_ReportsAGWF003()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1211,7 +1211,7 @@ public class DiagnosticTests
     public async Task Diagnostic_GlobalNamespace_ReportsAGWF004()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             [Workflow("global-workflow")]
             public static partial class GlobalWorkflow
@@ -1239,7 +1239,7 @@ public class DiagnosticTests
     public async Task Diagnostic_GlobalNamespace_IncludesWorkflowNameInMessage()
     {
         var source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             [Workflow("global-workflow")]
             public static partial class GlobalWorkflow
@@ -1288,11 +1288,11 @@ public class DiagnosticTests
     public async Task Diagnostic_MissingStartWith_ReportsAGWF009()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1361,11 +1361,11 @@ public class DiagnosticTests
     public async Task Diagnostic_MissingStartWith_IncludesWorkflowNameInMessage()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1626,11 +1626,11 @@ public class DiagnosticTests
     public async Task Diagnostic_BranchAliasWithDifferentStepTypes_ReportsDuplicateStepName()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1703,11 +1703,11 @@ public class DiagnosticTests
     public async Task Diagnostic_BranchAliasAcrossTwoBranches_ReportsDuplicateStepName()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 
@@ -1796,11 +1796,11 @@ public class DiagnosticTests
     public async Task Diagnostic_SharedBranchStepWithConfidence_GatesBeforeRouting()
     {
         var source = """
-            using Strategos.Abstractions;
-            using Strategos.Attributes;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
+            using Bifrost.Abstractions;
+            using Bifrost.Attributes;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
 
             namespace TestNamespace;
 

@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Attributes;
+using Bifrost.Attributes;
 
-namespace Strategos.Tests.Attributes;
+namespace Bifrost.Tests.Attributes;
 
 /// <summary>
 /// Unit tests for <see cref="MergeAttribute"/>.

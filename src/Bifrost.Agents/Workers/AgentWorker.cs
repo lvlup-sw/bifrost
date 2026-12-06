@@ -4,7 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Executes typed inference without advancing the workflow or holding an outcome transaction open.</summary>
 public sealed class AgentWorker<TRequest, TEvidence, TResult>
@@ -70,16 +70,16 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         }
 
         cancellationToken.ThrowIfCancellationRequested();
-        var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken).ConfigureAwait(false);
+        var (evidence, references) = await this.ReadEvidenceAsync(input, attempt, cancellationToken);
         var session = new AgentToolSession(attempt, this.tools, this.limits, this.authorizer, this.audit, cancellationToken);
         AgentInferenceResult<TResult> result;
         try
         {
-            result = await this.provider.InferAsync(new(input, evidence, session), cancellationToken).ConfigureAwait(false);
+            result = await this.provider.InferAsync(new(input, evidence, session), cancellationToken);
         }
         finally
         {
-            await session.CloseAsync().ConfigureAwait(false);
+            await session.CloseAsync();
         }
 
         cancellationToken.ThrowIfCancellationRequested();
@@ -100,9 +100,9 @@ public sealed class AgentWorker<TRequest, TEvidence, TResult>
         TRequest input, AgentAttempt attempt, IAgentFinalOutputStore<TResult> store, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var candidate = await this.RunAsync(input, attempt, cancellationToken).ConfigureAwait(false);
+        var candidate = await this.RunAsync(input, attempt, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken).ConfigureAwait(false);
+        return candidate is null ? null : await store.CommitFinalAsync(candidate, cancellationToken);
     }
 
     private async ValueTask<(ImmutableArray<AgentEvidence<TEvidence>> Evidence, ImmutableArray<AgentEvidenceReference> References)>

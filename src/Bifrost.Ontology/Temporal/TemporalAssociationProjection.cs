@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Temporal;
+namespace Bifrost.Ontology.Temporal;
 
 /// <summary>
 /// The deterministic terminal state of replaying a bitemporal association event

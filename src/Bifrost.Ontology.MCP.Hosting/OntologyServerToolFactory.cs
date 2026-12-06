@@ -10,20 +10,20 @@ using ModelContextProtocol;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Events;
-using Strategos.Ontology.MCP;
-using Strategos.Ontology.Knowledge;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Query;
-using Strategos.Ontology.Retrieval;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Events;
+using Bifrost.Ontology.MCP;
+using Bifrost.Ontology.Knowledge;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Query;
+using Bifrost.Ontology.Retrieval;
 
-namespace Strategos.Ontology.MCP.Hosting;
+namespace Bifrost.Ontology.MCP.Hosting;
 
 /// <summary>
 /// Adapts ontology <see cref="OntologyToolDescriptor"/>s into ModelContextProtocol
 /// <see cref="McpServerTool"/>s. This is the SDK-bound bridge: all ModelContextProtocol
-/// types live here, never in the core <c>Strategos.Ontology.MCP</c> assembly (INV-2).
+/// types live here, never in the core <c>Bifrost.Ontology.MCP</c> assembly (INV-2).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -431,16 +431,16 @@ public static class OntologyServerToolFactory
 
     /// <summary>
     /// <c>_meta</c> provenance key prefix for the DR-15 traversal tool. MUST live under
-    /// the vendor namespace <c>sw.lvlup.strategos/</c> — never <c>mcp/</c> or any
+    /// the vendor namespace <c>sw.lvlup.bifrost/</c> — never <c>mcp/</c> or any
     /// modelcontextprotocol-reserved key (DR-15).
     /// </summary>
-    internal const string TraversalProvenanceMetaKey = "sw.lvlup.strategos/traversal";
+    internal const string TraversalProvenanceMetaKey = "sw.lvlup.bifrost/traversal";
 
     // DR-15 (T18): the instance-anchored traversal tool. Its handler returns a
     // CallToolResult directly so the host can express the MCP-spec behaviors the core
     // tool signals structurally: a validation failure -> isError:true (SEP-1303, NOT a
     // thrown protocol error); a budget-truncated subgraph -> a resource_link block +
-    // opaque cursor. Provenance rides in _meta under sw.lvlup.strategos/.
+    // opaque cursor. Provenance rides in _meta under sw.lvlup.bifrost/.
     [RequiresUnreferencedCode("Traversal OutputSchema + edge-attribute filtering reflect over result/association types.")]
     [RequiresDynamicCode("Traversal schema generation may require runtime code generation.")]
     private static McpServerTool CreateTraverseTool(OntologyGraph graph)
@@ -562,7 +562,7 @@ public static class OntologyServerToolFactory
         {
             callResult.Content.Add(new ResourceLinkBlock
             {
-                Uri = "strategos:ontology/traversal/" + (result.NextCursor ?? string.Empty),
+                Uri = "bifrost:ontology/traversal/" + (result.NextCursor ?? string.Empty),
                 Name = "ontology-traversal-subgraph",
                 Title = "Full traversal subgraph",
                 Description =

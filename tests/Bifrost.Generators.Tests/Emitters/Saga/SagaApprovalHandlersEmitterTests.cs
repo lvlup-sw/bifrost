@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Emitters.Saga;
-using Strategos.Generators.Models;
+using Bifrost.Generators.Emitters.Saga;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Emitters.Saga;
+namespace Bifrost.Generators.Tests.Emitters.Saga;
 
 /// <summary>
 /// Unit tests for the <see cref="SagaApprovalHandlersEmitter"/> class.
@@ -491,7 +491,7 @@ public class SagaApprovalHandlersEmitterTests
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Approved:");
+        await Assert.That(result).Contains("case Bifrost.Models.ApprovalDecision.Approved:");
     }
 
     // Arrange
@@ -515,7 +515,7 @@ public class SagaApprovalHandlersEmitterTests
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Rejected:");
+        await Assert.That(result).Contains("case Bifrost.Models.ApprovalDecision.Rejected:");
     }
 
     // Arrange
@@ -539,7 +539,7 @@ public class SagaApprovalHandlersEmitterTests
         emitter.EmitResumeHandler(sb, model, approval, context);
         var result = sb.ToString();
 
-        await Assert.That(result).Contains("case Strategos.Models.ApprovalDecision.Deferred:");
+        await Assert.That(result).Contains("case Bifrost.Models.ApprovalDecision.Deferred:");
     }
 
     // Arrange

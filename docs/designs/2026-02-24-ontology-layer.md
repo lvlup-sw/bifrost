@@ -9,7 +9,7 @@
 > architecture with the full schema refinement vocabulary. Migration to compile-time
 > source generation is planned as a separate effort.
 >
-> **Scope:** Library design for `Strategos.Ontology` NuGet packages (lives in strategos repo).
+> **Scope:** Library design for `Bifrost.Ontology` NuGet packages (lives in bifrost repo).
 > Basileus is the first consumer; this repo receives ADR updates only.
 >
 > **Revision 2** — Incorporates brainstorming decisions: runtime-first architecture,
@@ -30,7 +30,7 @@ Three deficiencies in the current platform:
 
 4. **Untyped telemetry.** Events carry system metadata (tool name, duration, tokens) but not domain context. Observability queries require human domain knowledge to interpret — there is no way to ask "which actions on which object types cost the most tokens."
 
-Palantir's Foundry Ontology solves the first three with a semantic layer: Object Types + Link Types + Action Types + Interfaces, backed by a microservices architecture (OMS + OSS + Object Storage V2 + OSDK). We adapt their architectural insights for the Strategos ecosystem, mapping each Palantir component onto our existing infrastructure.
+Palantir's Foundry Ontology solves the first three with a semantic layer: Object Types + Link Types + Action Types + Interfaces, backed by a microservices architecture (OMS + OSS + Object Storage V2 + OSDK). We adapt their architectural insights for the Bifrost ecosystem, mapping each Palantir component onto our existing infrastructure.
 
 ---
 
@@ -44,7 +44,7 @@ Palantir's Foundry Ontology solves the first three with a semantic layer: Object
 | First-class events | `ObjectTypeDescriptor` includes `Events` collection from day one; event-driven link materialization via Marten projections |
 | Deterministic structure for stochastic agents | Typed action graph constrains agent planning (CMDP action space reduction) |
 | Domain independence preserved | Cross-domain links resolved at composition time, not declaration time |
-| NuGet package | Reusable across any Strategos consumer, not Basileus-specific |
+| NuGet package | Reusable across any Bifrost consumer, not Basileus-specific |
 | Palantir-aligned architecture | OMS → OntologyGraph, OSS → ObjectSet algebra, Object Storage V2 → Marten, OSDK → MCP tools |
 
 **Priority ordering for design trade-offs:** Agents (runtime) > Exarchos (orchestrator) > Developers (compile-time).
@@ -94,14 +94,14 @@ Palantir's Foundry Ontology solves the first three with a semantic layer: Object
 
 ### 3.3 Key Architectural Difference from Palantir
 
-Palantir's Ontology **owns storage** (Object Storage V2 is a dedicated persistence layer). Ours **does not** — `Strategos.Ontology` defines abstractions (`IObjectSetProvider`, `IEventStreamProvider`), and consumers provide implementations backed by their persistence layer (Marten in Basileus's case). This keeps domains autonomous while still enabling unified queries through the Object Set algebra.
+Palantir's Ontology **owns storage** (Object Storage V2 is a dedicated persistence layer). Ours **does not** — `Bifrost.Ontology` defines abstractions (`IObjectSetProvider`, `IEventStreamProvider`), and consumers provide implementations backed by their persistence layer (Marten in Basileus's case). This keeps domains autonomous while still enabling unified queries through the Object Set algebra.
 
 ---
 
 ## 4. Package Architecture
 
 ```text
-strategos/
+bifrost/
 ├── src/
 │   ├── Bifrost.Ontology/                    # Contracts, DSL, runtime graph, Object Set algebra
 │   │   ├── DomainOntology.cs                # Base class for domain modules
@@ -161,11 +161,11 @@ strategos/
 **Dependency graph:**
 
 ```text
-Strategos.Ontology.MCP
+Bifrost.Ontology.MCP
     ↓
-Strategos.Ontology  ←──  Strategos.Ontology.Generators (analyzer ref, diagnostics only)
+Bifrost.Ontology  ←──  Bifrost.Ontology.Generators (analyzer ref, diagnostics only)
     ↓ (optional)
-Strategos (for Consumes<T>/Produces<T> extension methods)
+Bifrost (for Consumes<T>/Produces<T> extension methods)
 ```
 
 **Consumer-side packages (Basileus-owned, not in this repo):**
@@ -173,12 +173,12 @@ Strategos (for Consumes<T>/Produces<T> extension methods)
 ```text
 Basileus.Ontology.Marten/          # IObjectSetProvider backed by Marten LINQ
     ↓                               # IEventStreamProvider backed by Marten event store
-Strategos.Ontology                   # IOntologyProjection backed by Marten projections
+Bifrost.Ontology                   # IOntologyProjection backed by Marten projections
     +
 Marten
 ```
 
-`Strategos.Ontology` has **zero dependency on Marten or any persistence library**. The provider abstractions (`IObjectSetProvider`, `IEventStreamProvider`, `IOntologyProjection`) are contracts — implementations live in consumer assemblies.
+`Bifrost.Ontology` has **zero dependency on Marten or any persistence library**. The provider abstractions (`IObjectSetProvider`, `IEventStreamProvider`, `IOntologyProjection`) are contracts — implementations live in consumer assemblies.
 
 ---
 
@@ -213,7 +213,7 @@ services.AddOntology(ontology =>
 5. `OntologyGraph` is frozen (immutable after startup) and registered as a singleton
 6. MCP tools are registered against the frozen graph
 
-**Fail-fast validation** replaces compile-time diagnostics for structural errors. The source generator (`Strategos.Ontology.Generators`) provides IDE-time warnings as a supplementary DX enhancement, but the runtime builder is the source of truth.
+**Fail-fast validation** replaces compile-time diagnostics for structural errors. The source generator (`Bifrost.Ontology.Generators`) provides IDE-time warnings as a supplementary DX enhancement, but the runtime builder is the source of truth.
 
 ### 5.2 OntologyGraph — The Runtime Registry
 
@@ -460,7 +460,7 @@ builder.CrossDomainLink("KnowledgeInformsStrategy")
 
 ### 6.8 Workflow Integration (Optional Extension)
 
-When both `Strategos.Ontology` and `Strategos` are referenced:
+When both `Bifrost.Ontology` and `Bifrost` are referenced:
 
 ```csharp
 var workflow = Workflow<TradeExecutionState>
@@ -591,7 +591,7 @@ Via MCP tool (JSON representation for agent consumption):
 
 ### 8.1 Role Clarification
 
-The source generator (`Strategos.Ontology.Generators`) is a **Roslyn DiagnosticAnalyzer**, not an `IIncrementalGenerator`. It emits **zero runtime code**. Its sole purpose is IDE-time validation — red squiggles and warnings that supplement the runtime builder's fail-fast validation.
+The source generator (`Bifrost.Ontology.Generators`) is a **Roslyn DiagnosticAnalyzer**, not an `IIncrementalGenerator`. It emits **zero runtime code**. Its sole purpose is IDE-time validation — red squiggles and warnings that supplement the runtime builder's fail-fast validation.
 
 ### 8.2 Diagnostic Catalog
 
@@ -934,11 +934,11 @@ builder.Services.AddOntologyMcpTools();
 
 ## 13. Basileus Adoption Strategy
 
-### What Changes in This Repo (strategos)
+### What Changes in This Repo (bifrost)
 
-1. **`Strategos.Ontology` package:** Contracts, DSL, runtime graph, Object Set algebra, telemetry enrichment
-2. **`Strategos.Ontology.Generators` package:** DiagnosticAnalyzer for IDE-time validation (diagnostics only)
-3. **`Strategos.Ontology.MCP` package:** MCP tool definitions (`ontology_query`, `ontology_action`, `ontology_explore`), stub generator
+1. **`Bifrost.Ontology` package:** Contracts, DSL, runtime graph, Object Set algebra, telemetry enrichment
+2. **`Bifrost.Ontology.Generators` package:** DiagnosticAnalyzer for IDE-time validation (diagnostics only)
+3. **`Bifrost.Ontology.MCP` package:** MCP tool definitions (`ontology_query`, `ontology_action`, `ontology_explore`), stub generator
 
 ### What Changes in Basileus Repo
 

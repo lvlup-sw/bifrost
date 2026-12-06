@@ -1,6 +1,6 @@
-using static Strategos.Ontology.Chunking.ChunkingUtilities;
+using static Bifrost.Ontology.Chunking.ChunkingUtilities;
 
-namespace Strategos.Ontology.Chunking;
+namespace Bifrost.Ontology.Chunking;
 
 /// <summary>
 /// Splits text into chunks at paragraph boundaries (double newlines).

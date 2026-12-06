@@ -6,7 +6,7 @@ sidebar:
 
 An object set is a queryable, typed collection of instances of an ontology Object Type. `IObjectSetProvider` is the read path and `IObjectSetWriter` is the write path; both are backed by an `ObjectSetExpression` tree built from a fluent root (`IOntologyQuery.GetObjectSet<T>(name)`) and then executed against a backend implementation (in-memory for tests, pgvector for production).
 
-Namespace: `Strategos.Ontology.ObjectSets`. Source: `src/Bifrost.Ontology/ObjectSets/`.
+Namespace: `Bifrost.Ontology.ObjectSets`. Source: `src/Bifrost.Ontology/ObjectSets/`.
 
 ## IObjectSetProvider
 
@@ -27,7 +27,7 @@ Namespace: `Strategos.Ontology.ObjectSets`. Source: `src/Bifrost.Ontology/Object
 | `StoreAsync<T>` (explicit-name) | `Task StoreAsync<T>(string descriptorName, T item, CancellationToken ct = default) where T : class` |
 | `StoreBatchAsync<T>` (explicit-name) | `Task StoreBatchAsync<T>(string descriptorName, IReadOnlyList<T> items, CancellationToken ct = default) where T : class` |
 
-The default-named overloads target the descriptor resolved by convention for `T` (typically `typeof(T).Name`). When the same CLR type is registered against multiple descriptor names (Strategos 2.4.1 multi-registration), use the explicit-name overloads — the default overloads throw when resolution is ambiguous.
+The default-named overloads target the descriptor resolved by convention for `T` (typically `typeof(T).Name`). When the same CLR type is registered against multiple descriptor names (Bifrost 2.4.1 multi-registration), use the explicit-name overloads — the default overloads throw when resolution is ambiguous.
 
 ## Expression hierarchy
 

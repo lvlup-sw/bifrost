@@ -6,17 +6,17 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
-using Strategos.Testing;
+using Bifrost.Builders;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
+using Bifrost.Testing;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 public sealed partial class QuartzWakeTests
 {
@@ -56,7 +56,7 @@ public sealed partial class QuartzWakeTests
         var local = Host.CreateApplicationBuilder();
         local.Logging.ClearProviders();
         local.Services.AddSingleton<TimeProvider>(clock);
-        local.Services.AddStrategosHostProfile(HostProfile.Development);
+        local.Services.AddBifrostHostProfile(HostProfile.Development);
         var typedJob = TypedJob<string, string>.From(job);
         var executed = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var localWorker = new WorkerBindings(graph.Worker, graph.Digest).Bind(typedJob, "report.run", (context, input, _) =>
@@ -64,7 +64,7 @@ public sealed partial class QuartzWakeTests
             executed.TrySetResult(context.Operation.Value);
             return ValueTask.FromResult(input);
         }).Build();
-        local.Services.AddStrategosLocalExecution(graph, localWorker,
+        local.Services.AddBifrostLocalExecution(graph, localWorker,
             new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
             schedules: new LocalScheduleBindings(graph.Dispatcher,
                 [LocalScheduleBinding.Create(scope.Key, "report.request", typedJob, ProjectJitteredOccurrence)]));
@@ -81,14 +81,14 @@ public sealed partial class QuartzWakeTests
         postgres.Logging.SetMinimumLevel(LogLevel.Warning);
         postgres.Services.AddSingleton(restoredJournal);
         postgres.Services.AddSingleton<IWorkflowScheduleJournal>(restoredJournal);
-        postgres.Services.AddStrategosQuartzWake(new(scope.Service, connectionString)
+        postgres.Services.AddBifrostQuartzWake(new(scope.Service, connectionString)
         {
             CalendarClock = clock,
             ProvisionQuartzSchema = true,
             WakeInterval = TimeSpan.FromMilliseconds(100),
             IdleWaitTime = TimeSpan.FromSeconds(1),
         });
-        postgres.Services.AddStrategosPostgresScheduleDelivery(new(scope.Service) { PollInterval = TimeSpan.FromMilliseconds(100) },
+        postgres.Services.AddBifrostPostgresScheduleDelivery(new(scope.Service) { PollInterval = TimeSpan.FromMilliseconds(100) },
             [new(graph.Dispatcher, graph.Digest,
                 [ScheduleProjection.Create("report.request", schema, JitterTestJson.Default.String, ProjectJitteredOccurrence)],
                 [new DurableJobRoute(graph.Digest, typedJob.Key, scope.Service, new(1, 1))])]);

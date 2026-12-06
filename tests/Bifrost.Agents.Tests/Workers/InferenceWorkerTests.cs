@@ -3,11 +3,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Agents.Workers;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Agents.Workers;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Agents.Tests.Workers;
+namespace Bifrost.Agents.Tests.Workers;
 
 /// <summary>Exercises standalone typed inference, tool authorization, and final output admission.</summary>
 public sealed class InferenceWorkerTests
@@ -16,7 +16,7 @@ public sealed class InferenceWorkerTests
 
     internal static AgentWorkerBinding CreateBinding(string job, int version)
     {
-        var service = Strategos.Builders.Service.Create("notes");
+        var service = Bifrost.Builders.Service.Create("notes");
         var pool = service.Pool("notes-pool");
         var declaration = service.Job(job, version, new Schema<string>("notes.input"), new Schema<string>("notes.output"))
             .In(pool).Handler("notes.inference");

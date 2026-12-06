@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Selection;
+using Bifrost.Selection;
 
-namespace Strategos.Tests.Selection;
+namespace Bifrost.Tests.Selection;
 
 /// <summary>
 /// Unit tests for <see cref="TaskFeatures"/> covering contextual feature

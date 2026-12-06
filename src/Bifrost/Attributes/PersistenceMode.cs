@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Attributes;
+namespace Bifrost.Attributes;
 
 /// <summary>
 /// Specifies the persistence strategy for generated workflow saga handlers.
@@ -37,7 +37,7 @@ public enum PersistenceMode
     /// <summary>
     /// Event-sourced persistence mode. Generated handlers append events to
     /// the Marten event stream and apply them locally for saga routing.
-    /// Requires the state type to implement <see cref="Strategos.Abstractions.IEventSourcedState{TState}"/>.
+    /// Requires the state type to implement <see cref="Bifrost.Abstractions.IEventSourcedState{TState}"/>.
     /// </summary>
     EventSourced = 1,
 }

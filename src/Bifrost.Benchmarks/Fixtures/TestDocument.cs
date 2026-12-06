@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Benchmarks.Fixtures;
+namespace Bifrost.Benchmarks.Fixtures;
 
 /// <summary>
 /// Represents a test document with content and identifier.

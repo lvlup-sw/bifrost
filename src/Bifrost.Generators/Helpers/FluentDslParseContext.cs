@@ -4,12 +4,12 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Polyfills;
 
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Strategos.Generators.Helpers;
+namespace Bifrost.Generators.Helpers;
 
 /// <summary>
 /// Provides a pre-computed context for parsing fluent DSL workflow definitions.
@@ -82,7 +82,7 @@ internal sealed class FluentDslParseContext
 
     // Keep the whole-type walk only as an error-tolerant fallback. Once the authored
     // Definition value has been identified, every extractor must be scoped to that value:
-    // another member of the attributed type may contain perfectly real Strategos calls, but
+    // another member of the attributed type may contain perfectly real Bifrost calls, but
     // those calls are not part of the workflow being generated or proved.
     //
     // Preserve the generator's established best-effort syntax extraction for ordinary
@@ -250,7 +250,7 @@ internal sealed class FluentDslParseContext
             return (
                 expression,
                 null,
-                "workflow Definition must end in one direct Strategos Finally<TStep> call");
+                "workflow Definition must end in one direct Bifrost Finally<TStep> call");
         }
 
         return (expression, invocation, null);
@@ -268,7 +268,7 @@ internal sealed class FluentDslParseContext
                 method.ContainingType.OriginalDefinition.Name,
                 "IWorkflowBuilder",
                 StringComparison.Ordinal)
-            && StepAnalysisGrammar.IsOperationType(method.ContainingType, "Strategos.Builders");
+            && StepAnalysisGrammar.IsOperationType(method.ContainingType, "Bifrost.Builders");
     }
 
     private static ExpressionSyntax StripTransparent(ExpressionSyntax expression) =>

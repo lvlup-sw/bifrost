@@ -2,18 +2,18 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Builders;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Compilation;
-using Strategos.Services.Scheduling;
+using Bifrost.Builders;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
+using Bifrost.Services.Scheduling;
 
 using Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class ScheduleJournalTests
 {
@@ -37,7 +37,7 @@ public sealed partial class ScheduleJournalTests
         await using var owner = (IAsyncDisposable)host;
         if (postgres)
         {
-            await host.Services.MigrateStrategosWorkflowStorageAsync(ct);
+            await host.Services.MigrateBifrostWorkflowStorageAsync(ct);
             await host.Services.GetRequiredService<PostgresWorkflowScheduleJournal>().InitializeAsync(ct);
         }
 
@@ -116,11 +116,11 @@ public sealed partial class ScheduleJournalTests
         {
             var local = Host.CreateApplicationBuilder();
             local.Logging.ClearProviders();
-            local.Services.AddStrategosHostProfile(HostProfile.Development);
+            local.Services.AddBifrostHostProfile(HostProfile.Development);
             var typedJob = TypedJob<string, string>.From(job);
             var worker = new WorkerBindings(graph.Worker, graph.Digest)
                 .Bind(typedJob, "report.worker", static (_, input, _) => ValueTask.FromResult(input)).Build();
-            local.Services.AddStrategosLocalExecution(graph, worker,
+            local.Services.AddBifrostLocalExecution(graph, worker,
                 new Dictionary<string, LocalPoolLimits> { [pool.Key] = new(1, 1, 1, TimeSpan.Zero) },
                 schedules: new LocalScheduleBindings(graph.Dispatcher,
                     [LocalScheduleBinding.Create(scope.Key, "history.request", typedJob, ProjectHistory)]));
@@ -133,8 +133,8 @@ public sealed partial class ScheduleJournalTests
             return Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
                 options.Discovery.DisableConventionalDiscovery();
-                options.UseStrategosWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
-                options.Services.AddStrategosPostgresSchedules();
+                options.UseBifrostWorkflowPostgresql(AllocationConnectionString, prefix + "_doc", prefix + "_msg", prefix + "_queue");
+                options.Services.AddBifrostPostgresSchedules();
             }).Build();
         }
 

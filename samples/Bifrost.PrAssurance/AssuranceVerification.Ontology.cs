@@ -1,10 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Query;
+using Bifrost.Ontology;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Query;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal static partial class AssuranceVerification
 {

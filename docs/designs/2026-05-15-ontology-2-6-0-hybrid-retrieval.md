@@ -5,17 +5,17 @@
 **Umbrella issue.** [#47](https://github.com/lvlup-sw/bifrost/issues/47).
 **Sub-issues.** [#56 (DR-1)](https://github.com/lvlup-sw/bifrost/issues/56), [#57 (DR-2)](https://github.com/lvlup-sw/bifrost/issues/57), [#58 (DR-3)](https://github.com/lvlup-sw/bifrost/issues/58).
 **Predecessor.** Ontology 2.5.0 — Dispatch Guarantees + Polyglot Ingestion + MCP 2025-11-25 + Starlight docs. Released; tag pushed; merge-queue clear.
-**Successor.** Strategos 2.7.0 — Convergence (TypeSpec parity, IWorkflowBuilder PublicAPI baseline).
+**Successor.** Bifrost 2.7.0 — Convergence (TypeSpec parity, IWorkflowBuilder PublicAPI baseline).
 
 ---
 
 ## 1. Problem statement
 
-Strategos 2.5.0 shipped a fully-typed, MCP-conformant ontology query surface (`OntologyQueryTool.QueryAsync` with optional semantic-vector branch) backed by `IOntologySource` and version-stamped `ResponseMeta`. Basileus's [Ontology MCP Endpoint epic (basileus#167)](https://github.com/lvlup-sw/basileus/issues/167) needs that surface to optionally fan out a *parallel* keyword (sparse / BM25) retrieval path and fuse it with the existing dense (vector) path — without Strategos owning the BM25 backend choice, the reranker, or the cache.
+Bifrost 2.5.0 shipped a fully-typed, MCP-conformant ontology query surface (`OntologyQueryTool.QueryAsync` with optional semantic-vector branch) backed by `IOntologySource` and version-stamped `ResponseMeta`. Basileus's [Ontology MCP Endpoint epic (basileus#167)](https://github.com/lvlup-sw/basileus/issues/167) needs that surface to optionally fan out a *parallel* keyword (sparse / BM25) retrieval path and fuse it with the existing dense (vector) path — without Bifrost owning the BM25 backend choice, the reranker, or the cache.
 
 The grounding research (`basileus:docs/research/2026-04-19-data-shape-query-performance-relevance.md`) and parent ADR (`basileus:docs/adrs/ontological-data-fabric.md` §4.3, §§9.8–9.9) establish that hybrid retrieval — dense + sparse + rank fusion — outperforms either path alone across the heterogeneous corpora Basileus indexes. The 2026 production consensus across Elasticsearch 8.16+, OpenSearch 2.19, Azure AI Search, Qdrant 1.11+, Vespa, Solr, and Pinecone is: RRF (Cormack 2009) generalized with per-source weights, with a score-aware sibling (DBSF, Qdrant 2024) for cases where score variance differs across paths.
 
-Strategos must expose just enough surface to let Basileus assemble this composition over `OntologyQueryTool` without taking on any infrastructure choice.
+Bifrost must expose just enough surface to let Basileus assemble this composition over `OntologyQueryTool` without taking on any infrastructure choice.
 
 ## 2. Goals & non-goals
 
@@ -25,20 +25,20 @@ Strategos must expose just enough surface to let Basileus assemble this composit
 2. **Three minimal seams.** Sparse provider interface (zero default impl), pure fusion utilities, optional `HybridQueryOptions` parameter wired into the semantic branch of `OntologyQueryTool.QueryAsync`.
 3. **Industry-default fusion semantics.** Weighted Reciprocal Rank Fusion as the default (matches Elasticsearch 8.16+ / Azure AI Search / Qdrant); Distribution-Based Score Fusion as a sibling option.
 4. **DIM-7 fail-closed semantics.** No silent fallbacks. `_meta.degraded` surfaces all degradation paths (`no-keyword-provider`, `sparse-failed`). Dense failure remains a hard failure (dense is the baseline).
-5. **Strategos owns no infrastructure choice.** No BM25 backend, no reranker, no cache. Basileus owns those (basileus#167).
+5. **Bifrost owns no infrastructure choice.** No BM25 backend, no reranker, no cache. Basileus owns those (basileus#167).
 
 ### Non-goals
 
-- **TypeSpec equivalents** in `Strategos.Contracts` for the new records — deferred to Strategos 2.7.0 (#3, Convergence).
+- **TypeSpec equivalents** in `Bifrost.Contracts` for the new records — deferred to Bifrost 2.7.0 (#3, Convergence).
 - **Default Azure / pgvector keyword provider** — Basileus owns the implementation.
 - **Reranker / cross-encoder layer** — Basileus owns this.
-- **Adaptive fusion** (DAT, entropy-based, LTR, TRF) — application concerns; not exposed by Strategos library.
+- **Adaptive fusion** (DAT, entropy-based, LTR, TRF) — application concerns; not exposed by Bifrost library.
 - **Score-aware fusion using `BmSaturationThreshold`** — the threshold is observational only in 2.6.0; future-iteration hook.
 - **TM2C2 / convex combination** with α tuning — best on tuned benchmarks (Bruch 2024) but α is domain-specific; application-layer.
 
 ## 3. Design overview
 
-Three additive surfaces under a new namespace `Strategos.Ontology.Retrieval`, plus a typed extension of `ResponseMeta`. Three PRs (A/B/C) mirroring the 2.5.0 slice cadence.
+Three additive surfaces under a new namespace `Bifrost.Ontology.Retrieval`, plus a typed extension of `ResponseMeta`. Three PRs (A/B/C) mirroring the 2.5.0 slice cadence.
 
 ### 3.1 Three-PR slicing
 
@@ -94,7 +94,7 @@ PR-A and PR-B touch disjoint files. They can be developed and merged in any orde
 
 ### 3.3 Public-surface summary
 
-Net new public types in `Strategos.Ontology.Retrieval`:
+Net new public types in `Bifrost.Ontology.Retrieval`:
 
 - **Interface:** `IKeywordSearchProvider` (no default DI registration).
 - **Records:** `KeywordSearchRequest`, `KeywordSearchResult`, `RankedCandidate`, `ScoredCandidate`, `FusedResult`, `HybridQueryOptions`.
@@ -104,9 +104,9 @@ Net new public types in `Strategos.Ontology.Retrieval`:
 
 Modified types:
 
-- **`Strategos.Ontology.MCP.OntologyQueryTool`** — `QueryAsync` gains a `HybridQueryOptions? hybridOptions = null` parameter, positional before `CancellationToken`.
-- **`Strategos.Ontology.MCP.ResponseMeta`** — gains a `HybridMeta? Hybrid` typed sub-record (sealed, immutable).
-- **`Strategos.Ontology.MCP.HybridMeta`** — new sealed record co-located with `ResponseMeta`.
+- **`Bifrost.Ontology.MCP.OntologyQueryTool`** — `QueryAsync` gains a `HybridQueryOptions? hybridOptions = null` parameter, positional before `CancellationToken`.
+- **`Bifrost.Ontology.MCP.ResponseMeta`** — gains a `HybridMeta? Hybrid` typed sub-record (sealed, immutable).
+- **`Bifrost.Ontology.MCP.HybridMeta`** — new sealed record co-located with `ResponseMeta`.
 
 All additive. No type removed; no signature broken. 2.5.0 callers passing nothing additional see byte-for-byte 2.5.0 behavior.
 
@@ -114,12 +114,12 @@ All additive. No type removed; no signature broken. 2.5.0 callers passing nothin
 
 ## 4. Detailed design — PR-A (DR-1, #56)
 
-`IKeywordSearchProvider` is the sparse-retrieval extension point. Strategos defines the contract; consumers register an implementation via DI.
+`IKeywordSearchProvider` is the sparse-retrieval extension point. Bifrost defines the contract; consumers register an implementation via DI.
 
 ### 4.1 Surface
 
 ```csharp
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 public interface IKeywordSearchProvider
 {
@@ -172,7 +172,7 @@ public sealed class KeywordSearchException : Exception
 
 ### 4.3 DI registration
 
-Strategos provides **no** default registration. Consumers register their implementation in their own composition root:
+Bifrost provides **no** default registration. Consumers register their implementation in their own composition root:
 
 ```csharp
 services.AddSingleton<IKeywordSearchProvider, MyAzureSearchKeywordProvider>();
@@ -186,9 +186,9 @@ Lives at `Bifrost.Ontology.Tests/Retrieval/InMemoryKeywordSearchProvider.cs`. De
 
 ### 4.5 Acceptance criteria
 
-- [ ] Interface, three records, and exception under `Strategos.Ontology.Retrieval`.
+- [ ] Interface, three records, and exception under `Bifrost.Ontology.Retrieval`.
 - [ ] XML doc-comments document rank-1-indexed and scale-agnostic conventions.
-- [ ] No default registration in Strategos DI extensions.
+- [ ] No default registration in Bifrost DI extensions.
 - [ ] In-memory provider exercises the full behavior table.
 - [ ] Public-API baseline (#51, if landed) updated; otherwise PR notes the addition.
 
@@ -201,7 +201,7 @@ Two pure static fusion methods under `RankFusion`. No DI, no global state, no I/
 ### 5.1 Reciprocal (weighted RRF — Cormack 2009 generalized)
 
 ```csharp
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 public static partial class RankFusion
 {
@@ -273,7 +273,7 @@ Algorithm:
 4. fused_score(d) = Σ_L  weight_L · normalized(d, L)
                                     where normalized(d, L) = 0 if d ∉ L
 
-Strategos extensions (qdrant raises ZeroDivisionError in both cases):
+Bifrost extensions (qdrant raises ZeroDivisionError in both cases):
   - Single-element list (N = 1): normalized = 0.5.
   - Zero-variance list (σ < 1e-9): every element normalizes to 0.5.
 ```
@@ -298,13 +298,13 @@ Strategos extensions (qdrant raises ZeroDivisionError in both cases):
 | Concern | Specification |
 |---|---|
 | Argument validation | `topK >= 0`, all `weight_L >= 0`, `weights.Count == scoredLists.Count` (when non-null). |
-| Single-element list | Normalize that one element to `0.5`. **Strategos robustness extension** — qdrant raises `ZeroDivisionError` (variance divides by `N-1 = 0`). |
-| Zero-variance list (σ < 1e-9) | All elements normalize to `0.5`. **Strategos robustness extension** — qdrant raises `ZeroDivisionError` (rescale divides by `high-low = 0`). |
+| Single-element list | Normalize that one element to `0.5`. **Bifrost robustness extension** — qdrant raises `ZeroDivisionError` (variance divides by `N-1 = 0`). |
+| Zero-variance list (σ < 1e-9) | All elements normalize to `0.5`. **Bifrost robustness extension** — qdrant raises `ZeroDivisionError` (rescale divides by `high-low = 0`). |
 | Empty list | Skip (contributes 0 to all documents). |
 | Score scale | Any real-valued scores accepted (positive or negative). |
 | Output range | Normalized scores are NOT bounded to `[0, 1]`. Scores outside `[μ-3σ, μ+3σ]` normalize outside that interval — preserved to match qdrant (no clamping). |
 | σ definition | Bessel-corrected sample stdev (`Σ(x-μ)² / (N-1)`). Matches qdrant-client 1.12.1. |
-| Determinism | Identical inputs → identical outputs. Tie-break by `DocumentId` ordinal (Strategos choice; qdrant uses insertion order). |
+| Determinism | Identical inputs → identical outputs. Tie-break by `DocumentId` ordinal (Bifrost choice; qdrant uses insertion order). |
 | Float stability | Mean and variance computed in single pass per list. |
 
 ### 5.5 Test strategy
@@ -319,8 +319,8 @@ Strategos extensions (qdrant raises ZeroDivisionError in both cases):
 
 **DistributionBased:**
 
-- **Qdrant parity oracle.** A fixed test corpus computed by calling `qdrant_client.hybrid.fusion.distribution_based_score_fusion` directly (qdrant-client 1.12.1) and committed as JSON at `Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`. C# reproduces ordering and per-document scores within `1e-9` on **non-degenerate inputs**; degenerate inputs (single-element / zero-variance lists, where qdrant raises `ZeroDivisionError`) use the documented Strategos 0.5-convention extension. **Hard gate.** Regenerator script at `scripts/regenerate-dbsf-oracle.py`; `--check` mode is wired into the `dbsf-parity-guard` CI job (`.github/workflows/ci.yml`) so silent drift is mechanically rejected.
-- **Edge cases.** Empty list, single-element list (→ 0.5 — Strategos extension), zero-variance list (→ 0.5 — Strategos extension), heavily-skewed scores, mixed positive/negative scores.
+- **Qdrant parity oracle.** A fixed test corpus computed by calling `qdrant_client.hybrid.fusion.distribution_based_score_fusion` directly (qdrant-client 1.12.1) and committed as JSON at `Bifrost.Ontology.Tests/Retrieval/Fixtures/qdrant-dbsf-oracle.json`. C# reproduces ordering and per-document scores within `1e-9` on **non-degenerate inputs**; degenerate inputs (single-element / zero-variance lists, where qdrant raises `ZeroDivisionError`) use the documented Bifrost 0.5-convention extension. **Hard gate.** Regenerator script at `scripts/regenerate-dbsf-oracle.py`; `--check` mode is wired into the `dbsf-parity-guard` CI job (`.github/workflows/ci.yml`) so silent drift is mechanically rejected.
+- **Edge cases.** Empty list, single-element list (→ 0.5 — Bifrost extension), zero-variance list (→ 0.5 — Bifrost extension), heavily-skewed scores, mixed positive/negative scores.
 - **Deterministic ordering under outliers.** A query with a heavy outlier in one path (q4-outlier-heavy) is included in the oracle. DBSF without clamping still yields a deterministic, qdrant-equivalent ordering, but no longer "blunts" outliers the way a clamping variant would.
 - **Property tests.** Translation invariance (adding constant offset to all scores in a list doesn't change output); scale invariance (multiplying by positive constant doesn't change output); weight monotonicity.
 - **Benchmark.** Same 2×100 < 1 ms gate.
@@ -337,10 +337,10 @@ Strategos extensions (qdrant raises ZeroDivisionError in both cases):
 
 ### 5.7 Acceptance criteria
 
-- [ ] Static partial class + records under `Strategos.Ontology.Retrieval`.
+- [ ] Static partial class + records under `Bifrost.Ontology.Retrieval`.
 - [ ] `Reciprocal` with `weights = null` is bit-identical to Cormack 2009 reference.
 - [ ] Cormack 2009 §3.3 reference vectors green.
-- [ ] DBSF Qdrant parity JSON oracle green within `1e-9` on non-degenerate inputs (documented Strategos 0.5-convention extension for single-element and zero-variance lists where qdrant raises `ZeroDivisionError`); `dbsf-parity-guard` CI job green.
+- [ ] DBSF Qdrant parity JSON oracle green within `1e-9` on non-degenerate inputs (documented Bifrost 0.5-convention extension for single-element and zero-variance lists where qdrant raises `ZeroDivisionError`); `dbsf-parity-guard` CI job green.
 - [ ] Edge-case and property tests for both methods green.
 - [ ] BenchmarkDotNet entries green at < 1 ms for 2×100 fusion.
 - [ ] XML doc-comments cite Cormack 2009 and Qdrant DBSF.
@@ -354,7 +354,7 @@ The wiring slice. Adds `HybridQueryOptions` and a typed `HybridMeta` sub-record;
 ### 6.1 HybridQueryOptions
 
 ```csharp
-namespace Strategos.Ontology.Retrieval;
+namespace Bifrost.Ontology.Retrieval;
 
 public enum FusionMethod
 {
@@ -490,7 +490,7 @@ hybridOptions non-null AND semanticQuery non-null
 that appears *only* on the sparse leg — i.e. its `DocumentId` has no matching dense
 item with a reflection-extractable `Id` — is **dropped from the projected result**.
 The 2.5.0 `SemanticQueryResult` wire shape is `items` + `scores` over ontology
-objects, and Strategos cannot synthesize an ontology object from a bare sparse
+objects, and Bifrost cannot synthesize an ontology object from a bare sparse
 `DocumentId`. Such a document still influences fusion *ranking* (it occupies a rank
 slot and shifts reciprocal/score contributions for the documents around it) but is
 absent from the returned `items`. Consequently the projected item count can be less
@@ -581,7 +581,7 @@ Wire shape:
 
 ### 6.8 Acceptance criteria
 
-- [ ] `HybridQueryOptions` record + `FusionMethod` enum under `Strategos.Ontology.Retrieval`.
+- [ ] `HybridQueryOptions` record + `FusionMethod` enum under `Bifrost.Ontology.Retrieval`.
 - [ ] `HybridMeta` typed sub-record on `ResponseMeta`.
 - [ ] `OntologyQueryTool.QueryAsync` accepts `HybridQueryOptions? hybridOptions = null` as additive positional parameter before `ct`.
 - [ ] `OntologyQueryTool` constructor accepts optional `IKeywordSearchProvider? keywordProvider = null`.
@@ -598,19 +598,19 @@ Wire shape:
 
 ---
 
-## 7. Strategos invariant audit
+## 7. Bifrost invariant audit
 
-Applied `/strategos-design-invariants` against the proposed design:
+Applied `/bifrost-design-invariants` against the proposed design:
 
 | Invariant | Compliance | Rationale |
 |---|---|---|
 | **Workflows lower to Wolverine+Marten via Roslyn SG** | N/A | No workflow surface touched. Retrieval is a leaf Ontology subsystem. |
-| **Ontology is analyzer-validated and self-contained** | ✓ | New types live in `Strategos.Ontology.Retrieval` namespace, under `Strategos.Ontology` project. `Strategos.Ontology` already self-contains the ontology slice; no upward dependency added. `OntologyQueryTool` (`Strategos.Ontology.MCP`) consumes the new namespace. |
+| **Ontology is analyzer-validated and self-contained** | ✓ | New types live in `Bifrost.Ontology.Retrieval` namespace, under `Bifrost.Ontology` project. `Bifrost.Ontology` already self-contains the ontology slice; no upward dependency added. `OntologyQueryTool` (`Bifrost.Ontology.MCP`) consumes the new namespace. |
 | **MCP tracks latest protocol spec (2025-11-25)** | ✓ | `ResponseMeta` extension is additive; sub-record `Hybrid` is omittable JSON when null. MCP `_meta` envelope (#40 / 2.5.0) remains the carrier; we're enriching the typed C# side without changing wire-protocol layer assumptions. |
 | **Workflow DSL uses concrete domain nomenclature** | ✓ (vacuously) | Not a workflow surface. New names: `IKeywordSearchProvider`, `KeywordSearchResult`, `HybridQueryOptions`, `FusionMethod`, `RankFusion.Reciprocal`, `RankFusion.DistributionBased`. All concrete domain terms (no `IService`, no `Manager`, no `Handler`). |
 | **State is immutable** | ✓ | Every new record is `sealed record` with `init`-only properties. No `set`. `FusedResult`, `RankedCandidate`, `ScoredCandidate`, `HybridQueryOptions`, `HybridMeta`, `KeywordSearchRequest`, `KeywordSearchResult` all sealed and immutable. |
 | **Types are sealed-by-default** | ✓ | All new records, classes, and exceptions are `sealed`. `RankFusion` is `static partial`. `IKeywordSearchProvider` is the only interface — by definition extensibility. |
-| **Descriptor identity is polyglot** | N/A | No descriptors involved. Documents identified by `DocumentId : string` (opaque to Strategos). |
+| **Descriptor identity is polyglot** | N/A | No descriptors involved. Documents identified by `DocumentId : string` (opaque to Bifrost). |
 
 **No invariant violations.** Two non-applicable lines noted above.
 
@@ -634,14 +634,14 @@ Applied `/axiom:design` across the design. Key takeaways carried into the design
 - All three PRs (A/B/C) merged.
 - Full 2.5.0 `OntologyQueryTool` test suite green on `main` post-PR-C.
 - BenchmarkDotNet entries green at < 1 ms for 2×100 fusion.
-- Cormack 2009 and Qdrant DBSF parity oracles green (DBSF: ≤ `1e-9` on non-degenerate inputs + Strategos 0.5-convention extension for single-element / zero-variance lists — see §5.5).
+- Cormack 2009 and Qdrant DBSF parity oracles green (DBSF: ≤ `1e-9` on non-degenerate inputs + Bifrost 0.5-convention extension for single-element / zero-variance lists — see §5.5).
 - CHANGELOG.md updated under `## [2.6.0]`.
 - Milestone "Ontology 2.6.0 — Hybrid Retrieval Seams" closed; issues #56, #57, #58, #47 closed.
 - Downstream basileus#167 unblocked (verified by Basileus dev environment compose).
 
 ### 9.2 Deferrals tracked into 2.7.0 (Convergence)
 
-- TypeSpec equivalents in `Strategos.Contracts 0.2.0` for the new records (`KeywordSearchRequest`, `KeywordSearchResult`, `HybridQueryOptions`, `HybridMeta`).
+- TypeSpec equivalents in `Bifrost.Contracts 0.2.0` for the new records (`KeywordSearchRequest`, `KeywordSearchResult`, `HybridQueryOptions`, `HybridMeta`).
 - Public-API baseline extension once #51 lands.
 
 ### 9.3 Out-of-scope (intentionally not in 2.6.0)
@@ -652,11 +652,11 @@ Score-aware fusion consuming `BmSaturationThreshold`; reranker/cross-encoder lay
 
 - **Parent ADR.** [basileus/docs/adrs/ontological-data-fabric.md §4.3, §§9.8–9.9](https://github.com/lvlup-sw/basileus).
 - **Grounding research.** `basileus:docs/research/2026-04-19-data-shape-query-performance-relevance.md`.
-- **Rank-fusion algorithm spike.** `exarchos/docs/research/2026-05-06-rank-fusion-algorithm-spike-strategos-57.md`.
+- **Rank-fusion algorithm spike.** `exarchos/docs/research/2026-05-06-rank-fusion-algorithm-spike-bifrost-57.md`.
 - **Cormack, Clarke, Buettcher (2009).** *Reciprocal Rank Fusion outperforms Condorcet and individual Rank Learning Methods.* SIGIR.
 - **Bruch, Gai, Ingber (2024).** *An Analysis of Fusion Functions for Hybrid Retrieval.* ACM TOIS (arXiv:2210.11934).
 - **Qdrant DBSF.** `qdrant_client/hybrid/fusion.py::distribution_based_score_fusion`, Qdrant 1.11+.
 - **Elasticsearch wRRF.** *Weighted Reciprocal Rank Fusion in Elasticsearch* (Search Labs, 2025-09-15).
-- **Umbrella issue.** [strategos#47](https://github.com/lvlup-sw/bifrost/issues/47).
+- **Umbrella issue.** [bifrost#47](https://github.com/lvlup-sw/bifrost/issues/47).
 - **Sub-issues.** [#56](https://github.com/lvlup-sw/bifrost/issues/56), [#57](https://github.com/lvlup-sw/bifrost/issues/57), [#58](https://github.com/lvlup-sw/bifrost/issues/58).
 - **Predecessor design.** `docs/designs/2026-05-08-ontology-2-5-0-dispatch-validation.md`, `docs/designs/2026-05-10-ontology-2-5-0-polyglot-ingestion.md`.

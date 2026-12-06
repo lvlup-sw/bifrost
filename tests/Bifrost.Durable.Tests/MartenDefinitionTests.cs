@@ -1,7 +1,7 @@
 using Marten;
-using Strategos.Durable.Hosting;
+using Bifrost.Durable.Hosting;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed class MartenDefinitionTests
 {

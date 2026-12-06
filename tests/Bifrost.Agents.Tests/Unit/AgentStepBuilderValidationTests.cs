@@ -4,13 +4,13 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Agents;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
-using Strategos.Steps;
+using Bifrost.Abstractions;
+using Bifrost.Agents;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
+using Bifrost.Steps;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 [Property("Category", "Unit")]
 public sealed class AgentStepBuilderValidationTests

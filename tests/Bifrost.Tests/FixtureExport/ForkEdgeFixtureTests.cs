@@ -9,14 +9,14 @@ using System.Text.Json;
 
 using NJsonSchema;
 
-using Strategos.Contracts;
-using Strategos.Contracts.SchemaDiff;
+using Bifrost.Contracts;
+using Bifrost.Contracts.SchemaDiff;
 
-using BuilderForkDef = Strategos.Definitions.DiagnosticForkDefinition;
-using BuilderPermittedTrigger = Strategos.Definitions.PermittedForkTriggerDefinition;
-using ForkTrigger = Strategos.Contracts.Generated.ForkTrigger;
+using BuilderForkDef = Bifrost.Definitions.DiagnosticForkDefinition;
+using BuilderPermittedTrigger = Bifrost.Definitions.PermittedForkTriggerDefinition;
+using ForkTrigger = Bifrost.Contracts.Generated.ForkTrigger;
 
-namespace Strategos.Tests.FixtureExport;
+namespace Bifrost.Tests.FixtureExport;
 
 /// <summary>
 /// DR-10 (projection half, #151 → #100) — the EXPORT companion to the wire-contract

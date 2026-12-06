@@ -35,7 +35,7 @@ internal partial class AllocatorContext : DbContext
     {
         modelBuilder.Entity<WorkHistoryRecord>(entity =>
         {
-            entity.ToTable("work_history", "strategos_allocation", table =>
+            entity.ToTable("work_history", "bifrost_allocation", table =>
                 table.HasCheckConstraint("work_history_revision_check", "(revision > 0)"));
             entity.HasKey(e => new { e.Tenant, e.WorkId, e.Revision }).HasName("work_history_pkey");
             entity.HasOne<Intent>().WithMany().HasPrincipalKey(i => new { i.Tenant, i.WorkId })
@@ -57,7 +57,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.WorkId, e.Sequence }).HasName("attempt_event_pkey");
 
-            entity.ToTable("attempt_event", "strategos_allocation", table =>
+            entity.ToTable("attempt_event", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("attempt_event_sequence_check", "(sequence > 0)");
                 table.HasCheckConstraint("attempt_event_check", "((attempt > 0) AND (attempt <= sequence))");
@@ -67,7 +67,9 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("attempt_event_completion_check", "((kind = 3) = (outcome_revision IS NOT NULL))");
             });
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.OutcomeRevision }, "attempt_event_outcome_once").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.OutcomeRevision }, "attempt_event_outcome_once")
+                .IsUnique()
+                .HasFilter("(outcome_revision IS NOT NULL)");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -95,7 +97,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.Scope }).HasName("generation_pkey");
 
-            entity.ToTable("generation", "strategos_allocation", table =>
+            entity.ToTable("generation", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("generation_generation_check", "(generation > 0)");
             });
@@ -113,7 +115,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => e.PermitId).HasName("ingress_receipt_pkey");
 
-            entity.ToTable("ingress_receipt", "strategos_allocation", table =>
+            entity.ToTable("ingress_receipt", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("ingress_receipt_epoch_check", "(epoch > 0)");
                 table.HasCheckConstraint("ingress_receipt_check", "((tenant IS NULL) = (scope IS NULL))");
@@ -139,7 +141,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("intent_pkey");
 
-            entity.ToTable("intent", "strategos_allocation", table =>
+            entity.ToTable("intent", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("intent_generation_check", "(generation > 0)");
                 table.HasCheckConstraint("intent_request_fingerprint_check", "(octet_length(request_fingerprint) = 32)");
@@ -228,7 +230,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => e.Version).HasName("migration_pkey");
 
-            entity.ToTable("migration", "strategos_allocation");
+            entity.ToTable("migration", "bifrost_allocation");
 
             entity.Property(e => e.Version)
                 .ValueGeneratedNever()
@@ -239,7 +241,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.WorkId, e.Revision }).HasName("outcome_pkey");
 
-            entity.ToTable("outcome", "strategos_allocation", table =>
+            entity.ToTable("outcome", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("outcome_revision_check", "(revision > 0)");
                 table.HasCheckConstraint("outcome_check", "((outcome_kind = 1) = (result_reference IS NOT NULL))");
@@ -250,9 +252,13 @@ internal partial class AllocatorContext : DbContext
                 table.HasCheckConstraint("outcome_kind_check", "((outcome_kind >= 1) AND (outcome_kind <= 5))");
             });
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.DecisionId }, "outcome_tenant_work_id_decision_id_key").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.DecisionId }, "outcome_tenant_work_id_decision_id_key")
+                .IsUnique()
+                .HasFilter("(decision_id IS NOT NULL)");
 
-            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.LeaseId }, "outcome_tenant_work_id_lease_id_key").IsUnique();
+            entity.HasIndex(e => new { e.Tenant, e.WorkId, e.LeaseId }, "outcome_tenant_work_id_lease_id_key")
+                .IsUnique()
+                .HasFilter("(lease_id IS NOT NULL)");
 
             entity.Property(e => e.Tenant)
                 .UseCollation("C")
@@ -280,7 +286,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => e.Pool1).HasName("pool_pkey");
 
-            entity.ToTable("pool", "strategos_allocation", table =>
+            entity.ToTable("pool", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("pool_workflow_capacity_check", "(workflow_capacity > 0)");
                 table.HasCheckConstraint("pool_workflow_tenant_capacity_check", "(workflow_tenant_capacity > 0)");
@@ -312,7 +318,7 @@ internal partial class AllocatorContext : DbContext
 
         modelBuilder.Entity<PoolShard>(entity =>
         {
-            entity.ToTable("pool_shard", "strategos_allocation", table =>
+            entity.ToTable("pool_shard", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("pool_shard_bounds_check", "((shard >= 0) AND (shard < shard_count) AND (stripe_start >= 0) AND (stripe_end >= stripe_start) AND (capacity >= 0) AND (tenant_capacity >= 0) AND (key_capacity >= 0) AND (active_count >= 0))");
             });
@@ -331,7 +337,7 @@ internal partial class AllocatorContext : DbContext
 
         modelBuilder.Entity<PoolShardKey>(entity =>
         {
-            entity.ToTable("pool_shard_key", "strategos_allocation", table =>
+            entity.ToTable("pool_shard_key", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("pool_shard_key_bounds_check", "((shard >= 0) AND (active_count >= 0) AND (last_turn >= 0))");
             });
@@ -346,7 +352,7 @@ internal partial class AllocatorContext : DbContext
 
         modelBuilder.Entity<WorkflowKeyTurn>(entity =>
         {
-            entity.ToTable("workflow_key_turn", "strategos_allocation", table =>
+            entity.ToTable("workflow_key_turn", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("workflow_key_turn_last_turn_check", "(last_turn >= 0)");
             });
@@ -361,7 +367,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => new { e.Tenant, e.InvocationId }).HasName("workflow_pending_pkey");
 
-            entity.ToTable("workflow_pending", "strategos_allocation");
+            entity.ToTable("workflow_pending", "bifrost_allocation");
 
             entity.HasIndex(e => new { e.Pool, e.Position }, "workflow_pending_fifo")
                 .HasFilter("(dispatch_stripe = -2)")
@@ -412,7 +418,7 @@ internal partial class AllocatorContext : DbContext
         {
             entity.HasKey(e => e.PermitId).HasName("workload_receipt_pkey");
 
-            entity.ToTable("workload_receipt", "strategos_allocation", table =>
+            entity.ToTable("workload_receipt", "bifrost_allocation", table =>
             {
                 table.HasCheckConstraint("workload_receipt_epoch_check", "(epoch > 0)");
                 table.HasCheckConstraint("workload_receipt_mutation_check", "(mutation = ANY (ARRAY[1, 2]))");

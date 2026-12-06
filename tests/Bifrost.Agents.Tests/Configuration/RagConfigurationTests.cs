@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Agents.Configuration;
+using Bifrost.Agents.Configuration;
 
-namespace Strategos.Agents.Tests.Configuration;
+namespace Bifrost.Agents.Tests.Configuration;
 
 /// <summary>
 /// Unit tests for <see cref="RagConfiguration"/> covering defaults and property setters.

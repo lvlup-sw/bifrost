@@ -1,4 +1,4 @@
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>The observed state of a compiled local scheduler.</summary>
 public enum LocalScheduleHealthState

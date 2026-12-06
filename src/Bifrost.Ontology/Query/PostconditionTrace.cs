@@ -1,6 +1,6 @@
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Query;
+namespace Bifrost.Ontology.Query;
 
 public sealed record PostconditionTrace(
     string ActionName,

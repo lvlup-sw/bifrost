@@ -4,9 +4,9 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Builders;
+using Bifrost.Builders;
 
-namespace Strategos.Tests.Builders;
+namespace Bifrost.Tests.Builders;
 
 /// <summary>
 /// Unit tests for the configure-lambda overload of <see cref="IForkPathBuilder{TState}.Then{TStep}(System.Action{IStepConfiguration{TState}})"/>.
@@ -16,7 +16,7 @@ namespace Strategos.Tests.Builders;
 /// <c>Then&lt;TStep&gt;(Action&lt;IStepConfiguration&lt;TState&gt;&gt;)</c> overload that the
 /// top-level <see cref="IWorkflowBuilder{TState}"/> and loop-body <see cref="ILoopBuilder{TState}"/>
 /// builders already expose. These tests assert that a configured fork-path step
-/// carries its <see cref="Strategos.Definitions.StepConfigurationDefinition"/> through to
+/// carries its <see cref="Bifrost.Definitions.StepConfigurationDefinition"/> through to
 /// the immutable workflow definition.
 /// </remarks>
 [Property("Category", "Unit")]

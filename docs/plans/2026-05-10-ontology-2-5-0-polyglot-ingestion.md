@@ -1,9 +1,9 @@
-# Implementation Plan: Strategos 2.5.0 — Polyglot Descriptors + IOntologySource + Drift Diagnostics
+# Implementation Plan: Bifrost 2.5.0 — Polyglot Descriptors + IOntologySource + Drift Diagnostics
 
 **Date:** 2026-05-10
 **Design:** `docs/designs/2026-05-10-ontology-2-5-0-polyglot-ingestion.md`
 **Feature ID:** `ontology-2-5-0-polyglot-ingestion`
-**Closes:** strategos#37, strategos#48, strategos#43
+**Closes:** bifrost#37, bifrost#48, bifrost#43
 **Iron Law:** **NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST**
 
 ## Cadence
@@ -33,7 +33,7 @@ PR-B depends on PR-A being merged.
 ## Conventions
 
 - Test naming: `Method_Scenario_Outcome` (e.g., `Build_IngestedDescriptorWithActions_ThrowsAONT205`).
-- Test framework: TUnit (Strategos convention). Invocation: `dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
+- Test framework: TUnit (Bifrost convention). Invocation: `dotnet test src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj -- --treenode-filter "/*/*/*/<TestName>"`.
 - Each task: [RED] failing test → [GREEN] minimum code → [REFACTOR] if needed.
 - File paths absolute from repo root.
 
@@ -357,7 +357,7 @@ PR-B depends on PR-A being merged.
 1. [RED] Add test `RoslynSymbolKey_RoundTripThroughBuilder_PreservesIdentity` to `src/Bifrost.Ontology.Tests/Integration/RoslynSymbolKeyIntegrationTests.cs`. Compile a small `.cs` source string via `CSharpCompilation.Create`, extract a named type's `INamedTypeSymbol`, serialize via `SymbolKey.Create(symbol).ToString()`, build an `ObjectTypeDescriptor` with that `SymbolKey`, push through `OntologyBuilder.ApplyDelta`, assert the built graph contains a descriptor whose `SymbolKey` equals the serialized form.
    - Gate behind MSBuild property `SkipRoslynIntegrationTests` — skip if set.
    - Expected failure: test infra (Microsoft.CodeAnalysis.CSharp) not in test deps.
-2. [GREEN] Add `Microsoft.CodeAnalysis.CSharp` (4.x) to `src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj` as `PrivateAssets="all"`. Implement the test.
+2. [GREEN] Add `Microsoft.CodeAnalysis.CSharp` (4.x) to `src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj` as `PrivateAssets="all"`. Implement the test.
 
 **Dependencies:** Task 13, Task 20
 **Parallelizable:** Yes (independent of Task 21)
@@ -370,10 +370,10 @@ PR-B depends on PR-A being merged.
 Run before opening PR-A:
 
 ```bash
-dotnet build strategos.sln  # 0 warnings, 0 errors
-dotnet test src/Bifrost.Ontology.Tests/Strategos.Ontology.Tests.csproj
-dotnet test src/Bifrost.Ontology.Generators.Tests/Strategos.Ontology.Generators.Tests.csproj
-dotnet test src/Bifrost.Ontology.MCP.Tests/Strategos.Ontology.MCP.Tests.csproj
+dotnet build bifrost.sln  # 0 warnings, 0 errors
+dotnet test src/Bifrost.Ontology.Tests/Bifrost.Ontology.Tests.csproj
+dotnet test src/Bifrost.Ontology.Generators.Tests/Bifrost.Ontology.Generators.Tests.csproj
+dotnet test src/Bifrost.Ontology.MCP.Tests/Bifrost.Ontology.MCP.Tests.csproj
 ```
 
 Existing test counts hold (666 + 75 + 121 from PR #59). New test count delta: ~50 (synthetic merge matrix + each delta variant + invariant checks + AONT037).
@@ -528,7 +528,7 @@ PR-B begins after PR-A merges to main.
 ## PR-B acceptance gate
 
 ```bash
-dotnet build strategos.sln  # 0 warnings, 0 errors
+dotnet build bifrost.sln  # 0 warnings, 0 errors
 dotnet test  # all test projects pass
 ```
 

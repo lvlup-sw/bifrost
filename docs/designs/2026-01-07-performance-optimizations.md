@@ -2,7 +2,7 @@
 
 ## Summary
 
-Systematic performance enhancements for the Strategos library targeting latency, throughput, and memory efficiency across all critical subsystems.
+Systematic performance enhancements for the Bifrost library targeting latency, throughput, and memory efficiency across all critical subsystems.
 
 **Approach:** Phased implementation (A → B → C) with measurement between phases to validate impact and guide priorities.
 
@@ -582,7 +582,7 @@ Add LRU cache with TTL for repeated queries.
 
 Create benchmark project for baseline and regression tracking.
 
-**New project:** `Strategos.Benchmarks`
+**New project:** `Bifrost.Benchmarks`
 
 **Benchmarks:**
 - `ThompsonSamplingBenchmarks` - Selection latency vs candidate count

@@ -8,7 +8,7 @@ using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
 
-namespace Strategos.Services;
+namespace Bifrost.Services;
 
 /// <summary>
 /// Thread-safe implementation of <see cref="IWorkflowRegistry"/>.

@@ -2,7 +2,7 @@ using System.Collections.Immutable;
 using System.Text.Json;
 using Npgsql;
 
-namespace Strategos.Durable.Workflow.Recovery;
+namespace Bifrost.Durable.Workflow.Recovery;
 
 internal static partial class RecoveryPostgresSnapshot
 {
@@ -49,10 +49,10 @@ internal static partial class RecoveryPostgresSnapshot
     {
         await using var command = Command(snapshot, SchemaStateQuery);
         command.Parameters.AddWithValue(schemas.ToArray());
-        await using var rows = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
+        await using var rows = await command.ExecuteReaderAsync(ct);
         var entries = ImmutableArray.CreateBuilder<string>();
         var seenSchemas = new HashSet<string>(StringComparer.Ordinal);
-        while (await rows.ReadAsync(ct).ConfigureAwait(false))
+        while (await rows.ReadAsync(ct))
         {
             string text = rows.GetString(0);
             entries.Add(text);
@@ -68,23 +68,23 @@ internal static partial class RecoveryPostgresSnapshot
             throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
         }
 
-        await rows.DisposeAsync().ConfigureAwait(false);
+        await rows.DisposeAsync();
         await using var findMigrations = Command(snapshot, """
             SELECT n.nspname FROM pg_namespace n
-             WHERE n.nspname IN ('strategos_allocation', 'strategos_effects', 'strategos_schedule')
+             WHERE n.nspname IN ('bifrost_allocation', 'bifrost_effects', 'bifrost_schedule')
               AND to_regclass(format('%I.migration', n.nspname)) IS NOT NULL
              ORDER BY n.nspname COLLATE "C"
             """);
         var installed = new List<string>();
-        await using (var migrations = await findMigrations.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        await using (var migrations = await findMigrations.ExecuteReaderAsync(ct))
         {
-            while (await migrations.ReadAsync(ct).ConfigureAwait(false))
+            while (await migrations.ReadAsync(ct))
             {
                 installed.Add(migrations.GetString(0));
             }
         }
 
-        if (!installed.Contains("strategos_allocation", StringComparer.Ordinal) || !installed.All(seenSchemas.Contains))
+        if (!installed.Contains("bifrost_allocation", StringComparer.Ordinal) || !installed.All(seenSchemas.Contains))
         {
             throw new RecoveryAssemblyFailure("snapshot-migration-coverage-incomplete", kind: RecoveryReferenceKind.MigrationManifest);
         }
@@ -94,8 +94,8 @@ internal static partial class RecoveryPostgresSnapshot
             await using var migration = Command(snapshot,
                 $"SELECT jsonb_build_array('migration', '{schema}', version)::text FROM {QuoteIdentifier(schema)}.migration ORDER BY version");
             bool any = false;
-            await using var versions = await migration.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await versions.ReadAsync(ct).ConfigureAwait(false))
+            await using var versions = await migration.ExecuteReaderAsync(ct);
+            while (await versions.ReadAsync(ct))
             {
                 any = true;
                 entries.Add(versions.GetString(0));
@@ -107,7 +107,7 @@ internal static partial class RecoveryPostgresSnapshot
             }
         }
 
-        foreach (var (legacy, store) in new[] { ("strategos_allocation", "allocator"), ("strategos_effects", "effects"), ("strategos_schedule", "scheduler") })
+        foreach (var (legacy, store) in new[] { ("bifrost_allocation", "allocator"), ("bifrost_effects", "effects"), ("bifrost_schedule", "scheduler") })
         {
             if (!installed.Contains(legacy, StringComparer.Ordinal))
             {
@@ -117,20 +117,20 @@ internal static partial class RecoveryPostgresSnapshot
             string historyTable = $"bifrost_{store}_history.history";
             await using var exists = Command(snapshot, "SELECT to_regclass($1) IS NOT NULL");
             exists.Parameters.AddWithValue(historyTable);
-            if (await exists.ExecuteScalarAsync(ct).ConfigureAwait(false) is not true)
+            if (await exists.ExecuteScalarAsync(ct) is not true)
             {
                 continue;
             }
 
             await using var history = Command(snapshot,
                 $"SELECT jsonb_build_array('ef-migration', '{store}', \"MigrationId\", \"ProductVersion\")::text FROM {historyTable} ORDER BY \"MigrationId\" COLLATE \"C\"");
-            await using var items = await history.ExecuteReaderAsync(ct).ConfigureAwait(false);
-            while (await items.ReadAsync(ct).ConfigureAwait(false))
+            await using var items = await history.ExecuteReaderAsync(ct);
+            while (await items.ReadAsync(ct))
             {
                 entries.Add(items.GetString(0));
             }
         }
 
-        return $"[\"strategos-recovery-schema-v1\",{string.Join(',', entries)}]";
+        return $"[\"bifrost-recovery-schema-v1\",{string.Join(',', entries)}]";
     }
 }

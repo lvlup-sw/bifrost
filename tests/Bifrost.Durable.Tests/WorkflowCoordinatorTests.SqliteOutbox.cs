@@ -17,12 +17,12 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services.Compilation;
-using Strategos.Wolverine;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services.Compilation;
+using Bifrost.Wolverine;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -56,7 +56,7 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That(issued.SequenceEqual(WireJson.Serialize(ToWire(intent)))).IsTrue();
         await Assert.That(issued.SequenceEqual(lostStart.DroppedRequest!)).IsTrue();
 
-        var scratch = Directory.CreateTempSubdirectory("strategos-sqlite-outbox-");
+        var scratch = Directory.CreateTempSubdirectory("bifrost-sqlite-outbox-");
         string sqlite = new SqliteConnectionStringBuilder
         {
             DataSource = Path.Combine(scratch.FullName, "producer.sqlite"),

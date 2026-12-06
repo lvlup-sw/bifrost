@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Npgsql.Temporal;
+namespace Bifrost.Ontology.Npgsql.Temporal;
 
 /// <summary>
 /// The bitemporal projection of ONE reified-association assertion (DR-16, #126):

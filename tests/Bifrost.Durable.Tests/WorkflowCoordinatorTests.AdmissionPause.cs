@@ -3,14 +3,14 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution.Continuation;
 
 using Wolverine.Runtime;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -19,7 +19,7 @@ public sealed partial class WorkflowCoordinatorTests
     public async Task PausedAdmissionUsesTheRecoveredScopeAndOriginalDeadline()
     {
         await using var workload = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable(ConnectionVariable)!);
-        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("STRATEGOS_RECOVERY_CONTROL_TEST_CONN")!);
+        await using var control = NpgsqlDataSource.Create(Environment.GetEnvironmentVariable("BIFROST_RECOVERY_CONTROL_TEST_CONN")!);
         var gate = new PostgresRecoveryRuntimeGate(control, workload, new EffectRevocationAuthority());
         var original = await gate.InitializeAsync($"paused-admission-{Guid.NewGuid():N}");
         await using var fixture = await Fixture.StartAsync(recovery: new(gate, original));
@@ -78,7 +78,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         await using var permit = control.CreateCommand("""
             SELECT DISTINCT tenant, scope, operation_id
-            FROM strategos_recovery_control.permit
+            FROM bifrost_recovery_control.permit
             WHERE installation = $1 AND epoch = $2 AND mutation = $3 AND workload_receipt AND disposition = 1
             """);
         permit.Parameters.AddWithValue(current.Installation);

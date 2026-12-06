@@ -1,10 +1,10 @@
-CREATE SCHEMA IF NOT EXISTS strategos_effects;
+CREATE SCHEMA IF NOT EXISTS bifrost_effects;
 
-CREATE TABLE IF NOT EXISTS strategos_effects.migration (
+CREATE TABLE IF NOT EXISTS bifrost_effects.migration (
     version integer PRIMARY KEY
 );
 
-CREATE TABLE IF NOT EXISTS strategos_effects.review_case (
+CREATE TABLE IF NOT EXISTS bifrost_effects.review_case (
     tenant text COLLATE "C" NOT NULL,
     scope text COLLATE "C" NOT NULL,
     generation bigint NOT NULL CHECK (generation > 0),
@@ -30,7 +30,7 @@ CREATE TABLE IF NOT EXISTS strategos_effects.review_case (
     proof_revision bigint,
     PRIMARY KEY (tenant, case_id),
     UNIQUE (tenant, invocation_id, occurrence_id, item_key),
-    FOREIGN KEY (tenant, invocation_id) REFERENCES strategos_allocation.intent (tenant, invocation_id),
+    FOREIGN KEY (tenant, invocation_id) REFERENCES bifrost_allocation.intent (tenant, invocation_id),
     CHECK ((kind = 0 AND work_id IS NULL AND occurrence_id IS NULL AND first_send_at IS NULL)
            OR (kind IN (1, 2) AND work_id IS NOT NULL AND occurrence_id IS NOT NULL AND item_key IS NOT NULL
                AND destination IS NOT NULL AND account IS NOT NULL AND adapter_version IS NOT NULL
@@ -41,10 +41,10 @@ CREATE TABLE IF NOT EXISTS strategos_effects.review_case (
     CHECK (proof_revision IS NULL OR observation = 2)
 );
 
-CREATE INDEX IF NOT EXISTS effect_case_visit ON strategos_effects.review_case
+CREATE INDEX IF NOT EXISTS effect_case_visit ON bifrost_effects.review_case
     (tenant, scope, generation, invocation_id, created_at, case_id);
 
-CREATE TABLE IF NOT EXISTS strategos_effects.event (
+CREATE TABLE IF NOT EXISTS bifrost_effects.event (
     tenant text COLLATE "C" NOT NULL,
     case_id uuid NOT NULL,
     revision bigint NOT NULL,
@@ -54,10 +54,10 @@ CREATE TABLE IF NOT EXISTS strategos_effects.event (
     evidence text,
     proof_revision bigint,
     PRIMARY KEY (tenant, case_id, revision),
-    FOREIGN KEY (tenant, case_id) REFERENCES strategos_effects.review_case (tenant, case_id)
+    FOREIGN KEY (tenant, case_id) REFERENCES bifrost_effects.review_case (tenant, case_id)
 );
 
-CREATE TABLE IF NOT EXISTS strategos_effects.decision (
+CREATE TABLE IF NOT EXISTS bifrost_effects.decision (
     tenant text COLLATE "C" NOT NULL,
     decision_id uuid NOT NULL,
     case_id uuid NOT NULL,
@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS strategos_effects.decision (
     work_revision bigint,
     workflow_revision bigint,
     PRIMARY KEY (tenant, decision_id),
-    FOREIGN KEY (tenant, case_id, case_revision) REFERENCES strategos_effects.event (tenant, case_id, revision)
+    FOREIGN KEY (tenant, case_id, case_revision) REFERENCES bifrost_effects.event (tenant, case_id, revision)
 );
 
-INSERT INTO strategos_effects.migration(version) VALUES (1);
+INSERT INTO bifrost_effects.migration(version) VALUES (1);

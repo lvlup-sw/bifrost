@@ -1,8 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using Bifrost.Contracts;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
 
 internal sealed class TestProvider(DurableWorkerHandlers handlers, TimeSpan? recheck = null) : IIsolatedWorkerLauncher, IWorkerArtifactVerifier, IWorkerEffectReconciler
 {

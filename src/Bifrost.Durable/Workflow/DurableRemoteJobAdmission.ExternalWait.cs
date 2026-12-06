@@ -2,10 +2,10 @@ using Bifrost.Contracts;
 using Marten;
 using Marten.Services;
 
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Retained external wait evidence for an exact launch, including the original wait deadline.</summary>
 public sealed record DurableExternalWait(Guid LaunchId, int LaunchNumber, string Reason, long Observations,
@@ -24,7 +24,7 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
     async ValueTask<IReadOnlyList<DurableExternalWait>?> IDurableExternalWaitHistory.ReadAsync(
         RemoteJobPrincipal principal, JobKeyV1 job, Guid workId, int afterLaunch, int limit, CancellationToken cancellationToken)
     {
-        var page = await this.FindWaitHistoryAsync(principal, job, workId, afterLaunch, limit, cancellationToken).ConfigureAwait(false);
+        var page = await this.FindWaitHistoryAsync(principal, job, workId, afterLaunch, limit, cancellationToken);
         return page?.Entries.Select(entry => new DurableExternalWait(Guid.ParseExact(entry.LaunchId, "D"), checked((int)entry.Number),
             entry.Reason, entry.Observations, entry.RecheckAt, entry.Deadline, entry.Closed)).ToArray();
     }
@@ -44,10 +44,10 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
             return null;
         }
 
-        await using var connection = await database.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken).ConfigureAwait(false);
+        await using var connection = await database.OpenConnectionAsync(cancellationToken);
+        await using var tx = await BeginLegacyWorkReadAsync(connection, cancellationToken);
         await using var session = documents.LightweightSession(SessionOptions.ForTransaction(tx, shouldAutoCommit: false));
-        var visit = await this.ReadLineageVisitAsync(tx, session, principal, job, workId, cancellationToken).ConfigureAwait(false);
+        var visit = await this.ReadLineageVisitAsync(tx, session, principal, job, workId, cancellationToken);
         if (visit is null)
         {
             return null;
@@ -56,7 +56,7 @@ internal sealed partial class DurableRemoteJobAdmission : IDurableExternalWaitHi
         int after = (int)Math.Min(int.MaxValue, afterLaunch);
         var launches = await session.Query<WorkflowSupervisorLaunch>().Where(entry => entry.WorkId == workId &&
                 entry.Number > after && entry.WaitUntil != null).OrderBy(entry => entry.Number)
-            .Take(limit + 1).ToListAsync(cancellationToken).ConfigureAwait(false);
+            .Take(limit + 1).ToListAsync(cancellationToken);
         var intent = visit.Document.Visit.Intent;
         if (launches.Any(entry => entry.Request.Address != intent.Address || entry.Request.LaunchId != entry.Id))
         {

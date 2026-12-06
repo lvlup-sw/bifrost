@@ -2,11 +2,11 @@ using System.Globalization;
 using System.Text.Json;
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
-using Strategos.Services;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
+using Bifrost.Services;
 
-namespace Strategos.PrAssurance;
+namespace Bifrost.PrAssurance;
 
 internal sealed class AssuranceProducer : IDurableWorkflowStartPolicy
 {

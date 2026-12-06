@@ -9,10 +9,10 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_recovery_control");
+        migrationBuilder.EnsureSchema("bifrost_recovery_control");
 
         migrationBuilder.CreateTable(
-            name: "installation", schema: "strategos_recovery_control",
+            name: "installation", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 installation = table.Column<string>(type: "text", nullable: false),
@@ -27,10 +27,10 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.PrimaryKey(name: "installation_pkey", columns: x => x.installation);
             });
 
-        migrationBuilder.Sql("LOCK TABLE strategos_recovery_control.installation IN EXCLUSIVE MODE");
+        migrationBuilder.Sql("LOCK TABLE bifrost_recovery_control.installation IN EXCLUSIVE MODE");
 
         migrationBuilder.CreateTable(
-            name: "fence", schema: "strategos_recovery_control",
+            name: "fence", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 installation = table.Column<string>(type: "text", nullable: false),
@@ -47,12 +47,12 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "fence_installation_fkey",
                     columns: x => x.installation,
-                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalSchema: "bifrost_recovery_control", principalTable: "installation",
                     principalColumns: ["installation"]);
             });
 
         migrationBuilder.CreateTable(
-            name: "scope", schema: "strategos_recovery_control",
+            name: "scope", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 installation = table.Column<string>(type: "text", nullable: false),
@@ -70,12 +70,12 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "scope_installation_fkey",
                     columns: x => x.installation,
-                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalSchema: "bifrost_recovery_control", principalTable: "installation",
                     principalColumns: ["installation"]);
             });
 
         migrationBuilder.CreateTable(
-            name: "scope_observation", schema: "strategos_recovery_control",
+            name: "scope_observation", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 installation = table.Column<string>(type: "text", nullable: false),
@@ -91,12 +91,12 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "scope_observation_installation_fkey",
                     columns: x => x.installation,
-                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalSchema: "bifrost_recovery_control", principalTable: "installation",
                     principalColumns: ["installation"]);
             });
 
         migrationBuilder.CreateTable(
-            name: "permit", schema: "strategos_recovery_control",
+            name: "permit", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 id = table.Column<Guid>(type: "uuid", nullable: false),
@@ -120,22 +120,22 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "permit_installation_fkey",
                     columns: x => x.installation,
-                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalSchema: "bifrost_recovery_control", principalTable: "installation",
                     principalColumns: ["installation"]);
             });
 
         migrationBuilder.CreateIndex(
-            name: "ix_strategos_recovery_unsettled", schema: "strategos_recovery_control", table: "permit",
+            name: "ix_bifrost_recovery_unsettled", schema: "bifrost_recovery_control", table: "permit",
             columns: ["installation", "epoch", "disposition"],
             filter: "(disposition = ANY (ARRAY[0, 3]))");
 
         migrationBuilder.CreateIndex(
-            name: "ix_strategos_recovery_rewind", schema: "strategos_recovery_control", table: "permit",
+            name: "ix_bifrost_recovery_rewind", schema: "bifrost_recovery_control", table: "permit",
             columns: ["installation", "tenant", "scope", "epoch"],
             filter: "(disposition = ANY (ARRAY[0, 1, 3]))");
 
         migrationBuilder.CreateTable(
-            name: "effect_send", schema: "strategos_recovery_control",
+            name: "effect_send", schema: "bifrost_recovery_control",
             columns: table => new
             {
                 installation = table.Column<string>(type: "text", nullable: false),
@@ -159,12 +159,12 @@ internal sealed class InitialControl : Microsoft.EntityFrameworkCore.Migrations.
                 table.ForeignKey(
                     name: "effect_send_installation_fkey",
                     columns: x => x.installation,
-                    principalSchema: "strategos_recovery_control", principalTable: "installation",
+                    principalSchema: "bifrost_recovery_control", principalTable: "installation",
                     principalColumns: ["installation"]);
             });
 
         migrationBuilder.CreateIndex(
-            name: "ix_strategos_recovery_effect_send_scope", schema: "strategos_recovery_control", table: "effect_send",
+            name: "ix_bifrost_recovery_effect_send_scope", schema: "bifrost_recovery_control", table: "effect_send",
             columns: ["installation", "tenant", "scope", "epoch"]);
     }
 

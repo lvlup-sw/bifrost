@@ -1,7 +1,7 @@
-using Strategos.Durable.Allocation;
-using Strategos.Execution;
+using Bifrost.Durable.Allocation;
+using Bifrost.Execution;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 public sealed partial class PostgresAllocatorTests
 {
@@ -60,7 +60,7 @@ public sealed partial class PostgresAllocatorTests
                 if (firstInStripe.TryAdd(stripe, item.Request) && stripe == 0)
                 {
                     await ExecuteAsync(connection, tx, """
-                        UPDATE strategos_allocation.workflow_pending SET priority = 10
+                        UPDATE bifrost_allocation.workflow_pending SET priority = 10
                         WHERE tenant = $1 AND invocation_id = $2
                         """, item.Request.Tenant, item.Request.InvocationId);
                 }
@@ -84,7 +84,7 @@ public sealed partial class PostgresAllocatorTests
                 var status = await this.allocator.RecordWorkflowIntentAsync(tx, request, new(64, 64), priority, limits, default);
                 await Assert.That(status).IsEqualTo(IntentStatus.Recorded);
                 long position = (long)(await ExecuteAsync(connection, tx, """
-                    SELECT position FROM strategos_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2
+                    SELECT position FROM bifrost_allocation.workflow_pending WHERE tenant = $1 AND invocation_id = $2
                     """, pool, request.InvocationId))!;
                 return (request, position);
             }

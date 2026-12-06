@@ -1,9 +1,9 @@
 using System.Reflection;
 
-namespace Strategos.Ontology.MCP.Tests;
+namespace Bifrost.Ontology.MCP.Tests;
 
 /// <summary>
-/// Structural regression guard for the core <c>Strategos.Ontology.MCP</c> assembly
+/// Structural regression guard for the core <c>Bifrost.Ontology.MCP</c> assembly
 /// (F8). INV-6 (sealed-by-default): every concrete class the assembly defines —
 /// public or not — must be sealed unless it is explicitly designed for inheritance.
 /// Static classes (constants/limits holders), abstract base records (the

@@ -1,6 +1,6 @@
 using Microsoft.Extensions.AI;
 
-namespace Strategos.Agents.Workers;
+namespace Bifrost.Agents.Workers;
 
 /// <summary>Adapts a host-configured chat client to typed, single-response inference.</summary>
 /// <remarks>Supply a transport client without tool invocation middleware. A typed provider can use the scoped tool session for tool turns.</remarks>
@@ -40,7 +40,7 @@ public sealed class ChatAgentProvider<TRequest, TEvidence, TResult> : IAgentProv
         AgentContext<TRequest, TEvidence> context, CancellationToken cancellationToken)
     {
         var options = new ChatOptions { ToolMode = ChatToolMode.None };
-        var response = await this.client.GetResponseAsync(this.messages(context), options, cancellationToken).ConfigureAwait(false);
+        var response = await this.client.GetResponseAsync(this.messages(context), options, cancellationToken);
         return response?.FinishReason == ChatFinishReason.Stop
             ? new AgentFinal<TResult>(this.readOutput(response))
             : new AgentIncomplete<TResult>("chat-did-not-finish");

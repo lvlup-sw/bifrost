@@ -5,9 +5,9 @@
 // =============================================================================
 
 using static System.FormattableString;
-using static Strategos.Benchmarks.Subsystems.Concurrency.CampaignSvg;
+using static Bifrost.Benchmarks.Subsystems.Concurrency.CampaignSvg;
 
-namespace Strategos.Benchmarks.Subsystems.Concurrency;
+namespace Bifrost.Benchmarks.Subsystems.Concurrency;
 
 /// <summary>The June D64s_v6 charts share fixed axes and legends. Their data layers are recomputed from the selected campaign.</summary>
 internal sealed class XeonCharts

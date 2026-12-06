@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The transaction that owns a workflow and execution state change.</summary>
 public enum ExecutionTransaction

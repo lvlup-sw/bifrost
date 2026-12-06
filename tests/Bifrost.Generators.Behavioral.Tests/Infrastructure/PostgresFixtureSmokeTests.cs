@@ -8,7 +8,7 @@ using System.Data;
 
 using Npgsql;
 
-namespace Strategos.Generators.Behavioral.Tests.Infrastructure;
+namespace Bifrost.Generators.Behavioral.Tests.Infrastructure;
 
 /// <summary>
 /// Smoke test proving the behavioral-test harness can stand up a real

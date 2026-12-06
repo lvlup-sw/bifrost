@@ -8,7 +8,7 @@
 
 ## Executive Summary
 
-This document catalogs all features from the Strategos design specification that were intentionally deferred from the initial implementation. Each deferral is analyzed for its rationale, impact, and recommended path forward.
+This document catalogs all features from the Bifrost design specification that were intentionally deferred from the initial implementation. Each deferral is analyzed for its rationale, impact, and recommended path forward.
 
 > **Status update — 2026-06-18 (epic #135, _step resilience lowering_).** Step-level
 > resilience is **now lowered into the emitted Wolverine + Marten saga and proven on a
@@ -19,7 +19,7 @@ This document catalogs all features from the Strategos design specification that
 > - **`WithTimeout`** → a saga `TimeoutMessage` deadline race (idempotent guard). *Durable cross-restart delivery requires the Marten transactional outbox — `AddMarten(…).IntegrateWithWolverine()` — otherwise scheduled/timeout delivery is in-memory only.*
 > - **`Compensate<T>`** → the worker's `Configure` chain publishes the (previously orphaned) `Trigger…FailureHandlerCommand` after retries exhaust, and a dedicated saga compensation chain runs the rollback step → terminal `Failed`.
 > - **`RequireConfidence` / `OnLowConfidence`** → saga routing on the runtime confidence score.
-> - **`WithContext`** → the (previously dead) `ContextAssemblerEmitter` is wired in; a `.WithContext` step assembles **ontology-backed** context (`IObjectSetProvider.ExecuteSimilarityAsync`, no `Strategos.Rag`).
+> - **`WithContext`** → the (previously dead) `ContextAssemblerEmitter` is wired in; a `.WithContext` step assembles **ontology-backed** context (`IObjectSetProvider.ExecuteSimilarityAsync`, no `Bifrost.Rag`).
 > - **Expressibility:** `Then<TStep>(configure)` now also exists on the **branch** and **failure-handler** builders (fork landed earlier via #134).
 > - **Diagnostics:** invalid resilience config now reports `AGWF017`–`AGWF021`.
 >
@@ -281,7 +281,7 @@ public class ResearchStep(IRetrievalSource retrieval) : IWorkflowStep<ResearchSt
 }
 ```
 
-**Recommendation:** Create a separate `Strategos.Rag` package with adapters for common vector stores, keeping the core library dependency-free.
+**Recommendation:** Create a separate `Bifrost.Rag` package with adapters for common vector stores, keeping the core library dependency-free.
 
 ---
 
@@ -605,8 +605,8 @@ public class AssessClaimStep : IWorkflowStep<ClaimState>
 - **Exception Context Capture** - Preserve stack traces and step context in failure events
 
 ### Milestone 17+ (Optional)
-- **Strategos.Agents** package - Provider-agnostic agent base classes
-- **Strategos.Rag** package - Vector store adapters
+- **Bifrost.Agents** package - Provider-agnostic agent base classes
+- **Bifrost.Rag** package - Vector store adapters
 - **Context Builder** utility - Declarative context assembly helpers
 
 ### Not Planned

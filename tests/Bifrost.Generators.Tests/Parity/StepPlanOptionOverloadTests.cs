@@ -1,8 +1,8 @@
 using Microsoft.CodeAnalysis.CSharp.Syntax;
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests.Parity;
+namespace Bifrost.Generators.Tests.Parity;
 
 /// <summary>Match Roslyn's actual overload binding for the declared and hand-authored executable definitions.</summary>
 public sealed class StepPlanOptionOverloadTests
@@ -31,11 +31,11 @@ public sealed class StepPlanOptionOverloadTests
             using System;
             using System.Threading;
             using System.Threading.Tasks;
-            using Strategos.Abstractions;
-            using Strategos.Builders;
-            using Strategos.Definitions;
-            using Strategos.Steps;
-            using Strategos.Steps.Declarations;
+            using Bifrost.Abstractions;
+            using Bifrost.Builders;
+            using Bifrost.Definitions;
+            using Bifrost.Steps;
+            using Bifrost.Steps.Declarations;
 
             public record State(Guid WorkflowId, int Amount) : IWorkflowState;
             public class Work : IWorkflowStep<State>
@@ -53,7 +53,7 @@ public sealed class StepPlanOptionOverloadTests
             }
             """;
         var tree = CSharpSyntaxTree.ParseText(source);
-        var compilation = CSharpCompilation.Create("Strategos.Generators.Tests", [tree], GeneratorTestHelper.GetCompileGraphReferences(),
+        var compilation = CSharpCompilation.Create("Bifrost.Generators.Tests", [tree], GeneratorTestHelper.GetCompileGraphReferences(),
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
         var model = compilation.GetSemanticModel(tree);
         var owner = tree.GetRoot().DescendantNodes().OfType<ClassDeclarationSyntax>().Single(c => c.Identifier.Text == "Claims");
@@ -64,7 +64,7 @@ public sealed class StepPlanOptionOverloadTests
         var generated = StepAnalysisGrammar.Attach(tree.WithRootAndOptions(rewritten, tree.Options));
         var lowered = compilation.ReplaceSyntaxTree(tree, generated)
             .GetSemanticModel(generated);
-        var expected = BoundMethods(model, "Strategos.Builders");
+        var expected = BoundMethods(model, "Bifrost.Builders");
         var actual = BoundMethods(lowered, "BifrostStepAnalysis");
         await Assert.That(actual.SequenceEqual(expected)).IsTrue()
             .Because($"Expected [{string.Join(", ", expected)}], generated [{string.Join(", ", actual)}]");

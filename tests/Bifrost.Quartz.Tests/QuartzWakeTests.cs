@@ -6,18 +6,18 @@ using Microsoft.Extensions.Time.Testing;
 using Npgsql;
 using Quartz;
 
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Execution.Scheduling;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Execution.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Quartz.Tests;
+namespace Bifrost.Quartz.Tests;
 
 [NotInParallel]
 public sealed partial class QuartzWakeTests
 {
-    private const string ConnectionVariable = "STRATEGOS_ALLOCATION_TEST_CONN";
+    private const string ConnectionVariable = "BIFROST_ALLOCATION_TEST_CONN";
 
     [Test]
     [Arguments(false)]
@@ -98,7 +98,7 @@ public sealed partial class QuartzWakeTests
         builder.Logging.ClearProviders();
         builder.Services.Configure<HostOptions>(host => host.ServicesStartConcurrently = true);
         builder.Services.AddSingleton<IWorkflowScheduleJournal>(new PostgresWorkflowScheduleJournal(source));
-        builder.Services.AddStrategosQuartzWake(new QuartzWakeOptions("protected", connection));
+        builder.Services.AddBifrostQuartzWake(new QuartzWakeOptions("protected", connection));
         builder.Services.AddSingleton(new RecoveryRuntimeSession(new UnusedGate(), new("fixture", 1)));
         var host = builder.Build();
         await using var owner = (IAsyncDisposable)host;
@@ -123,7 +123,7 @@ public sealed partial class QuartzWakeTests
             host.Services.AddSingleton(recovery);
         }
 
-        host.Services.AddStrategosQuartzWake(options);
+        host.Services.AddBifrostQuartzWake(options);
         return host.Build();
     }
 

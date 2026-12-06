@@ -61,7 +61,7 @@ public sealed class DurableWorkerScaling : IWorkerTarget
             throw new ArgumentException("The pool does not match the configured scaling controller.", nameof(pool));
         }
 
-        var demand = await _source.GetDemandAsync(pool, _tenantConcurrency, cancellationToken).ConfigureAwait(false);
+        var demand = await _source.GetDemandAsync(pool, _tenantConcurrency, cancellationToken);
         var target = UpdateTarget(demand);
         ActiveClaims.Record(demand.Active, _poolTag);
         RunnableWork.Record(demand.Runnable, _poolTag);

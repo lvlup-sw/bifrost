@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Testing;
+namespace Bifrost.Ontology.Testing;
 
 /// <summary>
 /// Dependency-neutral action-refinement vectors compiled into the runtime and

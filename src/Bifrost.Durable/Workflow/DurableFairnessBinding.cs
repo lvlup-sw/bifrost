@@ -2,9 +2,9 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Binds a compiled dispatcher fairness projection to the original durable input codec.</summary>
 public sealed class DurableFairnessBinding

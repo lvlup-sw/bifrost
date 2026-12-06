@@ -1,12 +1,12 @@
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Ontology.Actions;
-using Strategos.Ontology.Builder;
-using Strategos.Ontology.Configuration;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Query;
-using Strategos.Ontology.Tests.Builder;
+using Bifrost.Ontology.Actions;
+using Bifrost.Ontology.Builder;
+using Bifrost.Ontology.Configuration;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Query;
+using Bifrost.Ontology.Tests.Builder;
 
-namespace Strategos.Ontology.Tests.Query;
+namespace Bifrost.Ontology.Tests.Query;
 
 // --- Test domain models for query tests ---
 
@@ -1045,11 +1045,11 @@ public class OntologyQueryServiceGetObjectSetTests
     public async Task IOntologyQuery_HasGetObjectSetMethod()
     {
         var mock = Substitute.For<IOntologyQuery>();
-        var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
-        var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
-        var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
+        var provider = Substitute.For<Bifrost.Ontology.ObjectSets.IObjectSetProvider>();
+        var dispatcher = Substitute.For<Bifrost.Ontology.Actions.IActionDispatcher>();
+        var eventStream = Substitute.For<Bifrost.Ontology.Events.IEventStreamProvider>();
         mock.GetObjectSet<QueryPosition>("QueryPosition")
-            .Returns(new Strategos.Ontology.ObjectSets.ObjectSet<QueryPosition>(
+            .Returns(new Bifrost.Ontology.ObjectSets.ObjectSet<QueryPosition>(
                 new ActionSubject("query", nameof(QueryPosition)),
                 provider,
                 dispatcher,
@@ -1069,15 +1069,15 @@ public class OntologyQueryServiceGetObjectSetTests
     public async Task OntologyQueryService_GetObjectSet_ReturnsObjectSetForRegisteredType()
     {
         var graph = QueryTestGraphFactory.Build();
-        var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
-        var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
-        var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
+        var provider = Substitute.For<Bifrost.Ontology.ObjectSets.IObjectSetProvider>();
+        var dispatcher = Substitute.For<Bifrost.Ontology.Actions.IActionDispatcher>();
+        var eventStream = Substitute.For<Bifrost.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
         var set = query.GetObjectSet<QueryPosition>("QueryPosition");
 
         await Assert.That(set).IsNotNull();
-        await Assert.That(set.Expression).IsTypeOf<Strategos.Ontology.ObjectSets.RootExpression>();
+        await Assert.That(set.Expression).IsTypeOf<Bifrost.Ontology.ObjectSets.RootExpression>();
         await Assert.That(set.Expression.ObjectType).IsEqualTo(typeof(QueryPosition));
     }
 
@@ -1088,9 +1088,9 @@ public class OntologyQueryServiceGetObjectSetTests
     public async Task OntologyQueryService_GetObjectSet_ForUnregisteredType_ThrowsKeyNotFoundException()
     {
         var graph = QueryTestGraphFactory.Build();
-        var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
-        var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
-        var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
+        var provider = Substitute.For<Bifrost.Ontology.ObjectSets.IObjectSetProvider>();
+        var dispatcher = Substitute.For<Bifrost.Ontology.Actions.IActionDispatcher>();
+        var eventStream = Substitute.For<Bifrost.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
         await Assert.That(() => query.GetObjectSet<QueryPosition>("BogusType"))
@@ -1113,7 +1113,7 @@ public class OntologyQueryServiceGetObjectSetTests
 
         await Assert.That(() => query.GetObjectSet<QueryPosition>("QueryPosition"))
             .Throws<InvalidOperationException>()
-            .WithMessageContaining(nameof(Strategos.Ontology.ObjectSets.IObjectSetProvider));
+            .WithMessageContaining(nameof(Bifrost.Ontology.ObjectSets.IObjectSetProvider));
     }
 
     // Arrange — register a single explicit descriptor name for QueryDescriptorFoo.
@@ -1132,15 +1132,15 @@ public class OntologyQueryServiceGetObjectSetTests
         ]));
         var graph = graphBuilder.Build();
 
-        var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
-        var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
-        var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
+        var provider = Substitute.For<Bifrost.Ontology.ObjectSets.IObjectSetProvider>();
+        var dispatcher = Substitute.For<Bifrost.Ontology.Actions.IActionDispatcher>();
+        var eventStream = Substitute.For<Bifrost.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
         var set = query.GetObjectSet<QueryDescriptorFoo>("custom_name");
 
-        await Assert.That(set.Expression).IsTypeOf<Strategos.Ontology.ObjectSets.RootExpression>();
-        var root = (Strategos.Ontology.ObjectSets.RootExpression)set.Expression;
+        await Assert.That(set.Expression).IsTypeOf<Bifrost.Ontology.ObjectSets.RootExpression>();
+        var root = (Bifrost.Ontology.ObjectSets.RootExpression)set.Expression;
         await Assert.That(root.ObjectTypeName).IsEqualTo("custom_name");
         await Assert.That(root.ObjectType).IsEqualTo(typeof(QueryDescriptorFoo));
     }
@@ -1163,16 +1163,16 @@ public class OntologyQueryServiceGetObjectSetTests
         ]));
         var graph = graphBuilder.Build();
 
-        var provider = Substitute.For<Strategos.Ontology.ObjectSets.IObjectSetProvider>();
-        var dispatcher = Substitute.For<Strategos.Ontology.Actions.IActionDispatcher>();
-        var eventStream = Substitute.For<Strategos.Ontology.Events.IEventStreamProvider>();
+        var provider = Substitute.For<Bifrost.Ontology.ObjectSets.IObjectSetProvider>();
+        var dispatcher = Substitute.For<Bifrost.Ontology.Actions.IActionDispatcher>();
+        var eventStream = Substitute.For<Bifrost.Ontology.Events.IEventStreamProvider>();
         var query = new OntologyQueryService(graph, provider, dispatcher, eventStream);
 
         var setA = query.GetObjectSet<QueryDescriptorFoo>("descriptor_a");
         var setB = query.GetObjectSet<QueryDescriptorFoo>("descriptor_b");
 
-        var rootA = (Strategos.Ontology.ObjectSets.RootExpression)setA.Expression;
-        var rootB = (Strategos.Ontology.ObjectSets.RootExpression)setB.Expression;
+        var rootA = (Bifrost.Ontology.ObjectSets.RootExpression)setA.Expression;
+        var rootB = (Bifrost.Ontology.ObjectSets.RootExpression)setB.Expression;
         await Assert.That(rootA.ObjectTypeName).IsEqualTo("descriptor_a");
         await Assert.That(rootB.ObjectTypeName).IsEqualTo("descriptor_b");
         await Assert.That(rootA.ObjectTypeName).IsNotEqualTo(rootB.ObjectTypeName);

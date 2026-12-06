@@ -1,6 +1,6 @@
 # Performance Baseline - January 2026
 
-This document captures performance measurements for the Strategos library, including Phase 1 baseline and Phase 2 optimization results.
+This document captures performance measurements for the Bifrost library, including Phase 1 baseline and Phase 2 optimization results.
 
 ## Test Environment
 

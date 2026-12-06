@@ -1,7 +1,7 @@
-using Strategos.Ontology.Generators.Diagnostics;
-using Strategos.Ontology.Testing;
+using Bifrost.Ontology.Generators.Diagnostics;
+using Bifrost.Ontology.Testing;
 
-namespace Strategos.Ontology.Generators.Tests.Analyzers;
+namespace Bifrost.Ontology.Generators.Tests.Analyzers;
 
 public sealed class ActionCompositionProofVectorAnalyzerTests
 {
@@ -27,7 +27,7 @@ public sealed class ActionCompositionProofVectorAnalyzerTests
     }
 
     private static string Source(ActionCompositionProofVector vector) => $$"""
-        using Strategos.Ontology.Descriptors;
+        using Bifrost.Ontology.Descriptors;
 
         public static class Consumer
         {

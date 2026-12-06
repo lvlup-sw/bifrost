@@ -6,10 +6,10 @@
 
 using Microsoft.Extensions.DependencyInjection;
 
-using Strategos.Generators.Behavioral.Tests.Infrastructure;
-using Strategos.Generators.Behavioral.Tests.Workflows;
+using Bifrost.Generators.Behavioral.Tests.Infrastructure;
+using Bifrost.Generators.Behavioral.Tests.Workflows;
 
-namespace Strategos.Generators.Behavioral.Tests;
+namespace Bifrost.Generators.Behavioral.Tests;
 
 /// <summary>
 /// Task 017 (DR-12 bridge half + DR-3), the JSON import KEYSTONE — semantic proof.

@@ -4,7 +4,7 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-namespace Strategos.Generators.Tests.Fixtures;
+namespace Bifrost.Generators.Tests.Fixtures;
 
 /// <summary>
 /// Contains sample source code strings for generator testing.
@@ -15,7 +15,7 @@ public static class SourceTexts
     /// A class with the [Workflow] attribute applied.
     /// </summary>
     public const string ClassWithWorkflowAttribute = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -41,7 +41,7 @@ public static class SourceTexts
     /// A struct with the [Workflow] attribute applied.
     /// </summary>
     public const string StructWithWorkflowAttribute = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -55,7 +55,7 @@ public static class SourceTexts
     /// A workflow with an empty name.
     /// </summary>
     public const string WorkflowWithEmptyName = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -69,11 +69,11 @@ public static class SourceTexts
     /// A simple linear workflow definition with steps.
     /// </summary>
     public const string LinearWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -118,11 +118,11 @@ public static class SourceTexts
     /// A workflow definition with a RepeatUntil loop containing body steps.
     /// </summary>
     public const string WorkflowWithLoop = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -181,14 +181,14 @@ public static class SourceTexts
     /// A workflow whose RepeatUntil loop body declares a confidence-gated step via the
     /// <c>Then&lt;TStep&gt;(step =&gt; step.RequireConfidence(...).OnLowConfidence(...))</c> configure-lambda
     /// overload. Exercises the DR-5 IR half: the loop-body configure lambda is parsed so
-    /// <see cref="Strategos.Generators.Models.StepModel.Confidence"/> is populated on the loop body.
+    /// <see cref="Bifrost.Generators.Models.StepModel.Confidence"/> is populated on the loop body.
     /// </summary>
     public const string WorkflowWithLoopBodyConfidence = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -256,11 +256,11 @@ public static class SourceTexts
     /// A workflow definition with multiple separate RepeatUntil loops.
     /// </summary>
     public const string WorkflowWithMultipleLoops = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -325,11 +325,11 @@ public static class SourceTexts
     /// Expected phase names: Outer_OuterStep, Outer_Inner_InnerStep.
     /// </summary>
     public const string WorkflowWithNestedLoops = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -397,11 +397,11 @@ public static class SourceTexts
     /// A workflow definition with an enum-based branch.
     /// </summary>
     public const string WorkflowWithEnumBranch = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -466,11 +466,11 @@ public static class SourceTexts
     /// A workflow definition with a string-based branch.
     /// </summary>
     public const string WorkflowWithStringBranch = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -525,11 +525,11 @@ public static class SourceTexts
     /// A workflow definition with a terminal branch (no rejoin).
     /// </summary>
     public const string WorkflowWithTerminalBranch = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -584,11 +584,11 @@ public static class SourceTexts
     /// A workflow definition with multiple steps in a branch path.
     /// </summary>
     public const string WorkflowWithMultiStepBranch = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -667,11 +667,11 @@ public static class SourceTexts
     /// A versioned workflow definition (version 2).
     /// </summary>
     public const string VersionedWorkflowV2 = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -713,7 +713,7 @@ public static class SourceTexts
     /// A record with the [WorkflowState] attribute and standard properties.
     /// </summary>
     public const string StateWithStandardProperties = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -742,7 +742,7 @@ public static class SourceTexts
     /// </summary>
     public const string StateWithAppendProperty = """
         using System.Collections.Generic;
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -761,7 +761,7 @@ public static class SourceTexts
     /// </summary>
     public const string StateWithMergeProperty = """
         using System.Collections.Generic;
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -780,7 +780,7 @@ public static class SourceTexts
     /// </summary>
     public const string StateWithMixedProperties = """
         using System.Collections.Generic;
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -805,7 +805,7 @@ public static class SourceTexts
     /// A struct with [WorkflowState] attribute.
     /// </summary>
     public const string StructWithWorkflowState = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -823,7 +823,7 @@ public static class SourceTexts
     /// </summary>
     public const string StateWithInterfaceOnly = """
         using System;
-        using Strategos.Abstractions;
+        using Bifrost.Abstractions;
 
         namespace TestNamespace;
 
@@ -838,7 +838,7 @@ public static class SourceTexts
     /// A state with nested namespace.
     /// </summary>
     public const string StateWithNestedNamespace = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace Company.Product.Domain;
 
@@ -853,7 +853,7 @@ public static class SourceTexts
     /// An empty state with no properties.
     /// </summary>
     public const string EmptyState = """
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -869,11 +869,11 @@ public static class SourceTexts
     /// A workflow definition with validation guards on steps.
     /// </summary>
     public const string WorkflowWithValidation = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -921,11 +921,11 @@ public static class SourceTexts
     /// A workflow definition with multiple validation guards.
     /// </summary>
     public const string WorkflowWithMultipleValidations = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -987,11 +987,11 @@ public static class SourceTexts
     /// A workflow definition with a basic fork/join for parallel execution.
     /// </summary>
     public const string WorkflowWithFork = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1055,11 +1055,11 @@ public static class SourceTexts
     /// A workflow definition with a three-path fork for parallel execution.
     /// </summary>
     public const string WorkflowWithThreePathFork = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1132,11 +1132,11 @@ public static class SourceTexts
     /// A workflow definition with an OnFailure handler (terminal).
     /// </summary>
     public const string WorkflowWithOnFailure = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1200,11 +1200,11 @@ public static class SourceTexts
     /// A workflow definition with RepeatUntil followed by Branch - testing the loop-branch interaction.
     /// </summary>
     public const string WorkflowWithLoopThenBranch = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1306,11 +1306,11 @@ public static class SourceTexts
     /// linear instance names remain valid and still key phases by EffectiveName.
     /// </summary>
     public const string WorkflowWithInstanceNames = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1369,7 +1369,7 @@ public static class SourceTexts
     /// </summary>
     public const string StateWithManyCollections = """
         using System.Collections.Generic;
-        using Strategos.Attributes;
+        using Bifrost.Attributes;
 
         namespace TestNamespace;
 
@@ -1399,11 +1399,11 @@ public static class SourceTexts
     /// A workflow with Fork but missing Join - should trigger AGWF012.
     /// </summary>
     public const string WorkflowForkWithoutJoin = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1458,11 +1458,11 @@ public static class SourceTexts
     /// A workflow with an empty loop body - should trigger AGWF014 error.
     /// </summary>
     public const string WorkflowEmptyLoopBody = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -1501,11 +1501,11 @@ public static class SourceTexts
     /// A workflow missing the Finally step - should trigger AGWF010 warning.
     /// </summary>
     public const string WorkflowMissingFinally = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 

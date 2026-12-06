@@ -1,6 +1,6 @@
 using Bifrost.Concurrency;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool
 {
@@ -16,7 +16,7 @@ internal sealed partial class LocalPool
             WorkerGrant? unused = null;
             var initial = this.ClaimReservedTurn(tenant, key, lane, queue, ref unused, registerGrant: false);
             if (initial is null) return;
-            await this.RunAsync(tenant, key, initial).ConfigureAwait(false);
+            await this.RunAsync(tenant, key, initial);
             return;
         }
 
@@ -37,7 +37,7 @@ internal sealed partial class LocalPool
                     var run = attempt.RunAsync(abort, workerShutdown);
                     if (!run.IsCompletedSuccessfully)
                     {
-                        await run.ConfigureAwait(false);
+                        await run;
                     }
                 }
                 while ((attempt = this.TryReuseSlot(worker!) ?? this.RevalidateWorkerSlot(worker!)) is not null);
@@ -59,7 +59,7 @@ internal sealed partial class LocalPool
 
                 if (ordered is { } orderedTurn)
                 {
-                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt).ConfigureAwait(false);
+                    await this.RunAsync(orderedTurn.Tenant, orderedTurn.Key, orderedTurn.Attempt);
                     return;
                 }
 

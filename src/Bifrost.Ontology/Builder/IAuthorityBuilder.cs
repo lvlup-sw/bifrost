@@ -1,4 +1,4 @@
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 /// <summary>
 /// Positions one named authority in a domain's product lattice.

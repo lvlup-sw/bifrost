@@ -1,8 +1,8 @@
 using System.Runtime.CompilerServices;
-using Strategos.Services;
-using Strategos.Services.Scheduling;
+using Bifrost.Services;
+using Bifrost.Services.Scheduling;
 
-namespace Strategos.Execution.Scheduling;
+namespace Bifrost.Execution.Scheduling;
 
 /// <summary>Calendar changes observed by the local scheduler.</summary>
 public enum LocalScheduleChange
@@ -179,7 +179,7 @@ public sealed class LocalScheduleEventLog : IDisposable
                 yield break;
             }
 
-            await next.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await next.WaitAsync(cancellationToken);
         }
     }
 }

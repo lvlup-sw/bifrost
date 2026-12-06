@@ -11,11 +11,11 @@ using System.Linq;
 using System.Text;
 using System.Threading;
 
-using Strategos.Analyzers.Proof;
-using Strategos.Generators.Diagnostics;
-using Strategos.Generators.Helpers;
+using Bifrost.Analyzers.Proof;
+using Bifrost.Generators.Diagnostics;
+using Bifrost.Generators.Helpers;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 // =============================================================================
 // Getting the catalog across the boundary (#204).
@@ -33,7 +33,7 @@ namespace Strategos.Generators.Proof;
 //
 // The attribute TYPE is emitted into the producing assembly rather than shipped
 // in a runtime package, because the two producer kinds reference different
-// packages — an ontology-only assembly references Strategos.Ontology, which is
+// packages — an ontology-only assembly references Bifrost.Ontology, which is
 // self-contained by U-2 and depends on nothing. A shared attribute type would
 // need a shared assembly that does not exist, or a dependency that U-2 forbids.
 // Consumers therefore match it by full metadata NAME, which is what a
@@ -44,16 +44,16 @@ namespace Strategos.Generators.Proof;
 internal static class ProofCatalogExport
 {
     /// <summary>The namespace of the generated marker attribute.</summary>
-    internal const string AttributeNamespace = "Strategos.Generated";
+    internal const string AttributeNamespace = "Bifrost.Generated";
 
     /// <summary>The unqualified name of the generated marker attribute.</summary>
-    internal const string AttributeTypeName = "StrategosProofCatalogAttribute";
+    internal const string AttributeTypeName = "BifrostProofCatalogAttribute";
 
     /// <summary>The full metadata name consumers match on.</summary>
     internal const string AttributeFullName = AttributeNamespace + "." + AttributeTypeName;
 
     /// <summary>The hint name of the generated catalog source file.</summary>
-    internal const string HintName = "StrategosProofCatalog.g.cs";
+    internal const string HintName = "BifrostProofCatalog.g.cs";
 
     // A contract that cannot travel only matters when it NEEDS to. An action
     // whose binding this compilation proves on its own was never going to be read
@@ -152,7 +152,7 @@ internal static class ProofCatalogExport
         foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (!assembly.NamespaceNames.Contains("Strategos") && !TryHasCatalogAttributeQuick(assembly))
+            if (!assembly.NamespaceNames.Contains("Bifrost") && !TryHasCatalogAttributeQuick(assembly))
             {
                 continue;
             }
@@ -260,7 +260,7 @@ internal static class ProofCatalogExport
         builder.AppendLine("    /// <remarks>");
         builder.AppendLine("    /// Emitted per assembly and matched by full metadata name, not by type");
         builder.AppendLine("    /// identity: the two kinds of producing assembly reference different");
-        builder.AppendLine("    /// Strategos packages, and no assembly is common to both.");
+        builder.AppendLine("    /// Bifrost packages, and no assembly is common to both.");
         builder.AppendLine("    /// </remarks>");
         builder.AppendLine("    [global::System.AttributeUsage(global::System.AttributeTargets.Assembly, AllowMultiple = false)]");
         builder.AppendLine($"    internal sealed class {AttributeTypeName} : global::System.Attribute");

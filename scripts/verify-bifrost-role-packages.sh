@@ -12,7 +12,7 @@ pilot_commit=
 if [[ ${2:-} == --pilots ]]; then
   : "${BIFROST_PACKAGED_ORDER_EXPORT_CONN:?Set a disposable Order Export database}"
   : "${BIFROST_PACKAGED_PR_ASSURANCE_CONN:?Set a disposable PR Assurance database}"
-  : "${STRATEGOS_ALLOCATION_TEST_CONN:?Set a disposable Quartz scheduler database}"
+  : "${BIFROST_ALLOCATION_TEST_CONN:?Set a disposable Quartz scheduler database}"
   pilot_commit=$(git -C "$repository" rev-parse HEAD)
 fi
 probe=$(mktemp -d)
@@ -42,7 +42,7 @@ for role in Bifrost Bifrost.Client Bifrost.Durable Bifrost.Agents Bifrost.Knowle
     Bifrost.Testing) minimum=(-- --minimum-expected-tests 8) ;;
     Bifrost.AspNetCore) minimum=(-- --minimum-expected-tests 1) ;;
     Bifrost.Quartz)
-      if [[ -n ${STRATEGOS_ALLOCATION_TEST_CONN:-} ]]; then
+      if [[ -n ${BIFROST_ALLOCATION_TEST_CONN:-} ]]; then
         minimum=(-- --minimum-expected-tests 4)
       else
         minimum=(-- --minimum-expected-tests 2)
@@ -63,8 +63,8 @@ fi
 "${verifier[@]}" check "$archives" "$probe" "$repository" "$pilot_commit"
 
 if [[ -n $pilot_commit ]]; then
-  STRATEGOS_SAMPLE_POSTGRES="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
+  BIFROST_SAMPLE_POSTGRES="$BIFROST_PACKAGED_ORDER_EXPORT_CONN" \
     dotnet run --project "$probe/samples/OrderExport/OrderExport.csproj" -c Release --no-restore -- --verify
-  STRATEGOS_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_PR_ASSURANCE_CONN" \
-    dotnet run --project "$probe/samples/Bifrost.PrAssurance/Strategos.PrAssurance.csproj" -c Release --no-restore -- --verify
+  BIFROST_ALLOCATION_TEST_CONN="$BIFROST_PACKAGED_PR_ASSURANCE_CONN" \
+    dotnet run --project "$probe/samples/Bifrost.PrAssurance/Bifrost.PrAssurance.csproj" -c Release --no-restore -- --verify
 fi

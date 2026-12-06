@@ -408,7 +408,7 @@ public class SendConfirmation : IWorkflowStep<OrderState>
 ### Service Registration
 
 ```csharp
-services.AddStrategos()
+services.AddBifrost()
     .AddWorkflow<ProcessOrderWorkflow>();
 
 // Register step dependencies

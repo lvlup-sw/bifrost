@@ -7,13 +7,13 @@ case "${1:-}" in
 esac
 
 if [[ $provider == postgres ]]; then
-    : "${STRATEGOS_PARITY_POSTGRES:?Set a disposable PostgreSQL connection string}"
+    : "${BIFROST_PARITY_POSTGRES:?Set a disposable PostgreSQL connection string}"
 fi
 
 sample=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-dotnet build "$sample/Strategos.RuntimeParity.csproj" -c Release -m:1
-dll="$sample/bin/Release/net10.0/Strategos.RuntimeParity.dll"
-export STRATEGOS_PARITY_REQUEST_ID="${STRATEGOS_PARITY_REQUEST_ID:-verify-${RANDOM}-${RANDOM}-$$}"
+dotnet build "$sample/Bifrost.RuntimeParity.csproj" -c Release -m:1
+dll="$sample/bin/Release/net10.0/Bifrost.RuntimeParity.dll"
+export BIFROST_PARITY_REQUEST_ID="${BIFROST_PARITY_REQUEST_ID:-verify-${RANDOM}-${RANDOM}-$$}"
 first=$(dotnet "$dll" "$provider")
 second=$(dotnet "$dll" "$provider")
 full=$(dotnet "$dll" "$provider" full)

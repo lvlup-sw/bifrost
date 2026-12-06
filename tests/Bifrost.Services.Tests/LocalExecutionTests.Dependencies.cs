@@ -1,9 +1,9 @@
 using Microsoft.Extensions.Time.Testing;
-using Strategos.Builders;
-using Strategos.Execution;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Execution;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Services.Tests;
+namespace Bifrost.Services.Tests;
 
 public sealed partial class LocalExecutionTests
 {

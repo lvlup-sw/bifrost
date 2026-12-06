@@ -38,7 +38,7 @@ import path from "node:path";
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const repoRoot = path.resolve(projectRoot, "..", "..");
 const zodDir = path.join(projectRoot, "Generated", "zod");
-const buildDir = path.join(projectRoot, "node_modules", ".cache", "strategos-zod");
+const buildDir = path.join(projectRoot, "node_modules", ".cache", "bifrost-zod");
 const fixturesDir = process.argv[2]
   ? path.resolve(process.argv[2])
   : path.join(repoRoot, "artifacts", "builder-fixtures");
@@ -85,7 +85,7 @@ async function loadFixtures() {
   if (!existsSync(fixturesDir)) {
     throw new Error(
       `fixture corpus not found at ${fixturesDir}. Run the fixture-export test first:\n` +
-        `  dotnet run --project tests/Bifrost.Tests/Strategos.Tests.csproj ` +
+        `  dotnet run --project tests/Bifrost.Tests/Bifrost.Tests.csproj ` +
         `-- --treenode-filter "/*/*/FixtureExportTests/*"`);
   }
 

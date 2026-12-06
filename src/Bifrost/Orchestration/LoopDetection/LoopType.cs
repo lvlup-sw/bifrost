@@ -6,7 +6,7 @@
 
 using System.Text.Json.Serialization;
 
-namespace Strategos.Orchestration.LoopDetection;
+namespace Bifrost.Orchestration.LoopDetection;
 
 /// <summary>
 /// Defines the types of execution loops that can be detected in the progress ledger.

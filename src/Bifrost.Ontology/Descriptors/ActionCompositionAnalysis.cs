@@ -1,6 +1,6 @@
 using System.Collections.Immutable;
 
-namespace Strategos.Ontology.Descriptors;
+namespace Bifrost.Ontology.Descriptors;
 
 /// <summary>Overall result of nonthrowing sequential contract analysis.</summary>
 public enum ActionCompositionAnalysisStatus

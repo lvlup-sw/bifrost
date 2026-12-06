@@ -1,16 +1,16 @@
 using Npgsql;
 using NpgsqlTypes;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Admits a persisted intent under the original operation key, payload and deadline.</summary>
 public sealed class DurableDispatcher(
@@ -18,10 +18,10 @@ public sealed class DurableDispatcher(
 {
     private const string SelectSupervisedPendingHeadSql = """
         SELECT p.tenant, p.dispatch_scope, p.dispatch_generation, p.invocation_id
-        FROM strategos_allocation.workflow_pending AS p
-        JOIN strategos_allocation.generation AS g
+        FROM bifrost_allocation.workflow_pending AS p
+        JOIN bifrost_allocation.generation AS g
             ON g.tenant = p.tenant AND g.scope = p.dispatch_scope AND g.generation = p.dispatch_generation
-        JOIN strategos_allocation.intent AS i
+        JOIN bifrost_allocation.intent AS i
             ON i.tenant = p.tenant AND i.invocation_id = p.invocation_id
         WHERE p.pool = $1 AND p.dispatch_deadline > clock_timestamp() AND i.work_id IS NULL AND i.deadline > clock_timestamp()
         ORDER BY p.position LIMIT 1
@@ -66,8 +66,8 @@ public sealed class DurableDispatcher(
     {
         var address = message.Address;
         var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId,
-            cancellationToken).ConfigureAwait(false);
-        var document = staged ?? await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken).ConfigureAwait(false);
+            cancellationToken);
+        var document = staged ?? await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, cancellationToken);
         if (document?.Visit.Intent.Address != address)
         {
             return new(AdmissionStatus.UnknownInvocation);
@@ -81,7 +81,7 @@ public sealed class DurableDispatcher(
                 return new(AdmissionStatus.UnknownInvocation);
             }
 
-            return (await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false)).Result;
+            return (await this.GrantNextAsync(context, document, cancellationToken)).Result;
         }
 
         if (document.Visit is { Phase: DispatchPhase.Completed, WorkId: null })
@@ -115,10 +115,10 @@ public sealed class DurableDispatcher(
             document.Visit.WorkId is null && observed.ActiveGeneration == address.Generation)
         {
             var adoption = await allocator.RecordWorkflowIntentAsync(context.Transaction, request, document.Route.Pending,
-                document.Route.Priority, document.Route.Limits, cancellationToken, adoptExisting: true).ConfigureAwait(false);
+                document.Route.Priority, document.Route.Limits, cancellationToken, adoptExisting: true);
             if (adoption == IntentStatus.PendingOverloaded)
             {
-                await this.DeferAsync(context, document, message, Deferral, cancellationToken).ConfigureAwait(false);
+                await this.DeferAsync(context, document, message, Deferral, cancellationToken);
                 return new(AdmissionStatus.Full);
             }
 
@@ -132,7 +132,7 @@ public sealed class DurableDispatcher(
         AdmissionResult? selectedResult = null;
         if (grantNext && observed.ActiveGeneration == address.Generation && IsReserved(document))
         {
-            var next = await this.GrantNextAsync(context, document, cancellationToken).ConfigureAwait(false);
+            var next = await this.GrantNextAsync(context, document, cancellationToken);
             if (next.Address == address && next.Result.Status != AdmissionStatus.Full)
             {
                 selectedResult = next.Result;
@@ -142,10 +142,9 @@ public sealed class DurableDispatcher(
         bool allowNewAllocation = !grantNext && !pausedRetry.HasValue;
         var result = selectedResult ?? (allowNewAllocation
             ? await allocator.AdmitWorkflowAsync(context.Transaction, request, document.Route.Limits, cancellationToken, allowNewAllocation: true)
-                .ConfigureAwait(false)
             : await allocator.InspectDeferredWorkflowAsync(
-                context.Transaction, request, document.Route.Limits, observed.ActiveGeneration, cancellationToken).ConfigureAwait(false));
-        return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext).ConfigureAwait(false);
+                context.Transaction, request, document.Route.Limits, observed.ActiveGeneration, cancellationToken));
+        return await this.SettleAsync(context, document, message, result, pausedRetry, cancellationToken, capacityRetry: grantNext);
     }
 
     internal async Task<SupervisedClaim?> GrantAndClaimAsync(string pool, IReadOnlyCollection<HostActivationCheck> roles,
@@ -155,8 +154,8 @@ public sealed class DurableDispatcher(
         await using (var query = transactions.DataSource.CreateCommand(SelectSupervisedPendingHeadSql))
         {
             query.Parameters.Add(new NpgsqlParameter<string> { NpgsqlDbType = NpgsqlDbType.Text, TypedValue = pool });
-            await using var reader = await query.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            await using var reader = await query.ExecuteReaderAsync(cancellationToken);
+            if (!await reader.ReadAsync(cancellationToken))
             {
                 return null;
             }
@@ -167,21 +166,21 @@ public sealed class DurableDispatcher(
         return await transactions.ExecuteScopedAsync<SupervisedClaim?>(ExecutionTransaction.Admit, source.InvocationId, null,
             new(source.Tenant, source.Scope), async (context, ct) =>
             {
-                var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct).ConfigureAwait(false);
+                var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(source.InvocationId, ct);
                 if (document?.Visit.Intent.Address != source || document.Route.Pool != pool)
                 {
                     return null;
                 }
 
-                var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true).ConfigureAwait(false);
+                var next = await this.GrantNextAsync(context, document, ct, visit => CanDispatch(roles, visit), settleSource: true);
                 if (next.Address is not { } address || next.Result.Receipt is not { } receipt)
                 {
                     return null;
                 }
 
-                var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct).ConfigureAwait(false);
+                var lease = await allocator.ClaimAsync(context.Transaction, address.Tenant, receipt.WorkId, duration, ct);
                 return lease is null ? null : new(address, receipt.WorkId, lease.LeaseId);
-            }, cancellationToken).ConfigureAwait(false);
+            }, cancellationToken);
     }
 
     internal static bool CanDispatch(IReadOnlyCollection<HostActivationCheck> roles, WorkflowVisitDocument visit)
@@ -226,10 +225,10 @@ public sealed class DurableDispatcher(
         IRecoveryMutationPermit? ownerPermit = null;
         int poolCeiling = Math.Max(source.Route.Limits.Pool, transactions.DispatchRoutes?.GetPoolCeiling(source.Route.Pool) ?? source.Route.Limits.Pool);
         var next = await allocator.GrantAuthorizedWorkflowAsync(context.Transaction, source.Route.Pool, source.Route.Limits,
-            AuthorizeAsync, cancellationToken, poolCeiling).ConfigureAwait(false);
+            AuthorizeAsync, cancellationToken, poolCeiling);
         if (next.Result.Status is AdmissionStatus.Full or AdmissionStatus.ReplayWindowTooLong)
         {
-            await context.ReleaseRolledBackChildScopeAsync(ownerPermit).ConfigureAwait(false);
+            await context.ReleaseRolledBackChildScopeAsync(ownerPermit);
         }
 
         if (next.Address == address && !settleSource)
@@ -240,7 +239,7 @@ public sealed class DurableDispatcher(
         if (owner is not null && next.Result.Status is AdmissionStatus.Accepted or AdmissionStatus.InvalidPolicy or AdmissionStatus.Expired)
         {
             await this.SettleAsync(context, owner, new(owner.Visit.Intent.Address, owner.WakeAt, owner.WakeToken),
-                next.Result, null, cancellationToken).ConfigureAwait(false);
+                next.Result, null, cancellationToken);
         }
 
         return next;
@@ -248,7 +247,7 @@ public sealed class DurableDispatcher(
         async ValueTask<WorkflowGrantAuthorization?> AuthorizeAsync(DispatchAddress selected, PendingIntentFacts facts, CancellationToken ct)
         {
             owner = selected == address ? source :
-                await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, ct).ConfigureAwait(false);
+                await context.Documents.LoadAsync<WorkflowVisitDocument>(selected.InvocationId, ct);
             if (owner is null || owner.Visit.Intent.Address != selected || !IsReserved(owner) ||
                 owner.Route.Pool != source.Route.Pool || ((selected != address || settleSource) && owner.WakeAt.HasValue && !owner.CapacityRetry) ||
                 (accepts is not null && !accepts(owner)))
@@ -266,8 +265,7 @@ public sealed class DurableDispatcher(
             {
                 try
                 {
-                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, ct, RecoveryMutation.Claim)
-                        .ConfigureAwait(false);
+                    ownerPermit = await context.EnlistChildScopeAsync(new(selected.Tenant, selected.Scope), selected.InvocationId, ct, RecoveryMutation.Claim);
                 }
                 catch (RecoveryGateException exception) when (exception.ScopeQuarantined)
                 {
@@ -293,7 +291,7 @@ public sealed class DurableDispatcher(
             if (document.Visit.Phase == DispatchPhase.AwaitingAdmission)
             {
                 context.Documents.Store(document.LinkReceipt(receipt) with { WakeAt = null, WakeToken = null, CapacityRetry = false });
-                await context.ObserveWriteAsync("workflow-link", cancellationToken).ConfigureAwait(false);
+                await context.ObserveWriteAsync("workflow-link", cancellationToken);
             }
 
             return result;
@@ -311,8 +309,8 @@ public sealed class DurableDispatcher(
 
         if (result.Status == AdmissionStatus.Full)
         {
-            var delay = pausedRetry ?? await this.ResolveCapacityRetryDelayAsync(context, document, capacityRetry, cancellationToken).ConfigureAwait(false);
-            await this.DeferAsync(context, document, message, delay, cancellationToken, capacityRetry).ConfigureAwait(false);
+            var delay = pausedRetry ?? await this.ResolveCapacityRetryDelayAsync(context, document, capacityRetry, cancellationToken);
+            await this.DeferAsync(context, document, message, delay, cancellationToken, capacityRetry);
         }
         else
         {
@@ -327,7 +325,7 @@ public sealed class DurableDispatcher(
             if (!superseded)
             {
                 await DurableWorkflowDocuments.OpenCaseAsync(context, address, 0, result.Status.ToString(), this.clock.GetUtcNow(),
-                    cancellationToken).ConfigureAwait(false);
+                    cancellationToken);
             }
         }
 
@@ -342,8 +340,7 @@ public sealed class DurableDispatcher(
             return Deferral;
         }
 
-        int backlog = await allocator.ReadBoundedPoolPendingAsync(context.Transaction, document.Route.Pool, 2048, cancellationToken)
-            .ConfigureAwait(false);
+        int backlog = await allocator.ReadBoundedPoolPendingAsync(context.Transaction, document.Route.Pool, 2048, cancellationToken);
         if (backlog <= 8)
         {
             return Deferral;
@@ -363,7 +360,7 @@ public sealed class DurableDispatcher(
         var due = retryDelay < deadline - now ? now.Add(retryDelay) : deadline;
         var token = Guid.NewGuid();
         context.Documents.Store(document with { WakeAt = due, WakeToken = token, CapacityRetry = capacityRetry });
-        await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due).ConfigureAwait(false);
-        await context.ObserveWriteAsync("admission-retry", cancellationToken).ConfigureAwait(false);
+        await context.Outbox.ScheduleAsync(message with { WakeAt = due, WakeToken = token }, due);
+        await context.ObserveWriteAsync("admission-retry", cancellationToken);
     }
 }

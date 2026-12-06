@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// Integration tests for event-sourced persistence mode code generation.
@@ -18,11 +18,11 @@ public class EventSourcedEmitterIntegrationTests
     /// Source code for a simple event-sourced workflow.
     /// </summary>
     private const string EventSourcedLinearWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -190,11 +190,11 @@ public class EventSourcedEmitterIntegrationTests
     /// Exercises LoopCompletedHandlerEmitter event-sourced path.
     /// </summary>
     private const string EventSourcedLoopWorkflow = """
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Steps;
 
         namespace TestNamespace;
 
@@ -303,7 +303,7 @@ public class EventSourcedEmitterIntegrationTests
     public async Task EventSourced_WithoutStateType_EmitsDiagnostic()
     {
         const string source = """
-            using Strategos.Attributes;
+            using Bifrost.Attributes;
 
             namespace TestNamespace;
 

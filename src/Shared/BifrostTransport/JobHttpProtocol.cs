@@ -2,8 +2,8 @@ using System.Globalization;
 using System.Text;
 
 using Bifrost.Contracts;
-using Strategos.Durable.Workflow;
-using Strategos.Execution;
+using Bifrost.Durable.Workflow;
+using Bifrost.Execution;
 
 namespace Bifrost.Transport;
 

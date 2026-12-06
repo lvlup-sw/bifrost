@@ -11,8 +11,8 @@
 
 - **Test runner (TUnit):** `cd src && dotnet test <proj> -- --treenode-filter "/*/*/*/MethodName"`. Bare `--filter` does **not** work in this repo (`feedback_tunit_test_invocation`).
 - **Assertions awaited:** `await Assert.That(x).IsEqualTo(y);`.
-- **Behavioral suite:** `Strategos.Generators.Behavioral.Tests` (real Wolverine + Marten + Testcontainers Postgres). Lowering correctness is proven here, **mutation-proven** (reverting the lowering makes the test RED) — the #143 standard. Document-mode fixtures: `WolverineHostFixture`, `CompensationHostFixture`. **No EventSourced fixture exists yet** (built in G-5).
-- **DB-gated suites:** `Strategos.Generators.Behavioral.Tests` + `Strategos.Ontology.Npgsql.Tests` need a live Postgres+pgvector; gate them like the existing Node/benchmark suites in publish-verify so default `dotnet build`/`dotnet test` stays green without a database.
+- **Behavioral suite:** `Bifrost.Generators.Behavioral.Tests` (real Wolverine + Marten + Testcontainers Postgres). Lowering correctness is proven here, **mutation-proven** (reverting the lowering makes the test RED) — the #143 standard. Document-mode fixtures: `WolverineHostFixture`, `CompensationHostFixture`. **No EventSourced fixture exists yet** (built in G-5).
+- **DB-gated suites:** `Bifrost.Generators.Behavioral.Tests` + `Bifrost.Ontology.Npgsql.Tests` need a live Postgres+pgvector; gate them like the existing Node/benchmark suites in publish-verify so default `dotnet build`/`dotnet test` stays green without a database.
 - **Public-API drift:** any builder/provider signature change trips RS0016/RS0017 by design — update `PublicAPI.Unshipped.txt` + CHANGELOG in the same task; do **not** suppress.
 - **Diagnostic ids:** new `AGWF` continue past live ceiling **AGWF021** → **AGWF022**, single-sourced in `Bifrost.Platform.Contracts/Diagnostics/AgwfCatalog.tsp` (regen `AgwfCodes.g.cs` — TypeSpec compile needs Node 22+, `project_contracts_tests_need_node_job`) + `WorkflowDiagnostics.cs`. Monotonic; never reuse. No `AONT` needed (CL-7 is runtime API only).
 - **Sealed-guard (INV-6):** every new public/internal record is appended to `InvariantGuardTests` (`Bifrost.Generators.Tests/InvariantGuardTests.cs:42`) in its REFACTOR step.
@@ -83,7 +83,7 @@ G-4 (#139 multi-step OnLowConf)  ─┤─► G-5 (#138 EventSourced events) ─
    - Workflow `OnFailure(flow => flow.Then<NotifyFailure>())` + a step that always throws; assert `NotifyFailure.ExecuteAsync` runs once and saga reaches `Failed`.
    - Expected failure: `SagaFailureHandlerComponentEmitter.cs:131` dispatches `ExecuteFailureHandler_{id}_{step}WorkerCommand` but **no worker `Handle`** exists → chain never runs.
 2. **[GREEN]** Emit the missing worker handler for `ExecuteFailureHandler_…WorkerCommand` (in `SagaFailureHandlerComponentEmitter` / the worker-handler emit path) so the dispatched command is handled and the failure-handler step executes.
-3. **[REFACTOR]** Golden shape test for the new `Handle` in `Strategos.Generators.Tests`.
+3. **[REFACTOR]** Golden shape test for the new `Handle` in `Bifrost.Generators.Tests`.
 
 **Dependencies:** None · **Parallelizable:** Yes (vs G-4/G-1/G-2/G-7)
 

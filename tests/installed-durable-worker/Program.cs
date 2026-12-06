@@ -7,14 +7,14 @@ using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 using Wolverine;
 
 const string dependency = InstalledRenderer.Dependency;
@@ -37,7 +37,7 @@ await workerHost.StartAsync();
 var provider = new TestProvider(workerHost.Services.GetRequiredService<DurableWorkerHandlers>());
 var tenant = "tenant-" + Guid.NewGuid().ToString("N");
 var store = "i" + Guid.NewGuid().ToString("N");
-var database = Environment.GetEnvironmentVariable("STRATEGOS_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("A disposable PostgreSQL connection is required.");
+var database = Environment.GetEnvironmentVariable("BIFROST_ALLOCATION_TEST_CONN") ?? throw new InvalidOperationException("A disposable PostgreSQL connection is required.");
 var requirements = RoleArtifacts.Requirements(compiled.Dispatcher);
 var role = new HostActivationCheck(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
     requirements.Header.RequiredCapabilities, requirements.Resources), ServiceRole.Dispatcher, compiled.Digest, HostConfigurationSource.CSharp("Program.cs", 1));
@@ -48,25 +48,25 @@ IHost Build(RemoteJobPrincipal caller, bool supervise, string? supervisionBudget
 {
     var host = Host.CreateDefaultBuilder().ConfigureLogging(log => log.ClearProviders()).UseWolverine(options =>
     {
-        options.UseStrategosDurableWorkflow(database, store + "doc", store + "msg", store + "queue", role);
+        options.UseBifrostDurableWorkflow(database, store + "doc", store + "msg", store + "queue", role);
         options.Services.AddScoped(_ => caller);
         options.Services.AddSingleton<IJobStartPolicy, Grant>();
         options.Services.AddBifrost(compiled, WorkerJson.Default.Options)
             .UseDurableExecution(new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings)),
                 new DurableDispatchRoutes([compiled.Dispatcher], [new(compiled.Digest, worker.Key, store, new(2, 2))]))
             .BindInput(job, value => value >= 0);
-        options.Services.AddStrategosDurableRemoteJobAdmission();
+        options.Services.AddBifrostDurableRemoteJobAdmission();
         options.Services.AddScoped<IRemoteWorkflowVisitAccess, OperatorAccess>();
         if (supervise)
         {
-            options.Services.AddStrategosDurableWorkStop<OperatorAccess>();
+            options.Services.AddBifrostDurableWorkStop<OperatorAccess>();
             options.Services.AddSingleton(new SupervisorLimits(supervisionBudget ?? dependency, 1, 1, 20, 2, 1, TimeSpan.FromSeconds(35),
                 TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(35)) { TenantProviderPermits = 1 });
             options.Services.AddSingleton<IDurableResultReader>(bindings);
             options.Services.AddSingleton<IIsolatedWorkerLauncher>(provider);
             options.Services.AddSingleton<IWorkerArtifactVerifier>(provider);
             options.Services.AddSingleton<IWorkerEffectReconciler>(provider);
-            options.UseStrategosWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
+            options.UseBifrostWorkflowSupervisor(new(TimeSpan.FromMilliseconds(60), 2, 8));
         }
     }).Build();
 
@@ -87,7 +87,7 @@ ReceiptV1 first;
 ReceiptV1 second;
 using (var producer = Build(caller, false))
 {
-    await producer.Services.MigrateStrategosWorkflowStorageAsync(ct);
+    await producer.Services.MigrateBifrostWorkflowStorageAsync(ct);
     await producer.StartAsync(ct);
     await using var scope = producer.Services.CreateAsyncScope();
     var client = scope.ServiceProvider.GetRequiredService<IJobClient>();

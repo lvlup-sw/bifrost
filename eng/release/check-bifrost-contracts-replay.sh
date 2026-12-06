@@ -13,7 +13,7 @@ git rev-list --first-parent refs/remotes/origin/main | grep -Fx "$GITHUB_SHA" >/
 
 cd certified
 sha256sum --check <<'HASHES'
-d678ca73cec3a913084cfd9bf3572db7d2ea439e97124a9e8c05aa891b3ff1ce  strategos-release-manifest.json
-c7e363fbc2800342409f02499d312d83c18004551d83b24d3a00669351e00d54  strategos-packages.json
+d678ca73cec3a913084cfd9bf3572db7d2ea439e97124a9e8c05aa891b3ff1ce  bifrost-release-manifest.json
+c7e363fbc2800342409f02499d312d83c18004551d83b24d3a00669351e00d54  bifrost-packages.json
 HASHES
-jq -er '.packages[] | .sha256 + "  " + .file' strategos-packages.json | sha256sum --check
+jq -er '.packages[] | .sha256 + "  " + .file' bifrost-packages.json | sha256sum --check

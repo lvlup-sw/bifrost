@@ -8,11 +8,11 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 
-using Strategos.Generators.Tests.Fixtures;
+using Bifrost.Generators.Tests.Fixtures;
 
 using Microsoft.CodeAnalysis.Text;
 
-namespace Strategos.Generators.Tests.Proof;
+namespace Bifrost.Generators.Tests.Proof;
 
 /// <summary>
 /// End-to-end proof coverage for ontology actions bound to imported workflow IR.
@@ -129,7 +129,7 @@ public sealed class ImportedWorkflowBindingProofTests
     [Test]
     public async Task ImportedTypedCompensation_WireConditionalStatesTheAgwf044Rule()
     {
-        var bundle = Strategos.Generators.Tests.Import.ContractsSchemaPaths.LoadBundle()
+        var bundle = Bifrost.Generators.Tests.Import.ContractsSchemaPaths.LoadBundle()
             .GetProperty("definitions")
             .GetProperty("CompensationConfiguration");
 
@@ -157,7 +157,7 @@ public sealed class ImportedWorkflowBindingProofTests
             .IsEqualTo(JsonValueKind.False);
 
         var schema = await NJsonSchema.JsonSchema.FromFileAsync(
-            Strategos.Generators.Tests.Import.ContractsSchemaPaths.BundledWorkflowSchema);
+            Bifrost.Generators.Tests.Import.ContractsSchemaPaths.BundledWorkflowSchema);
         await Assert.That(schema.Validate(ImportedTypedCompensationWorkflowJson)).IsEmpty()
             .Because("NJsonSchema 11.6.1 does not implement the conditional applicators; if this "
                 + "assertion fails the validator gained if/then support and the wire conditional "
@@ -424,13 +424,13 @@ public sealed class ImportedWorkflowBindingProofTests
         using System;
         using System.Threading;
         using System.Threading.Tasks;
-        using Strategos.Abstractions;
-        using Strategos.Attributes;
-        using Strategos.Builders;
-        using Strategos.Definitions;
-        using Strategos.Ontology;
-        using Strategos.Ontology.Builder;
-        using Strategos.Steps;
+        using Bifrost.Abstractions;
+        using Bifrost.Attributes;
+        using Bifrost.Builders;
+        using Bifrost.Definitions;
+        using Bifrost.Ontology;
+        using Bifrost.Ontology.Builder;
+        using Bifrost.Steps;
 
         namespace ImportedBindingProof;
 

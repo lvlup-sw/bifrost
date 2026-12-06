@@ -1,13 +1,13 @@
 using Bifrost.Contracts;
 using Microsoft.Extensions.DependencyInjection;
-using Strategos.Durable.Workflow.Scheduling;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Durable.Workflow.Scheduling;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Resolves schema-only producer contracts for the active graph independently of workflow membership.</summary>
 public sealed class DurableProducerCatalog(CompiledJobCatalog catalog)
@@ -56,7 +56,7 @@ internal sealed class DurableJobCapabilities(
     public async ValueTask<JobCarrierCapabilities?> GetCapabilitiesAsync(RemoteJobPrincipal caller, JobKeyV1 job, CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(caller.TenantId) || string.IsNullOrWhiteSpace(caller.ActorId) ||
-            await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, cancellationToken).ConfigureAwait(false) != JobStartAccess.Allowed)
+            await policy.AuthorizeAsync(caller, job, JobStartOperation.Read, cancellationToken) != JobStartAccess.Allowed)
         {
             return null;
         }

@@ -4,9 +4,9 @@ Reproducible PostgreSQL 16 benchmark driver comparing `PostgresWorkDispatcher` (
 
 ## Layout
 
-- `StrategosBench/`: Measures `PostgresWorkDispatcher` across all six dispatch policies (`Fifo`, `Exact`, `Relaxed`, `Keyed`, `KeyedExact`, `KeyedRelaxed`) under out-of-the-box `default` (`options: null`) and zero-prefetch `strict4` configurations.
+- `BifrostBench/`: Measures `PostgresWorkDispatcher` across all six dispatch policies (`Fifo`, `Exact`, `Relaxed`, `Keyed`, `KeyedExact`, `KeyedRelaxed`) under out-of-the-box `default` (`options: null`) and zero-prefetch `strict4` configurations.
 - `ExternalSchedulersBench/`: Stopper-isolated harness outside the library MSBuild tree that runs each TickerQ and Hangfire configuration in its own child OS process so static scheduler state cannot leak across runs.
-- `compare.py`: Launches a disposable PostgreSQL 16 container, verifies durability settings (`fsync`, `synchronous_commit`, `full_page_writes`), runs Strategos, TickerQ, Hangfire, and pinned Warp (`128ac1bb`) serially, and writes `strategos.csv`, `external.csv`, `warp/*.json`, and `unified.csv`.
+- `compare.py`: Launches a disposable PostgreSQL 16 container, verifies durability settings (`fsync`, `synchronous_commit`, `full_page_writes`), runs Bifrost, TickerQ, Hangfire, and pinned Warp (`128ac1bb`) serially, and writes `bifrost.csv`, `external.csv`, `warp/*.json`, and `unified.csv`.
 
 ## Run
 

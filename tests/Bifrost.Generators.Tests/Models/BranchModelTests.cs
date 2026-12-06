@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Models;
+using Bifrost.Generators.Models;
 
-namespace Strategos.Generators.Tests.Models;
+namespace Bifrost.Generators.Tests.Models;
 
 /// <summary>
 /// Unit tests for <see cref="BranchModel"/> and <see cref="BranchCaseModel"/> records.

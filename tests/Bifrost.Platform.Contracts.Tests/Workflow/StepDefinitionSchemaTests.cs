@@ -6,16 +6,16 @@
 
 using System.Text.Json;
 
-using Strategos.Contracts.Generated;
+using Bifrost.Contracts.Generated;
 
-namespace Strategos.Contracts.Tests.Workflow;
+namespace Bifrost.Contracts.Tests.Workflow;
 
 /// <summary>
 /// T14 — the discriminated <c>StepDefinition</c>. Compiles the canonical
 /// <c>.tsp</c> and asserts the wire step is a 5-kind discriminated union
 /// (<c>skill | handler | gate | delegate | approval</c>) where every arm pins
 /// its <c>kind</c> discriminator and reserves the optional
-/// <c>runtime: remit | strategos | remote</c> federation slot.
+/// <c>runtime: remit | bifrost | remote</c> federation slot.
 /// </summary>
 [Property("Category", "WorkflowIr")]
 [NotInParallel("tsp-compile")]
@@ -66,7 +66,7 @@ public class StepDefinitionSchemaTests
                 .Because($"arm {armName} must reserve the runtime federation slot.");
             var runtimeValues = EventSchemas.EnumValues(runtime);
             await Assert.That(runtimeValues).Contains("remit");
-            await Assert.That(runtimeValues).Contains("strategos");
+            await Assert.That(runtimeValues).Contains("bifrost");
             await Assert.That(runtimeValues).Contains("remote");
 
             var required = arm.TryGetProperty("required", out var reqEl)

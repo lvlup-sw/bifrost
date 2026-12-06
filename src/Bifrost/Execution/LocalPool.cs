@@ -1,9 +1,9 @@
 using System.Numerics;
 using System.Text;
 
-using Strategos.Services;
+using Bifrost.Services;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimits limits, TimeProvider clock, RelaxedDispatchTopology? topology, PoolOrdering ordering,
     Lock sharedGate, IReadOnlyDictionary<VersionedKey, LocalDependency> dependencies)
@@ -94,7 +94,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                     {
                         try
                         {
-                            await signal.ConfigureAwait(false);
+                            await signal;
                         }
                         catch (TimeoutException)
                         {
@@ -608,7 +608,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         try
         {
 #pragma warning disable VSTHRD003
-            await Task.WhenAll(this.abortSignal.CancelAsync(), this.drained.Task).ConfigureAwait(false);
+            await Task.WhenAll(this.abortSignal.CancelAsync(), this.drained.Task);
 #pragma warning restore VSTHRD003
         }
         finally
@@ -764,7 +764,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 var run = attempt.RunAsync(abort);
                 if (!run.IsCompletedSuccessfully)
                 {
-                    await run.ConfigureAwait(false);
+                    await run;
                 }
 
                 completed = true;
@@ -781,7 +781,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
 
             if (nextConcurrent is { } concurrentTurn)
             {
-                await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue).ConfigureAwait(false);
+                await this.DequeueAndRunAsync(concurrentTurn.Tenant, concurrentTurn.Key, concurrentTurn.Lane, concurrentTurn.Queue);
                 return;
             }
 
@@ -2198,7 +2198,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
         {
             try
             {
-                var result = await pendingTask.ConfigureAwait(false);
+                var result = await pendingTask;
                 if (abort.IsCancellationRequested || cancellationToken.IsCancellationRequested)
                 {
                     this.CompleteFastCancelledCore(started, measureTime);
@@ -2307,7 +2307,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                         ? CancellationTokenSource.CreateLinkedTokenSource(callerSignal, shutdownSignal)
                         : null;
                 var handlerToken = signal?.Token ?? (this.CallerRelay is { } relay ? relay.Token : abort);
-                var result = await this.ExecuteAsync(context, handlerToken, abort, timeout?.Token ?? default).ConfigureAwait(false);
+                var result = await this.ExecuteAsync(context, handlerToken, abort, timeout?.Token ?? default);
                 abort.ThrowIfCancellationRequested();
                 cancellationToken.ThrowIfCancellationRequested();
                 timeout?.Token.ThrowIfCancellationRequested();
@@ -2370,14 +2370,14 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 {
                     if (retry?.PerAttemptTimeout is not { } duration)
                     {
-                        return await handler(context, request.Input, signal).ConfigureAwait(false);
+                        return await handler(context, request.Input, signal);
                     }
 
                     using var timeout = new CancellationTokenSource(duration, clock);
                     using var attempt = CancellationTokenSource.CreateLinkedTokenSource(signal, timeout.Token);
                     try
                     {
-                        var result = await handler(context, request.Input, attempt.Token).ConfigureAwait(false);
+                        var result = await handler(context, request.Input, attempt.Token);
                         attempt.Token.ThrowIfCancellationRequested();
                         return result;
                     }
@@ -2392,7 +2392,7 @@ internal sealed partial class LocalPool(int perTenantConcurrency, LocalPoolLimit
                 {
                     if (delay > TimeSpan.Zero)
                     {
-                        await Task.Delay(delay, clock, signal).ConfigureAwait(false);
+                        await Task.Delay(delay, clock, signal);
                         if (retry.ExponentialBackoff)
                         {
                             delay = TimeSpan.FromTicks(Math.Min(retry.Budget.Ticks, delay.Ticks * 2));

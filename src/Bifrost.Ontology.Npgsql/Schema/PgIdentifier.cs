@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 
-namespace Strategos.Ontology.Npgsql.Schema;
+namespace Bifrost.Ontology.Npgsql.Schema;
 
 /// <summary>
 /// Derives a PostgreSQL-safe identifier for ANY generated schema object — a

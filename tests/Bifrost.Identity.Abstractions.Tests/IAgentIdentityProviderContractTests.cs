@@ -4,9 +4,9 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Identity.Abstractions.Tests.Fakes;
+using Bifrost.Identity.Abstractions.Tests.Fakes;
 
-namespace Strategos.Identity.Abstractions.Tests;
+namespace Bifrost.Identity.Abstractions.Tests;
 
 /// <summary>
 /// Contract tests for <see cref="IAgentIdentityProvider"/> exercised via

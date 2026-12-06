@@ -7,11 +7,11 @@
 using System.Collections.Generic;
 using System.Text;
 
-using Strategos.Generators.Helpers;
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Helpers;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters;
+namespace Bifrost.Generators.Emitters;
 
 /// <summary>
 /// Emits Marten event records for a workflow.
@@ -102,7 +102,7 @@ internal static class EventsEmitter
         FileHeaderHelper.AppendUsings(
             sb,
             "System",
-            "Strategos.Agents.Abstractions",
+            "Bifrost.Agents.Abstractions",
             "Wolverine.Marten",
             "Wolverine.Persistence.Sagas");
 

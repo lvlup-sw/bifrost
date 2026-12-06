@@ -6,7 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <None Include="README.md" Pack="true" PackagePath="\" />
-    <InternalsVisibleTo Include="Strategos.Durable.Tests" />
+    <InternalsVisibleTo Include="Bifrost.Durable.Tests" />
     <EmbeddedResource Include="Inspection/StoreShape.sql" LogicalName="Bifrost.Schema.StoreShape.sql" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" PrivateAssets="all" />

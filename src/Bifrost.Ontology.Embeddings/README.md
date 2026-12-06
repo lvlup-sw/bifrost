@@ -1,13 +1,13 @@
-# Strategos.Ontology.Embeddings
+# Bifrost.Ontology.Embeddings
 
-An embedding provider for Strategos.Ontology vector search. It speaks the OpenAI embeddings protocol.
+An embedding provider for Bifrost.Ontology vector search. It speaks the OpenAI embeddings protocol.
 
 The provider works with any endpoint that accepts that protocol. OpenAI, Azure OpenAI and a local server are all valid endpoints. Set `Endpoint` to the one you use.
 
 ## Installation
 
 ```bash
-dotnet add package LevelUp.Strategos.Ontology.Embeddings
+dotnet add package LevelUp.Bifrost.Ontology.Embeddings
 ```
 
 ## Register the provider
@@ -41,5 +41,5 @@ Do not put the key in source. Read it from configuration, from a secret store or
 
 ## Related packages
 
-- `LevelUp.Strategos.Ontology` — the descriptor model and the query surface.
-- `LevelUp.Strategos.Ontology.Npgsql` — the pgvector provider that stores the vectors.
+- `LevelUp.Bifrost.Ontology` — the descriptor model and the query surface.
+- `LevelUp.Bifrost.Ontology.Npgsql` — the pgvector provider that stores the vectors.

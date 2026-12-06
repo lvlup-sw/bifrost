@@ -6,10 +6,10 @@
 
 using System.Text;
 
-using Strategos.Generators.Models;
-using Strategos.Generators.Polyfills;
+using Bifrost.Generators.Models;
+using Bifrost.Generators.Polyfills;
 
-namespace Strategos.Generators.Emitters.Saga;
+namespace Bifrost.Generators.Emitters.Saga;
 
 /// <summary>
 /// Emits handler methods for approval resume commands in a Wolverine saga.
@@ -162,7 +162,7 @@ internal sealed class SagaApprovalHandlersEmitter
         EmitDecisionBindingGuard(sb, model, approval, "return;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Approved:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
@@ -173,7 +173,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                MarkCompleted();");
         sb.AppendLine("                break;");
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Rejected:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
@@ -183,7 +183,7 @@ internal sealed class SagaApprovalHandlersEmitter
             isVoidHandler: true);
         sb.AppendLine("                break;");
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Deferred:");
         sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                break;");
         sb.AppendLine("        }");
@@ -205,7 +205,7 @@ internal sealed class SagaApprovalHandlersEmitter
         EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Approved:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
@@ -216,7 +216,7 @@ internal sealed class SagaApprovalHandlersEmitter
         sb.AppendLine("                MarkCompleted();");
         sb.AppendLine("                return null;");
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Rejected:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
@@ -225,7 +225,7 @@ internal sealed class SagaApprovalHandlersEmitter
             compensationOccurrence,
             isVoidHandler: false);
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Deferred:");
         sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
@@ -254,7 +254,7 @@ internal sealed class SagaApprovalHandlersEmitter
         EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Approved:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
@@ -273,7 +273,7 @@ internal sealed class SagaApprovalHandlersEmitter
         }
 
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Rejected:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
@@ -282,7 +282,7 @@ internal sealed class SagaApprovalHandlersEmitter
             compensationOccurrence,
             isVoidHandler: false);
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Deferred:");
         sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
@@ -315,7 +315,7 @@ internal sealed class SagaApprovalHandlersEmitter
         EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Approved:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
@@ -330,7 +330,7 @@ internal sealed class SagaApprovalHandlersEmitter
 
         foreach (var path in fork.Paths)
         {
-            sb.AppendLine($"                Fork_{sanitizedId}_Path{path.PathIndex}Status = Strategos.Definitions.ForkPathStatus.InProgress;");
+            sb.AppendLine($"                Fork_{sanitizedId}_Path{path.PathIndex}Status = Bifrost.Definitions.ForkPathStatus.InProgress;");
             if (fork.HasConfidenceGate && !CompensationTopology.UsesDerivedRuntime(model))
             {
                 sb.AppendLine($"                {fork.PathPropertyPrefix(path.PathIndex)}ExecutionId = Guid.Empty;");
@@ -350,7 +350,7 @@ internal sealed class SagaApprovalHandlersEmitter
 
         sb.AppendLine("                };");
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Rejected:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
@@ -360,7 +360,7 @@ internal sealed class SagaApprovalHandlersEmitter
             isVoidHandler: false,
             returnAsEnumerable: true);
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Deferred:");
         sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();
@@ -391,7 +391,7 @@ internal sealed class SagaApprovalHandlersEmitter
         EmitDecisionBindingGuard(sb, model, approval, "return null;");
         sb.AppendLine("        switch (cmd.Decision)");
         sb.AppendLine("        {");
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Approved:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Approved:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         sb.AppendLine("                if (!string.IsNullOrEmpty(cmd.Instructions))");
         sb.AppendLine("                {");
@@ -402,7 +402,7 @@ internal sealed class SagaApprovalHandlersEmitter
         BranchHandlerEmitter.EmitSwitchExpression(sb, branch, "                ");
         sb.AppendLine(";");
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Rejected:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Rejected:");
         sb.AppendLine("                PendingApprovalRequestId = null;");
         EmitRejectionHandling(
             sb,
@@ -411,7 +411,7 @@ internal sealed class SagaApprovalHandlersEmitter
             compensationOccurrence,
             isVoidHandler: false);
         sb.AppendLine();
-        sb.AppendLine("            case Strategos.Models.ApprovalDecision.Deferred:");
+        sb.AppendLine("            case Bifrost.Models.ApprovalDecision.Deferred:");
         sb.AppendLine("                // Stay in approval phase with the request pending, so its timeout still fires");
         sb.AppendLine("                return null;");
         sb.AppendLine();

@@ -9,9 +9,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 
-using Strategos.Ontology.ActionLogic;
+using Bifrost.Ontology.ActionLogic;
 
-namespace Strategos.Generators.Proof;
+namespace Bifrost.Generators.Proof;
 
 /// <summary>
 /// Renders the canonical display projection a wire requirement or guarantee

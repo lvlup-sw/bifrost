@@ -13,22 +13,22 @@ using Microsoft.Extensions.Logging;
 
 using Npgsql;
 
-using Strategos.Builders;
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Durable.Workflow.Supervisor;
-using Strategos.Durable.Workflow.Supervisor.Runner;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Builders;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Durable.Workflow.Supervisor;
+using Bifrost.Durable.Workflow.Supervisor.Runner;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
 using Wolverine;
 using Wolverine.Postgresql;
 
-namespace Strategos.Durable.Tests;
+namespace Bifrost.Durable.Tests;
 
 [PostgresAllocatorTests.SkipIfNoAllocationDatabase]
 public sealed partial class WorkflowCoordinatorTests
@@ -519,7 +519,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var connection = await inspector.OpenConnectionAsync();
             await using var command = new NpgsqlCommand(
-                "UPDATE strategos_allocation.intent SET external_recheck_at = clock_timestamp() " +
+                "UPDATE bifrost_allocation.intent SET external_recheck_at = clock_timestamp() " +
                 "WHERE tenant = $1 AND work_id = $2 AND external_recheck_at IS NOT NULL", connection);
             command.Parameters.AddWithValue(claim.Address.Tenant);
             command.Parameters.AddWithValue(claim.WorkId);
@@ -530,7 +530,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var connection = await inspector.OpenConnectionAsync();
             await using var command = new NpgsqlCommand(
-                "UPDATE strategos_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' " +
+                "UPDATE bifrost_allocation.intent SET lease_expires_at = clock_timestamp() - interval '1 second' " +
                 "WHERE tenant = $1 AND work_id = $2 AND lease_id = $3", connection);
             command.Parameters.AddWithValue(claim.Address.Tenant);
             command.Parameters.AddWithValue(claim.WorkId);
@@ -604,7 +604,7 @@ public sealed partial class WorkflowCoordinatorTests
         public async Task<bool> HasAttemptAsync(string tenant, Guid workId)
         {
             await using var connection = await inspector.OpenConnectionAsync();
-            await using var query = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM strategos_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)", connection);
+            await using var query = new NpgsqlCommand("SELECT EXISTS (SELECT 1 FROM bifrost_allocation.attempt_event WHERE tenant = $1 AND work_id = $2)", connection);
             query.Parameters.AddWithValue(tenant);
             query.Parameters.AddWithValue(workId);
             return await query.ExecuteScalarAsync() is true;
@@ -629,7 +629,7 @@ public sealed partial class WorkflowCoordinatorTests
         {
             await using var connection = await inspector.OpenConnectionAsync();
             await using var command = new NpgsqlCommand(
-                "SELECT count(*) FROM strategos_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
+                "SELECT count(*) FROM bifrost_allocation.intent WHERE tenant = $1 AND scope = $2", connection);
             command.Parameters.AddWithValue(run.Tenant);
             command.Parameters.AddWithValue(run.Scope);
             return (long)(await command.ExecuteScalarAsync())!;
@@ -704,68 +704,68 @@ public sealed partial class WorkflowCoordinatorTests
 
                 if (recoveryCatalog is not null)
                 {
-                    options.Services.AddStrategosRecoveryWorkerArtifacts(recoveryCatalog, recoveryArtifacts!);
+                    options.Services.AddBifrostRecoveryWorkerArtifacts(recoveryCatalog, recoveryArtifacts!);
                 }
 
                 if (inferenceArtifacts is not null)
                 {
-                    options.Services.AddStrategosIsolatedInference(inferenceArtifacts, inferenceArtifacts);
+                    options.Services.AddBifrostIsolatedInference(inferenceArtifacts, inferenceArtifacts);
                 }
                 else if (isolatedInference)
                 {
                     options.Services.AddSingleton<IIsolatedInferenceArtifactStore>(supervisedRunner!);
-                    options.Services.AddStrategosIsolatedInference<SupervisorRunner>();
+                    options.Services.AddBifrostIsolatedInference<SupervisorRunner>();
                 }
                 else if (workerInference.HasValue)
                 {
-                    options.Services.AddStrategosDurableInference<FixtureInferenceAuthority>();
+                    options.Services.AddBifrostDurableInference<FixtureInferenceAuthority>();
                 }
 
                 options.Services.AddSingleton<IRemoteWorkflowVisitAccess>(remoteAccess ?? new RemoteVisitAccess());
                 if (remoteAccess is IRemoteWorkflowActionAuditAccess audit) options.Services.AddSingleton(audit);
-                options.Services.AddStrategosDurableRemoteJobAdmission();
+                options.Services.AddBifrostDurableRemoteJobAdmission();
                 if (searchAccess is not null)
                 {
                     options.Services.AddSingleton(searchAccess);
-                    options.Services.AddStrategosDurableWorkSearch<FixtureWorkAccess>();
+                    options.Services.AddBifrostDurableWorkSearch<FixtureWorkAccess>();
                 }
 
                 if (operatorParity)
                 {
-                    options.Services.AddStrategosDurableRemoteEffectFreeReruns<ParityAuthority>();
-                    options.Services.AddStrategosDurableWorkStop<ParityAuthority>();
-                    options.Services.AddStrategosDurableWorkActionAudit<ParityAuthority>();
+                    options.Services.AddBifrostDurableRemoteEffectFreeReruns<ParityAuthority>();
+                    options.Services.AddBifrostDurableWorkStop<ParityAuthority>();
+                    options.Services.AddBifrostDurableWorkActionAudit<ParityAuthority>();
                 }
 
                 if (typedInput is not null)
                 {
-                    options.Services.AddStrategosTypedJobAdmission(typedInput);
+                    options.Services.AddBifrostTypedJobAdmission(typedInput);
                 }
 
                 if (countAccess is not null)
                 {
                     options.Services.AddSingleton(countAccess);
-                    options.Services.AddStrategosDurableTenantCounts<FixtureCountAccess>();
+                    options.Services.AddBifrostDurableTenantCounts<FixtureCountAccess>();
                 }
 
                 if (poolSearchAccess is not null)
                 {
                     options.Services.AddSingleton(poolSearchAccess);
-                    options.Services.AddStrategosDurablePoolWorkSearch<FixturePoolSearchAccess>();
+                    options.Services.AddBifrostDurablePoolWorkSearch<FixturePoolSearchAccess>();
                 }
 
                 if (effects)
                 {
-                    options.Services.AddStrategosEffectReview<FixtureEffectReviewAccess>();
-                    options.Services.AddStrategosWorkflowEffects(
+                    options.Services.AddBifrostEffectReview<FixtureEffectReviewAccess>();
+                    options.Services.AddBifrostWorkflowEffects(
                         [new("tenant-test", EffectDestination, TimeSpan.FromMinutes(10), new FixtureEffectVerifier())]);
                 }
 
                 if (rerunAccess is not null)
                 {
                     options.Services.AddSingleton(rerunAccess);
-                    options.Services.AddStrategosDurableRemoteExternalReruns<FixtureRerunAccess>();
-                    options.Services.AddStrategosDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
+                    options.Services.AddBifrostDurableRemoteExternalReruns<FixtureRerunAccess>();
+                    options.Services.AddBifrostDurableRemoteEffectFreeReruns<FixtureRerunAccess>();
                 }
 
                 options.Services.AddSingleton(new DurableDispatchRoutes(
@@ -788,31 +788,31 @@ public sealed partial class WorkflowCoordinatorTests
                     else
                     {
                         options.Services.AddSingleton(effectPlan);
-                        options.Services.AddStrategosJournalWorkerEffectReconciliation();
+                        options.Services.AddBifrostJournalWorkerEffectReconciliation();
                     }
 
-                    options.Services.AddStrategosDurableWorkerLaunchHistory();
+                    options.Services.AddBifrostDurableWorkerLaunchHistory();
                     options.Services.AddSingleton(supervisedLimits!);
                     if (supervisorOverride is not null)
                     {
                         options.Services.AddScoped(supervisorOverride);
                     }
 
-                    options.UseStrategosDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
+                    options.UseBifrostDurableWorkflow(connection, schema + "doc", schema + "msg", schema + "queue",
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)));
                     if (polling is null)
                     {
-                        options.UseStrategosWorkflowSupervisor();
+                        options.UseBifrostWorkflowSupervisor();
                     }
                     else
                     {
-                        options.UseStrategosWorkflowSupervisor(polling);
+                        options.UseBifrostWorkflowSupervisor(polling);
                     }
                 }
                 else if (listen)
                 {
-                    options.UseStrategosDurableWorkflow(
+                    options.UseBifrostDurableWorkflow(
                         connection, schema + "doc", schema + "msg", schema + "queue",
                         Check(RoleArtifacts.Requirements(compiled.Coordinator)),
                         Check(RoleArtifacts.Requirements(compiled.Dispatcher)),
@@ -820,7 +820,7 @@ public sealed partial class WorkflowCoordinatorTests
                 }
                 else
                 {
-                    options.UseStrategosWorkflowPostgresql(connection, schema + "doc", schema + "msg", schema + "queue",
+                    options.UseBifrostWorkflowPostgresql(connection, schema + "doc", schema + "msg", schema + "queue",
                         store =>
                         {
                             DurableWorkflowDocuments.Configure(store);
@@ -828,7 +828,7 @@ public sealed partial class WorkflowCoordinatorTests
                         });
                     if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
                     {
-                        options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
+                        options.AddBifrostDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
                     }
 
                     options.Services.AddScoped<DurableCoordinator>();
@@ -846,10 +846,10 @@ public sealed partial class WorkflowCoordinatorTests
 
             try
             {
-                await host.Services.MigrateStrategosWorkflowStorageAsync();
+                await host.Services.MigrateBifrostWorkflowStorageAsync();
                 if (effects)
                 {
-                    await host.Services.MigrateStrategosWorkflowEffectsAsync();
+                    await host.Services.MigrateBifrostWorkflowEffectsAsync();
                 }
 
                 await host.StartAsync();

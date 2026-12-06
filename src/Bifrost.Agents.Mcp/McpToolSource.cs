@@ -10,15 +10,15 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Mcp;
+namespace Bifrost.Agents.Mcp;
 
 /// <summary>
 /// Default <see cref="IToolSource"/> implementation wrapping the official C# MCP SDK
 /// (<c>ModelContextProtocol.Client</c>). Resolves <see cref="AIFunction"/>s from a remote
-/// MCP server so Strategos agents can consume external skill providers.
+/// MCP server so Bifrost agents can consume external skill providers.
 /// </summary>
 /// <remarks>
 /// <para>

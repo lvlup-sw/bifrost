@@ -4,10 +4,10 @@
 // </copyright>
 // =============================================================================
 
-using Strategos.Abstractions;
-using Strategos.Orchestration.Ledgers;
+using Bifrost.Abstractions;
+using Bifrost.Orchestration.Ledgers;
 
-namespace Strategos.Infrastructure.Ledgers;
+namespace Bifrost.Infrastructure.Ledgers;
 
 /// <summary>
 /// Represents the append-only progress ledger containing execution history.

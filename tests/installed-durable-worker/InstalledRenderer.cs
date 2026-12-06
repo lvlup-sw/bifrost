@@ -1,5 +1,5 @@
-using Strategos.Services;
-using R = Strategos.Services.Routes;
+using Bifrost.Services;
+using R = Bifrost.Services.Routes;
 
 [Service("installed-one-job")]
 public static partial class InstalledRenderer

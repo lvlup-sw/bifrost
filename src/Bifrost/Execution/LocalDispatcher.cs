@@ -4,12 +4,12 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
-using Strategos.Execution.Scheduling;
+using Bifrost.Execution.Scheduling;
 
-using Strategos.Services;
-using Strategos.Services.Compilation;
+using Bifrost.Services;
+using Bifrost.Services.Compilation;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Dispatches explicitly bound jobs through in-process pools.</summary>
 /// <remarks>Callers own retries, operation deduplication and workflow supersession. Disposal drains accepted work.</remarks>
@@ -247,7 +247,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     private static async ValueTask<LocalAdmission<TResult>> ObserveSlowAsync<TResult>(
         ValueTask<LocalAdmission<TResult>> pending, PoolWorkClass workClass)
     {
-        var admission = await pending.ConfigureAwait(false);
+        var admission = await pending;
         ExecutionTelemetry.ObserveAdmission(workClass, admission.Outcome);
         return admission;
     }
@@ -383,7 +383,7 @@ public sealed class LocalDispatcher : IAsyncDisposable
     /// <returns>A task that completes when all pools have drained.</returns>
     public async ValueTask DisposeAsync()
     {
-        await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask())).ConfigureAwait(false);
+        await Task.WhenAll(this.pools.Values.Select(pool => pool.Stop().AsTask()));
     }
 
     internal Task WaitForIdleAsync(CancellationToken cancellationToken) =>

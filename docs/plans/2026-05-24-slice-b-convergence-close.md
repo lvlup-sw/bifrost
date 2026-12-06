@@ -9,7 +9,7 @@
 
 TUnit in this repo: **`dotnet test` with `--filter` is unsupported** — use
 `dotnet run --project <Test.csproj> -- --treenode-filter "/*/*/*/TestName"`.
-`Strategos.Contracts.Tests` runs `npx tsp compile` (needs Node 22+); its CI job must be
+`Bifrost.Contracts.Tests` runs `npx tsp compile` (needs Node 22+); its CI job must be
 Node-provisioned and skip-patterned out of the shared build-test reusable.
 
 ## DR-1 resolution (lead task — blocks all of Group 1)
@@ -74,7 +74,7 @@ Two viable representations, both keeping `.tsp` the single source:
 
 1. [RED] `AgwfCodeEnum_TenMembers_RoundTripsWireValues`
    - File: `src/Bifrost.Platform.Contracts.Tests/Diagnostics/AgwfCodeEnumTests.cs`
-   - Asserts: generated `LevelUp.Strategos.Contracts.Diagnostics.AgwfCode` has 10 members; each
+   - Asserts: generated `LevelUp.Bifrost.Contracts.Diagnostics.AgwfCode` has 10 members; each
      serializes to its `AGWF0xx` wire string (existing `[JsonStringEnumMemberName]` path).
 2. [GREEN] Ensure the enum emits (likely free via existing string-enum path; add member-name
    mapping if needed). Place under `Generated/`.
@@ -99,7 +99,7 @@ Two viable representations, both keeping `.tsp` the single source:
    - File: `src/Bifrost.Generators.Tests/Diagnostics/AgwfSingleSourceTests.cs`
    - Asserts: zero `AGWF0\d{2}` literals in `src/Bifrost*/**/*.cs` excluding `Generated/`
      (mirrors the issue's grep AC). Fails: literals still hand-authored.
-2. [GREEN] Replace each `id: "AGWF0xx"` with the generated `AgwfCode.<Member>` projection (Strategos.Generators
+2. [GREEN] Replace each `id: "AGWF0xx"` with the generated `AgwfCode.<Member>` projection (Bifrost.Generators
    takes a content/source dependency on the generated enum — netstandard2.0-compatible).
 3. [REFACTOR] Keep severities/messages identical (INV-5 byte-for-byte); confirm existing
    `DiagnosticTests`/`EventSourcedEmitterIntegrationTests` stay green.
@@ -112,7 +112,7 @@ Two viable representations, both keeping `.tsp` the single source:
 1. [RED] CI-level: extend `contracts-codegen-guard.yml` `paths` + diff set to include
    `src/Bifrost.Platform.Contracts/Diagnostics/**`, the emitted `agwf-catalog.json`, and
    `docs/diagnostics/agwf.md`; add a test that a hand-edit to `agwf-catalog.json` dirties the tree.
-2. [GREEN] Add `agwf-catalog.json` as `<Content>` to `Strategos.Contracts.csproj` (NuGet content,
+2. [GREEN] Add `agwf-catalog.json` as `<Content>` to `Bifrost.Contracts.csproj` (NuGet content,
    alongside existing JSON Schema content).
 
 **Dependencies:** T5 · **Parallelizable:** No
@@ -140,7 +140,7 @@ Two viable representations, both keeping `.tsp` the single source:
    - Asserts: building `src/Bifrost` with an intentionally-removed baseline line raises
      `RS0017`/`RS0016`. Fails: analyzer not referenced.
 2. [GREEN] Add `Microsoft.DotNet.PublicApiAnalyzers` to `Directory.Packages.props`; reference it in
-   `src/Bifrost/Strategos.csproj` with `<AdditionalFiles Include="PublicAPI.*.txt" />` **scoped so
+   `src/Bifrost/Bifrost.csproj` with `<AdditionalFiles Include="PublicAPI.*.txt" />` **scoped so
    only the 7 builder interfaces are tracked** (INV-1 condition: no SG-internal types leak).
 
 **Dependencies:** None · **Parallelizable:** Yes (independent of Group 1)
@@ -180,7 +180,7 @@ Two viable representations, both keeping `.tsp` the single source:
 1. [RED] `DriftWorkflow_ShippedDiverges_ProducesIssuePayload`
    - File: `src/Bifrost.Tests/PublicApi/DriftPayloadTests.cs` (test the payload-builder script
      in isolation): given a baseline diff, builds a `gh issue create` invocation with
-     `--repo lvlup-sw/exarchos --label cross-product:strategos` and a diff link.
+     `--repo lvlup-sw/exarchos --label cross-product:bifrost` and a diff link.
 2. [GREEN] Add `.github/workflows/public-api-drift.yml` (on push to `main`): diff
    `PublicAPI.Shipped.txt` vs previous tag; **if `EXARCHOS_ISSUES_PAT` present** → `gh issue create`;
    **else** → warn-and-skip (never fails `main`).

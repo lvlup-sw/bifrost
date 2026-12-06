@@ -3,8 +3,8 @@
 
 using System;
 using System.Collections.Generic;
-using Strategos.Identity.Abstractions;
-using Strategos.Services;
+using Bifrost.Identity.Abstractions;
+using Bifrost.Services;
 using Microsoft.Extensions.Logging;
 using Wolverine;
 using Wolverine.ErrorHandling;
@@ -25,7 +25,7 @@ namespace TestNamespace;
 /// emitted persistence call is a plain <c>Update</c>, which leaves Marten's numeric
 /// revision guard at 0 and makes concurrent saga transitions last-write-wins.
 /// </remarks>
-[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Strategos", "{generator-version}")]
+[global::System.CodeDom.Compiler.GeneratedCode("LevelUp.Bifrost", "{generator-version}")]
 [global::System.Diagnostics.CodeAnalysis.ExcludeFromCodeCoverage]
 public partial class ProcessOrderSaga : Saga, IPhaseAwareSaga, JasperFx.IRevisioned
 {

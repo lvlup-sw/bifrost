@@ -6,9 +6,9 @@
 
 using System.Linq.Expressions;
 
-using Strategos.Definitions;
+using Bifrost.Definitions;
 
-namespace Strategos.Builders;
+namespace Bifrost.Builders;
 
 /// <summary>
 /// Internal implementation of the step configuration builder.

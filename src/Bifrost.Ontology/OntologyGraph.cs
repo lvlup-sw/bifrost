@@ -1,10 +1,10 @@
 using System.Collections.Immutable;
 using System.Collections.ObjectModel;
-using Strategos.Ontology.Descriptors;
-using Strategos.Ontology.Diagnostics;
-using Strategos.Ontology.Internal;
+using Bifrost.Ontology.Descriptors;
+using Bifrost.Ontology.Diagnostics;
+using Bifrost.Ontology.Internal;
 
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 public sealed class OntologyGraph
 {

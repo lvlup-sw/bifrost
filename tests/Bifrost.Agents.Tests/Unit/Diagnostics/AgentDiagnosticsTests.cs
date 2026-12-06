@@ -6,7 +6,7 @@
 
 using System.Reflection;
 
-namespace Strategos.Agents.Tests.Unit.Diagnostics;
+namespace Bifrost.Agents.Tests.Unit.Diagnostics;
 
 public sealed class AgentDiagnosticsTests
 {
@@ -21,7 +21,7 @@ public sealed class AgentDiagnosticsTests
     [Test]
     public async Task AgentDiagnostics_AllSixCodes_DeclaredAsConstStringMatchingPattern()
     {
-        var diagType = typeof(Strategos.Agents.Diagnostics.AgentDiagnostics);
+        var diagType = typeof(Bifrost.Agents.Diagnostics.AgentDiagnostics);
         await Assert.That(diagType.IsAbstract && diagType.IsSealed).IsTrue();
         var pattern = new System.Text.RegularExpressions.Regex("^AGAG\\d{3}$");
         foreach (var code in new[] { "AGAG001", "AGAG002", "AGAG003", "AGAG004", "AGAG005", "AGAG006" })
@@ -48,7 +48,7 @@ public sealed class AgentDiagnosticsTests
     [Test]
     public async Task AgentDiagnostics_AGAG007AndAGAG009_DeclaredAsConstMatchingPattern()
     {
-        var diagType = typeof(Strategos.Agents.Diagnostics.AgentDiagnostics);
+        var diagType = typeof(Bifrost.Agents.Diagnostics.AgentDiagnostics);
         var pattern = new System.Text.RegularExpressions.Regex("^AGAG\\d{3}$");
 
         foreach (var code in new[] { "AGAG007", "AGAG009" })

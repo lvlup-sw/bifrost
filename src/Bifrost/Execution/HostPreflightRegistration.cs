@@ -6,13 +6,13 @@
 
 using System.Runtime.CompilerServices;
 
-using Strategos.Services.Compilation;
+using Bifrost.Services.Compilation;
 
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>The deployment profile and observed worker availability selected for a host.</summary>
 public sealed record HostDeploymentProfile(
@@ -50,7 +50,7 @@ public sealed class HostPreflightException : InvalidOperationException
     private static string Format(HostPreflightReport report)
     {
         ArgumentNullException.ThrowIfNull(report);
-        return "Strategos host preflight failed. " + string.Join(" ", report.ConfigurationErrors.Concat(report.ReadinessIssues));
+        return "Bifrost host preflight failed. " + string.Join(" ", report.ConfigurationErrors.Concat(report.ReadinessIssues));
     }
 }
 
@@ -65,7 +65,7 @@ public static class HostPreflightRegistration
     /// <param name="file">The source basename captured from the calling declaration.</param>
     /// <param name="line">The source line captured from the calling declaration.</param>
     /// <returns>The same service collection.</returns>
-    public static IServiceCollection AddStrategosHostProfile(this IServiceCollection services, HostProfile profile,
+    public static IServiceCollection AddBifrostHostProfile(this IServiceCollection services, HostProfile profile,
         HostWorkerDeployment? workerDeployment = null, HostConfigurationSource? source = null,
         [CallerFilePath] string file = "", [CallerLineNumber] int line = 0)
     {
@@ -73,7 +73,7 @@ public static class HostPreflightRegistration
         ArgumentNullException.ThrowIfNull(profile);
         if (services.Any(service => service.ServiceType == typeof(HostDeploymentProfile)))
         {
-            throw new InvalidOperationException("A Strategos host can select only one deployment profile.");
+            throw new InvalidOperationException("A Bifrost host can select only one deployment profile.");
         }
 
         services.AddSingleton(new HostDeploymentProfile(profile, workerDeployment, source ?? HostConfigurationSource.CSharp(file, line)));
@@ -85,7 +85,7 @@ public static class HostPreflightRegistration
     /// <param name="services">The host service collection.</param>
     /// <param name="activation">The compiled role and selected backend registration.</param>
     /// <returns>The same service collection.</returns>
-    public static IServiceCollection AddStrategosHostPreflight(this IServiceCollection services, HostActivationCheck activation)
+    public static IServiceCollection AddBifrostHostPreflight(this IServiceCollection services, HostActivationCheck activation)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(activation);
@@ -124,7 +124,7 @@ public static class HostPreflightRegistration
                 if (observers.Length == 1)
                 {
                     worker = await observers[0].GetDeploymentAsync(activation.Requirements.Header.ServiceKey,
-                        activation.GraphDigest, activation.ActivationId, cancellationToken).ConfigureAwait(false);
+                        activation.GraphDigest, activation.ActivationId, cancellationToken);
                 }
             }
             catch (Exception error) when (error is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -149,7 +149,7 @@ public static class HostPreflightRegistration
             var reports = new List<HostPreflightReport>();
             foreach (var activation in activations)
             {
-                reports.Add(await CheckStartupAsync(services, activation, deployment, cancellationToken).ConfigureAwait(false));
+                reports.Add(await CheckStartupAsync(services, activation, deployment, cancellationToken));
             }
 
             if (reports.Any(report => !report.IsReady))
@@ -179,7 +179,7 @@ public static class HostPreflightRegistration
                 && !services.GetServices<IHostedService>().OfType<IHostRolePreflight>().Any(validator => validator.HasRoleRegistration))
             {
                 throw new InvalidOperationException(
-                    "Strategos host preflight failed. The selected profile requires a compiled role preflight registration. " +
+                    "Bifrost host preflight failed. The selected profile requires a compiled role preflight registration. " +
                     $"Location {deployment.Source.At("/profile")}.");
             }
 

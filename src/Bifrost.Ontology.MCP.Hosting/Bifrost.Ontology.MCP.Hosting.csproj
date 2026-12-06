@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>LevelUp.Bifrost.Mcp</PackageId>
+    <Description>MCP server hosting bridge for Bifrost ontology. Adapts ontology tool descriptors into ModelContextProtocol server tools and registers them on an MCP server builder.</Description>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../eng/packaging/Bifrost.Mcp/README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="$(AssemblyName).Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol" />
+  </ItemGroup>
+
+  <!--
+    #152 (DR-11) API-stability tracking. Microsoft.CodeAnalysis.PublicApiAnalyzers
+    tracks the whole public surface against PublicAPI.{Shipped,Unshipped}.txt; the
+    package auto-globs those root files as AdditionalFiles. New public API trips
+    RS0016/RS0017 and must be reflected in PublicAPI.Unshipped.txt in the same change.
+    The scope of this bootstrap is DECLARE/REMOVE tracking (RS0016/RS0017); the
+    backcompat overload-design opinions (RS0026/RS0027) are out of scope across the
+    three ontology projects — disable them for a uniform bootstrap posture.
+  -->
+  <PropertyGroup>
+    <NoWarn>$(NoWarn);RS0026;RS0027</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.PublicApiAnalyzers">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Bifrost.Ontology.MCP\Bifrost.Ontology.MCP.csproj" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <BundleProject Include="../Bifrost.Ontology.MCP/Bifrost.Ontology.MCP.csproj" />
+    <BundleProject Include="../Bifrost.Agents.Mcp/Bifrost.Agents.Mcp.csproj" />
+    <ProjectReference Include="../Bifrost.Agents/Bifrost.Agents.csproj" />
+    <ProjectReference Include="../Bifrost.Ontology/Bifrost.Ontology.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" VersionOverride="10.8.3" />
+  </ItemGroup>
+  <Import Project="../../eng/packaging/Bundle.targets" />
+</Project>

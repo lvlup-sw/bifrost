@@ -1,4 +1,4 @@
-namespace Strategos.Ontology;
+namespace Bifrost.Ontology;
 
 /// <summary>
 /// Assembly marker to ensure the assembly is loadable and referenceable.

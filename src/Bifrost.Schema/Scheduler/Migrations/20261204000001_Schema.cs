@@ -9,10 +9,10 @@ internal sealed class Schema : Microsoft.EntityFrameworkCore.Migrations.Migratio
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.EnsureSchema("strategos_schedule");
+        migrationBuilder.EnsureSchema("bifrost_schedule");
 
         migrationBuilder.CreateTable(
-            name: "migration", schema: "strategos_schedule",
+            name: "migration", schema: "bifrost_schedule",
             columns: table => new
             {
                 version = table.Column<int>(type: "integer", nullable: false),
@@ -23,7 +23,7 @@ internal sealed class Schema : Microsoft.EntityFrameworkCore.Migrations.Migratio
             });
 
         migrationBuilder.CreateTable(
-            name: "schedule", schema: "strategos_schedule",
+            name: "schedule", schema: "bifrost_schedule",
             columns: table => new
             {
                 service = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -41,12 +41,12 @@ internal sealed class Schema : Microsoft.EntityFrameworkCore.Migrations.Migratio
             });
 
         migrationBuilder.CreateIndex(
-            name: "schedule_due", schema: "strategos_schedule", table: "schedule",
+            name: "schedule_due", schema: "bifrost_schedule", table: "schedule",
             columns: ["service", "next_at", "tenant", "schedule_key"],
             filter: "(next_at IS NOT NULL)");
 
         migrationBuilder.CreateTable(
-            name: "occurrence", schema: "strategos_schedule",
+            name: "occurrence", schema: "bifrost_schedule",
             columns: table => new
             {
                 id = table.Column<string>(type: "text", nullable: false, collation: "C"),
@@ -75,16 +75,16 @@ internal sealed class Schema : Microsoft.EntityFrameworkCore.Migrations.Migratio
                 table.ForeignKey(
                     name: "occurrence_service_tenant_schedule_key_fkey",
                     columns: x => new { x.service, x.tenant, x.schedule_key },
-                    principalSchema: "strategos_schedule", principalTable: "schedule",
+                    principalSchema: "bifrost_schedule", principalTable: "schedule",
                     principalColumns: ["service", "tenant", "schedule_key"]);
             });
 
         migrationBuilder.CreateIndex(
-            name: "occurrences_pending", schema: "strategos_schedule", table: "occurrence",
+            name: "occurrences_pending", schema: "bifrost_schedule", table: "occurrence",
             columns: ["service", "nominal_at", "tenant", "schedule_key", "id"],
             filter: "(disposition = 0)");
 
-        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 1, schema: "strategos_schedule");
+        migrationBuilder.InsertData(table: "migration", column: "version", columnType: "integer", value: 1, schema: "bifrost_schedule");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder) =>

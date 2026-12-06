@@ -4,13 +4,13 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
-using Strategos.Durable.Allocation;
-using Strategos.Durable.Workflow.Effects;
-using Strategos.Durable.Workflow.Recovery;
-using Strategos.Execution;
-using Strategos.Execution.Continuation;
+using Bifrost.Durable.Allocation;
+using Bifrost.Durable.Workflow.Effects;
+using Bifrost.Durable.Workflow.Recovery;
+using Bifrost.Execution;
+using Bifrost.Execution.Continuation;
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Checks a result with the schema reader pinned by an activation.</summary>
 public interface IDurableResultReader
@@ -208,14 +208,13 @@ public sealed class DurableOutcomeWriter(
         DurableTypedResult? result, Func<WorkflowTransactionContext, long, AllocationOutcome, CancellationToken, Task<OutcomeResult>> write,
         CancellationToken ct, WorkflowEffectIntent? effect = null, InferenceCompletion? inference = null)
     {
-        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct)
-            .ConfigureAwait(false);
+        var observed = await allocator.ObserveVisitAsync(context.Transaction, address.Tenant, address.Scope, address.InvocationId, ct);
         if (observed is null || observed.VisitGeneration != address.Generation || observed.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
         }
 
-        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct).ConfigureAwait(false);
+        var document = await context.Documents.LoadAsync<WorkflowVisitDocument>(address.InvocationId, ct);
         if (document?.Visit.Intent.Address != address || document.Visit.WorkId != workId)
         {
             return new OutcomeResult(OutcomeStatus.UnknownWork);
@@ -223,7 +222,7 @@ public sealed class DurableOutcomeWriter(
 
         var intent = document.Visit.Intent;
         if (outcome.Kind == AllocationOutcomeKind.Succeeded && inference is null &&
-            await this.RequiresInferenceAsync(context, document, ct).ConfigureAwait(false))
+            await this.RequiresInferenceAsync(context, document, ct))
         {
             return new(OutcomeStatus.Conflict);
         }
@@ -231,7 +230,7 @@ public sealed class DurableOutcomeWriter(
         WorkerInferenceProvenance? provenance = null;
         if (inference is not null)
         {
-            provenance = await inference.VerifyAsync(context, intent, ct).ConfigureAwait(false);
+            provenance = await inference.VerifyAsync(context, intent, ct);
             if (provenance is null)
             {
                 if (inference.Admission.IsolatedLaunchId is null)
@@ -249,8 +248,8 @@ public sealed class DurableOutcomeWriter(
         var staged = outcome with { ResultReference = resultDigest };
         long activeGeneration = observed.ActiveGeneration;
         var committed = effect is null
-            ? await write(context, activeGeneration, staged, ct).ConfigureAwait(false)
-            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, ct).ConfigureAwait(false);
+            ? await write(context, activeGeneration, staged, ct)
+            : await CompleteEffectOutcomeAsync(context, address, activeGeneration, workId, staged, effect, write, ct);
         if (committed.Receipt?.Outcome.Kind != AllocationOutcomeKind.Succeeded)
         {
             resultJson = null;
@@ -270,7 +269,7 @@ public sealed class DurableOutcomeWriter(
                 JsonSerializer.Serialize(new { provenance, artifact, launchId }));
             if (committed.Status == OutcomeStatus.Duplicate)
             {
-                var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, ct).ConfigureAwait(false);
+                var existing = await context.Documents.LoadAsync<WorkflowInferenceEvidenceDocument>(evidenceId, ct);
                 return existing?.Address == address && existing.ActivationId == intent.Run.ActivationId &&
                     existing.Executable == intent.Executable && existing.Digest == proofDigest
                     ? committed
@@ -285,7 +284,7 @@ public sealed class DurableOutcomeWriter(
                     Artifact = artifact,
                     IsolatedLaunchId = launchId,
                 });
-                await context.ObserveWriteAsync("workflow-inference-evidence", ct).ConfigureAwait(false);
+                await context.ObserveWriteAsync("workflow-inference-evidence", ct);
             }
         }
 
@@ -299,12 +298,12 @@ public sealed class DurableOutcomeWriter(
             context.Documents.Insert(new WorkflowResultDocument(
                 WorkflowResultDocument.Key(workId, receipt.Revision), address, intent.Run.ActivationId!,
                 intent.ResultSchema, receipt.Outcome.ResultReference!, resultJson));
-            await context.ObserveWriteAsync("workflow-result", ct).ConfigureAwait(false);
+            await context.ObserveWriteAsync("workflow-result", ct);
         }
 
         if (committed.Status == OutcomeStatus.Applied && observed.CurrentOutcome is null && observed.ActiveGeneration == address.Generation && transactions.CapacityWakes is { } wakes)
         {
-            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, ct).ConfigureAwait(false);
+            await wakes.NotifyAsync(context, document, workId, this.dispatcher, allocator, transactions.RefillSlot, ct);
         }
 
         if (document.Origin is not null)
@@ -314,8 +313,8 @@ public sealed class DurableOutcomeWriter(
             return committed;
         }
 
-        await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision))).ConfigureAwait(false);
-        await context.ObserveWriteAsync("outcome-notice", ct).ConfigureAwait(false);
+        await context.Outbox.SendAsync(new DurableOutcomeMessage(new(address, workId, receipt.Revision)));
+        await context.ObserveWriteAsync("outcome-notice", ct);
         return committed;
     }
 
@@ -339,7 +338,7 @@ public sealed class DurableOutcomeWriter(
         }
 
         var saved = await context.Documents.LoadAsync<WorkflowRunDocument>(
-            WorkflowRunDocument.Key(intent.Run), cancellationToken).ConfigureAwait(false);
+            WorkflowRunDocument.Key(intent.Run), cancellationToken);
         return saved?.Run != intent.Run || InferenceCompletion.RequiresEvidence(saved, intent.Job);
     }
 
@@ -349,24 +348,24 @@ public sealed class DurableOutcomeWriter(
         CancellationToken ct)
     {
         const string savepoint = "outcome_effect_evidence";
-        await context.Transaction.SaveAsync(savepoint, ct).ConfigureAwait(false);
-        var staged = await write(context, activeGeneration, outcome, ct).ConfigureAwait(false);
+        await context.Transaction.SaveAsync(savepoint, ct);
+        var staged = await write(context, activeGeneration, outcome, ct);
         if (staged.Receipt is not { } receipt || staged.Status is not (OutcomeStatus.Applied or OutcomeStatus.Duplicate))
         {
             return staged;
         }
 
         if (await WorkflowEffectJournal.BindSuccessfulOutcomeAsync(
-            context, new(address, workId, receipt.Revision), effect, staged.Status, ct).ConfigureAwait(false))
+            context, new(address, workId, receipt.Revision), effect, staged.Status, ct))
         {
             return staged;
         }
 
-        await context.Transaction.RollbackAsync(savepoint, ct).ConfigureAwait(false);
+        await context.Transaction.RollbackAsync(savepoint, ct);
         return staged.Status == OutcomeStatus.Duplicate
             ? new OutcomeResult(OutcomeStatus.Conflict)
             : await write(context, activeGeneration, new(AllocationOutcomeKind.ReviewRequired,
-                Reason: "The activation's selected effect does not have an exact applied journal event."), ct).ConfigureAwait(false);
+                Reason: "The activation's selected effect does not have an exact applied journal event."), ct);
     }
 
     private string? ValidateResult(DispatchIntent intent, AllocationOutcome outcome, DurableTypedResult? result) =>

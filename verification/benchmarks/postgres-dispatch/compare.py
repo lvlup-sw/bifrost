@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run matched PostgreSQL 16 dispatch benchmarks across Strategos, Warp, TickerQ, and Hangfire."""
+"""Run matched durable dispatch benchmarks across Bifrost, Warp, TickerQ, Hangfire, and Restate."""
 import argparse
 import csv
 import json
@@ -12,9 +12,10 @@ import tempfile
 import time
 
 WARP_COMMIT = "128ac1bbc9cf67f121446175766ab0557001d1e7"
+RESTATE_IMAGE = "docker.io/restatedev/restate:1.8.1"
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-STRATEGOS_PROJ = HERE / "StrategosBench/StrategosBench.csproj"
+BIFROST_PROJ = HERE / "BifrostBench/BifrostBench.csproj"
 EXTERNAL_PROJ = HERE / "ExternalSchedulersBench/ExternalSchedulersBench.csproj"
 WARP_PROJ = Path("src/benchmarks/Warp.Comparison/Warp.Comparison.csproj")
 WARP_DLL = Path("src/benchmarks/Warp.Comparison/bin/Release/net10.0/Warp.Comparison.dll")
@@ -36,8 +37,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path, help="New directory for benchmark CSVs, JSONs, and logs.")
     parser.add_argument("--depths", default="64,2048,20000", help="Comma-separated backlog sizes.")
-    parser.add_argument("--strategos-modes", default="default,strict4", help="Strategos dispatcher modes.")
+    parser.add_argument("--bifrost-modes", default="default,strict4", help="Bifrost dispatcher modes (or 'none' to skip).")
     parser.add_argument("--external-modes", default="all", help="TickerQ / Hangfire modes (or 'none' to skip).")
+    parser.add_argument("--restate-modes", default="all", help="Restate modes (or 'none' to skip).")
     parser.add_argument("--skip-warp", action="store_true", help="Skip cloning and running upstream Warp.Comparison.")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--engine", default="podman", help="Container runtime (podman or docker).")
@@ -50,13 +52,15 @@ def main() -> None:
         raise RuntimeError(".NET 10 SDK is required")
 
     env = {**os.environ, "DOTNET_PROCESSOR_COUNT": "4"}
-    strategos_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
 
-    run_build(dotnet, STRATEGOS_PROJ, ROOT, out / "strategos-build.log", env)
-    strategos_dll = HERE / "StrategosBench/bin/Release/net10.0/StrategosBench.dll"
+    bifrost_dll = None
+    if args.bifrost_modes.lower() != "none":
+        run_build(dotnet, BIFROST_PROJ, ROOT, out / "bifrost-build.log", env)
+        bifrost_dll = HERE / "BifrostBench/bin/Release/net10.0/BifrostBench.dll"
 
     external_dll = None
-    if args.external_modes.lower() != "none":
+    if args.external_modes.lower() != "none" or args.restate_modes.lower() != "none":
         run_build(dotnet, EXTERNAL_PROJ, HERE / "ExternalSchedulersBench", out / "external-build.log", env)
         external_dll = HERE / "ExternalSchedulersBench/bin/Release/net10.0/ExternalSchedulersBench.dll"
 
@@ -72,144 +76,167 @@ def main() -> None:
             run_build(dotnet, WARP_PROJ, warp_dir, out / "warp-build.log", env)
 
         (out / "commits.txt").write_text(
-            f"Strategos {strategos_commit}\nWarp {WARP_COMMIT if not args.skip_warp else 'skipped'}\n"
-            "TickerQ 10.3.0\nHangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)\n",
+            f"Bifrost {bifrost_commit}\nWarp {WARP_COMMIT if not args.skip_warp else 'skipped'}\n"
+            "TickerQ 10.3.0\nHangfire 1.8.25 (Hangfire.PostgreSql 1.21.1)\n"
+            f"Restate {RESTATE_IMAGE if args.restate_modes.lower() != 'none' else 'skipped'} (Restate.Sdk 0.5.0)\n",
             encoding="utf-8",
         )
 
-        password = secrets.token_hex(20)
-        cid = subprocess.check_output(
-            [
-                args.engine,
-                "run",
-                "-d",
-                "--cpus=2",
-                "--memory=4g",
-                "-p",
-                "127.0.0.1::5432",
-                "-e",
-                f"POSTGRES_PASSWORD={password}",
-                "docker.io/library/postgres:16",
-                "-c",
-                "max_connections=300",
-                "-c",
-                "fsync=on",
-                "-c",
-                "synchronous_commit=on",
-                "-c",
-                "full_page_writes=on",
-                "-c",
-                "shared_preload_libraries=pg_stat_statements",
-                "-c",
-                "pg_stat_statements.track=all",
-                "-c",
-                "pg_stat_statements.track_planning=on",
-            ],
-            text=True,
-            env=env,
-        ).strip()
+        need_pg = bifrost_dll is not None or args.external_modes.lower() != "none" or not args.skip_warp
+        cid = None
+        if need_pg:
+            password = secrets.token_hex(20)
+            cid = subprocess.check_output(
+                [
+                    args.engine,
+                    "run",
+                    "-d",
+                    "--cpus=2",
+                    "--memory=4g",
+                    "-p",
+                    "127.0.0.1::5432",
+                    "-e",
+                    f"POSTGRES_PASSWORD={password}",
+                    "docker.io/library/postgres:16",
+                    "-c",
+                    "max_connections=300",
+                    "-c",
+                    "fsync=on",
+                    "-c",
+                    "synchronous_commit=on",
+                    "-c",
+                    "full_page_writes=on",
+                    "-c",
+                    "shared_preload_libraries=pg_stat_statements",
+                    "-c",
+                    "pg_stat_statements.track=all",
+                    "-c",
+                    "pg_stat_statements.track_planning=on",
+                ],
+                text=True,
+                env=env,
+            ).strip()
 
         try:
-            psql = [args.engine, "exec", cid, "psql", "-U", "postgres", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c"]
-            for _ in range(150):
-                ready = subprocess.run(
-                    [args.engine, "exec", cid, "psql", "-U", "postgres", "-q", "-c", "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+            if cid is not None:
+                psql = [args.engine, "exec", cid, "psql", "-U", "postgres", "-XAtq", "-v", "ON_ERROR_STOP=1", "-c"]
+                for _ in range(150):
+                    ready = subprocess.run(
+                        [args.engine, "exec", cid, "psql", "-U", "postgres", "-q", "-c", "CREATE EXTENSION IF NOT EXISTS pg_stat_statements"],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    if ready.returncode == 0:
+                        break
+                    time.sleep(0.25)
+                else:
+                    raise RuntimeError("PostgreSQL 16 container did not initialize in time.")
+
+                settings = subprocess.check_output(
+                    [*psql, "SELECT version(),current_setting('fsync'),current_setting('synchronous_commit'),current_setting('full_page_writes')"],
+                    text=True,
                 )
-                if ready.returncode == 0:
-                    break
-                time.sleep(0.25)
-            else:
-                raise RuntimeError("PostgreSQL 16 container did not initialize in time.")
+                if not settings.strip().endswith("|on|on|on"):
+                    raise RuntimeError(f"Unexpected PostgreSQL durability settings: {settings}")
+                (out / "postgres.txt").write_text(settings, encoding="utf-8")
 
-            settings = subprocess.check_output(
-                [*psql, "SELECT version(),current_setting('fsync'),current_setting('synchronous_commit'),current_setting('full_page_writes')"],
-                text=True,
-            )
-            if not settings.strip().endswith("|on|on|on"):
-                raise RuntimeError(f"Unexpected PostgreSQL durability settings: {settings}")
-            (out / "postgres.txt").write_text(settings, encoding="utf-8")
+                port = subprocess.check_output([args.engine, "port", cid, "5432/tcp"], text=True).strip().rsplit(":", 1)[1]
+                host_conn = f"Host=127.0.0.1;Port={port};Username=postgres;Password={password}"
 
-            port = subprocess.check_output([args.engine, "port", cid, "5432/tcp"], text=True).strip().rsplit(":", 1)[1]
-            host_conn = f"Host=127.0.0.1;Port={port};Username=postgres;Password={password}"
+                bifrost_csv = out / "bifrost.csv"
+                if bifrost_dll is not None:
+                    subprocess.run(
+                        [dotnet, str(bifrost_dll), host_conn, args.bifrost_modes, "all", args.depths, str(bifrost_csv)],
+                        check=True,
+                        env=env,
+                    )
 
-            strategos_csv = out / "strategos.csv"
-            subprocess.run(
-                [dotnet, str(strategos_dll), host_conn, args.strategos_modes, "all", args.depths, str(strategos_csv)],
-                check=True,
-                env=env,
-            )
+                external_csv = out / "external.csv"
+                if external_dll is not None and args.external_modes.lower() != "none":
+                    subprocess.run(
+                        [dotnet, str(external_dll), host_conn, args.external_modes, args.depths, str(external_csv)],
+                        check=True,
+                        env=env,
+                    )
 
-            external_csv = out / "external.csv"
-            if external_dll is not None:
-                subprocess.run(
-                    [dotnet, str(external_dll), host_conn, args.external_modes, args.depths, str(external_csv)],
-                    check=True,
-                    env=env,
-                )
-
-            warp_out = out / "warp"
-            if not args.skip_warp:
-                warp_out.mkdir(exist_ok=True)
-                depths = [int(x) for x in args.depths.split(",") if x.strip()]
-                for arm in ("warp-dispatcher", "warp-dispatcher-prefetch"):
-                    for size in depths:
-                        db_name = f"cmp_{arm.replace('-', '_')}_w4_{size}"
-                        subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
-                        subprocess.run(
-                            [
-                                dotnet,
-                                str(warp_dir / WARP_DLL),
-                                "run",
-                                f"--engine={arm}",
-                                "--job=noop",
-                                f"--jobs={size}",
-                                "--servers=1",
-                                "--workers=4",
-                                f"--conn={host_conn};Database={db_name}",
-                                f"--out={warp_out / f'{arm}_w4_{size}.json'}",
-                            ],
-                            check=True,
-                            env=env,
-                        )
-                        subprocess.run(
-                            [
-                                *psql,
-                                f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
-                                f" DROP DATABASE IF EXISTS {db_name};",
-                            ],
-                            check=True,
-                        )
-                    if 20000 in depths:
-                        db_name = f"cmp_{arm.replace('-', '_')}_w10_20000"
-                        subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
-                        subprocess.run(
-                            [
-                                dotnet,
-                                str(warp_dir / WARP_DLL),
-                                "run",
-                                f"--engine={arm}",
-                                "--job=noop",
-                                "--jobs=20000",
-                                "--servers=1",
-                                "--workers=10",
-                                f"--conn={host_conn};Database={db_name}",
-                                f"--out={warp_out / f'{arm}_w10_20000.json'}",
-                            ],
-                            check=True,
-                            env=env,
-                        )
-                        subprocess.run(
-                            [
-                                *psql,
-                                f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
-                                f" DROP DATABASE IF EXISTS {db_name};",
-                            ],
-                            check=True,
-                        )
+                warp_out = out / "warp"
+                if not args.skip_warp:
+                    warp_out.mkdir(exist_ok=True)
+                    depths = [int(x) for x in args.depths.split(",") if x.strip()]
+                    for arm in ("warp-dispatcher", "warp-dispatcher-prefetch"):
+                        for size in depths:
+                            db_name = f"cmp_{arm.replace('-', '_')}_w4_{size}"
+                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
+                            subprocess.run(
+                                [
+                                    dotnet,
+                                    str(warp_dir / WARP_DLL),
+                                    "run",
+                                    f"--engine={arm}",
+                                    "--job=noop",
+                                    f"--jobs={size}",
+                                    "--servers=1",
+                                    "--workers=4",
+                                    f"--conn={host_conn};Database={db_name}",
+                                    f"--out={warp_out / f'{arm}_w4_{size}.json'}",
+                                ],
+                                check=True,
+                                env=env,
+                            )
+                            subprocess.run(
+                                [
+                                    *psql,
+                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
+                                    f" DROP DATABASE IF EXISTS {db_name};",
+                                ],
+                                check=True,
+                            )
+                        if 20000 in depths:
+                            db_name = f"cmp_{arm.replace('-', '_')}_w10_20000"
+                            subprocess.run([*psql, f"DROP DATABASE IF EXISTS {db_name}; CREATE DATABASE {db_name};"], check=True)
+                            subprocess.run(
+                                [
+                                    dotnet,
+                                    str(warp_dir / WARP_DLL),
+                                    "run",
+                                    f"--engine={arm}",
+                                    "--job=noop",
+                                    "--jobs=20000",
+                                    "--servers=1",
+                                    "--workers=10",
+                                    f"--conn={host_conn};Database={db_name}",
+                                    f"--out={warp_out / f'{arm}_w10_20000.json'}",
+                                ],
+                                check=True,
+                                env=env,
+                            )
+                            subprocess.run(
+                                [
+                                    *psql,
+                                    f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{db_name}' AND pid <> pg_backend_pid();"
+                                    f" DROP DATABASE IF EXISTS {db_name};",
+                                ],
+                                check=True,
+                            )
         finally:
-            subprocess.run([args.engine, "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            if cid is not None:
+                subprocess.run([args.engine, "rm", "-f", cid], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+    if external_dll is not None and args.restate_modes.lower() != "none":
+        restate_cfg = subprocess.check_output(
+            [args.engine, "run", "--rm", "-e", "RESTATE_WORKER__RULE_BOOK_POLL_INTERVAL=50ms", RESTATE_IMAGE, "--dump-config"],
+            text=True,
+            env=env,
+        )
+        if "rocksdb-disable-wal-fsync = false" not in restate_cfg or "rocksdb-disable-wal = false" not in restate_cfg:
+            raise RuntimeError("Unexpected Restate WAL durability configuration.")
+        (out / "restate.txt").write_text(restate_cfg, encoding="utf-8")
+        restate_csv = out / "restate.csv"
+        subprocess.run(
+            [dotnet, str(external_dll), "--restate", args.engine, RESTATE_IMAGE, args.restate_modes, args.depths, str(restate_csv)],
+            check=True,
+            env=env,
+        )
 
     write_unified_csv(out)
 
@@ -230,14 +257,14 @@ def write_unified_csv(out: Path) -> None:
         "db_ms_per_job",
     ]
     rows: list[dict[str, object]] = []
-    strategos_csv = out / "strategos.csv"
-    if strategos_csv.exists():
-        with strategos_csv.open(encoding="utf-8") as f:
+    bifrost_csv = out / "bifrost.csv"
+    if bifrost_csv.exists():
+        with bifrost_csv.open(encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 rows.append(
                     {
-                        "family": "Strategos",
-                        "arm": f"Strategos {r['policy']}",
+                        "family": "Bifrost",
+                        "arm": f"Bifrost {r['policy']}",
                         "mode": r["mode"],
                         "jobs": r["jobs"],
                         "drain_s": r["drain_s"],
@@ -249,26 +276,31 @@ def write_unified_csv(out: Path) -> None:
                         "db_ms_per_job": r["db_ms_per_job"],
                     }
                 )
-    external_csv = out / "external.csv"
-    if external_csv.exists():
-        with external_csv.open(encoding="utf-8") as f:
-            for r in csv.DictReader(f):
-                family = "Hangfire" if r["engine"].startswith("Hangfire") else "TickerQ"
-                rows.append(
-                    {
-                        "family": family,
-                        "arm": r["mode"],
-                        "mode": r["engine"],
-                        "jobs": r["jobs"],
-                        "drain_s": r["drain_s"],
-                        "drain_per_s": r["drain_per_s"],
-                        "event_per_s": r["handler_per_s"],
-                        "commits_per_job": r["commits_per_job"],
-                        "stmts_per_job": r["stmts_per_job"],
-                        "wal_b_per_job": r["wal_b_per_job"],
-                        "db_ms_per_job": r["db_ms_per_job"],
-                    }
-                )
+    for ext_path in (out / "external.csv", out / "restate.csv"):
+        if ext_path.exists():
+            with ext_path.open(encoding="utf-8") as f:
+                for r in csv.DictReader(f):
+                    if r["engine"].startswith("Hangfire"):
+                        family = "Hangfire"
+                    elif r["engine"].startswith("Restate"):
+                        family = "Restate"
+                    else:
+                        family = "TickerQ"
+                    rows.append(
+                        {
+                            "family": family,
+                            "arm": r["mode"],
+                            "mode": r["engine"],
+                            "jobs": r["jobs"],
+                            "drain_s": r["drain_s"],
+                            "drain_per_s": r["drain_per_s"],
+                            "event_per_s": r["handler_per_s"],
+                            "commits_per_job": r["commits_per_job"],
+                            "stmts_per_job": r["stmts_per_job"],
+                            "wal_b_per_job": r["wal_b_per_job"],
+                            "db_ms_per_job": r["db_ms_per_job"],
+                        }
+                    )
     warp_dir = out / "warp"
     if warp_dir.exists():
         for p in sorted(warp_dir.glob("*.json")):

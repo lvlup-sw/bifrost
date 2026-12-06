@@ -4,10 +4,10 @@
 // </copyright>
 // -----------------------------------------------------------------------
 
-using Strategos.Generators.Tests.Fixtures;
-using Strategos.Identity.Abstractions;
+using Bifrost.Generators.Tests.Fixtures;
+using Bifrost.Identity.Abstractions;
 
-namespace Strategos.Generators.Tests;
+namespace Bifrost.Generators.Tests;
 
 /// <summary>
 /// T11: end-to-end seam verification. Two paths are exercised:
@@ -52,7 +52,7 @@ public class EndToEndStubIntegrationTests
 
         await Assert.That(sagaSource).Contains("public string CurrentPhaseName => Phase.ToString();");
 
-        await Assert.That(sagaSource).Contains("using Strategos.Identity.Abstractions;");
+        await Assert.That(sagaSource).Contains("using Bifrost.Identity.Abstractions;");
 
         foreach (var tree in result.GeneratedTrees)
         {
@@ -64,7 +64,7 @@ public class EndToEndStubIntegrationTests
 
     // Stand-in for IMessageContext.Envelope.Headers.
     //
-    // Simulate what the basileus StrategosHeaderMiddleware does:
+    // Simulate what the basileus BifrostHeaderMiddleware does:
     // 1. Stamp the workflow identity on the outgoing envelope.
     //
     // 2. Read the saga's current phase via IPhaseAwareSaga.
@@ -88,14 +88,14 @@ public class EndToEndStubIntegrationTests
         var provider = new StubAgentIdentityProvider();
         var workflow = new WorkflowIdentity("wf-001");
 
-        envelope[StrategosHeaders.WorkflowIdentity] = workflow.Value;
+        envelope[BifrostHeaders.WorkflowIdentity] = workflow.Value;
 
         var saga = new StubPhaseAwareSaga(currentPhaseName: "Drafting");
         var phase = saga.CurrentPhaseName;
 
         var agent = provider.DeriveStepIdentity(workflow, phase);
 
-        envelope[StrategosHeaders.AgentIdentity] = agent.Value;
+        envelope[BifrostHeaders.AgentIdentity] = agent.Value;
 
         var accessor = new FakeMiddlewareSeamAccessor(envelope);
 
@@ -135,10 +135,10 @@ public class EndToEndStubIntegrationTests
         }
 
         public WorkflowIdentity? CurrentWorkflow =>
-            this.envelope.TryGetValue(StrategosHeaders.WorkflowIdentity, out var v) ? new WorkflowIdentity(v) : null;
+            this.envelope.TryGetValue(BifrostHeaders.WorkflowIdentity, out var v) ? new WorkflowIdentity(v) : null;
 
         public AgentIdentity? CurrentAgent =>
-            this.envelope.TryGetValue(StrategosHeaders.AgentIdentity, out var v) ? new AgentIdentity(v) : null;
+            this.envelope.TryGetValue(BifrostHeaders.AgentIdentity, out var v) ? new AgentIdentity(v) : null;
     }
 
     /// <summary>

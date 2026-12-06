@@ -1,8 +1,8 @@
 using System.Collections.Generic;
-using Strategos.Ontology.ObjectSets;
-using Strategos.Ontology.Tests.Integration;
+using Bifrost.Ontology.ObjectSets;
+using Bifrost.Ontology.Tests.Integration;
 
-namespace Strategos.Ontology.Npgsql.Tests.Integration;
+namespace Bifrost.Ontology.Npgsql.Tests.Integration;
 
 /// <summary>
 /// DR-9 (t13): one anchored traversal of the rationale corpus, carrying both the

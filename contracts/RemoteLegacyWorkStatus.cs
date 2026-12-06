@@ -1,6 +1,6 @@
 using Bifrost.Contracts;
 
-namespace Strategos.Execution;
+namespace Bifrost.Execution;
 
 /// <summary>Reads the retained workflow allocation behind an explicitly mapped historical pool address.</summary>
 public interface IRemoteLegacyWorkStatus

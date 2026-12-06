@@ -2,11 +2,11 @@ import "./decorators.mjs";
 
 using TypeSpec.Reflection;
 
-namespace LevelUp.Strategos.Ontology;
+namespace LevelUp.Bifrost.Ontology;
 
 /**
  * Declares the ontology object that owns an operation. Metadata is emitted as
- * JSON Schema extensions and consumed by Strategos.Contracts.Codegen.
+ * JSON Schema extensions and consumed by Bifrost.Contracts.Codegen.
  */
 extern dec objectKind(
   target: Operation,
@@ -22,7 +22,7 @@ extern dec authority(target: Operation, name: valueof string);
 extern dec relation(
   target: Operation,
   name: valueof string,
-  ...linkPath: valueof LevelUp.Strategos.Contracts.ActionLinkPathSegmentV1[]
+  ...linkPath: valueof LevelUp.Bifrost.Contracts.ActionLinkPathSegmentV1[]
 );
 
 /**
@@ -31,15 +31,15 @@ extern dec relation(
  */
 extern dec requires(
   target: Operation,
-  predicate: valueof LevelUp.Strategos.Contracts.ActionPredicateV1,
-  strength?: valueof LevelUp.Strategos.Contracts.ActionRequirementStrengthV1,
+  predicate: valueof LevelUp.Bifrost.Contracts.ActionPredicateV1,
+  strength?: valueof LevelUp.Bifrost.Contracts.ActionRequirementStrengthV1,
   description?: valueof string
 );
 
 /** Declares a typed post-state guarantee. */
 extern dec ensures(
   target: Operation,
-  predicate: valueof LevelUp.Strategos.Contracts.ActionPredicateV1,
+  predicate: valueof LevelUp.Bifrost.Contracts.ActionPredicateV1,
   description?: valueof string
 );
 

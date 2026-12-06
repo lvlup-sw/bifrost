@@ -1,8 +1,8 @@
 using System.Linq.Expressions;
 
-using Strategos.Ontology.Descriptors;
+using Bifrost.Ontology.Descriptors;
 
-namespace Strategos.Ontology.Builder;
+namespace Bifrost.Ontology.Builder;
 
 /// <summary>
 /// Builds a reified association descriptor (DR-4). Mirrors

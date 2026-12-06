@@ -4,7 +4,7 @@
 // </copyright>
 // =============================================================================
 
-namespace Strategos.Durable.Workflow;
+namespace Bifrost.Durable.Workflow;
 
 /// <summary>Configures transaction coalescing for concurrent durable lease completions.</summary>
 public sealed record DurableCompletionBatchOptions

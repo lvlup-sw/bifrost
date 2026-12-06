@@ -6,12 +6,12 @@
 
 using System.ComponentModel;
 using Microsoft.Extensions.AI;
-using Strategos.Agents;
-using Strategos.Agents.Abstractions;
-using Strategos.Agents.Diagnostics;
-using Strategos.Agents.Exceptions;
+using Bifrost.Agents;
+using Bifrost.Agents.Abstractions;
+using Bifrost.Agents.Diagnostics;
+using Bifrost.Agents.Exceptions;
 
-namespace Strategos.Agents.Tests.Unit;
+namespace Bifrost.Agents.Tests.Unit;
 
 /// <summary>
 /// T-007 / T-008 (DR-8): <see cref="AgentToolSource"/> is the in-process reflection
