@@ -64,7 +64,17 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
             .UseWolverine(options =>
             {
                 options.UseStrategosWorkflowPostgresql(database, "assurance_docs", "assurance_messages", "assurance_queue",
-                    DurableWorkflowDocuments.Configure);
+                    store =>
+                    {
+                        DurableWorkflowDocuments.Configure(store);
+                        store.Schema.For<AssuranceCaseUpdate>();
+                        store.Schema.For<PatchPublicationIntent>();
+                    });
+                options.UseSystemTextJsonForSerialization(json =>
+                {
+                    json.PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase;
+                    json.DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.Never;
+                });
                 options.Discovery.DisableConventionalDiscovery();
                 options.PublishMessage<DurableAdmissionMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).UseDurableOutbox();
                 options.PublishMessage<DurableOutcomeMessage>().ToPostgresqlQueue(DurableWorkflowRegistration.OutcomeQueue).UseDurableOutbox();
@@ -89,6 +99,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
 
                 if (role.HasFlag(AssuranceRole.Coordinator))
                 {
+                    AssuranceCaseHandler.Register(options);
                     AssuranceProducer.Register(options.Services);
                     options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(service.Coordinator), catalog.Current.Manifest.Identity));
                     options.Services.AddScoped<DurableCoordinator>();
@@ -179,7 +190,7 @@ internal sealed class AssuranceHost(IHost host, NpgsqlDataSource dataSource, Com
     private static HostActivationCheck Check(RoleRequirements requirements, string activation) =>
         new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
             requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role, requirements.Header.GraphDigest,
-            HostConfigurationSource.CSharp()) { ActivationId = activation };
+            HostConfigurationSource.CSharp(), requirements.Header.RoleSchemaVersion) { ActivationId = activation };
 }
 
 internal sealed class AssuranceIngress(IServiceScopeFactory scopes)

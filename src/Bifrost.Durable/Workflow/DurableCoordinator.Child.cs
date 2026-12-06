@@ -128,7 +128,7 @@ public sealed partial class DurableCoordinator
         context.Documents.Store(advanced);
         await StoreTerminalChildAsync(context, advanced, terminal.RecordedAt, cancellationToken).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-child-continuation", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, entry, advanced, cancellationToken, childCall: call.Id).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, execution, entry, advanced, cancellationToken, childCall: call.Id).ConfigureAwait(false);
         return ContinuationDisposition.Selected;
     }
 
@@ -168,7 +168,7 @@ public sealed partial class DurableCoordinator
         context.Documents.Insert(document);
         await StoreTerminalChildAsync(context, document, recordedAt, cancellationToken, call).ConfigureAwait(false);
         await context.ObserveWriteAsync("workflow-child-start", cancellationToken).ConfigureAwait(false);
-        await this.StageTerminalAsync(context, entry, document, cancellationToken, childCall: call.Id).ConfigureAwait(false);
+        await this.StageTerminalAsync(context, execution, entry, document, cancellationToken, childCall: call.Id).ConfigureAwait(false);
         return entry.FirstIntent;
     }
 

@@ -50,24 +50,31 @@ internal static partial class AssuranceDefinition
         { Pool = Repairs, HandlerKey = "assurance.repair.run" };
 
     // The original fluent declaration remains an independent compatibility fixture.
-    private static void DefineFluentBaseline(ServiceBuilder service)
+    private static void DefineFluentBaseline(ServiceBuilder service, bool emit)
     {
         var reviews = service.Pool(Pool).PerTenantConcurrency(1).PendingCapacity(16, 1, 64);
         var review = service.Job(Job, 1, new Schema<ReviewRequest>(InputSchema), new Schema<ArtifactRefV1>(ResultSchema))
             .In(reviews).Handler(Handler).Recovery(JobRecovery.Idempotent);
-        service.Workflow(Flow, 1, new Schema<ReviewState>(StateSchema))
+        var workflow = service.Workflow(Flow, 1, new Schema<ReviewState>(StateSchema))
             .Dispatch("review", review, step => step
                 .Request("assurance.request", Request)
                 .Operation("assurance.operation", Operation)
                 .Deadline("assurance.deadline", Deadline)
-                .OnSuccess("assurance.select-evidence", SelectEvidence, "done"))
-            .End("done");
+                .OnSuccess("assurance.select-evidence", SelectEvidence, "done"));
+        if (emit)
+        {
+            workflow.End("done", "assurance.emit-review-assessed", new Schema<ReviewAssessed>(AssuranceCaseHandler.Assessed), 1, ReviewGeneration.Assess);
+        }
+        else
+        {
+            workflow.End("done");
+        }
     }
 
     private static CompiledService CompileFluentBaseline()
     {
         var builder = Service.Create(ServiceKey);
-        DefineFluentBaseline(builder);
+        DefineFluentBaseline(builder, emit: false);
         var original = Require(ServiceCompiler.Compile(builder.Build()));
         var reviewOnly = Require(ServiceCompiler.CompileJson(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "review-only.bifrost.json"))));
         if (original.PortableJson != reviewOnly.PortableJson)
@@ -75,6 +82,8 @@ internal static partial class AssuranceDefinition
             throw new InvalidOperationException("The original review workflow changed.");
         }
 
+        builder = Service.Create(ServiceKey);
+        DefineFluentBaseline(builder, emit: true);
         var repairs = builder.Pool("repairs").PerTenantConcurrency(1).PendingCapacity(8, 1, 32);
         var patch = builder.Job("prepare-patch", 1, new Schema<RepairRequest>(RepairFinding.InputSchema), new Schema<Patch>(RepairFinding.ResultSchema))
             .In(repairs).Handler("assurance.repair.run");
@@ -84,7 +93,8 @@ internal static partial class AssuranceDefinition
                 .Operation("repair.operation", RepairFinding.Operation).Deadline("repair.deadline", RepairFinding.Deadline)
                 .OnSuccess("repair.attach-patch", RepairFinding.AttachPatch, "approve-patch"))
             .Approval("approve-patch", RepairFinding.ApplyGrant, "publication-authorized", "closed-without-change", p => p.Timeout(TimeSpan.FromHours(24)))
-            .End("publication-authorized").End("closed-without-change");
+            .End("publication-authorized", "assurance.emit-patch-authorized", new Schema<PatchAuthorized>(AssuranceCaseHandler.Authorized), 1, RepairFinding.AuthorizePatch)
+            .End("closed-without-change", "assurance.emit-repair-closed", new Schema<RepairClosed>(AssuranceCaseHandler.Closed), 1, RepairFinding.Close);
         return Require(ServiceCompiler.Compile(builder.Build()));
     }
 
@@ -140,7 +150,7 @@ internal static partial class AssuranceDefinition
         return new WorkflowActivationCatalog(new WorkflowActivation(activation, service.Coordinator, bindings));
     }
 
-    private static string ComponentDigest(string name) => AssuranceIdentity.Digest(ImageDigest, name);
+    internal static string ComponentDigest(string name) => AssuranceIdentity.Digest(ImageDigest, name);
 
     internal sealed class RuntimeBindings : IActivatedContinuationBindings, Strategos.Durable.Workflow.IDurableResultReader
     {
@@ -150,13 +160,17 @@ internal static partial class AssuranceDefinition
                 new("assurance.operation", [StateSchema], PlatformSchemas.OperationKey),
                 new("assurance.deadline", [StateSchema], PlatformSchemas.Instant),
                 new("assurance.select-evidence", [StateSchema, ResultSchema], StateSchema),
+                new("assurance.emit-review-assessed", [StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Assessed),
+                new("assurance.emit-patch-authorized", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Authorized),
+                new("assurance.emit-repair-closed", [RepairFinding.StateSchema, TerminalEmission.ReceiptSchema], AssuranceCaseHandler.Closed),
                 new("repair.request", [RepairFinding.StateSchema], RepairFinding.InputSchema),
                 new("repair.operation", [RepairFinding.StateSchema], PlatformSchemas.OperationKey),
                 new("repair.deadline", [RepairFinding.StateSchema], PlatformSchemas.Instant),
                 new("repair.attach-patch", [RepairFinding.StateSchema, RepairFinding.ResultSchema], RepairFinding.StateSchema),
             ],
             [StateSchema, InputSchema, ResultSchema, RepairFinding.StateSchema, RepairFinding.InputSchema, RepairFinding.ResultSchema,
-                PlatformSchemas.OperationKey, PlatformSchemas.Instant], [], []);
+                PlatformSchemas.OperationKey, PlatformSchemas.Instant, TerminalEmission.ReceiptSchema, AssuranceCaseHandler.Assessed,
+                AssuranceCaseHandler.Authorized, AssuranceCaseHandler.Closed], [TerminalEmission.Capability], []);
 
         public string ArtifactDigest => ImageDigest;
 
@@ -198,6 +212,8 @@ internal static partial class AssuranceDefinition
                 var repair = AssuranceJson.Read<RepairState>(arguments[0]);
                 return binding.Id switch
                 {
+                    "assurance.emit-patch-authorized" => AssuranceJson.Element(RepairFinding.AuthorizePatch(repair, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
+                    "assurance.emit-repair-closed" => AssuranceJson.Element(RepairFinding.Close(repair, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
                     "repair.request" when binding.InputSchemas.Length == 1 && binding.OutputSchema == RepairFinding.InputSchema => AssuranceJson.Element(RepairFinding.BuildRequest(repair)),
                     "repair.operation" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.OperationKey => AssuranceJson.Element(RepairFinding.Operation(repair).Value),
                     "repair.deadline" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.Instant => AssuranceJson.Element(RepairFinding.Deadline(repair)),
@@ -214,6 +230,7 @@ internal static partial class AssuranceDefinition
             var state = AssuranceJson.Read<ReviewState>(arguments[0]);
             return binding.Id switch
             {
+                "assurance.emit-review-assessed" => AssuranceJson.Element(ReviewGeneration.Assess(state, AssuranceJson.Read<CompletionReceipt>(arguments[1]))),
                 "assurance.request" when binding.InputSchemas.Length == 1 && binding.OutputSchema == InputSchema =>
                     AssuranceJson.Element(Request(state)),
                 "assurance.operation" when binding.InputSchemas.Length == 1 && binding.OutputSchema == PlatformSchemas.OperationKey =>
@@ -261,7 +278,8 @@ internal static class AssuranceIdentity
     }
 }
 
-internal sealed record ReviewSnapshot(string Tenant, long Installation, string Repository, int Pull, string Head, string Base, string Policy, long Generation)
+/// <summary>The authenticated pull request revision and policy reviewed by the worker.</summary>
+public sealed record ReviewSnapshot(string Tenant, long Installation, string Repository, int Pull, string Head, string Base, string Policy, long Generation)
 {
     internal string IdentityDigest() => AssuranceIdentity.Digest(this.Scope,
         this.Generation.ToString(System.Globalization.CultureInfo.InvariantCulture), this.Head, this.Base, this.Policy);

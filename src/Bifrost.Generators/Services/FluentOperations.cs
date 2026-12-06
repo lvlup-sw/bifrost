@@ -64,6 +64,8 @@ internal sealed partial class DeclarationInterpreter
         nameof(WorkflowBuilder<object>.Subworkflow) => workflow.Subworkflow(
             args.At<string>(0), args.At<WorkflowBuilder<object>>(1), this.Named(args, 2, 3), UnusedObject,
             this.Named(args, 4, 5), UnusedReducer, args.Text(6), this.Configuration<NodePolicyBuilder<object>>(args, 7)),
+        nameof(WorkflowBuilder<object>.End) when args.Count == 5 => workflow.End(args.At<string>(0), this.Named(args, 1, 4),
+            args.At<Schema<object>>(2), args.Int(3), UnusedTerminal),
         nameof(WorkflowBuilder<object>.End) => workflow.End(args.At<string>(0)),
         _ => throw Unsupported(args.Operation, "The method is not part of the workflow declaration DSL."),
     };
@@ -109,6 +111,8 @@ internal sealed partial class DeclarationInterpreter
     private static object UnusedObject(object _) => throw new InvalidOperationException();
 
     private static object UnusedJoin(object _, ImmutableArray<JoinedWorkflowArm<object>> __) => throw new InvalidOperationException();
+
+    private static object UnusedTerminal(object _, CompletionReceipt __) => throw new InvalidOperationException();
 
     private static object UnusedReducer(object _, object __) => throw new InvalidOperationException();
 

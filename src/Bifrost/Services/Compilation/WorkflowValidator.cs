@@ -47,6 +47,17 @@ internal static partial class GraphValidator
             ValidateEdges(node, nodes, nodePath, errors);
             ValidateNode(node, workflow.StateSchema, jobs, workflows, nodePath, errors);
 
+            if (node.Emit is { } emit)
+            {
+                if (node.Kind != NodeKind.End || emit.MessageVersion <= 0)
+                {
+                    Add(errors, "BF103", nodePath, "A terminal message requires an End node and a positive message version.");
+                }
+
+                Binding(emit.Projection, $"{nodePath}/emit/projection", emit.Projection?.OutputSchema ?? "", errors,
+                    workflow.StateSchema, TerminalEmission.ReceiptSchema);
+            }
+
             if (node.Compensation is { } compensation)
             {
                 RequireId(compensation.Key, $"{nodePath}/compensation/key", errors);

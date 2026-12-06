@@ -32,6 +32,9 @@ public sealed record NodeDefinition(
     string? Context = null,
     string? Diagnostic = null)
 {
+    /// <summary>The optional application message projected at this explicit End.</summary>
+    public TerminalEmission? Emit { get; init; }
+
     /// <summary>The join inputs, empty for nodes that do not use joins.</summary>
     public ImmutableArray<string> JoinSources { get; init; } = JoinSources.IsDefault ? [] : JoinSources;
 }

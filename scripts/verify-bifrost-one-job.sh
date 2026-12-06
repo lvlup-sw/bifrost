@@ -54,7 +54,7 @@ cp "$fixture/Consumer.csproj.in" "$probe/routes/Consumer.csproj"
     props+=(-p:StrategosServiceRole=Coordinator)
     build_consumer "$probe/routes" Consumer
 )
-dotnet "$probe/routes/bin/Release/net10.0/Consumer.dll" "$repo/samples/Bifrost.PrAssurance/assurance.bifrost.json"
+dotnet "$probe/routes/bin/Release/net10.0/Consumer.dll" "$repo/samples/Bifrost.PrAssurance/assurance-v1.bifrost.json"
 
 cp "$fixture"/{Program,Echo,EchoRequest}.cs "$probe/root"
 cp "$fixture/Consumer.csproj.in" "$probe/root/Consumer.csproj"

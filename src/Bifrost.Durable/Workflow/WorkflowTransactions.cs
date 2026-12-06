@@ -12,6 +12,7 @@ using Strategos.Execution;
 using Marten;
 using Marten.Services;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 using Wolverine;
 using Wolverine.RDBMS;
@@ -23,6 +24,8 @@ namespace Strategos.Durable.Workflow;
 public sealed partial class WorkflowTransactions
 {
     private readonly NpgsqlDataSource dataSource;
+
+    internal DurableTerminalMessages TerminalMessages => this.runtime.Services.GetRequiredService<DurableTerminalMessages>();
 
     internal NpgsqlDataSource DataSource => this.dataSource;
     private readonly IDocumentStore documents;

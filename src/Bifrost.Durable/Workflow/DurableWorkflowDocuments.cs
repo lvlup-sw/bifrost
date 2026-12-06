@@ -179,6 +179,7 @@ public static class DurableWorkflowDocuments
         options.Schema.For<WorkflowChildCallDocument>();
         options.Schema.For<WorkflowChildTerminalDocument>();
         options.Schema.For<WorkflowApprovalDocument>();
+        options.Schema.For<WorkflowEmissionReceipt>();
         options.Schema.For<WorkflowCompensationDocument>();
         options.Schema.For<WorkflowCompensationDecisionDocument>();
         options.Schema.For<WorkflowSupervisorLaunch>().Index(launch => launch.WorkId);

@@ -11,21 +11,22 @@ public sealed partial class ServiceDeclarationTests
     private static string Source(string name) => Fixture(name + ".cs.txt") + "\n" + Fixture("AssuranceBindings.cs.txt");
 
     [Test]
-    [Arguments("Coordinator")]
-    [Arguments("Dispatcher")]
-    [Arguments("Worker")]
-    public async Task ReviewAndRepairEmitIdenticalArtifacts(string role)
+    [Arguments("Coordinator", false)]
+    [Arguments("Dispatcher", false)]
+    [Arguments("Worker", false)]
+    [Arguments("Coordinator", true)]
+    [Arguments("Dispatcher", true)]
+    [Arguments("Worker", true)]
+    public async Task ReviewAndRepairEmitIdenticalArtifacts(string role, bool emit)
     {
-        var fluent = RunForRole(role, Source("AssuranceFluent"));
-        var routes = RunForRole(role, Source("AssuranceRoutes"));
+        var fluent = RunForRole(role, TerminalSource("AssuranceFluent", emit));
+        var routes = RunForRole(role, TerminalSource("AssuranceRoutes", emit));
         await Assert.That(fluent.Diagnostics).IsEmpty();
         await Assert.That(routes.Diagnostics).IsEmpty();
-        // Includes canonical JSON in CompiledService, typed handles, role manifest,
-        // requirements, binding IDs, job catalog and graph digest.
         await Assert.That(Artifacts(routes)).IsEqualTo(Artifacts(fluent));
         var canonical = PortableJson(fluent);
         await Assert.That(PortableJson(routes)).IsEqualTo(canonical);
-        var golden = Fixture("assurance.service.json");
+        var golden = Fixture(emit ? "emitting.service.json" : "assurance.service.json");
         await Assert.That(ServiceCompiler.CompileJson(golden).Service!.PortableJson).IsEqualTo(canonical);
         var imported = RunForRole(role, string.Empty, new TestFile("assurance.service.json", golden));
         await Assert.That(imported.Diagnostics).IsEmpty();
@@ -37,6 +38,54 @@ public sealed partial class ServiceDeclarationTests
         await Assert.That(repair.Entry).IsEqualTo("authorize-repair");
         await Assert.That(repair.Nodes["approve-patch"].Timeout).IsEqualTo(TimeSpan.FromHours(24));
         await Assert.That(repair.Nodes["prepare-patch"].Edges.Length).IsEqualTo(5);
+    }
+
+    [Test]
+    [Arguments("Coordinator", "2", true)]
+    [Arguments("Coordinator", "1", false)]
+    [Arguments("Worker", "1", true)]
+    [Arguments("Worker", "2", false)]
+    public async Task GeneratedAndImportedTerminalRolesRequireTheirOwnSchema(string role, string schema, bool supported)
+    {
+        var options = new RoleOptions(role, schema);
+        var declared = RunWithOptions(options, [("Assurance.cs", TerminalSource("AssuranceRoutes", true))]);
+        var imported = RunWithOptions(options, [], new TestFile("assurance.service.json", Fixture("emitting.service.json")));
+        foreach (var result in new[] { declared, imported })
+        {
+            await Assert.That(result.Diagnostics.IsEmpty).IsEqualTo(supported);
+            if (!supported)
+            {
+                await Assert.That(result.Diagnostics.Single().Id).IsEqualTo("BF102");
+                await Assert.That(result.GeneratedTrees).IsEmpty();
+            }
+        }
+    }
+
+    private static string TerminalSource(string name, bool emit)
+    {
+        var source = Source(name);
+        if (!emit)
+        {
+            return source;
+        }
+
+        foreach (var (end, state, property, contract) in new[]
+        {
+            ("done", "ReviewState", "Assessed", "review-assessed"),
+            ("publication-authorized", "RepairState", "Authorized", "patch-authorized"),
+            ("closed-without-change", "RepairState", "Closed", "repair-closed"),
+        })
+        {
+            var schema = $"\"assurance.{contract}.v1\"";
+            var binding = $"\"assurance.emit-{contract}\"";
+            source = source.Replace($"End<{state}> {property} {{ get; }} = new();",
+                $"End<{state}, string> {property} {{ get; }} = new({schema}, 1) {{ Emit = Emit{property}.Project }};", StringComparison.Ordinal)
+                .Replace($".End(\"{end}\")", $".End(\"{end}\", {binding}, new Schema<string>({schema}), 1, Emit{property}.Project)", StringComparison.Ordinal);
+            source += $"\ninternal static class Emit{property} {{ [Strategos.Services.Routes.Binding({binding})] " +
+                $"public static string Project({state} state, CompletionReceipt receipt) => receipt.End; }}";
+        }
+
+        return source;
     }
 
     [Test]

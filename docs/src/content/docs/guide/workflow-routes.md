@@ -47,14 +47,20 @@ internal sealed class RepairFinding : R.WorkflowDefinition<RepairState>
     };
 
     [R.Node("publication-authorized")]
-    public R.End<RepairState> Authorized { get; } = new();
+    public R.End<RepairState, PatchAuthorized> Authorized { get; } = new("assurance.patch-authorized.v1", 1)
+    {
+        Emit = Bindings.AuthorizePatch,
+    };
 
     [R.Node("closed-without-change")]
-    public R.End<RepairState> Closed { get; } = new();
+    public R.End<RepairState, RepairClosed> Closed { get; } = new("assurance.repair-closed.v1", 1)
+    {
+        Emit = Bindings.Close,
+    };
 }
 ```
 
-Approval of spend releases one worker invocation. Success attaches its result before the patch approval opens. Both rejected decisions follow the shared end. An expired decision records a timed-out receipt and follows the same edge. Reaching `Authorized` completes the workflow. Publication is a separate application operation.
+Approval of spend releases one worker invocation. Success attaches its result before the patch approval opens. Both rejected decisions follow the shared end. An expired decision records a timed-out receipt and follows the same edge. Reaching `Authorized` commits a `PatchAuthorized` message containing the approved candidate. Reaching `Closed` commits a `RepairClosed` message identifying the gate that rejected or timed out.
 
 ## Register jobs and workflows
 

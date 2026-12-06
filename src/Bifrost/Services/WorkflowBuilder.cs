@@ -142,6 +142,16 @@ public sealed class WorkflowBuilder<TState>
     /// <summary>Names a terminal node.</summary>
     public WorkflowBuilder<TState> End(string key) => this.Add(new(key, NodeKind.End, []));
 
+    /// <summary>Ends this workflow by projecting a single versioned application message.</summary>
+    public WorkflowBuilder<TState> End<TMessage>(string key, string binding, Schema<TMessage> messageSchema, int messageVersion,
+        Func<TState, CompletionReceipt, TMessage> emit)
+    {
+        PortablePlatform.ThrowIfNull(messageSchema, nameof(messageSchema));
+        PortablePlatform.ThrowIfNegativeOrZero(messageVersion, nameof(messageVersion));
+        var projection = ServiceBuilder.Bind(binding, emit, messageSchema.Id, this.State.Id, TerminalEmission.ReceiptSchema);
+        return this.Add(new NodeDefinition(key, NodeKind.End, []) { Emit = new(projection, messageVersion) });
+    }
+
     internal static EdgeDefinition Edge(EdgeKind kind, string label, string? target, BindingReference? function = null) => new(
         kind,
         PortableIdentity.RequireIdentifier(label),

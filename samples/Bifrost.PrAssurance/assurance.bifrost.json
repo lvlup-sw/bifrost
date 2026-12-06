@@ -1,6 +1,6 @@
 {
   "serviceKey": "pr-assurance",
-  "formatVersion": 1,
+  "formatVersion": 2,
   "pools": [
     {
       "key": "reviews",
@@ -68,7 +68,18 @@
           "key": "done",
           "kind": "End",
           "edges": [],
-          "joinSources": []
+          "joinSources": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-review-assessed",
+              "inputSchemas": [
+                "assurance.evaluation.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.review-assessed.v1"
+            },
+            "messageVersion": 1
+          }
         },
         {
           "key": "review",
@@ -244,18 +255,48 @@
         {
           "key": "closed-without-change",
           "kind": "End",
-          "edges": []
+          "edges": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-repair-closed",
+              "inputSchemas": [
+                "assurance.repair-state.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.repair-closed.v1"
+            },
+            "messageVersion": 1
+          }
         },
         {
           "key": "publication-authorized",
           "kind": "End",
-          "edges": []
+          "edges": [],
+          "emit": {
+            "projection": {
+              "id": "assurance.emit-patch-authorized",
+              "inputSchemas": [
+                "assurance.repair-state.v1",
+                "bifrost.terminal-receipt.v1"
+              ],
+              "outputSchema": "assurance.patch-authorized.v1"
+            },
+            "messageVersion": 1
+          }
         }
       ]
     }
   ],
   "schedules": [],
   "requiredCapabilities": [],
-  "roleContracts": [],
+  "roleContracts": [
+    {
+      "role": "Coordinator",
+      "schemaVersion": 2,
+      "requiredCapabilities": [
+        "bifrost.terminal-emission.postgresql.v1"
+      ]
+    }
+  ],
   "imports": []
 }

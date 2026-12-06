@@ -6,21 +6,21 @@ using Strategos.Durable.Workflow;
 using Strategos.Execution;
 using Strategos.Execution.Continuation;
 using Wolverine;
+using Strategos.Services;
 
 namespace Strategos.Durable.Tests;
 
 // Private spike contracts. The transport ID identifies an attempt, EmissionId identifies the application fact.
 public sealed record ProbePatchAuthorized(Guid EmissionId, WorkflowRunIdentity Run, long Revision, string End,
-    Guid Cursor, Guid Decision, string Actor, string Grant, string Candidate);
+    Guid Cursor, Guid Decision, string Actor, string Grant, string Candidate) : IWorkflowTerminalMessage;
 public sealed record ProbeRepairClosed(Guid EmissionId, WorkflowRunIdentity Run, long Revision, string End, Guid Cursor,
-    Guid Decision, DurableApprovalOutcome Outcome, string? Actor, string Grant);
-public sealed record ProbeEmissionReceipt(Guid Id, string Schema, string PayloadDigest, string Payload);
+    Guid Decision, DurableApprovalOutcome Outcome, string? Actor, string Grant) : IWorkflowTerminalMessage;
 public sealed record ProbePublicationIntent(Guid Id, string Tenant, string Candidate);
 public sealed record ProbeCase(Guid Id, Guid AuthorizedBy);
 public sealed record ProbePublishPatch(Guid EmissionId);
 public sealed record ProbePublisherDelivery(Guid Id, Guid EmissionId);
 
-internal sealed class TerminalEmissionProbe(string activationId) : IWorkflowTerminalWriter
+internal static class TerminalEmissionProbe
 {
     internal const string SpendGate = "authorize-repair";
     internal const string SpendGrant = "assurance.repair.spend";
@@ -38,45 +38,29 @@ internal sealed class TerminalEmissionProbe(string activationId) : IWorkflowTerm
         return Convert.ToHexStringLower(SHA256.HashData(file));
     }
 
-    public async Task StageAsync(WorkflowTransactionContext context, WorkflowTerminalArrival arrival, CancellationToken ct)
+    internal const string ClosedSchema = "assurance.repair-closed.v1";
+
+    internal static WorkflowRunIdentity Run(CompletionReceipt receipt) =>
+        new(receipt.Tenant, receipt.Scope, receipt.Generation, receipt.Workflow, receipt.GraphDigest) { ActivationId = receipt.ActivationId };
+
+    internal static ProbePatchAuthorized Authorize(string candidate, CompletionReceipt receipt)
     {
-        var run = arrival.Run;
-        if (run.Run.ActivationId != activationId || arrival.Approval is not { DecisionId: { } decision } ticket ||
-            ticket.Run != run.Run || (ticket.Node, arrival.Grant) is not ((PatchGate, Grant) or (SpendGate, SpendGrant)))
+        if (candidate.Length != 64 || candidate.Any(ch => !char.IsAsciiHexDigitLower(ch)))
         {
-            throw new InvalidOperationException("The terminal projection requires its pinned activation and winning approval.");
+            throw new JsonException("The candidate must be a lowercase SHA-256 digest.");
         }
 
-        var id = EmissionId(run, arrival.End);
-        switch (arrival.End)
-        {
-            case PatchEnd when ticket is { Node: PatchGate, Outcome: DurableApprovalOutcome.Approved, Actor: { } actor }:
-                string candidate = run.State.GetString() ?? throw new JsonException("Missing approved candidate.");
-                if (candidate.Length != 64 || candidate.Any(ch => !char.IsAsciiHexDigitLower(ch)))
-                {
-                    throw new JsonException("The candidate must be a lowercase SHA-256 digest.");
-                }
-
-                await EmitAsync(context, id, PatchSchema, new ProbePatchAuthorized(id, run.Run, run.Revision, arrival.End,
-                    ticket.Id, decision, actor, Grant, candidate), ct);
-                break;
-            case ClosedEnd when ticket.Outcome is DurableApprovalOutcome.TimedOut or DurableApprovalOutcome.Rejected:
-                await EmitAsync(context, id, "assurance.repair-closed.v1", new ProbeRepairClosed(id, run.Run, run.Revision, arrival.End, ticket.Id,
-                    decision, ticket.Outcome.Value, ticket.Actor, arrival.Grant), ct);
-                break;
-            default:
-                throw new InvalidOperationException("No pinned projection matches the terminal and winning decision.");
-        }
+        var ticket = receipt.Approval!;
+        return ticket is { Node: PatchGate, Grant: Grant, Outcome: "Approved", Actor: { } actor }
+            ? new(receipt.EmissionId, Run(receipt), receipt.Revision, receipt.End, ticket.CursorId, ticket.DecisionId, actor, Grant, candidate)
+            : throw new InvalidOperationException("A winning apply decision is required.");
     }
 
-    internal static async Task EmitAsync<T>(WorkflowTransactionContext context, Guid id, string schema, T message, CancellationToken ct)
-        where T : class
+    internal static ProbeRepairClosed Close(string candidate, CompletionReceipt receipt)
     {
-        var payload = JsonSerializer.Serialize(message, JsonSerializerOptions.Web);
-        context.Documents.Insert(new ProbeEmissionReceipt(id, schema, Digest(payload), payload));
-        await context.ObserveWriteAsync("terminal-receipt", ct);
-        await context.Outbox.SendAsync(message);
-        await context.ObserveWriteAsync("terminal-envelope", ct);
+        var ticket = receipt.Approval!;
+        return new(receipt.EmissionId, Run(receipt), receipt.Revision, receipt.End, ticket.CursorId, ticket.DecisionId,
+            Enum.Parse<DurableApprovalOutcome>(ticket.Outcome), ticket.Actor, ticket.Grant);
     }
 
     // The run key includes tenant, scope (also forked rerun scopes), generation and workflow version.
@@ -107,7 +91,7 @@ internal sealed class TerminalEmissionProbe(string activationId) : IWorkflowTerm
         }
 
         var id = EmissionId(finished, PatchEnd);
-        var receipt = await context.Documents.LoadAsync<ProbeEmissionReceipt>(id, token);
+        var receipt = await context.Documents.LoadAsync<WorkflowEmissionReceipt>(id, token);
         if (receipt is null || receipt.Schema != PatchSchema || receipt.PayloadDigest != Digest(receipt.Payload))
         {
             throw new InvalidDataException("Missing or inconsistent committed emission receipt.");

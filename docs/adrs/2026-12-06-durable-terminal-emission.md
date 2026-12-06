@@ -1,6 +1,6 @@
 # Emit one application message when a durable workflow reaches a named End
 
-**Decision for #358.** Use the coordinator's existing PostgreSQL transaction to commit the winning transition, an immutable Marten emission receipt and one typed Wolverine envelope. Accept the mechanism for PostgreSQL. Reserve public authoring and registration until the versioned compiler, activation and recovery tooling can enforce this contract. This PR ships an internal terminal-arrival seam and a reproducible probe. Applications continue to use graph format 1. [Spike](https://github.com/lvlup-sw/bifrost/issues/358) · [Runnable property syntax on #359](https://github.com/lvlup-sw/bifrost/pull/359)
+**Decision for #358.** The PostgreSQL coordinator commits a winning transition, an immutable Marten receipt and one typed Wolverine envelope in the same transaction. Public emitting ends use graph format 2. Plain workflows continue to compile to format 1. [Spike](https://github.com/lvlup-sw/bifrost/issues/358) · [Runnable sample](../../samples/Bifrost.PrAssurance/README.md)
 
 ## What reaches End
 
@@ -16,32 +16,28 @@ Keep the terminal key when the cursor consumes an explicit End node. Carry the a
 
 A worker completion can commit successfully before the coordinator sees it. No application message is due until the coordinator actually advances to the named End. A superseded resume or parked review produces none. For a nested repair with authority over a parent PR, the case service must also check the root PR generation.
 
-## Proposed authoring and wire contract
+## Authoring and wire contract
 
-Both C# declaration forms lower to the same optional `emit` descriptor on an End. In the property syntax the author supplies a pure method group. Its inputs are the final typed state and the completion receipt. The output type selects the registered application message schema and version. The fluent form supplies the same binding on its named End. The following is proposed C#.
+Both C# forms lower to an optional `emit` descriptor on a named End. The binding projects the final state and the committed occurrence into a typed message. Its declared schema and message version select the coordinator's registered codec.
 
 ```csharp
 [Node("publication-authorized")]
-public End<RepairState, PatchAuthorized> Authorized { get; } = new()
+public End<RepairState, PatchAuthorized> Authorized { get; } = new(AssuranceCaseHandler.Authorized, 1)
 {
     Emit = AuthorizePatch,
 };
-
-[Binding("assurance.emit-patch-authorized")]
-internal static PatchAuthorized AuthorizePatch(RepairState state, CompletionReceipt receipt) =>
-    new(receipt.EmissionId, state.Snapshot, state.Candidate!.Artifact, receipt.Approval);
 ```
 
-The complete wire example uses the actual review graph, repair graph, worker jobs and two approval gates from #359. The three added terminal descriptors project `ReviewAssessed`, `PatchAuthorized` and `RepairClosed`. For a patch, include the exact artifact digest and the reviewed tenant, repository, generation, base and head. A spend rejection and a patch rejection both close the repair. The causal receipt identifies which decision won. [Full proposed JSON](../architecture/examples/pr-assurance-terminal-v2.json)
+The complete wire example uses the actual review graph, repair graph, worker jobs and two approval gates from #359. The three added terminal descriptors project `ReviewAssessed`, `PatchAuthorized` and `RepairClosed`. For a patch, include the exact artifact digest and the reviewed tenant, repository, generation, base and head. A spend rejection and a patch rejection both close the repair. The causal receipt identifies which decision won. [Portable JSON](../architecture/examples/pr-assurance-terminal-v2.json)
 
 | Version | Contract and reader |
 | --- | --- |
 | Graph format 1 | Both old and upgraded readers must preserve its canonical bytes, digest, normalization and role artifacts. Plain Ends carry no descriptor |
-| Proposed graph format 2 | Used when a definition emits. An old importer rejects it. The coordinator's role schema 2 includes the projection signatures, codecs and the `bifrost.terminal-emission.postgresql.v1` capability |
+| Graph format 2 | Used when a definition emits. An old importer rejects it. The coordinator's role schema 2 includes the projection signatures, codecs and the `bifrost.terminal-emission.postgresql.v1` capability |
 | Dispatcher and worker artifact formats | Retain their v1 representation and role schema. Bind each to the new graph digest. Keep terminal bindings, routes and credentials out of both |
 | Workflow and message versions | The application versions these independently. The runnable probe executes workflow version 7 and sends message version 1. A graph format change does not renumber either |
 
-The authoring compiler, JSON importer and source generator must select supported graph and role versions independently. The deploy-time reader must validate the declared role format, normalization, graph digest and capabilities. A version-2 coordinator must still open a retained version-1 manifest. Keep the existing normalization rules for both unless a separate normalization change is explicitly selected. The wire test removes only the proposed additions and reproduces #359's canonical graph digest. It also checks that the current reader rejects format 2. The public version-2 reader and both authoring paths are release work.
+The compiler and source generator select graph and role versions independently. The format-1 compatibility test pins the graph digest and six hashes of the coordinator, dispatcher and worker manifests and requirements produced by the pre-change compiler. The public crash tests use workflow version 7 and message version 1. [Wire tests](../../tests/Bifrost.Durable.Tests/TerminalWireExampleTests.cs)
 
 ## Transaction, identity and replay
 
@@ -89,10 +85,10 @@ dotnet run -c Release --project tests/Bifrost.Durable.Tests -- \
 
 ## Rollout, retention and rollback
 
-1. The Bifrost schema owner must provision the receipt mapping, unique key and supported schema contract through the migration host. The case-service owner must provision its case, publication intent and effect journal. Keep runtime listeners on schema preflight. This spike uses disposable test mappings and requires no production migration.
+1. The Bifrost schema owner must provision the receipt mapping, unique key and supported schema contract through the migration host. The case-service owner must provision its case, publication intent and effect journal. Keep runtime listeners on schema preflight. Run the migration host before enabling a format-2 coordinator. The sample provisions its case updates and patch intents with `--migrate`.
 2. Ship and test dual graph readers, coordinator role/requirements readers and generator build settings before enabling a writer. Require graph 2, coordinator role schema 2 and the PostgreSQL capability for emitting workflows. Verify the original v1 corpus and cross-authoring parity in that release. Local execution and other stores must reject the capability until their own conformance suites pass.
 3. Deploy the consumer and trusted publisher first. Register and validate each pinned projection, codec and exactly one durable route before admitting work. Keep executable artifacts for all in-flight graphs and retained messages. Enable emitting definitions on a new version or deployment with its own digest. Continue old runs on their original activation.
 4. Retain terminal evidence, envelopes awaiting delivery, approval records, private artifacts, case intents and publisher effect keys through the longest operator replay, external reconciliation and recoverable backup horizon. Expiring a Wolverine inbox record does not expire the application effect key. Coordinate pruning with the recovery catalog and retain deduplication tombstones for every restore point that can replay an effect.
 5. To roll back, stop new v2 starts, drain or quarantine v2 runs and outboxes, and settle pending external effects. Reconcile the consumer ledger and independent effect journal after a rewind. Restart old readers only after proving they cannot encounter a v2 activation, manifest or pending message. Retain the additive receipt data and dual-reader recovery image for existing backups.
 
-The spike establishes the PostgreSQL commit and delivery decision. The public rollout still requires the shared compiler/importer/generator implementation, production activation and identity validation, archive inventory and migration, and a conditional patch publisher qualified against its destination.
+Recovery inventory verifies the retained message bytes, occurrence identity and pinned codec. The application reference enumerator must cover terminal schemas and retain any private artifacts they reference. The runnable sample ends at a durable patch publication intent. Applying a patch at GitHub remains the responsibility of a separately qualified publisher.

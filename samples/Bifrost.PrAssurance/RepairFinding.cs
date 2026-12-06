@@ -49,10 +49,29 @@ internal sealed class RepairFinding : Routes.WorkflowDefinition<RepairState>
     };
 
     [Node("publication-authorized")]
-    public End<RepairState> Authorized { get; } = new();
+    public End<RepairState, PatchAuthorized> Authorized { get; } = new(AssuranceCaseHandler.Authorized, 1)
+    {
+        Emit = AuthorizePatch,
+    };
 
     [Node("closed-without-change")]
-    public End<RepairState> Closed { get; } = new();
+    public End<RepairState, RepairClosed> Closed { get; } = new(AssuranceCaseHandler.Closed, 1)
+    {
+        Emit = Close,
+    };
+
+    [Binding("assurance.emit-patch-authorized")]
+    internal static PatchAuthorized AuthorizePatch(RepairState state, CompletionReceipt receipt) =>
+        receipt.Approval is { Node: "approve-patch", Grant: ApplyGrant, Outcome: "Approved", Actor: not null } decision &&
+        state.Candidate is { } patch
+            ? new(receipt.EmissionId, state.Snapshot, patch.Artifact, decision)
+            : throw new InvalidOperationException("Patch authorization requires the approved candidate and apply decision.");
+
+    [Binding("assurance.emit-repair-closed")]
+    internal static RepairClosed Close(RepairState state, CompletionReceipt receipt) =>
+        receipt.Approval is { Outcome: "Rejected" or "TimedOut" } decision
+            ? new(receipt.EmissionId, state.Snapshot, decision)
+            : throw new InvalidOperationException("Closing a repair requires a rejection or timeout.");
 
     [Binding("repair.request")]
     internal static RepairRequest BuildRequest(RepairState state) => new(state.Snapshot, state.Summary);

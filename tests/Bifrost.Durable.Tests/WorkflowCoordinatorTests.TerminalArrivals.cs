@@ -12,9 +12,7 @@ using Wolverine.Postgresql;
 
 namespace Strategos.Durable.Tests;
 
-public sealed record ProbeReviewAssessed(Guid EmissionId, WorkflowRunIdentity Run, OutcomeNotification Outcome, int Result);
-
-public sealed record ProbeArrival(Guid Id, string End, OutcomeNotification? Dispatch, Guid? ChildCall);
+public sealed record ProbeReviewAssessed(Guid EmissionId, WorkflowRunIdentity Run, OutcomeNotification? Outcome, int Result) : IWorkflowTerminalMessage;
 
 public sealed partial class WorkflowCoordinatorTests
 {
@@ -24,27 +22,24 @@ public sealed partial class WorkflowCoordinatorTests
         var service = Service.Create("terminal-arrivals");
         var number = new Schema<int>(Schema);
         var job = service.Job("execute", 1, number, number).In(service.Pool("logical")).Handler("durable.execute");
-        var child = service.Workflow("child", 1, number).End("child-end");
+        var child = service.Workflow("child", 1, number).End("child-end", "probe.assess", new Schema<ProbeReviewAssessed>("probe.assessed"), 1, Assess);
         service.Workflow("parent", 1, number).Subworkflow("call", child, "durable.child.input", ChildInput,
-            "durable.child.completion", ChildCompletion, "parent-end").End("parent-end");
+            "durable.child.completion", ChildCompletion, "parent-end").End("parent-end", "probe.assess", new Schema<ProbeReviewAssessed>("probe.assessed"), 1, Assess);
         service.Workflow("joined", 1, number).Fork("split", "left", "right")
             .Step("left", "durable.fork.z", ForkZ, "join")
             .Dispatch("right", job, d => d.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
                 .OnSuccess("durable.reduce", Reduce, "join"))
-            .JoinAll("join", "joined-end", "durable.merge", Merge, "left", "right").End("joined-end");
+            .JoinAll("join", "joined-end", "durable.merge", Merge, "left", "right").End("joined-end", "probe.assess", new Schema<ProbeReviewAssessed>("probe.assessed"), 1, Assess);
         service.Workflow("review", 1, number).Dispatch("check", job,
             d => d.Request("durable.request", Project).Deadline("durable.deadline", Deadline)
-                .OnSuccess("durable.reduce", Reduce, "assessed")).End("assessed");
+                .OnSuccess("durable.reduce", Reduce, "assessed")).End("assessed", "probe.assess", new Schema<ProbeReviewAssessed>("probe.assessed"), 1, Assess);
         var compiled = ServiceCompiler.Compile(service.Build());
         await using var fixture = await Fixture.StartAsync(service: compiled.Service ?? throw new InvalidOperationException(
             string.Join(Environment.NewLine, compiled.Diagnostics)), configureHost: options =>
             {
-                RegisterTerminalWriter(options, _ => new TraceWriter());
+                UseTerminalJson(options);
+                AddTerminalCodec<ProbeReviewAssessed>(options, "probe.assessed");
                 options.PublishMessage<ProbeReviewAssessed>().ToPostgresqlQueue("review_case").UseDurableOutbox();
-            }, configureDocuments: store =>
-            {
-                store.Schema.For<ProbeArrival>();
-                store.Schema.For<ProbeEmissionReceipt>();
             });
         var inputs = Inputs(DateTimeOffset.UtcNow.AddHours(1));
         var direct = fixture.NewRun() with { Workflow = new("child", 1) };
@@ -57,12 +52,12 @@ public sealed partial class WorkflowCoordinatorTests
         var waiting = (await fixture.ReadRunAsync(parent))!;
         using var query = fixture.Documents.QuerySession();
         var call = (await query.LoadAsync<WorkflowChildCallDocument>(waiting.CursorId!.Value))!;
-        await Assert.That((await TraceAsync(call.Child))!.ChildCall).IsEqualTo(call.Id);
+        await Assert.That((await TraceAsync(call.Child))!.ChildCallId).IsEqualTo(call.Id);
         await Assert.That(await query.LoadAsync<WorkflowChildTerminalDocument>(call.Id)).IsNotNull();
         await Assert.That(await TraceAsync(parent)).IsNull();
         await fixture.Coordinator.ResumeChildAsync(new(waiting.Run, call.Id));
         await Assert.That((await TraceAsync(parent))!.End).IsEqualTo("parent-end");
-        await Assert.That((await TraceAsync(parent))!.ChildCall).IsEqualTo(call.Id);
+        await Assert.That((await TraceAsync(parent))!.ChildCallId).IsEqualTo(call.Id);
 
         foreach (var (name, kind, end) in new[]
         {
@@ -87,21 +82,23 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(arrival?.End).IsEqualTo(end);
             if (end is not null)
             {
-                await Assert.That(arrival!.Dispatch).IsEqualTo(notice);
+                await Assert.That((arrival!.InvocationId, arrival.WorkId, arrival.OutcomeRevision))
+                    .IsEqualTo(((Guid?)notice.Address.InvocationId, (Guid?)notice.WorkId, (long?)notice.Revision));
             }
         }
 
-        var assessment = await query.Query<ProbeEmissionReceipt>().SingleAsync();
+        var assessment = await query.Query<WorkflowEmissionReceipt>().SingleAsync(item => item.Completion.End == "assessed");
         var review = JsonSerializer.Deserialize<ProbeReviewAssessed>(assessment.Payload, JsonSerializerOptions.Web)!;
         await Assert.That(assessment.Id).IsEqualTo(review.EmissionId);
         await Assert.That(assessment.PayloadDigest).IsEqualTo(Digest(assessment.Payload));
         await Assert.That(review.Result).IsEqualTo(3);
-        await Assert.That(review.Outcome).IsEqualTo((await TraceAsync(review.Run))!.Dispatch);
+        await Assert.That(review.Outcome!.WorkId).IsEqualTo((await TraceAsync(review.Run))!.WorkId!.Value);
 
-        async Task<ProbeArrival?> TraceAsync(WorkflowRunIdentity run)
+        async Task<CompletionReceipt?> TraceAsync(WorkflowRunIdentity run)
         {
             using var session = fixture.Documents.QuerySession();
-            return await session.LoadAsync<ProbeArrival>(WorkflowRunDocument.Key(run));
+            var key = WorkflowRunDocument.Key(run);
+            return (await session.Query<WorkflowEmissionReceipt>().SingleOrDefaultAsync(item => item.Completion.RunId == key))?.Completion;
         }
     }
 
@@ -129,9 +126,9 @@ public sealed partial class WorkflowCoordinatorTests
             await Task.WhenAll(approve, fixture.Coordinator.StartAsync(race with { Generation = 2 }, candidate, inputs));
             using var session = fixture.Documents.QuerySession();
             var id = TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.PatchEnd);
-            var receipt = await session.LoadAsync<ProbeEmissionReceipt>(id);
+            var receipt = await session.LoadAsync<WorkflowEmissionReceipt>(id);
             await Assert.That(receipt is not null).IsEqualTo((await approve).Receipt?.Outcome == DurableApprovalOutcome.Approved);
-            expectedDeliveries = await session.Query<ProbeEmissionReceipt>().CountAsync();
+            expectedDeliveries = await session.Query<WorkflowEmissionReceipt>().CountAsync();
         }
 
         await using var consumer = await StartEmissionFixtureAsync(schema, consume: true);
@@ -177,7 +174,7 @@ public sealed partial class WorkflowCoordinatorTests
             await Assert.That(winner.Outcome).IsEqualTo(timeout ? DurableApprovalOutcome.TimedOut : DurableApprovalOutcome.Rejected);
             var id = TerminalEmissionProbe.EmissionId(open with { Revision = 2 }, TerminalEmissionProbe.ClosedEnd);
             using var query = fixture.Documents.QuerySession();
-            var receipt = (await query.LoadAsync<ProbeEmissionReceipt>(id))!;
+            var receipt = (await query.LoadAsync<WorkflowEmissionReceipt>(id))!;
             var closed = JsonSerializer.Deserialize<ProbeRepairClosed>(receipt.Payload, JsonSerializerOptions.Web)!;
             await Assert.That(closed.Decision).IsEqualTo(winner.DecisionId!.Value);
             await Assert.That(closed.End).IsEqualTo(TerminalEmissionProbe.ClosedEnd);
@@ -202,7 +199,7 @@ public sealed partial class WorkflowCoordinatorTests
             if (!spend)
             {
                 var id = TerminalEmissionProbe.EmissionId(afterSpend, TerminalEmissionProbe.ClosedEnd);
-                var receipt = (await documents.LoadAsync<ProbeEmissionReceipt>(id))!;
+                var receipt = (await documents.LoadAsync<WorkflowEmissionReceipt>(id))!;
                 var closed = JsonSerializer.Deserialize<ProbeRepairClosed>(receipt.Payload, JsonSerializerOptions.Web)!;
                 await Assert.That(closed.Grant).IsEqualTo(TerminalEmissionProbe.SpendGrant);
                 await Assert.That(closed.Decision).IsEqualTo(first.Id);
@@ -210,7 +207,7 @@ public sealed partial class WorkflowCoordinatorTests
             }
 
             await Assert.That(afterSpend.NextNode).IsEqualTo(TerminalEmissionProbe.PatchGate);
-            await Assert.That(await documents.LoadAsync<ProbeEmissionReceipt>(TerminalEmissionProbe.EmissionId(afterSpend,
+            await Assert.That(await documents.LoadAsync<WorkflowEmissionReceipt>(TerminalEmissionProbe.EmissionId(afterSpend,
                 TerminalEmissionProbe.PatchEnd))).IsNull();
             await Assert.ThrowsAsync<UnauthorizedAccessException>(() => fixture.Coordinator.DecideApprovalAsync(open.Run,
                 afterSpend.CursorId!.Value, first with { Id = Guid.NewGuid() }));
@@ -231,7 +228,7 @@ public sealed partial class WorkflowCoordinatorTests
     {
         await Assert.ThrowsAsync<InvalidOperationException>(() => StartEmissionFixtureAsync("e" + Guid.NewGuid().ToString("N"), projection: false));
         var missing = await Assert.ThrowsAsync<InvalidOperationException>(() => StartEmissionFixtureAsync("e" + Guid.NewGuid().ToString("N"), route: false));
-        await Assert.That(missing!.Message).Contains("Missing durable PostgreSQL route");
+        await Assert.That(missing!.Message).Contains("requires exactly one durable PostgreSQL route");
         await using var fixture = await StartEmissionFixtureAsync("e" + Guid.NewGuid().ToString("N"));
         var run = fixture.NewRun() with { Workflow = new("repair-finding", 7) };
         await fixture.Coordinator.StartAsync(run, JsonSerializer.SerializeToElement("invalid artifact digest"), Inputs(DateTimeOffset.UtcNow));
@@ -241,25 +238,14 @@ public sealed partial class WorkflowCoordinatorTests
         await Assert.That((await ReadApprovalAsync(fixture, open.CursorId!.Value))!.Outcome).IsNull();
         await Assert.That((await fixture.ReadRunAsync(run))!.Revision).IsEqualTo(1L);
         using var query = fixture.Documents.QuerySession();
-        await Assert.That(await query.Query<ProbeEmissionReceipt>().CountAsync()).IsEqualTo(0);
+        await Assert.That(await query.Query<WorkflowEmissionReceipt>().CountAsync()).IsEqualTo(0);
     }
 
-    private static void RegisterTerminalWriter(WolverineOptions options, Func<IServiceProvider, IWorkflowTerminalWriter> writer) =>
-        options.Services.AddScoped(sp => new DurableCoordinator(sp.GetRequiredService<WorkflowTransactions>(),
-            sp.GetRequiredService<PostgresAllocator>(), sp.GetRequiredService<WorkflowActivationCatalog>(),
-            sp.GetRequiredService<DurableDispatchRoutes>()) { TerminalWriter = writer(sp) });
-
-    private sealed class TraceWriter : IWorkflowTerminalWriter
+    private static ProbeReviewAssessed Assess(int state, CompletionReceipt receipt)
     {
-        public async Task StageAsync(WorkflowTransactionContext context, WorkflowTerminalArrival arrival, CancellationToken ct)
-        {
-            context.Documents.Insert(new ProbeArrival(arrival.Run.Id, arrival.End, arrival.Dispatch, arrival.ChildCall));
-            if (arrival is { End: "assessed", Dispatch: { } outcome })
-            {
-                var id = TerminalEmissionProbe.EmissionId(arrival.Run, arrival.End);
-                await TerminalEmissionProbe.EmitAsync(context, id, "assurance.review-assessed.v1",
-                    new ProbeReviewAssessed(id, arrival.Run.Run, outcome, arrival.Run.State.GetInt32()), ct);
-            }
-        }
+        var run = TerminalEmissionProbe.Run(receipt);
+        var outcome = receipt.InvocationId is { } invocation && receipt.WorkId is { } work && receipt.OutcomeRevision is { } revision
+            ? new OutcomeNotification(new(run.Tenant, run.Scope, run.Generation, invocation), work, revision) : null;
+        return new(receipt.EmissionId, run, outcome, state);
     }
 }

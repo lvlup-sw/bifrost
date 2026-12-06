@@ -7,6 +7,7 @@ namespace Strategos.PrAssurance;
 // Trusted operator entry points. Both workflows share the PR's generation fence.
 internal sealed class AssuranceRepair(AssuranceHost host)
 {
+    // Intake replay keeps the original deadline, including time for the 24-hour spend gate.
     internal async Task<WorkflowStartReceipt> StartAsync(ReviewSnapshot snapshot, AssuranceAuthority authority, string actor, CancellationToken ct)
     {
         RequireScope(snapshot, authority, AssuranceIngress.Grant);
@@ -18,7 +19,6 @@ internal sealed class AssuranceRepair(AssuranceHost host)
             throw new InvalidOperationException("Repair requires a current, completed review with the summary-tabs finding.");
         }
 
-        // Stable on intake replay and long enough for the 24-hour spend gate.
         var state = new RepairState(snapshot, review.Summary, received.AddDays(2));
         await using var scope = host.Services.CreateAsyncScope();
         var producer = scope.ServiceProvider.GetRequiredService<AssuranceProducer>();

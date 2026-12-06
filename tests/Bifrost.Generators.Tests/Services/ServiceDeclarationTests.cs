@@ -136,6 +136,11 @@ public sealed partial class ServiceDeclarationTests
 
     private static GeneratorDriverRunResult RunWithSources(string role, (string Path, string Source)[] sources, params AdditionalText[] additionalFiles)
     {
+        return RunWithOptions(new RoleOptions(role), sources, additionalFiles);
+    }
+
+    private static GeneratorDriverRunResult RunWithOptions(RoleOptions options, (string Path, string Source)[] sources, params AdditionalText[] additionalFiles)
+    {
         var parse = CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview);
         var files = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
             .Append(typeof(Service).Assembly.Location)
@@ -149,7 +154,7 @@ public sealed partial class ServiceDeclarationTests
             [new WorkflowIncrementalGenerator().AsSourceGenerator()],
             additionalFiles,
             parse,
-            new RoleOptions(role));
+            options);
         var result = driver.RunGeneratorsAndUpdateCompilation(compilation, out var output, out var diagnostics)
             .GetRunResult();
         if (diagnostics.IsEmpty)
@@ -171,18 +176,24 @@ public sealed partial class ServiceDeclarationTests
         public override SourceText GetText(CancellationToken cancellationToken = default) => SourceText.From(content, Encoding.UTF8);
     }
 
-    private sealed class RoleOptions(string role) : AnalyzerConfigOptionsProvider
+    private sealed class RoleOptions(string role, string? schema = null) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role);
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(role, schema);
 
         public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(null);
 
         public override AnalyzerConfigOptions GetOptions(AdditionalText textFile) => new Options(null);
 
-        private sealed class Options(string? selectedRole) : AnalyzerConfigOptions
+        private sealed class Options(string? selectedRole, string? schema = null) : AnalyzerConfigOptions
         {
             public override bool TryGetValue(string key, out string value)
             {
+                if (key == "build_property.StrategosServiceSchemaVersion" && schema is not null)
+                {
+                    value = schema;
+                    return true;
+                }
+
                 var match = selectedRole is not null && key == "build_property.StrategosServiceRole";
                 value = match ? selectedRole! : string.Empty;
                 return match;

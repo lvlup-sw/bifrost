@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <StrategosServiceRole>Coordinator</StrategosServiceRole>
-    <StrategosServiceSchemaVersion>1</StrategosServiceSchemaVersion>
+    <StrategosServiceSchemaVersion>2</StrategosServiceSchemaVersion>
   </PropertyGroup>
   <ItemGroup>
     <CompilerVisibleProperty Include="StrategosServiceRole" />

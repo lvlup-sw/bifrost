@@ -6,7 +6,7 @@ The PR Assurance sample accepts trusted pull request generations, dispatches a t
 
 The [review](ReviewGeneration.cs) and [repair](RepairFinding.cs) workflows share the same PR generation fence. The sample supports one repair finding per generation: tabs in the reviewed summary. Spend approval releases the scoped worker registered as `jobs.For(AssuranceDefinition.Jobs.PreparePatchV1).Use<PreparePatchWorker>()`. It writes a private candidate with the reviewed head, the original summary digest, and a proposed summary with spaces. The dispatcher verifies the artifact and the coordinator attaches it to the repair state before opening patch approval. Both approval gates expire after 24 hours.
 
-Patch approval reaches the plain `publication-authorized` end. Rejection or expiry at either gate reaches `closed-without-change`. The existing advisory publisher writes review checks. Patch publication and terminal messages are deferred to [spike #358](https://github.com/lvlup-sw/bifrost/issues/358).
+Review completion emits `ReviewAssessed` with the verified evidence. Patch approval emits `PatchAuthorized` with the approved artifact and its winning apply decision. Rejection or expiry at either gate emits `RepairClosed`. All three travel through the durable PostgreSQL queue to the Wolverine case handler. It records a Marten case update per emission ID. Only an approved patch creates a publication intent. The existing advisory publisher owns the GitHub check. [Messages and case handler](AssuranceTerminalMessages.cs)
 
 ## Verify locally
 
@@ -20,17 +20,17 @@ dotnet samples/Bifrost.PrAssurance/bin/Release/net10.0/Strategos.PrAssurance.dll
 
 The definition check compares the combined property and fluent declarations with the portable JSON and generated coordinator manifest. It also checks the original review-only graph against its saved definition. The fixture covers intake replay, isolated launch response loss, new generations under saturation, admission and publication pauses, stale head and base, and one neutral advisory check after a lost publication response.
 
-The repair verification prints the worker launch count and patch decision for each case.
+The verification waits for the case handler to commit, then checks the delivered message, original receipt, winning decision and publication intent.
 
 | Spend decision | Patch decision | Observed result |
 | --- | --- | --- |
-| Approve | Approve | One worker launch. The approved candidate stays in private evidence. |
-| Reject | — | Zero worker launches. The workflow closes before creating a candidate. |
-| Approve | Reject | One worker launch. The workflow closes with the rejected candidate retained. |
+| Approve | Approve | One worker launch. `PatchAuthorized` records one intent for the approved candidate. |
+| Reject | — | Zero worker launches. `RepairClosed` identifies the spend decision. |
+| Approve | Reject | One worker launch. `RepairClosed` identifies the apply decision. |
 
 The verification also retries each decision with the same ID, tries each gate with the other gate’s grant, and supersedes a review while its spend gate is open.
 
-The terminal emission spike exercises a winning approval, a durable case handler and a publisher command across process crashes. Its decision record includes the proposed review and repair graphs and the commands to reproduce the proof. [Durable terminal emission](../../docs/adrs/2026-12-06-durable-terminal-emission.md)
+The public terminal regression suite exercises a winning approval, a durable case handler and a publisher command across process crashes. Its decision record includes the versioned review and repair graphs and the commands to reproduce the proof. [Durable terminal emission](../../docs/adrs/2026-12-06-durable-terminal-emission.md)
 
 ## Run the roles
 

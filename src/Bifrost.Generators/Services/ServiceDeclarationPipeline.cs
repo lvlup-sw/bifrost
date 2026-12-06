@@ -49,7 +49,7 @@ internal static partial class ServiceDeclarationPipeline
         }
 
         if (options.GlobalOptions.TryGetValue("build_property.StrategosServiceSchemaVersion", out var schema) &&
-            !string.IsNullOrWhiteSpace(schema) && schema != ServiceCompiler.FormatVersion.ToString(CultureInfo.InvariantCulture))
+            !string.IsNullOrWhiteSpace(schema) && schema is not ("1" or "2"))
         {
             Report(output, Location.None, new("BF102", "role", "Unsupported StrategosServiceSchemaVersion."));
             return;
@@ -100,15 +100,10 @@ internal static partial class ServiceDeclarationPipeline
                 service = result.Service;
             }
 
-            if (service is not null)
+            if (service is not null && EmitCompiled(output, emitted, service, role, schema, location) &&
+                compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
             {
-                if (!emitted.ContainsKey(service.Graph.ServiceKey) &&
-                    compilation.GetTypeByMetadataName("Bifrost.Contracts.JobHandle`2") is not null)
-                {
-                    EmitTypedHandles(output, catalog, service, handleTypes);
-                }
-
-                EmitCompiled(output, emitted, service, role, location);
+                EmitTypedHandles(output, catalog, service, handleTypes);
             }
         }
 
@@ -136,7 +131,7 @@ internal static partial class ServiceDeclarationPipeline
 
             if (result.Service is { } service)
             {
-                EmitCompiled(output, emitted, service, role, location);
+                EmitCompiled(output, emitted, service, role, schema, location);
             }
         }
 
@@ -178,23 +173,32 @@ internal static partial class ServiceDeclarationPipeline
     private static bool IsRootService(AdditionalText text) =>
         text.Path.EndsWith(".service.json", StringComparison.OrdinalIgnoreCase);
 
-    private static void EmitCompiled(
+    private static bool EmitCompiled(
         SourceProductionContext output,
         SortedDictionary<string, string> emitted,
         CompiledService service,
         ServiceRole? role,
+        string? schema,
         Location location)
     {
+        int required = role == ServiceRole.Coordinator ? service.Coordinator.Header.RoleSchemaVersion : 1;
+        if (role.HasValue && !string.IsNullOrWhiteSpace(schema) && schema != required.ToString(CultureInfo.InvariantCulture))
+        {
+            Report(output, location, new("BF102", "role", $"This role requires StrategosServiceSchemaVersion {required}."));
+            return false;
+        }
+
         var serviceKey = service.Graph.ServiceKey;
         if (emitted.ContainsKey(serviceKey))
         {
             Report(output, location, new("BF101", serviceKey, "Declare the service key only once in this assembly."));
-            return;
+            return false;
         }
 
         var identifier = PortablePlatform.Sha256Hex(Encoding.UTF8.GetBytes(serviceKey));
         emitted.Add(serviceKey, identifier);
         GeneratedCodeStamper.AddStampedSource(output, $"StrategosService_{identifier}.g.cs", Emit(identifier, service, role));
+        return true;
     }
 
     private static Location FileLocation(string path, SourceText? text, DeclarationSourceLocation? source)

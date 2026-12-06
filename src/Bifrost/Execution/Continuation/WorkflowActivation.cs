@@ -52,7 +52,7 @@ public sealed class WorkflowActivation
         ArgumentNullException.ThrowIfNull(manifest);
         ArgumentNullException.ThrowIfNull(coordinator);
         ArgumentNullException.ThrowIfNull(bindings);
-        if (RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, ServiceCompiler.FormatVersion,
+        if (!RoleArtifacts.SupportsCoordinator(coordinator) || RoleArtifacts.CheckCompatibility(coordinator.Header, ServiceRole.Coordinator, coordinator.Header.RoleSchemaVersion,
                 manifest.GraphDigest) is not null ||
             coordinator.Header.ServiceKey != manifest.Service || bindings.ArtifactDigest != manifest.CoordinatorArtifact ||
             !Matches(manifest.CoordinatorBindings, bindings.Bindings) || !Matches(manifest.CoordinatorReaders, bindings.Readers))
@@ -116,6 +116,9 @@ public sealed class WorkflowActivationCatalog
 
         entries = registrations.ToFrozenDictionary(entry => entry.Manifest.Identity, StringComparer.Ordinal);
     }
+
+    /// <summary>All executable activations available for new or retained runs.</summary>
+    public IEnumerable<WorkflowActivation> Activations => entries.Values;
 
     /// <summary>The activation selected for new requests.</summary>
     public WorkflowActivation Current { get; }

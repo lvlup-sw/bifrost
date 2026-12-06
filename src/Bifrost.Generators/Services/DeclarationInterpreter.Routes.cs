@@ -127,7 +127,7 @@ internal sealed partial class DeclarationInterpreter
         var nodes = new Dictionary<ISymbol, RouteNode>(SymbolEqualityComparer.Default);
         foreach (var property in type.GetMembers().OfType<IPropertySymbol>())
         {
-            if (!this.HasType(property.Type, "Approval") && !this.HasType(property.Type, "Dispatch`3") && !this.HasType(property.Type, "End`1"))
+            if (!this.HasType(property.Type, "Approval") && !this.HasType(property.Type, "Dispatch`3") && !this.HasType(property.Type, "End`1") && !this.HasType(property.Type, "End`2"))
             {
                 if (property.GetAttributes().Any(a => a.AttributeClass is { } attribute && this.IsType(attribute, Routes + "NodeAttribute")))
                 {
@@ -152,7 +152,7 @@ internal sealed partial class DeclarationInterpreter
                 throw Unsupported(call, "Use only the workflow route methods.");
             }
 
-            if (call.Arguments.Length != 1 || call.Arguments[0].Value is not IPropertyReferenceOperation { Instance: IInstanceReferenceOperation } reference ||
+            if (call.Arguments.Length != 1 || Unwrap(call.Arguments[0].Value) is not IPropertyReferenceOperation { Instance: IInstanceReferenceOperation } reference ||
                 !nodes.TryGetValue(reference.Property, out var node))
             {
                 throw Unsupported(call, "Reference a named node property on this workflow instance.");
@@ -174,7 +174,7 @@ internal sealed partial class DeclarationInterpreter
                 previous.Next = node.Key;
             }
 
-            if (node.Used && !this.HasType(node.Property.Type, "End`1"))
+            if (node.Used && !this.HasType(node.Property.Type, "End`1") && !this.HasType(node.Property.Type, "End`2"))
             {
                 throw Unsupported(call, "A node can occur only once on the success route.");
             }
@@ -211,6 +211,11 @@ internal sealed partial class DeclarationInterpreter
         else if (this.HasType(node.Property.Type, "End`1"))
         {
             flow.End(node.Key);
+        }
+        else if (this.HasType(node.Property.Type, "End`2"))
+        {
+            flow.End(node.Key, this.RouteBinding(settings["Emit"]), new Schema<object>(this.ConstructorArg<string>(node.Creation, 0)),
+                this.ConstructorArg<int>(node.Creation, 1), UnusedTerminal);
         }
         else
         {

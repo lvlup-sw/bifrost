@@ -94,7 +94,18 @@ public sealed class Approval
 }
 
 /// <summary>Identifies a terminal node.</summary>
-public sealed class End<TState>;
+public class End<TState>;
+
+/// <summary>Ends a route with a named application message projected from its final state and receipt.</summary>
+public sealed class End<TState, TMessage>(string messageSchema, int messageVersion) : End<TState>
+{
+    /// <summary>Gets the portable output schema.</summary>
+    public string MessageSchema { get; } = messageSchema;
+    /// <summary>Gets the outgoing application contract version.</summary>
+    public int MessageVersion { get; } = messageVersion;
+    /// <summary>Gets the named static terminal projection.</summary>
+    public required Func<TState, CompletionReceipt, TMessage> Emit { get; init; }
+}
 
 /// <summary>Describes a typed job invocation.</summary>
 public sealed class Dispatch<TState, TRequest, TResult>

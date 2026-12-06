@@ -671,7 +671,7 @@ public sealed partial class WorkflowCoordinatorTests
             Action<IServiceCollection>? configureProducer = null, string? providerSchema = null,
             Func<int, Bifrost.Core.DispatchExternalWorkOptions?>? externalWork = null,
             Action<WolverineOptions>? configureHost = null, Action<StoreOptions>? configureDocuments = null, string? connectionString = null,
-            string? coordinatorArtifact = null, Action<IServiceProvider>? preflight = null)
+            string? coordinatorArtifact = null, WorkflowActivation? retained = null)
         {
             string connection = connectionString ?? Environment.GetEnvironmentVariable(ConnectionVariable)!;
             string schema = providerSchema ?? ("p" + Guid.NewGuid().ToString("N"));
@@ -684,7 +684,7 @@ public sealed partial class WorkflowCoordinatorTests
                 bindings.Bindings, bindings.Readers,
                 [new ActivatedJobExecutable(worker.Key, worker.Handler.Id, Digest("worker"), Digest("handler"), Digest("input"), Digest(Schema))],
                 workerInference ?? JsonSerializer.SerializeToElement(new { }));
-            var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings));
+            var catalog = new WorkflowActivationCatalog(new WorkflowActivation(activation, compiled.Coordinator, bindings), retained is null ? [] : [retained]);
             var fault = new FaultObserver();
             var host = Host.CreateDefaultBuilder().ConfigureLogging(logging => logging.ClearProviders()).UseWolverine(options =>
             {
@@ -826,6 +826,11 @@ public sealed partial class WorkflowCoordinatorTests
                             DurableWorkflowDocuments.Configure(store);
                             configureDocuments?.Invoke(store);
                         });
+                    if (compiled.Coordinator.Header.RoleSchemaVersion == 2)
+                    {
+                        options.AddStrategosDurableRole(Check(RoleArtifacts.Requirements(compiled.Coordinator)));
+                    }
+
                     options.Services.AddScoped<DurableCoordinator>();
                     options.Services.AddScoped<DurableDispatcher>();
                     options.Services.AddScoped<DurableOutcomeWriter>();
@@ -847,12 +852,6 @@ public sealed partial class WorkflowCoordinatorTests
                     await host.Services.MigrateStrategosWorkflowEffectsAsync();
                 }
 
-                if (preflight is not null)
-                {
-                    using var activationScope = host.Services.CreateScope();
-                    preflight(activationScope.ServiceProvider);
-                }
-
                 await host.StartAsync();
                 return new Fixture(host, host.Services.CreateAsyncScope(), NpgsqlDataSource.Create(connection), compiled.Digest, pool, fault, schema + "doc");
             }
@@ -866,7 +865,7 @@ public sealed partial class WorkflowCoordinatorTests
         private static HostActivationCheck Check(RoleRequirements requirements) =>
             new(requirements, new HostRegistration(HostExecutionMode.Durable, requirements.Bindings, requirements.SchemaIds,
                 requirements.Header.RequiredCapabilities, requirements.Resources), requirements.Header.Role,
-                requirements.Header.GraphDigest, HostConfigurationSource.CSharp("WorkflowCoordinatorTests.cs", 1));
+                requirements.Header.GraphDigest, HostConfigurationSource.CSharp("WorkflowCoordinatorTests.cs", 1), requirements.Header.RoleSchemaVersion);
 
         public async Task<object?> ExecuteEffectFixtureSqlAsync(string sql, params object[] parameters)
         {
@@ -911,6 +910,11 @@ public sealed partial class WorkflowCoordinatorTests
         public JsonElement Invoke(BindingReference binding, ImmutableArray<JsonElement> args, WorkflowActivationContext context) =>
             binding.Id switch
             {
+                "probe.authorize" => JsonSerializer.SerializeToElement(TerminalEmissionProbe.Authorize(args[0].GetString()!,
+                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
+                "probe.close" => JsonSerializer.SerializeToElement(TerminalEmissionProbe.Close(args[0].GetString()!,
+                    args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
+                "probe.assess" => JsonSerializer.SerializeToElement(Assess(args[0].GetInt32(), args[1].Deserialize<CompletionReceipt>(JsonSerializerOptions.Web)!)),
                 "durable.request" => args[0],
                 "durable.positive" => JsonSerializer.SerializeToElement(IsPositive(args[0].GetInt32())),
                 "durable.child.input" => Json(ChildInput(args[0].GetInt32())),
