@@ -116,14 +116,14 @@ def main():
             filters = ("ColdKeyJoinsAfterAnOpenGrantBatch|IndexedTurnSkipsExpiredKeyAndStripeHeads|GrantNextHonorsTenantAndKeyTurnsBusyFencesAndCapacity|"
                        "ConcurrentNextGrantsRespectEachActiveCap|DeferredOwnerAndExpiredExternalCutoffDoNotMintAReceipt")
             if args.refill:
-                filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases"
+                filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases|ConcurrentHandoffsReplaceOnlyAcceptedCompletions"
             with (out / "index-fairness.log").open("w") as log:
                 subprocess.run([dotnet, bifrost / TEST_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
                                 "/*/*/PostgresAllocatorTests/(" + filters + ")"], stdout=log, stderr=subprocess.STDOUT,
                                check=True, env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": create("index_tests"),
                                "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
-            require_passes(out / "index-fairness.log", 12 if args.refill else 8)
+            require_passes(out / "index-fairness.log", 14 if args.refill else 8)
             warp_arms = ("warp-dispatcher",) if args.refill else ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch")
             for size in (64, 2048, 20000):
                 for arm in warp_arms:
