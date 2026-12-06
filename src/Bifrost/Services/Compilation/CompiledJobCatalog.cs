@@ -112,30 +112,147 @@ internal static class JobCatalogCompiler
 
     internal static CompiledJobCatalog Compile(CompiledService service, ServiceRole role)
     {
-        var (header, jobs) = role switch
+        return role switch
         {
-            ServiceRole.Coordinator => (service.Coordinator.Header, service.Coordinator.Jobs
-                .Select(job => (job.Key, job.InputSchema, (string?)job.ResultSchema))),
-            ServiceRole.Dispatcher => (service.Dispatcher.Header, service.Dispatcher.Jobs
-                .Select(job => (job.Key, job.InputSchema, (string?)null))),
-            ServiceRole.Worker => (service.Worker.Header, service.Worker.Jobs
-                .Select(job => (job.Key, job.InputSchema, (string?)job.ResultSchema))),
+            ServiceRole.Coordinator => CompileCoordinator(service),
+            ServiceRole.Dispatcher => CompileDispatcher(service),
+            ServiceRole.Worker => CompileWorker(service),
             _ => throw new ArgumentOutOfRangeException(nameof(role)),
         };
-        var dispatches = role == ServiceRole.Coordinator
-            ? service.Coordinator.Workflows.SelectMany(workflow => workflow.Nodes.Where(node => node.Dispatch is not null)
-                .Select(node => (node.Dispatch!.Job, Site(workflow.Key, node)))).ToLookup(item => item.Job)
-            : null;
-        return new(header, service.Graph.NormalizationVersion ?? 1, DispatchClock.CoordinatorRecorded,
-            DispatchClock.AdmissionStore, DispatchClock.ExecutionLease,
-            [.. jobs.Select(job => new CompiledJobContract(new(header.ServiceKey, job.Key.Name, job.Key.Version),
-                job.InputSchema, job.Item3, DispatchDeadlineSource.ProducerRequest, DispatchRetryOwner.Dispatcher,
-                DispatchRetryOwner.ExecutionStore, dispatches is null ? [] : [.. dispatches[job.Key].Select(item => item.Item2)]))]);
     }
 
-    private static CompiledDispatchSite Site(VersionedKey workflow, NodeDefinition node) =>
-        new(workflow, node.Key, DispatchDeadlineSource.WorkflowProjection, node.Dispatch!.Deadline!.Id, node.Timeout, node.Retry,
-            [.. Outcomes.Select(kind => Handling(node.Edges.FirstOrDefault(edge => edge.Kind == kind), kind))]);
+    private static CompiledJobCatalog CompileCoordinator(CompiledService service)
+    {
+        var header = service.Coordinator.Header;
+        var sourceJobs = service.Coordinator.Jobs;
+        Dictionary<VersionedKey, List<CompiledDispatchSite>>? dispatches = null;
+        foreach (var workflow in service.Coordinator.Workflows)
+        {
+            foreach (var node in workflow.Nodes)
+            {
+                if (node.Dispatch is { } dispatch)
+                {
+                    dispatches ??= new Dictionary<VersionedKey, List<CompiledDispatchSite>>(sourceJobs.Length);
+                    if (!dispatches.TryGetValue(dispatch.Job, out var list))
+                    {
+                        list = new List<CompiledDispatchSite>(2);
+                        dispatches.Add(dispatch.Job, list);
+                    }
+
+                    list.Add(Site(workflow.Key, node));
+                }
+            }
+        }
+
+        var contracts = new CompiledJobContract[sourceJobs.Length];
+        for (var i = 0; i < sourceJobs.Length; i++)
+        {
+            var job = sourceJobs[i];
+            var sites = dispatches is not null && dispatches.TryGetValue(job.Key, out var list)
+                ? GraphValidator.WrapImmutable(list.ToArray())
+                : [];
+            contracts[i] = new CompiledJobContract(
+                new CompiledJobIdentity(header.ServiceKey, job.Key.Name, job.Key.Version),
+                job.InputSchema,
+                job.ResultSchema,
+                DispatchDeadlineSource.ProducerRequest,
+                DispatchRetryOwner.Dispatcher,
+                DispatchRetryOwner.ExecutionStore,
+                sites);
+        }
+
+        return new CompiledJobCatalog(
+            header,
+            service.Graph.NormalizationVersion ?? 1,
+            DispatchClock.CoordinatorRecorded,
+            DispatchClock.AdmissionStore,
+            DispatchClock.ExecutionLease,
+            GraphValidator.WrapImmutable(contracts));
+    }
+
+    private static CompiledJobCatalog CompileDispatcher(CompiledService service)
+    {
+        var header = service.Dispatcher.Header;
+        var sourceJobs = service.Dispatcher.Jobs;
+        var contracts = new CompiledJobContract[sourceJobs.Length];
+        for (var i = 0; i < sourceJobs.Length; i++)
+        {
+            var job = sourceJobs[i];
+            contracts[i] = new CompiledJobContract(
+                new CompiledJobIdentity(header.ServiceKey, job.Key.Name, job.Key.Version),
+                job.InputSchema,
+                null,
+                DispatchDeadlineSource.ProducerRequest,
+                DispatchRetryOwner.Dispatcher,
+                DispatchRetryOwner.ExecutionStore,
+                []);
+        }
+
+        return new CompiledJobCatalog(
+            header,
+            service.Graph.NormalizationVersion ?? 1,
+            DispatchClock.CoordinatorRecorded,
+            DispatchClock.AdmissionStore,
+            DispatchClock.ExecutionLease,
+            GraphValidator.WrapImmutable(contracts));
+    }
+
+    private static CompiledJobCatalog CompileWorker(CompiledService service)
+    {
+        var header = service.Worker.Header;
+        var sourceJobs = service.Worker.Jobs;
+        var contracts = new CompiledJobContract[sourceJobs.Length];
+        for (var i = 0; i < sourceJobs.Length; i++)
+        {
+            var job = sourceJobs[i];
+            contracts[i] = new CompiledJobContract(
+                new CompiledJobIdentity(header.ServiceKey, job.Key.Name, job.Key.Version),
+                job.InputSchema,
+                job.ResultSchema,
+                DispatchDeadlineSource.ProducerRequest,
+                DispatchRetryOwner.Dispatcher,
+                DispatchRetryOwner.ExecutionStore,
+                []);
+        }
+
+        return new CompiledJobCatalog(
+            header,
+            service.Graph.NormalizationVersion ?? 1,
+            DispatchClock.CoordinatorRecorded,
+            DispatchClock.AdmissionStore,
+            DispatchClock.ExecutionLease,
+            GraphValidator.WrapImmutable(contracts));
+    }
+
+    private static CompiledDispatchSite Site(VersionedKey workflow, NodeDefinition node)
+    {
+        var outcomes = new CompiledOutcomeHandling[Outcomes.Length];
+        var edges = node.Edges;
+        for (var i = 0; i < Outcomes.Length; i++)
+        {
+            var kind = Outcomes[i];
+            EdgeDefinition? matched = null;
+            for (var j = 0; j < edges.Length; j++)
+            {
+                if (edges[j].Kind == kind)
+                {
+                    matched = edges[j];
+                    break;
+                }
+            }
+
+            outcomes[i] = Handling(matched, kind);
+        }
+
+        return new CompiledDispatchSite(
+            workflow,
+            node.Key,
+            DispatchDeadlineSource.WorkflowProjection,
+            node.Dispatch!.Deadline!.Id,
+            node.Timeout,
+            node.Retry,
+            GraphValidator.WrapImmutable(outcomes));
+    }
 
     private static CompiledOutcomeHandling Handling(EdgeDefinition? edge, EdgeKind kind) =>
         new(kind, (kind, edge) switch

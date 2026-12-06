@@ -21,6 +21,15 @@ namespace Strategos.Services.Compilation;
 /// <summary>Serializes individual role contracts without exposing the service graph to a host.</summary>
 public static class RoleArtifacts
 {
+    private static readonly Comparison<BindingReference> CompareBindingsById =
+        static (left, right) => StringComparer.Ordinal.Compare(left.Id, right.Id);
+
+    private static readonly Comparison<LogicalResource> CompareLogicalResources = static (left, right) =>
+    {
+        var cmp = left.Kind.CompareTo(right.Kind);
+        return cmp != 0 ? cmp : StringComparer.Ordinal.Compare(left.Name, right.Name);
+    };
+
     /// <summary>Serializes the coordinator manifest.</summary>
     public static string Write(CoordinatorManifest manifest) =>
         JsonSerializer.Serialize(manifest, CompilerJsonContext.Default.CoordinatorManifest);
@@ -72,27 +81,87 @@ public static class RoleArtifacts
     public static RoleRequirements Requirements(CoordinatorManifest manifest)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
-        return BuildRequirements(manifest.Header, manifest.Bindings, manifest.Workflows.Select(workflow => workflow.StateSchema)
-            .Concat(manifest.Jobs.SelectMany(job => new[] { job.InputSchema, job.ResultSchema })), []);
+        var namedBindings = EnsureSortedUniqueBindings(manifest.Bindings);
+        var schemas = GraphValidator.CreateStringHashSet(manifest.Workflows.Length + (manifest.Jobs.Length * 2) + (namedBindings.Length * 2));
+        foreach (var workflow in manifest.Workflows)
+        {
+            schemas.Add(workflow.StateSchema);
+        }
+
+        foreach (var job in manifest.Jobs)
+        {
+            schemas.Add(job.InputSchema);
+            schemas.Add(job.ResultSchema);
+        }
+
+        AddBindingSchemas(schemas, namedBindings);
+        return new RoleRequirements(manifest.Header, namedBindings, ToSortedImmutableStrings(schemas), []);
     }
 
     /// <summary>Discovers dispatcher requirements from its role artifact.</summary>
     public static RoleRequirements Requirements(DispatcherManifest manifest)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
-        var resources = manifest.Pools.Select(pool => new LogicalResource(LogicalResourceKind.Pool, pool.Key))
-            .Concat(manifest.Schedules.Select(schedule => new LogicalResource(LogicalResourceKind.Schedule, schedule.Key)))
-            .Concat(manifest.Jobs.Select(job => job.Dependency).OfType<string>()
-                .Select(dependency => new LogicalResource(LogicalResourceKind.Dependency, dependency)));
-        return BuildRequirements(manifest.Header, manifest.Bindings, manifest.Jobs.Select(job => job.InputSchema), resources);
+        var namedBindings = EnsureSortedUniqueBindings(manifest.Bindings);
+        var schemas = GraphValidator.CreateStringHashSet(manifest.Jobs.Length + (namedBindings.Length * 2));
+        foreach (var job in manifest.Jobs)
+        {
+            schemas.Add(job.InputSchema);
+        }
+
+        AddBindingSchemas(schemas, namedBindings);
+
+        var resourceSet = GraphValidator.CreateHashSet<LogicalResource>(manifest.Pools.Length + manifest.Schedules.Length + manifest.Jobs.Length);
+        foreach (var pool in manifest.Pools)
+        {
+            resourceSet.Add(new LogicalResource(LogicalResourceKind.Pool, pool.Key));
+        }
+
+        foreach (var schedule in manifest.Schedules)
+        {
+            resourceSet.Add(new LogicalResource(LogicalResourceKind.Schedule, schedule.Key));
+        }
+
+        foreach (var job in manifest.Jobs)
+        {
+            if (job.Dependency is { } dependency)
+            {
+                resourceSet.Add(new LogicalResource(LogicalResourceKind.Dependency, dependency));
+            }
+        }
+
+        ImmutableArray<LogicalResource> orderedResources;
+        if (resourceSet.Count == 0)
+        {
+            orderedResources = [];
+        }
+        else
+        {
+            var resourceArray = new LogicalResource[resourceSet.Count];
+            resourceSet.CopyTo(resourceArray);
+            Array.Sort(resourceArray, CompareLogicalResources);
+            orderedResources = GraphValidator.WrapImmutable(resourceArray);
+        }
+
+        return new RoleRequirements(manifest.Header, namedBindings, ToSortedImmutableStrings(schemas), orderedResources);
     }
 
     /// <summary>Discovers worker requirements from its role artifact.</summary>
     public static RoleRequirements Requirements(WorkerManifest manifest)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
-        return BuildRequirements(manifest.Header, manifest.Jobs.Select(job => job.Handler),
-            manifest.Jobs.SelectMany(job => new[] { job.InputSchema, job.ResultSchema }), []);
+        var bindingMap = new Dictionary<string, BindingReference>(manifest.Jobs.Length, StringComparer.Ordinal);
+        var schemas = GraphValidator.CreateStringHashSet(manifest.Jobs.Length * 2);
+        foreach (var job in manifest.Jobs)
+        {
+            schemas.Add(job.InputSchema);
+            schemas.Add(job.ResultSchema);
+            TryAddBinding(bindingMap, job.Handler);
+        }
+
+        var namedBindings = ToSortedBindings(bindingMap);
+        AddBindingSchemas(schemas, namedBindings);
+        return new RoleRequirements(manifest.Header, namedBindings, ToSortedImmutableStrings(schemas), []);
     }
 
     /// <summary>Reads the coordinator role artifact against the deployment's supported schema and graph.</summary>
@@ -128,7 +197,26 @@ public static class RoleArtifacts
     public static WorkflowTransitionTable TransitionsFor(CoordinatorManifest manifest, VersionedKey workflow)
     {
         PortablePlatform.ThrowIfNull(manifest, nameof(manifest));
-        return new WorkflowTransitionTable(manifest.Workflows.Single(definition => definition.Key == workflow));
+        WorkflowDefinition? matched = null;
+        foreach (var definition in manifest.Workflows)
+        {
+            if (definition.Key == workflow)
+            {
+                if (matched is not null)
+                {
+                    throw new InvalidOperationException("Sequence contains more than one matching element");
+                }
+
+                matched = definition;
+            }
+        }
+
+        if (matched is null)
+        {
+            throw new InvalidOperationException("Sequence contains no matching element");
+        }
+
+        return new WorkflowTransitionTable(matched);
     }
 
     /// <summary>Fails startup when the artifact's role, schema, or graph identity differs from its host binding.</summary>
@@ -144,16 +232,45 @@ public static class RoleArtifacts
             : new("BF102", "role", "The manifest must match the host role, supported schema version, and graph digest.");
     }
 
-    internal static bool SupportsHeader(RoleManifestHeader header) =>
-        header.FormatVersion == header.RoleSchemaVersion &&
-        (header.FormatVersion == 1 || (header.FormatVersion == 2 && header.Role == ServiceRole.Coordinator &&
-            !header.RequiredCapabilities.IsDefault && header.RequiredCapabilities.Contains(TerminalEmission.Capability, StringComparer.Ordinal)));
+    internal static bool SupportsHeader(RoleManifestHeader header)
+    {
+        if (header.FormatVersion != header.RoleSchemaVersion)
+        {
+            return false;
+        }
+
+        if (header.FormatVersion == 1)
+        {
+            return true;
+        }
+
+        if (header.FormatVersion == 2 && header.Role == ServiceRole.Coordinator && !header.RequiredCapabilities.IsDefault)
+        {
+            foreach (var cap in header.RequiredCapabilities)
+            {
+                if (StringComparer.Ordinal.Equals(cap, TerminalEmission.Capability))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     internal static bool SupportsCoordinator(CoordinatorManifest manifest)
     {
-        if (manifest.Workflows.IsDefault || manifest.Bindings.IsDefault || manifest.Workflows.Any(flow => flow is null || flow.Nodes.IsDefault))
+        if (manifest.Workflows.IsDefault || manifest.Bindings.IsDefault)
         {
             return false;
+        }
+
+        foreach (var flow in manifest.Workflows)
+        {
+            if (flow is null || flow.Nodes.IsDefault)
+            {
+                return false;
+            }
         }
 
         bool emits = false;
@@ -168,10 +285,11 @@ public static class RoleArtifacts
 
                 emits = true;
                 var projection = emission.Projection;
-                if (node.Kind != NodeKind.End || emission.MessageVersion <= 0 || projection is null || projection.InputSchemas.IsDefault ||
-                    !projection.InputSchemas.SequenceEqual(new[] { flow.StateSchema, TerminalEmission.ReceiptSchema }, StringComparer.Ordinal) ||
-                    !manifest.Bindings.Any(binding => binding.Id == projection.Id && binding.OutputSchema == projection.OutputSchema &&
-                        !binding.InputSchemas.IsDefault && binding.InputSchemas.SequenceEqual(projection.InputSchemas, StringComparer.Ordinal)))
+                if (node.Kind != NodeKind.End || emission.MessageVersion <= 0 || projection is null || projection.InputSchemas.IsDefault
+                    || projection.InputSchemas.Length != 2
+                    || !StringComparer.Ordinal.Equals(projection.InputSchemas[0], flow.StateSchema)
+                    || !StringComparer.Ordinal.Equals(projection.InputSchemas[1], TerminalEmission.ReceiptSchema)
+                    || !HasMatchingBinding(manifest.Bindings, projection))
                 {
                     return false;
                 }
@@ -179,6 +297,36 @@ public static class RoleArtifacts
         }
 
         return emits == (manifest.Header.RoleSchemaVersion == 2);
+    }
+
+    private static bool HasMatchingBinding(ImmutableArray<BindingReference> bindings, BindingReference projection)
+    {
+        for (var i = 0; i < bindings.Length; i++)
+        {
+            var candidate = bindings[i];
+            if (StringComparer.Ordinal.Equals(candidate.Id, projection.Id)
+                && StringComparer.Ordinal.Equals(candidate.OutputSchema, projection.OutputSchema)
+                && !candidate.InputSchemas.IsDefault
+                && candidate.InputSchemas.Length == projection.InputSchemas.Length)
+            {
+                var match = true;
+                for (var j = 0; j < candidate.InputSchemas.Length; j++)
+                {
+                    if (!StringComparer.Ordinal.Equals(candidate.InputSchemas[j], projection.InputSchemas[j]))
+                    {
+                        match = false;
+                        break;
+                    }
+                }
+
+                if (match)
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     private static void RequireRole(RoleManifestHeader? header, ServiceRole role, int version, string digest)
@@ -191,65 +339,218 @@ public static class RoleArtifacts
 
     internal static CoordinatorManifest Coordinator(ServiceDefinition graph, string digest)
     {
-        var keys = new HashSet<VersionedKey>(graph.Workflows.SelectMany(workflow => workflow.Nodes)
-            .Select(node => node.Dispatch?.Job)
-            .OfType<VersionedKey>());
-        return new(
+        var keys = new HashSet<VersionedKey>();
+        var bindingMap = new Dictionary<string, BindingReference>(StringComparer.Ordinal);
+        foreach (var workflow in graph.Workflows)
+        {
+            foreach (var node in workflow.Nodes)
+            {
+                TryAddBinding(bindingMap, node.Function);
+                if (node.Dispatch is { } dispatch)
+                {
+                    keys.Add(dispatch.Job);
+                    TryAddBinding(bindingMap, dispatch.Request);
+                    TryAddBinding(bindingMap, dispatch.Operation);
+                    TryAddBinding(bindingMap, dispatch.Deadline);
+                }
+
+                if (node.Subworkflow is { } subworkflow)
+                {
+                    TryAddBinding(bindingMap, subworkflow.Input);
+                    TryAddBinding(bindingMap, subworkflow.Completion);
+                }
+
+                TryAddBinding(bindingMap, node.Compensation?.Function);
+                TryAddBinding(bindingMap, node.Emit?.Projection);
+                foreach (var edge in node.Edges)
+                {
+                    TryAddBinding(bindingMap, edge.Function);
+                }
+            }
+        }
+
+        var jobBuilder = ImmutableArray.CreateBuilder<CoordinatorJobContract>(keys.Count);
+        foreach (var job in graph.Jobs)
+        {
+            if (keys.Contains(job.Key))
+            {
+                jobBuilder.Add(new CoordinatorJobContract(job.Key, job.InputSchema, job.ResultSchema));
+            }
+        }
+
+        return new CoordinatorManifest(
             Header(graph, digest, ServiceRole.Coordinator),
             graph.Workflows,
-            [.. graph.Jobs.Where(job => keys.Contains(job.Key)).Select(job => new CoordinatorJobContract(job.Key, job.InputSchema, job.ResultSchema))],
-            Unique(graph.Workflows.SelectMany(workflow => workflow.Nodes).SelectMany(CoordinatorBindings)));
+            jobBuilder.ToImmutable(),
+            ToSortedBindings(bindingMap));
     }
 
-    internal static DispatcherManifest Dispatcher(ServiceDefinition graph, string digest) => new(
-        Header(graph, digest, ServiceRole.Dispatcher),
-        graph.Pools,
-        [.. graph.Jobs.Select(job => new DispatchJobContract(job.Key, job.Pool, job.InputSchema, job.Recovery, job.Dependency, job.ReceiptRetention)
-            { StandaloneRetry = job.StandaloneRetry })],
-        graph.Schedules,
-        Unique(graph.Pools.SelectMany(pool => new[] { pool.Tenant, pool.FairnessKey })
-            .Concat(graph.Schedules.Select(schedule => schedule.Input)).OfType<BindingReference>()));
-
-    internal static WorkerManifest Worker(ServiceDefinition graph, string digest) => new(
-        Header(graph, digest, ServiceRole.Worker),
-        [.. graph.Jobs.Select(job => new WorkerJobContract(job.Key, job.InputSchema, job.ResultSchema, job.Handler!))]);
-
-    internal static IEnumerable<BindingReference> CoordinatorBindings(NodeDefinition node)
+    internal static DispatcherManifest Dispatcher(ServiceDefinition graph, string digest)
     {
-        BindingReference?[] bindings =
-        [
-            node.Function, node.Dispatch?.Request, node.Dispatch?.Operation, node.Dispatch?.Deadline,
-            node.Subworkflow?.Input, node.Subworkflow?.Completion, node.Compensation?.Function, node.Emit?.Projection,
-        ];
-        return bindings.Concat(node.Edges.Select(edge => edge.Function))
-            .OfType<BindingReference>();
+        var jobs = new DispatchJobContract[graph.Jobs.Length];
+        for (var i = 0; i < graph.Jobs.Length; i++)
+        {
+            var job = graph.Jobs[i];
+            jobs[i] = new DispatchJobContract(job.Key, job.Pool, job.InputSchema, job.Recovery, job.Dependency, job.ReceiptRetention)
+            {
+                StandaloneRetry = job.StandaloneRetry,
+            };
+        }
+
+        var bindingMap = new Dictionary<string, BindingReference>((graph.Pools.Length * 2) + graph.Schedules.Length, StringComparer.Ordinal);
+        foreach (var pool in graph.Pools)
+        {
+            TryAddBinding(bindingMap, pool.Tenant);
+            TryAddBinding(bindingMap, pool.FairnessKey);
+        }
+
+        foreach (var schedule in graph.Schedules)
+        {
+            TryAddBinding(bindingMap, schedule.Input);
+        }
+
+        return new DispatcherManifest(
+            Header(graph, digest, ServiceRole.Dispatcher),
+            graph.Pools,
+            GraphValidator.WrapImmutable(jobs),
+            graph.Schedules,
+            ToSortedBindings(bindingMap));
     }
 
-    private static RoleRequirements BuildRequirements(
-        RoleManifestHeader header,
-        IEnumerable<BindingReference> bindings,
-        IEnumerable<string> schemas,
-        IEnumerable<LogicalResource> resources)
+    internal static WorkerManifest Worker(ServiceDefinition graph, string digest)
     {
-        var namedBindings = Unique(bindings);
-        return new(
-            header,
-            namedBindings,
-            [.. schemas.Concat(namedBindings.SelectMany(binding => binding.InputSchemas.Append(binding.OutputSchema)))
-                .Distinct(StringComparer.Ordinal).OrderBy(static item => item, StringComparer.Ordinal)],
-            [.. resources.Distinct().OrderBy(resource => resource.Kind).ThenBy(resource => resource.Name, StringComparer.Ordinal)]);
+        var jobs = new WorkerJobContract[graph.Jobs.Length];
+        for (var i = 0; i < graph.Jobs.Length; i++)
+        {
+            var job = graph.Jobs[i];
+            jobs[i] = new WorkerJobContract(job.Key, job.InputSchema, job.ResultSchema, job.Handler!);
+        }
+
+        return new WorkerManifest(
+            Header(graph, digest, ServiceRole.Worker),
+            GraphValidator.WrapImmutable(jobs));
     }
 
-    private static ImmutableArray<BindingReference> Unique(IEnumerable<BindingReference> bindings) =>
-        [.. bindings.GroupBy(binding => binding.Id, StringComparer.Ordinal).Select(group => group.First()).OrderBy(binding => binding.Id, StringComparer.Ordinal)];
+    private static void TryAddBinding(Dictionary<string, BindingReference> map, BindingReference? binding)
+    {
+        if (binding is not null && !map.ContainsKey(binding.Id))
+        {
+            map.Add(binding.Id, binding);
+        }
+    }
+
+    private static ImmutableArray<BindingReference> ToSortedBindings(Dictionary<string, BindingReference> map)
+    {
+        if (map.Count == 0)
+        {
+            return [];
+        }
+
+        var array = new BindingReference[map.Count];
+        map.Values.CopyTo(array, 0);
+        Array.Sort(array, CompareBindingsById);
+        return GraphValidator.WrapImmutable(array);
+    }
+
+    private static ImmutableArray<BindingReference> EnsureSortedUniqueBindings(ImmutableArray<BindingReference> bindings)
+    {
+        if (bindings.IsDefault || bindings.IsEmpty)
+        {
+            return [];
+        }
+
+        var alreadySortedUnique = true;
+        for (var i = 1; i < bindings.Length; i++)
+        {
+            if (StringComparer.Ordinal.Compare(bindings[i - 1].Id, bindings[i].Id) >= 0)
+            {
+                alreadySortedUnique = false;
+                break;
+            }
+        }
+
+        if (alreadySortedUnique)
+        {
+            return bindings;
+        }
+
+        var map = new Dictionary<string, BindingReference>(bindings.Length, StringComparer.Ordinal);
+        foreach (var binding in bindings)
+        {
+            TryAddBinding(map, binding);
+        }
+
+        return ToSortedBindings(map);
+    }
+
+    private static void AddBindingSchemas(HashSet<string> schemas, ImmutableArray<BindingReference> bindings)
+    {
+        for (var i = 0; i < bindings.Length; i++)
+        {
+            var binding = bindings[i];
+            if (!binding.InputSchemas.IsDefault)
+            {
+                foreach (var input in binding.InputSchemas)
+                {
+                    schemas.Add(input);
+                }
+            }
+
+            schemas.Add(binding.OutputSchema);
+        }
+    }
+
+    private static ImmutableArray<string> ToSortedImmutableStrings(HashSet<string> set)
+    {
+        if (set.Count == 0)
+        {
+            return [];
+        }
+
+        var array = new string[set.Count];
+        set.CopyTo(array);
+        Array.Sort(array, StringComparer.Ordinal);
+        return GraphValidator.WrapImmutable(array);
+    }
 
     private static RoleManifestHeader Header(ServiceDefinition graph, string digest, ServiceRole role)
     {
-        var contract = graph.RoleContracts.FirstOrDefault(contract => contract.Role == role);
+        RoleContractDefinition? contract = null;
+        foreach (var candidate in graph.RoleContracts)
+        {
+            if (candidate.Role == role)
+            {
+                contract = candidate;
+                break;
+            }
+        }
+
         var schema = contract?.SchemaVersion ?? ServiceCompiler.FormatVersion;
-        return new(schema, schema, role,
-            graph.ServiceKey, digest,
-            [.. graph.RequiredCapabilities.Concat(contract?.RequiredCapabilities ?? []).Distinct(StringComparer.Ordinal).OrderBy(static item => item, StringComparer.Ordinal)],
-            graph.Imports);
+        ImmutableArray<string> capabilities;
+        if (contract is null || contract.RequiredCapabilities.IsDefaultOrEmpty)
+        {
+            capabilities = graph.RequiredCapabilities;
+        }
+        else if (graph.RequiredCapabilities.IsDefaultOrEmpty)
+        {
+            capabilities = contract.RequiredCapabilities;
+        }
+        else
+        {
+            var capSet = GraphValidator.CreateStringHashSet(graph.RequiredCapabilities.Length + contract.RequiredCapabilities.Length);
+            foreach (var cap in graph.RequiredCapabilities)
+            {
+                capSet.Add(cap);
+            }
+
+            foreach (var cap in contract.RequiredCapabilities)
+            {
+                capSet.Add(cap);
+            }
+
+            capabilities = ToSortedImmutableStrings(capSet);
+        }
+
+        return new RoleManifestHeader(schema, schema, role, graph.ServiceKey, digest, capabilities, graph.Imports);
     }
 }
