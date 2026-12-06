@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
+using Strategos.Execution;
 using Npgsql;
 using Strategos.Durable.Allocation;
 using Strategos.Durable.Workflow;
@@ -22,6 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task MeasureAsync(int count, string path)
         {
+            var trace = new HostedTrace();
             string schema = "h" + Guid.NewGuid().ToString("N");
             string pool = "pool" + schema;
             var limits = new AllocationLimits(4, 4) { FairnessKey = new(count, 1), RelaxedPriority = new(4, 4) };
@@ -79,12 +82,44 @@ public sealed partial class WorkflowCoordinatorTests
             if (row.GetInt64(0) != count) throw new InvalidOperationException("Missing persisted outcome");
             await File.WriteAllTextAsync(path, FormattableString.Invariant($"{count},{wall:F6},{count / wall:F3},{count / row.GetDouble(1):F3}\n"), timeout.Token);
 
+            await row.DisposeAsync();
+            await using var claims = new NpgsqlCommand("""
+                SELECT i.invocation_id,e.recorded_at FROM strategos_allocation.intent i
+                JOIN strategos_allocation.attempt_event e USING(tenant,work_id) WHERE i.pool=$1 AND e.kind=1
+                ORDER BY e.recorded_at
+                """, connection);
+            claims.Parameters.AddWithValue(pool);
+            await using (var rows = await claims.ExecuteReaderAsync(timeout.Token))
+            {
+                var events = new List<string>();
+                while (await rows.ReadAsync(timeout.Token)) events.Add($"{rows.GetGuid(0):N},{rows.GetDateTime(1):O}");
+                await File.WriteAllLinesAsync(path + ".claims.csv", events, timeout.Token);
+            }
+
+            await File.WriteAllLinesAsync(path + ".trace.csv", trace.Events, timeout.Token);
+
             Task<Fixture> Start(bool listen) => Fixture.StartAsync(listen: listen, terminalFirst: true, pending: new(count, count),
                 allocationLimits: limits, fairnessKey: i => (i % 8).ToString(System.Globalization.CultureInfo.InvariantCulture),
-                physicalPool: pool, providerSchema: schema, configureHost: options =>
+                physicalPool: pool, providerSchema: schema, transactionObserver: listen ? trace : null, configureHost: options =>
                 {
-                    if (listen) options.ListenToPostgresqlQueue("admit").UseDurableInbox();
+                    if (listen)
+                    {
+                        options.ListenToPostgresqlQueue("admit").UseDurableInbox();
+                        if (int.TryParse(Environment.GetEnvironmentVariable("BENCH_ADMISSION_POLL_MS"), out int milliseconds))
+                            options.ListenToPostgresqlQueue(DurableWorkflowRegistration.AdmissionQueue).PollingInterval(TimeSpan.FromMilliseconds(milliseconds));
+                    }
                 });
+        }
+    }
+
+    private sealed class HostedTrace : ITransactionObserver
+    {
+        public ConcurrentQueue<string> Events { get; } = new();
+
+        public ValueTask ReachAsync(TransactionCheckpoint checkpoint, CancellationToken cancellationToken = default)
+        {
+            this.Events.Enqueue($"{DateTimeOffset.UtcNow:O},{checkpoint.InvocationId},{checkpoint.Transaction},{checkpoint.Moment},{checkpoint.Write}");
+            return ValueTask.CompletedTask;
         }
     }
 }

@@ -4,6 +4,7 @@ import os
 import re
 from pathlib import Path
 import secrets
+import sys
 import shutil
 import subprocess
 import tempfile
@@ -30,9 +31,23 @@ def require_passes(log, count):
         raise RuntimeError(f"Expected {count} passing tests in {log}")
 
 
+def add_warp_observer(repo):
+    project = repo / WARP_PROJECT
+    shutil.copy(HERE / "WarpWorkerTimes.cs", project)
+    entry = project / "Program.cs"
+    source = entry.read_text()
+    start = "using var claimSizes = new ClaimSizes();"
+    stop = "var claims = claimSizes.Stop();"
+    if source.count(start) != 1 or source.count(stop) != 1:
+        raise RuntimeError("Pinned Warp comparison measurement window changed")
+    entry.write_text(source.replace(start, start + '\nusing var workerTimes = Environment.GetEnvironmentVariable("WARP_WORKER_TIMES") == "1" ? new WarpWorkerTimes() : null;')
+                     .replace(stop, stop + '\nworkerTimes?.Write(Option("out", "result.json") + ".workers.json");'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
+    parser.add_argument("--refill", action="store_true", help="Run continuous refill, combined leases and SQL batches against Warp default")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--engine", default="podman")
     args = parser.parse_args()
@@ -48,22 +63,29 @@ def main():
         bifrost_commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=bifrost, text=True).strip()
         (out / "commits.txt").write_text(f"Bifrost {bifrost_commit}\nWarp {WARP}\n")
         subprocess.run(["git", "apply", HERE / "indexed.patch", HERE / "indexed-tests.patch"], cwd=bifrost, check=True)
-        shutil.copy(HERE / "GrantDepthExperiment.cs", bifrost / TEST_PROJECT)
-        shutil.copy(HERE / "GrantBatchRecovery.cs", bifrost / TEST_PROJECT)
-        shutil.copy(HERE / "HostedGrantExperiment.cs", bifrost / TEST_PROJECT)
+        for filename in ("GrantDepthExperiment.cs", "GrantDepthExperiment.Refill.cs", "GrantBatchRecovery.cs",
+                         "SqlBatchRecovery.cs", "HostedGrantExperiment.cs"):
+            shutil.copy(HERE / filename, bifrost / TEST_PROJECT)
         build(dotnet, bifrost, TEST_PROJECT, out / "bifrost-build.log")
-        with (out / "batch-crash.log").open("w") as log:
-            subprocess.run(["bash", "scripts/benchmarks/verify-postgresql-grant-recovery.sh",
-                            "IndexedGrantAndCompletionBatchesRecoverTogether"], cwd=bifrost, check=True,
-                           stdout=log, stderr=subprocess.STDOUT, env={**env, "BENCH_SCHEMA": str(HERE / "indexed.sql"),
-                           "CONTAINER_ENGINE": args.engine, "PATH": str(Path(dotnet).parent) + os.pathsep + env["PATH"]})
-        require_passes(out / "batch-crash.log", 1)
+        cases = ["IndexedGrantAndCompletionBatchesRecoverTogether"]
+        if args.refill:
+            cases += ["NativeFusedGrantAndLeaseRecoverTogether", "SqlBatchSurvivesDatabaseCrash"]
+        for case in cases:
+            crash_log = out / (case + ".log")
+            with crash_log.open("w") as log:
+                subprocess.run(["bash", "scripts/benchmarks/verify-postgresql-grant-recovery.sh", case], cwd=bifrost,
+                               check=True, stdout=log, stderr=subprocess.STDOUT, env={**env,
+                               "BENCH_SCHEMA": str(HERE / "indexed.sql"), "CONTAINER_ENGINE": args.engine,
+                               "PATH": str(Path(dotnet).parent) + os.pathsep + env["PATH"]})
+            require_passes(crash_log, 1)
         subprocess.run(["git", "clone", "--quiet", "https://github.com/moberghr/warp.git", warp], check=True)
         subprocess.run(["git", "checkout", "--quiet", "--detach", WARP], cwd=warp, check=True)
         for project in ("Warp.Core", "Warp.Worker", "providers/Warp.Provider.PostgreSql"):
             name = Path(project).name + ".csproj"
             path = warp / "src/core" / project / name
             path.write_text(path.read_text().replace("net10.0;net11.0", "net10.0"))
+        if args.refill:
+            add_warp_observer(warp)
         build(dotnet, warp, WARP_PROJECT / "Warp.Comparison.csproj", out / "warp-build.log")
         password = secrets.token_hex(24)
         engine = args.engine
@@ -92,15 +114,18 @@ def main():
 
             filters = ("ColdKeyJoinsAfterAnOpenGrantBatch|IndexedTurnSkipsExpiredKeyAndStripeHeads|GrantNextHonorsTenantAndKeyTurnsBusyFencesAndCapacity|"
                        "ConcurrentNextGrantsRespectEachActiveCap|DeferredOwnerAndExpiredExternalCutoffDoNotMintAReceipt")
+            if args.refill:
+                filters += "|SqlBatchMatchesFairRotationAndFences|ConcurrentSqlBatchesHonorLimitsAndExpiredLeases"
             with (out / "index-fairness.log").open("w") as log:
                 subprocess.run([dotnet, bifrost / TEST_DLL, "--maximum-parallel-tests", "1", "--treenode-filter",
                                 "/*/*/PostgresAllocatorTests/(" + filters + ")"], stdout=log, stderr=subprocess.STDOUT,
                                check=True, env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": create("index_tests"),
                                "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
-            require_passes(out / "index-fairness.log", 8)
+            require_passes(out / "index-fairness.log", 10 if args.refill else 8)
+            warp_arms = ("warp-dispatcher",) if args.refill else ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch")
             for size in (64, 2048, 20000):
-                for arm in ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch"):
+                for arm in warp_arms:
                     name = "w" + str(size) + arm.replace("-", "")
                     with (out / (name + ".log")).open("w") as log:
                         result = subprocess.run([dotnet, warp / WARP_DLL, "run", "--engine=" + arm, "--job=noop",
@@ -109,12 +134,23 @@ def main():
                                                 env=env, stdout=log, stderr=subprocess.STDOUT)
                     if result.returncode:
                         raise RuntimeError(f"{name} failed; see its log")
+                if args.refill:
+                    name = f"warp_timing{size}"
+                    with (out / (name + ".log")).open("w") as log:
+                        subprocess.run([dotnet, warp / WARP_DLL, "run", "--engine=warp-dispatcher", "--job=noop", f"--jobs={size}",
+                                        "--workers=4", "--servers=1", "--conn=" + create(name), "--out=" + str(out / (name + ".json"))],
+                                       env={**env, "WARP_WORKER_TIMES": "1"}, stdout=log, stderr=subprocess.STDOUT, check=True)
             with (out / "hosted64.log").open("w") as log:
                 subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
                                stdout=log, stderr=subprocess.STDOUT, check=True, env={**env,
                                "STRATEGOS_ALLOCATION_TEST_CONN": create("hosted64"), "BENCH_JOBS": "64",
                                "BIFROST_PG_DISPATCH_CSV": str(out / "hosted64.csv")})
             require_passes(out / "hosted64.log", 1)
+            if args.refill:
+                with (out / "hosted-gaps.csv").open("w") as log:
+                    subprocess.run([sys.executable, HERE / "release_trace.py", out / "hosted64.csv"], stdout=log, check=True)
+                run_refill(dotnet, bifrost, out, env, create)
+                return
             with (out / "bifrost.csv").open("w") as results:
                 results.write("jobs,indexed,grant_batch,completion_batch,grant_tx,completion_tx,drain_s,"
                               "drain_per_s,commit_window_per_s,persisted_window_per_s\n")
@@ -134,6 +170,28 @@ def main():
                         results.flush()
         finally:
             subprocess.run([engine, "rm", "-fv", cid], check=True)
+
+
+def run_refill(dotnet, bifrost, out, env, create):
+    with (out / "refill.csv").open("w") as results:
+        results.write("jobs,arm,drain_seconds,drain_per_s,persisted_per_s,idle_slot_seconds,idle_slot_percent,"
+                      "grant_commits,separate_lease_commits,completion_or_handoff_commits,short_grant_visits\n")
+        for size in (64, 2048, 20000):
+            for arm in ("wave", "refill", "fused", "sql", "handoff"):
+                name = f"{arm}{size}"
+                conn = create(name)
+                create(name + "_warm")
+                output = out / (name + ".csv")
+                log_path = out / (name + ".log")
+                with log_path.open("w") as log:
+                    subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/GrantDepthExperiment/Drain"],
+                                   env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": conn, "BENCH_MODE": arm,
+                                        "BENCH_INDEX": "1", "BENCH_GRANTS": "1", "BENCH_COMPLETIONS": "1",
+                                        "BENCH_JOBS": str(size), "BIFROST_PG_DISPATCH_CSV": str(output),
+                                        "BENCH_SCHEMA": str(HERE / "indexed.sql")}, stdout=log, stderr=subprocess.STDOUT, check=True)
+                require_passes(log_path, 1)
+                results.write(output.read_text())
+                results.flush()
 
 
 if __name__ == "__main__":

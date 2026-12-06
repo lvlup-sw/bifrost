@@ -89,8 +89,15 @@ public sealed partial class PostgresAllocatorTests
 
     [Test]
     [RequiresCrashDriver]
-    public async Task IndexedGrantAndCompletionBatchesRecoverTogether()
+    public Task IndexedGrantAndCompletionBatchesRecoverTogether() => this.VerifyInterruptedGrantsAsync(false);
+
+    [Test]
+    [RequiresCrashDriver]
+    public Task NativeFusedGrantAndLeaseRecoverTogether() => this.VerifyInterruptedGrantsAsync(true);
+
+    private async Task VerifyInterruptedGrantsAsync(bool fuseLease)
     {
+        var issuedLeases = new Dictionary<Guid, AllocationLease>();
         string signals = Environment.GetEnvironmentVariable("BIFROST_GRANT_CRASH_SIGNALS")!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
         var ct = timeout.Token;
@@ -168,7 +175,10 @@ public sealed partial class PostgresAllocatorTests
             {
                 var next = await this.allocator.GrantNextWorkflowAsync(tx, template.Pool, limits, AuthorizeNative, ct);
                 await Assert.That(next.Result.Status).IsEqualTo(AdmissionStatus.Accepted);
-                result.Add(next.Result.Receipt!);
+                var receipt = next.Result.Receipt!;
+                if (fuseLease)
+                    issuedLeases.Add(receipt.WorkId, (await this.allocator.ClaimAsync(tx, template.Tenant, receipt.WorkId, TimeSpan.FromMinutes(5), ct))!);
+                result.Add(receipt);
             }
 
             return result;
@@ -178,7 +188,11 @@ public sealed partial class PostgresAllocatorTests
         {
             var result = new List<AllocationLease>();
             foreach (var grant in grants)
-                result.Add((await this.allocator.ClaimAsync(tx, template.Tenant, grant.WorkId, TimeSpan.FromMinutes(5), ct))!);
+            {
+                result.Add(fuseLease ? issuedLeases[grant.WorkId] :
+                    (await this.allocator.ClaimAsync(tx, template.Tenant, grant.WorkId, TimeSpan.FromMinutes(5), ct))!);
+            }
+
             return result;
         }
 

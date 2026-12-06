@@ -4,7 +4,7 @@ using Strategos.Durable.Allocation;
 
 namespace Strategos.Durable.Tests;
 
-public sealed class GrantDepthExperiment
+public sealed partial class GrantDepthExperiment
 {
     [Test]
     [PostgresDispatchBenchmark.DispatchBenchmarkRequested]
@@ -68,6 +68,12 @@ public sealed class GrantDepthExperiment
         await using (var rows = await readKeys.ExecuteReaderAsync(ct))
         {
             while (await rows.ReadAsync(ct)) keys.Add(rows.GetGuid(0), rows.GetInt32(1));
+        }
+
+        if (Environment.GetEnvironmentVariable("BENCH_MODE") is "wave" or "refill" or "fused" or "sql" or "handoff")
+        {
+            await DrainSlotsAsync(source, coordinator, allocator, limits, jobs, keys, path, ct);
+            return;
         }
 
         var workers = new List<NpgsqlConnection>();
