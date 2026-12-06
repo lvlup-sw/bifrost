@@ -9,18 +9,38 @@ using Strategos.Services.Compilation;
 CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
 int block = int.Parse(args[0], CultureInfo.InvariantCulture);
 string mode = args.Length > 2 ? args[2] : "deep";
-if (mode is not ("deep" or "shallow" or "matched" or "coordination" or "hot" or "multitenant" or "saturation"))
-    throw new ArgumentException("Use deep, shallow, matched, coordination, hot, multitenant or saturation.", nameof(args));
+if (mode is not ("deep" or "shallow" or "matched" or "coordination" or "hot" or "multitenant" or "saturation" or "contended"))
+    throw new ArgumentException("Use deep, shallow, matched, coordination, hot, multitenant, saturation or contended.", nameof(args));
 bool shallow = mode == "shallow";
 bool matched = mode == "matched";
 bool coordination = mode == "coordination";
 bool multitenant = mode == "multitenant";
 bool saturation = mode == "saturation";
+bool contended = mode == "contended";
 if (GCSettings.IsServerGC || GCSettings.LatencyMode == GCLatencyMode.NoGCRegion)
     throw new InvalidOperationException("Use normal workstation GC");
 int rounds = int.Parse(Environment.GetEnvironmentVariable("BIFROST_BENCH_ROUNDS") ?? "7", CultureInfo.InvariantCulture);
 ArgumentOutOfRangeException.ThrowIfLessThan(rounds, 1);
 using var output = new StreamWriter(args[1]);
+if (contended)
+{
+    output.WriteLine("block,round,scenario,api,ordering,threads,workers,tenants,ops,elapsed_ms,ops_per_sec,allocated_bytes,bytes_per_op,completed_work_items");
+    var scenarios = ContendedTrial.Scenarios;
+    for (int round = 0; round < rounds; ++round)
+    {
+        var random = new Random(block * 1009 + round * 997);
+        foreach (var scenario in scenarios.OrderBy(_ => random.Next()))
+        {
+            var c = await ContendedTrial.Run(scenario).ConfigureAwait(false);
+            output.WriteLine($"{block},{round},{c.Scenario},{c.Api},{c.Ordering},{c.Threads},{c.Workers},{c.Tenants},{c.Ops},{c.ElapsedMs:F6},{c.OpsPerSec:F2},{c.AllocatedBytes},{c.BytesPerOp:F2},{c.CompletedWorkItems}");
+        }
+
+        output.Flush();
+    }
+
+    return;
+}
+
 if (multitenant)
 {
     const int mtCount = 65_536;
@@ -111,6 +131,7 @@ sealed record Work(int Id, string Key);
 readonly record struct StructWork(int Id, string Key);
 sealed record Timing(double Drain, double Total, double Entry, double InteractiveEntry, double Submit, double JoinSetup, long SubmitBytes, double Pause, int Gen0, int Gen1, int Gen2, double CompletionP95, long DrainBytes, long CompletedWorkItems);
 sealed record SaturationTiming(int Threads, int Ops, double ElapsedMs, double OpsPerSec, long AllocatedBytes, double BytesPerOp, long CompletedWorkItems);
+sealed record ContendedTiming(string Scenario, string Api, PoolOrdering Ordering, int Threads, int Workers, int Tenants, int Ops, double ElapsedMs, double OpsPerSec, long AllocatedBytes, double BytesPerOp, long CompletedWorkItems);
 static class Trial
 {
     public static async Task<Timing> Run(int count, int workers, int keys, Policy policy, int offset, bool shallow, int clients, bool coordination, int tenants = 1)
@@ -428,5 +449,159 @@ static class SaturationTrial
         long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
         long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
         return new(waiters, waiters, elapsedMs, waiters / (elapsedMs / 1000.0), alloc, (double)alloc / waiters, workItems);
+    }
+}
+
+static class ContendedTrial
+{
+    private const int TotalOps = 32_768;
+
+    public static readonly string[] Scenarios =
+    [
+        "direct-fifo-1t-w4-tn1",
+        "direct-relaxed-1t-w4-tn1",
+        "direct-fifo-16t-w32-tn1",
+        "direct-relaxed-16t-w32-tn1",
+        "direct-fifo-16t-w32-tn8",
+        "direct-relaxed-16t-w32-tn8",
+        "queue-fifo-16t-w4-tn1",
+        "queue-relaxed-16t-w4-tn1",
+        "queue-fifo-16t-w4-tn8",
+        "queue-relaxed-16t-w4-tn8",
+        "queue-fifo-32t-w8-tn8",
+        "queue-relaxed-32t-w8-tn8",
+    ];
+
+    public static Task<ContendedTiming> Run(string scenario) => scenario switch
+    {
+        "direct-fifo-1t-w4-tn1" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 1, workers: 4, tenants: 1, burstQueue: false),
+        "direct-relaxed-1t-w4-tn1" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 1, workers: 4, tenants: 1, burstQueue: false),
+        "direct-fifo-16t-w32-tn1" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 16, workers: 32, tenants: 1, burstQueue: false),
+        "direct-relaxed-16t-w32-tn1" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 16, workers: 32, tenants: 1, burstQueue: false),
+        "direct-fifo-16t-w32-tn8" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 16, workers: 32, tenants: 8, burstQueue: false),
+        "direct-relaxed-16t-w32-tn8" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 16, workers: 32, tenants: 8, burstQueue: false),
+        "queue-fifo-16t-w4-tn1" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 16, workers: 4, tenants: 1, burstQueue: true),
+        "queue-relaxed-16t-w4-tn1" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 16, workers: 4, tenants: 1, burstQueue: true),
+        "queue-fifo-16t-w4-tn8" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 16, workers: 4, tenants: 8, burstQueue: true),
+        "queue-relaxed-16t-w4-tn8" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 16, workers: 4, tenants: 8, burstQueue: true),
+        "queue-fifo-32t-w8-tn8" => MeasureLiveAsync(scenario, PoolOrdering.FirstInFirstOut, threads: 32, workers: 8, tenants: 8, burstQueue: true),
+        "queue-relaxed-32t-w8-tn8" => MeasureLiveAsync(scenario, PoolOrdering.TenantRotationRelaxedPriority, threads: 32, workers: 8, tenants: 8, burstQueue: true),
+        _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
+    };
+
+    private static async Task<ContendedTiming> MeasureLiveAsync(string scenario, PoolOrdering ordering, int threads, int workers, int tenants, bool burstQueue)
+    {
+        int perThread = TotalOps / threads;
+        int ops = perThread * threads;
+        var tenantNames = tenants == 1 ? ["tenant"] : Enumerable.Range(0, tenants).Select(i => $"tenant-{i}").ToArray();
+        var deadline = DateTimeOffset.UtcNow.AddMinutes(10);
+        var requests = new LocalDispatchRequest<int>[ops];
+        for (int i = 0; i < ops; i++)
+        {
+            var kind = (i % 7) switch { 0 => PoolWorkClass.Interactive, 1 => PoolWorkClass.Default, _ => PoolWorkClass.Batch };
+            requests[i] = new(tenantNames[i % tenantNames.Length], Guid.NewGuid(), new($"op-{i}"), deadline, i, kind);
+        }
+
+        var schema = new Schema<int>("bench.int");
+        var job = new TypedJob<int, int>(new("dispatch", 1), schema, new("bench.result"));
+        var pool = new PoolDefinition("work", ordering, ops, workers, 1, ops);
+        var definition = new ServiceDefinition("contended-live", 1, [pool],
+            [new(job.Key, pool.Key, schema.Id, job.Result.Id, JobRecovery.Reconcile, null, null,
+                new("bench.worker", [schema.Id], job.Result.Id))], [], [], [], [], []);
+        var compiled = ServiceCompiler.Compile(definition).Service!;
+        var binding = new WorkerBindings(compiled.Worker, compiled.Digest)
+            .Bind(job, "bench.worker", static (_, id, _) => ValueTask.FromResult(id + 17)).Build();
+        var limits = new Dictionary<string, LocalPoolLimits>
+        {
+            [pool.Key] = new(ops, ops, workers, ordering == PoolOrdering.FirstInFirstOut ? TimeSpan.Zero : TimeSpan.FromMinutes(1)),
+        };
+        await using var dispatcher = new LocalDispatcher(compiled.Dispatcher, binding, compiled.Digest, limits, null, null, null, []);
+
+        int warmupCount = Math.Min(256, ops);
+        for (int w = 0; w < warmupCount; w++)
+        {
+            var warm = dispatcher.TryDispatch(job, requests[w]);
+#pragma warning disable VSTHRD003
+            if (await warm.Ticket!.Completion.ConfigureAwait(false) != w + 17)
+#pragma warning restore VSTHRD003
+                throw new InvalidOperationException("Warmup mismatch.");
+        }
+
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        if (!burstQueue && threads == 1)
+        {
+            long allocBefore = GC.GetTotalAllocatedBytes(precise: true);
+            long workBefore = ThreadPool.CompletedWorkItemCount;
+            long start = Stopwatch.GetTimestamp();
+            for (int i = 0; i < ops; i++)
+            {
+                var a = dispatcher.TryDispatch(job, requests[i]);
+                if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+#pragma warning disable VSTHRD003
+                if (await a.Ticket!.Completion.ConfigureAwait(false) != i + 17) throw new InvalidOperationException("Result mismatch.");
+#pragma warning restore VSTHRD003
+            }
+
+            double elapsedMs = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            long alloc = GC.GetTotalAllocatedBytes(precise: true) - allocBefore;
+            long workItems = ThreadPool.CompletedWorkItemCount - workBefore;
+            return new(scenario, "Task", ordering, threads, workers, tenants, ops, elapsedMs, ops / (elapsedMs / 1000.0), alloc, (double)alloc / ops, workItems);
+        }
+
+        using var ready = new CountdownEvent(threads);
+        using var go = new ManualResetEventSlim();
+        var tickets = burstQueue ? new Task<int>[ops] : null;
+        var producerTasks = Enumerable.Range(0, threads).Select(t => Task.Factory.StartNew(async () =>
+        {
+            int startIdx = t * perThread;
+            int endIdx = startIdx + perThread;
+            ready.Signal();
+            go.Wait();
+            if (burstQueue)
+            {
+                for (int i = startIdx; i < endIdx; i++)
+                {
+                    var a = dispatcher.TryDispatch(job, requests[i]);
+                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+                    tickets![i] = a.Ticket!.Completion;
+                }
+            }
+            else
+            {
+                for (int i = startIdx; i < endIdx; i++)
+                {
+                    var a = dispatcher.TryDispatch(job, requests[i]);
+                    if (a.Outcome != LocalAdmissionOutcome.Accepted) throw new InvalidOperationException($"Rejected: {a.Outcome}");
+#pragma warning disable VSTHRD003
+                    if (await a.Ticket!.Completion.ConfigureAwait(false) != i + 17) throw new InvalidOperationException("Result mismatch.");
+#pragma warning restore VSTHRD003
+                }
+            }
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).Unwrap()).ToArray();
+
+        ready.Wait();
+        long mtAllocBefore = GC.GetTotalAllocatedBytes(precise: true);
+        long mtWorkBefore = ThreadPool.CompletedWorkItemCount;
+        long mtStart = Stopwatch.GetTimestamp();
+        go.Set();
+        await Task.WhenAll(producerTasks).ConfigureAwait(false);
+        if (burstQueue)
+        {
+#pragma warning disable VSTHRD003
+            var results = await Task.WhenAll(tickets!).ConfigureAwait(false);
+#pragma warning restore VSTHRD003
+            for (int i = 0; i < ops; i++)
+            {
+                if (results[i] != i + 17) throw new InvalidOperationException("Burst result mismatch.");
+            }
+        }
+
+        double mtElapsedMs = Stopwatch.GetElapsedTime(mtStart).TotalMilliseconds;
+        long mtAlloc = GC.GetTotalAllocatedBytes(precise: true) - mtAllocBefore;
+        long mtWorkItems = ThreadPool.CompletedWorkItemCount - mtWorkBefore;
+        return new(scenario, "Task", ordering, threads, workers, tenants, ops, mtElapsedMs, ops / (mtElapsedMs / 1000.0), mtAlloc, (double)mtAlloc / ops, mtWorkItems);
     }
 }
