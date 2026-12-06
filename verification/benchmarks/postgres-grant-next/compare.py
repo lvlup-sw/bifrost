@@ -48,6 +48,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("out", type=Path)
     parser.add_argument("--refill", action="store_true", help="Run continuous refill, combined leases and SQL batches against Warp default")
+    parser.add_argument("--hosted-depths", action="store_true", help="Also run the full Wolverine/Marten host at 2048 and 20000 jobs")
     parser.add_argument("--dotnet", default="dotnet")
     parser.add_argument("--engine", default="podman")
     args = parser.parse_args()
@@ -69,7 +70,7 @@ def main():
         build(dotnet, bifrost, TEST_PROJECT, out / "bifrost-build.log")
         cases = ["IndexedGrantAndCompletionBatchesRecoverTogether"]
         if args.refill:
-            cases += ["NativeFusedGrantAndLeaseRecoverTogether", "SqlBatchSurvivesDatabaseCrash"]
+            cases += ["NativeFusedGrantAndLeaseRecoverTogether", "SqlBatchSurvivesDatabaseCrash", "SqlIndexedFrontSurvivesDatabaseCrash"]
         for case in cases:
             crash_log = out / (case + ".log")
             with crash_log.open("w") as log:
@@ -122,7 +123,7 @@ def main():
                                check=True, env={**env, "STRATEGOS_ALLOCATION_TEST_CONN": create("index_tests"),
                                "BIFROST_TEST_INDEXED_TURNS": "1", "BENCH_SCHEMA": str(HERE / "indexed.sql"),
                                "BIFROST_PG_DISPATCH_CSV": str(out / "index-test")})
-            require_passes(out / "index-fairness.log", 10 if args.refill else 8)
+            require_passes(out / "index-fairness.log", 12 if args.refill else 8)
             warp_arms = ("warp-dispatcher",) if args.refill else ("warp-dispatcher", "warp-single-worker", "warp-dispatcher-prefetch")
             for size in (64, 2048, 20000):
                 for arm in warp_arms:
@@ -140,12 +141,14 @@ def main():
                         subprocess.run([dotnet, warp / WARP_DLL, "run", "--engine=warp-dispatcher", "--job=noop", f"--jobs={size}",
                                         "--workers=4", "--servers=1", "--conn=" + create(name), "--out=" + str(out / (name + ".json"))],
                                        env={**env, "WARP_WORKER_TIMES": "1"}, stdout=log, stderr=subprocess.STDOUT, check=True)
-            with (out / "hosted64.log").open("w") as log:
-                subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
-                               stdout=log, stderr=subprocess.STDOUT, check=True, env={**env,
-                               "STRATEGOS_ALLOCATION_TEST_CONN": create("hosted64"), "BENCH_JOBS": "64",
-                               "BIFROST_PG_DISPATCH_CSV": str(out / "hosted64.csv")})
-            require_passes(out / "hosted64.log", 1)
+            for size in ((64, 2048, 20000) if args.hosted_depths else (64,)):
+                name = f"hosted{size}"
+                with (out / (name + ".log")).open("w") as log:
+                    subprocess.run([dotnet, bifrost / TEST_DLL, "--treenode-filter", "/*/*/WorkflowCoordinatorTests/DrainHostedGrantNext"],
+                                   stdout=log, stderr=subprocess.STDOUT, check=True, env={**env,
+                                   "STRATEGOS_ALLOCATION_TEST_CONN": create(name), "BENCH_JOBS": str(size),
+                                   "BIFROST_PG_DISPATCH_CSV": str(out / (name + ".csv"))})
+                require_passes(out / (name + ".log"), 1)
             if args.refill:
                 with (out / "hosted-gaps.csv").open("w") as log:
                     subprocess.run([sys.executable, HERE / "release_trace.py", out / "hosted64.csv"], stdout=log, check=True)
@@ -177,7 +180,7 @@ def run_refill(dotnet, bifrost, out, env, create):
         results.write("jobs,arm,drain_seconds,drain_per_s,persisted_per_s,idle_slot_seconds,idle_slot_percent,"
                       "grant_commits,separate_lease_commits,completion_or_handoff_commits,short_grant_visits\n")
         for size in (64, 2048, 20000):
-            for arm in ("wave", "refill", "fused", "sql", "handoff"):
+            for arm in ("wave", "refill", "fused", "sql", "handoff", "front", "fronthandoff"):
                 name = f"{arm}{size}"
                 conn = create(name)
                 create(name + "_warm")

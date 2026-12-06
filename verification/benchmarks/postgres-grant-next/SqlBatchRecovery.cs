@@ -8,7 +8,9 @@ public sealed partial class PostgresAllocatorTests
 {
     [Test]
     [PostgresDispatchBenchmark.DispatchBenchmarkRequested]
-    public async Task SqlBatchMatchesFairRotationAndFences()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task SqlBatchMatchesFairRotationAndFences(bool indexedFront)
     {
         var ct = CancellationToken.None;
         await using var db = await this.StartAsync();
@@ -17,6 +19,13 @@ public sealed partial class PostgresAllocatorTests
         var template = NewRequest();
         var limits = new AllocationLimits(4, 2) { FairnessKey = new(32, 1), RelaxedPriority = new(4, 4) };
         var requests = new List<AllocationRequest>();
+        var expired = template with { Tenant = "tenant-0", Scope = "expired", FairnessKey = "key-0",
+            InvocationId = Guid.NewGuid(), Deadline = DateTimeOffset.UtcNow.AddSeconds(-1) };
+        await InTransactionAsync(scheduling, async tx =>
+        {
+            await this.allocator.SetGenerationAsync(tx, expired.Tenant, expired.Scope, 1);
+            return await this.allocator.RecordWorkflowIntentAsync(tx, expired, new(48, 32), 10, limits, ct);
+        });
         for (int i = 0; i < 24; i++)
         {
             var request = template with { Tenant = $"tenant-{i % 2}", Scope = $"scope-{i}", FairnessKey = $"key-{i % 6}",
@@ -54,11 +63,11 @@ public sealed partial class PostgresAllocatorTests
                 await using var hold = await competing.BeginTransactionAsync();
                 await ExecuteAsync(competing, hold, "SELECT generation FROM strategos_allocation.generation WHERE tenant=$1 AND scope=$2 FOR UPDATE",
                     blocked.Tenant, blocked.Scope);
-                await Assert.That((await GrantBatchAsync(scheduling, null, 4, ct, template.Pool, 4, 2)).Count).IsEqualTo(0);
+                await Assert.That((await GrantBatchAsync(scheduling, null, 4, ct, template.Pool, 4, 2, indexedFront)).Count).IsEqualTo(0);
                 await hold.RollbackAsync();
             }
 
-            var slots = await GrantBatchAsync(scheduling, null, 4, ct, template.Pool, 4, 2);
+            var slots = await GrantBatchAsync(scheduling, null, 4, ct, template.Pool, 4, 2, indexedFront);
             await Assert.That(slots.Select(s => s.Invocation).SequenceEqual(expected)).IsTrue();
             await Assert.That(slots.All(s => seen.Add(s.Invocation))).IsTrue();
             await Assert.That(slots.All(s => s.Payload == byId[s.Invocation].Payload && s.ExpiresAt.HasValue)).IsTrue();
@@ -66,7 +75,7 @@ public sealed partial class PostgresAllocatorTests
             await Assert.That(census.GroupBy(r => r.Tenant).Max(g => g.Count())).IsLessThanOrEqualTo(2);
             await Assert.That(census.Select(r => (r.Tenant, r.FairnessKey)).Distinct().Count()).IsEqualTo(slots.Count);
             if (slots.Count == 4)
-                await Assert.That((await GrantBatchAsync(competing, null, 1, ct, template.Pool, 4, 2)).Count).IsEqualTo(0);
+                await Assert.That((await GrantBatchAsync(competing, null, 1, ct, template.Pool, 4, 2, indexedFront)).Count).IsEqualTo(0);
             foreach (var group in slots.GroupBy(s => byId[s.Invocation].Tenant))
             {
                 var items = group.ToList();
@@ -94,7 +103,9 @@ public sealed partial class PostgresAllocatorTests
 
     [Test]
     [PostgresDispatchBenchmark.DispatchBenchmarkRequested]
-    public async Task ConcurrentSqlBatchesHonorLimitsAndExpiredLeases()
+    [Arguments(false)]
+    [Arguments(true)]
+    public async Task ConcurrentSqlBatchesHonorLimitsAndExpiredLeases(bool indexedFront)
     {
         var ct = CancellationToken.None;
         await using var database = await this.StartAsync();
@@ -118,7 +129,7 @@ public sealed partial class PostgresAllocatorTests
         var clients = await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
         {
             await using var connection = await database.OpenConnectionAsync();
-            return await GrantBatchAsync(connection, null, 4, ct, template.Pool, 4, 2);
+            return await GrantBatchAsync(connection, null, 4, ct, template.Pool, 4, 2, indexedFront);
         }));
         var granted = clients.SelectMany(g => g).ToArray();
         await Assert.That(granted.Length).IsEqualTo(4);
@@ -139,7 +150,13 @@ public sealed partial class PostgresAllocatorTests
 
     [Test]
     [RequiresCrashDriver]
-    public async Task SqlBatchSurvivesDatabaseCrash()
+    public Task SqlBatchSurvivesDatabaseCrash() => this.VerifySqlBatchCrashAsync(false);
+
+    [Test]
+    [RequiresCrashDriver]
+    public Task SqlIndexedFrontSurvivesDatabaseCrash() => this.VerifySqlBatchCrashAsync(true);
+
+    private async Task VerifySqlBatchCrashAsync(bool indexedFront)
     {
         string signals = Environment.GetEnvironmentVariable("BIFROST_GRANT_CRASH_SIGNALS")!;
         using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(2));
@@ -162,11 +179,11 @@ public sealed partial class PostgresAllocatorTests
             return true;
         });
         await InstallBatchAsync(before, ct);
-        var first = await GrantBatchAsync(before, null, 4, ct, template.Pool);
+        var first = await GrantBatchAsync(before, null, 4, ct, template.Pool, indexedFront: indexedFront);
         await Assert.That(await CompleteBatchAsync(before, null, first, ct, template.Tenant)).IsEqualTo(4);
-        var held = await GrantBatchAsync(before, null, 4, ct, template.Pool);
+        var held = await GrantBatchAsync(before, null, 4, ct, template.Pool, indexedFront: indexedFront);
         await using var uncommitted = await before.BeginTransactionAsync(ct);
-        var (released, staged) = await HandoffAsync(before, uncommitted, held, template.Tenant, template.Pool, ct);
+        var (released, staged) = await HandoffAsync(before, uncommitted, held, template.Tenant, template.Pool, ct, indexedFront);
         await Assert.That(released.SetEquals(held.Select(s => s.Work))).IsTrue();
         await Assert.That(staged.Count).IsEqualTo(4);
         await File.WriteAllTextAsync(Path.Combine(signals, "ready"), "uncommitted outcome and replacement batches", ct);
@@ -174,11 +191,11 @@ public sealed partial class PostgresAllocatorTests
 
         await using var after = new NpgsqlConnection(Environment.GetEnvironmentVariable(DatabaseVariable));
         await after.OpenAsync(ct);
-        await Assert.That((await GrantBatchAsync(after, null, 4, ct, template.Pool)).Count).IsEqualTo(0);
-        var replay = await HandoffAsync(after, null, first, template.Tenant, template.Pool, ct);
+        await Assert.That((await GrantBatchAsync(after, null, 4, ct, template.Pool, indexedFront: indexedFront)).Count).IsEqualTo(0);
+        var replay = await HandoffAsync(after, null, first, template.Tenant, template.Pool, ct, indexedFront);
         await Assert.That(replay.Released.Count + replay.Successors.Count).IsEqualTo(0);
         await Assert.That(await CompleteBatchAsync(after, null, held, ct, template.Tenant)).IsEqualTo(4);
-        var recovered = await GrantBatchAsync(after, null, 4, ct, template.Pool);
+        var recovered = await GrantBatchAsync(after, null, 4, ct, template.Pool, indexedFront: indexedFront);
         await Assert.That(recovered.Select(s => s.Invocation).SequenceEqual(staged.Select(s => s.Invocation))).IsTrue();
         await Assert.That(recovered.Select(s => s.Work).Intersect(staged.Select(s => s.Work)).Any()).IsFalse();
         await Assert.That(await CompleteBatchAsync(after, null, staged, ct, template.Tenant)).IsEqualTo(0);

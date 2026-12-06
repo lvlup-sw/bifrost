@@ -11,7 +11,7 @@ RETURNS TABLE(a integer,b integer,origin integer) IMMUTABLE STRICT LANGUAGE sql 
     WHERE seed_pos BETWEEN 0 AND 161803398
 $$;
 
-CREATE FUNCTION strategos_allocation.bench_grant(pool_name text, wanted integer, pool_cap integer, tenant_cap integer)
+CREATE FUNCTION strategos_allocation.bench_grant(pool_name text, wanted integer, pool_cap integer, tenant_cap integer, front boolean DEFAULT false)
 RETURNS TABLE(invocation uuid, work uuid, lease uuid, payload text, expires_at timestamptz) LANGUAGE plpgsql AS $$
 DECLARE
     rotation strategos_allocation.pool%ROWTYPE;
@@ -28,6 +28,7 @@ DECLARE
     positions bigint[] := '{}';
     times bigint[] := '{}';
     rows_written integer;
+    valid_front boolean;
 BEGIN
     IF wanted NOT BETWEEN 1 AND 4 OR pool_cap < 1 OR tenant_cap < 1 THEN RAISE EXCEPTION 'Invalid grant bounds'; END IF;
     SELECT * INTO STRICT rotation FROM strategos_allocation.pool p WHERE p.pool=pool_name FOR UPDATE;
@@ -39,38 +40,79 @@ BEGIN
     SELECT count(*) INTO active FROM strategos_allocation.intent i WHERE i.pool=pool_name AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL;
     room := least(wanted,pool_cap-active);
     FOR slot IN 1..room LOOP
-        SELECT t.tenant, t.key INTO picked
-        FROM strategos_allocation.bench_turn t
-        CROSS JOIN LATERAL (
-            SELECT p.position FROM strategos_allocation.workflow_pending p
-            WHERE (p.pool,p.tenant,p.bench_key)=(t.pool,t.tenant,t.key) AND p.bench_deadline>clock_timestamp()
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation g WHERE (g.tenant,g.scope,g.generation)=(p.tenant,p.bench_scope,p.bench_generation))
-            ORDER BY p.position LIMIT 1
-        ) head
-        WHERE t.pool=pool_name
-            AND NOT EXISTS (SELECT 1 FROM unnest(tenants,keys) s(tenant,key) WHERE (s.tenant,s.key)=(t.tenant,t.key))
-            AND NOT EXISTS (SELECT 1 FROM strategos_allocation.intent i WHERE (i.pool,i.tenant,i.fairness_key)=(t.pool,t.tenant,t.key)
-                AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
-            AND (SELECT count(*) FROM strategos_allocation.intent i WHERE (i.pool,i.tenant)=(t.pool,t.tenant)
-                    AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
-                + (SELECT count(*) FROM unnest(tenants) a(tenant) WHERE a.tenant=t.tenant) < tenant_cap
-        ORDER BY CASE WHEN prior_tenant IS NULL OR t.tenant>prior_tenant THEN 0 ELSE 1 END,
-            t.tenant, greatest(head.position,t.last_turn)
-        LIMIT 1;
-        EXIT WHEN NOT FOUND;
         SELECT * INTO STRICT draws FROM strategos_allocation.bench_draw(prior_position);
-        SELECT h.* INTO STRICT candidate FROM generate_series(0,rotation.relaxed_stripes-1) stripe
-        CROSS JOIN LATERAL (
-            SELECT p.invocation_id,p.position,p.bench_scope,p.bench_generation,coalesce(p.virtual_time,-p.priority::bigint) AS rank
-            FROM strategos_allocation.workflow_pending p
-            WHERE (p.pool,p.tenant,p.bench_key,p.bench_stripe)=(pool_name,picked.tenant,picked.key,stripe)
-                AND p.bench_deadline>clock_timestamp()
-                AND EXISTS (SELECT 1 FROM strategos_allocation.generation g WHERE (g.tenant,g.scope,g.generation)=(p.tenant,p.bench_scope,p.bench_generation))
-            ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
-        ) h
-        ORDER BY CASE WHEN stripe IN (draws.a,draws.b) THEN 0 ELSE 1 END,
-            CASE WHEN stripe NOT IN (draws.a,draws.b) THEN (stripe-draws.origin+rotation.relaxed_stripes)%rotation.relaxed_stripes END,
-            h.rank,h.position LIMIT 1;
+        IF front THEN
+            WITH active_keys AS MATERIALIZED (
+                SELECT i.tenant,i.fairness_key,count(*) AS key_count,sum(count(*)) OVER(PARTITION BY i.tenant) AS tenant_count
+                FROM strategos_allocation.intent i WHERE i.pool=pool_name AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL
+                GROUP BY i.tenant,i.fairness_key
+            )
+            SELECT t.tenant,t.key,h.bench_deadline,h.bench_scope,h.bench_generation INTO picked
+            FROM strategos_allocation.bench_turn t
+            CROSS JOIN LATERAL (
+                SELECT p.position,p.bench_deadline,p.bench_scope,p.bench_generation FROM strategos_allocation.workflow_pending p
+                WHERE (p.pool,p.tenant,p.bench_key)=(t.pool,t.tenant,t.key) ORDER BY p.position LIMIT 1
+            ) h
+            WHERE t.pool=pool_name
+                AND NOT EXISTS (SELECT 1 FROM unnest(tenants,keys) x(tenant,key) WHERE (x.tenant,x.key)=(t.tenant,t.key))
+                AND NOT EXISTS (SELECT 1 FROM active_keys x WHERE (x.tenant,x.fairness_key)=(t.tenant,t.key))
+                AND coalesce((SELECT x.tenant_count FROM active_keys x WHERE x.tenant=t.tenant LIMIT 1),0)
+                    + (SELECT count(*) FROM unnest(tenants) x(tenant) WHERE x.tenant=t.tenant) < tenant_cap
+            ORDER BY CASE WHEN prior_tenant IS NULL OR t.tenant>prior_tenant THEN 0 ELSE 1 END,
+                t.tenant,greatest(h.position,t.last_turn) LIMIT 1;
+            EXIT WHEN NOT FOUND;
+            SELECT picked.bench_deadline>clock_timestamp() AND EXISTS (SELECT 1 FROM strategos_allocation.generation g
+                WHERE (g.tenant,g.scope,g.generation)=(picked.tenant,picked.bench_scope,picked.bench_generation)) INTO valid_front;
+            IF valid_front THEN
+                SELECT h.*,bool_and(h.bench_deadline>clock_timestamp() AND EXISTS (SELECT 1 FROM strategos_allocation.generation g
+                    WHERE (g.tenant,g.scope,g.generation)=(picked.tenant,h.bench_scope,h.bench_generation))) OVER () AS all_valid
+                INTO STRICT candidate
+                FROM generate_series(0,rotation.relaxed_stripes-1) stripe
+                CROSS JOIN LATERAL (
+                    SELECT p.invocation_id,p.position,p.bench_scope,p.bench_generation,p.bench_deadline,
+                        coalesce(p.virtual_time,-p.priority::bigint) AS rank FROM strategos_allocation.workflow_pending p
+                    WHERE (p.pool,p.tenant,p.bench_key,p.bench_stripe)=(pool_name,picked.tenant,picked.key,stripe)
+                    ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
+                ) h
+                ORDER BY CASE WHEN stripe IN (draws.a,draws.b) THEN 0 ELSE 1 END,
+                    CASE WHEN stripe NOT IN (draws.a,draws.b) THEN (stripe-draws.origin+rotation.relaxed_stripes)%rotation.relaxed_stripes END,
+                    h.rank,h.position LIMIT 1;
+                valid_front := candidate.all_valid;
+            END IF;
+        END IF;
+        IF NOT front OR NOT valid_front THEN
+            SELECT t.tenant, t.key INTO picked
+            FROM strategos_allocation.bench_turn t
+            CROSS JOIN LATERAL (
+                SELECT p.position FROM strategos_allocation.workflow_pending p
+                WHERE (p.pool,p.tenant,p.bench_key)=(t.pool,t.tenant,t.key) AND p.bench_deadline>clock_timestamp()
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation g WHERE (g.tenant,g.scope,g.generation)=(p.tenant,p.bench_scope,p.bench_generation))
+                ORDER BY p.position LIMIT 1
+            ) head
+            WHERE t.pool=pool_name
+                AND NOT EXISTS (SELECT 1 FROM unnest(tenants,keys) s(tenant,key) WHERE (s.tenant,s.key)=(t.tenant,t.key))
+                AND NOT EXISTS (SELECT 1 FROM strategos_allocation.intent i WHERE (i.pool,i.tenant,i.fairness_key)=(t.pool,t.tenant,t.key)
+                    AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
+                AND (SELECT count(*) FROM strategos_allocation.intent i WHERE (i.pool,i.tenant)=(t.pool,t.tenant)
+                        AND i.work_id IS NOT NULL AND i.outcome_kind IS NULL)
+                    + (SELECT count(*) FROM unnest(tenants) a(tenant) WHERE a.tenant=t.tenant) < tenant_cap
+            ORDER BY CASE WHEN prior_tenant IS NULL OR t.tenant>prior_tenant THEN 0 ELSE 1 END,
+                t.tenant, greatest(head.position,t.last_turn)
+            LIMIT 1;
+            EXIT WHEN NOT FOUND;
+            SELECT h.* INTO STRICT candidate FROM generate_series(0,rotation.relaxed_stripes-1) stripe
+            CROSS JOIN LATERAL (
+                SELECT p.invocation_id,p.position,p.bench_scope,p.bench_generation,coalesce(p.virtual_time,-p.priority::bigint) AS rank
+                FROM strategos_allocation.workflow_pending p
+                WHERE (p.pool,p.tenant,p.bench_key,p.bench_stripe)=(pool_name,picked.tenant,picked.key,stripe)
+                    AND p.bench_deadline>clock_timestamp()
+                    AND EXISTS (SELECT 1 FROM strategos_allocation.generation g WHERE (g.tenant,g.scope,g.generation)=(p.tenant,p.bench_scope,p.bench_generation))
+                ORDER BY coalesce(p.virtual_time,-p.priority::bigint),p.position LIMIT 1
+            ) h
+            ORDER BY CASE WHEN stripe IN (draws.a,draws.b) THEN 0 ELSE 1 END,
+                CASE WHEN stripe NOT IN (draws.a,draws.b) THEN (stripe-draws.origin+rotation.relaxed_stripes)%rotation.relaxed_stripes END,
+                h.rank,h.position LIMIT 1;
+        END IF;
         -- Never replace a busy fair winner with a runner-up.
         PERFORM 1 FROM strategos_allocation.generation g
         JOIN strategos_allocation.intent i USING(tenant,scope,generation)
@@ -144,7 +186,7 @@ $$;
 -- Release and replace in a single commit. Only completions this call actually fenced
 -- may request replacement slots; a replay therefore cannot mint additional grants.
 CREATE FUNCTION strategos_allocation.bench_handoff(owner_tenant text, pool_name text, work_ids uuid[], lease_ids uuid[],
-    pool_cap integer, tenant_cap integer)
+    pool_cap integer, tenant_cap integer, front boolean DEFAULT false)
 RETURNS TABLE(finished boolean, invocation uuid, work uuid, lease uuid, payload text, expires_at timestamptz) LANGUAGE plpgsql AS $$
 DECLARE accepted uuid[];
 BEGIN
@@ -155,6 +197,6 @@ BEGIN
     SELECT array_agg(id) INTO accepted FROM strategos_allocation.bench_complete(owner_tenant,work_ids,lease_ids) id;
     IF accepted IS NULL THEN RETURN; END IF;
     RETURN QUERY SELECT true,NULL::uuid,id,NULL::uuid,NULL::text,NULL::timestamptz FROM unnest(accepted) id;
-    RETURN QUERY SELECT false,g.invocation,g.work,g.lease,g.payload,g.expires_at FROM strategos_allocation.bench_grant(pool_name,cardinality(accepted),pool_cap,tenant_cap) g;
+    RETURN QUERY SELECT false,g.invocation,g.work,g.lease,g.payload,g.expires_at FROM strategos_allocation.bench_grant(pool_name,cardinality(accepted),pool_cap,tenant_cap,front) g;
 END
 $$;

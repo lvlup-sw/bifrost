@@ -24,7 +24,7 @@ public sealed partial class WorkflowCoordinatorTests
 
         async Task MeasureAsync(int count, string path)
         {
-            var trace = new HostedTrace();
+            var trace = count <= 2048 ? new HostedTrace() : null;
             string schema = "h" + Guid.NewGuid().ToString("N");
             string pool = "pool" + schema;
             var limits = new AllocationLimits(4, 4) { FairnessKey = new(count, 1), RelaxedPriority = new(4, 4) };
@@ -96,7 +96,7 @@ public sealed partial class WorkflowCoordinatorTests
                 await File.WriteAllLinesAsync(path + ".claims.csv", events, timeout.Token);
             }
 
-            await File.WriteAllLinesAsync(path + ".trace.csv", trace.Events, timeout.Token);
+            if (trace is not null) await File.WriteAllLinesAsync(path + ".trace.csv", trace.Events, timeout.Token);
 
             Task<Fixture> Start(bool listen) => Fixture.StartAsync(listen: listen, terminalFirst: true, pending: new(count, count),
                 allocationLimits: limits, fairnessKey: i => (i % 8).ToString(System.Globalization.CultureInfo.InvariantCulture),

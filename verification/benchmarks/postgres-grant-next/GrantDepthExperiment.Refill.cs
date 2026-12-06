@@ -12,7 +12,9 @@ public sealed partial class GrantDepthExperiment
     private static async Task DrainSlotsAsync(NpgsqlDataSource source, NpgsqlConnection coordinator, PostgresAllocator allocator,
         AllocationLimits limits, int jobs, Dictionary<Guid, int> keys, string path, CancellationToken ct)
     {
-        var mode = Environment.GetEnvironmentVariable("BENCH_MODE")!;
+        var arm = Environment.GetEnvironmentVariable("BENCH_MODE")!;
+        bool indexedFront = arm is "front" or "fronthandoff";
+        var mode = arm switch { "front" => "sql", "fronthandoff" => "handoff", _ => arm };
         if (mode is "sql" or "handoff") await InstallBatchAsync(coordinator, ct);
         var commits = new ConcurrentQueue<(long At, int Delta)>();
         var pending = new List<Task<int>>();
@@ -22,7 +24,7 @@ public sealed partial class GrantDepthExperiment
         int open = limits.Pool;
         if (mode == "handoff")
         {
-            var live = await GrantBatchAsync(coordinator, null, limits.Pool, ct);
+            var live = await GrantBatchAsync(coordinator, null, limits.Pool, ct, indexedFront: indexedFront);
             commits.Enqueue((Stopwatch.GetTimestamp(), live.Count));
             grantCommits++;
             while (live.Count > 0)
@@ -33,7 +35,7 @@ public sealed partial class GrantDepthExperiment
                         throw new InvalidOperationException("Handoff lost strict rotation");
                 }
 
-                var (released, successors) = await HandoffAsync(coordinator, null, live, "tenant", "pool", ct);
+                var (released, successors) = await HandoffAsync(coordinator, null, live, "tenant", "pool", ct, indexedFront);
                 if (!released.SetEquals(live.Select(item => item.Work))) throw new InvalidOperationException("Handoff lost a completion");
                 long commit = Stopwatch.GetTimestamp();
                 commits.Enqueue((commit, -released.Count));
@@ -51,7 +53,7 @@ public sealed partial class GrantDepthExperiment
                 var group = new List<Slot>();
                 if (mode == "sql")
                 {
-                    group = await GrantBatchAsync(coordinator, null, wanted, ct);
+                    group = await GrantBatchAsync(coordinator, null, wanted, ct, indexedFront: indexedFront);
                     if (group.Count != 0) grantCommits++;
                 }
                 else
@@ -144,7 +146,7 @@ public sealed partial class GrantDepthExperiment
             throw new InvalidOperationException("Incomplete durable drain or journal");
         double wall = Stopwatch.GetElapsedTime(start, end).TotalSeconds;
         await File.WriteAllTextAsync(path, FormattableString.Invariant(
-            $"{jobs},{mode},{wall:F6},{jobs / wall:F3},{jobs / reader.GetDouble(6):F3},{idle:F6},{100 * idle / maxSlotSeconds:F2},{grantCommits},{leaseCommits},{finishCommits},{retries}\n"), ct);
+            $"{jobs},{arm},{wall:F6},{jobs / wall:F3},{jobs / reader.GetDouble(6):F3},{idle:F6},{100 * idle / maxSlotSeconds:F2},{grantCommits},{leaseCommits},{finishCommits},{retries}\n"), ct);
 
         async Task<int> FinishAsync(List<Slot> batch)
         {
@@ -200,13 +202,14 @@ public sealed partial class GrantDepthExperiment
     }
 
     internal static async Task<List<Slot>> GrantBatchAsync(NpgsqlConnection connection, NpgsqlTransaction? tx, int count, CancellationToken ct,
-        string pool = "pool", int poolCap = 4, int tenantCap = 4)
+        string pool = "pool", int poolCap = 4, int tenantCap = 4, bool indexedFront = false)
     {
-        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_grant($1,$2,$3,$4)", connection, tx);
+        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_grant($1,$2,$3,$4,$5)", connection, tx);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(count);
         command.Parameters.AddWithValue(poolCap);
         command.Parameters.AddWithValue(tenantCap);
+        command.Parameters.AddWithValue(indexedFront);
         var slots = new List<Slot>();
         await using var rows = await command.ExecuteReaderAsync(ct);
         while (await rows.ReadAsync(ct)) slots.Add(new(rows.GetGuid(0), rows.GetGuid(1), rows.GetGuid(2), rows.GetString(3), rows.GetDateTime(4)));
@@ -214,13 +217,14 @@ public sealed partial class GrantDepthExperiment
     }
 
     internal static async Task<(HashSet<Guid> Released, List<Slot> Successors)> HandoffAsync(NpgsqlConnection connection,
-        NpgsqlTransaction? tx, List<Slot> batch, string tenant, string pool, CancellationToken ct)
+        NpgsqlTransaction? tx, List<Slot> batch, string tenant, string pool, CancellationToken ct, bool indexedFront = false)
     {
-        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_handoff($1,$2,$3,$4,4,4)", connection, tx);
+        await using var command = new NpgsqlCommand("SELECT * FROM strategos_allocation.bench_handoff($1,$2,$3,$4,4,4,$5)", connection, tx);
         command.Parameters.AddWithValue(tenant);
         command.Parameters.AddWithValue(pool);
         command.Parameters.AddWithValue(batch.Select(x => x.Work).ToArray());
         command.Parameters.AddWithValue(batch.Select(x => x.Lease).ToArray());
+        command.Parameters.AddWithValue(indexedFront);
         var released = new HashSet<Guid>();
         var successors = new List<Slot>();
         await using var rows = await command.ExecuteReaderAsync(ct);

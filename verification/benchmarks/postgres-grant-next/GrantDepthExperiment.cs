@@ -70,7 +70,7 @@ public sealed partial class GrantDepthExperiment
             while (await rows.ReadAsync(ct)) keys.Add(rows.GetGuid(0), rows.GetInt32(1));
         }
 
-        if (Environment.GetEnvironmentVariable("BENCH_MODE") is "wave" or "refill" or "fused" or "sql" or "handoff")
+        if (Environment.GetEnvironmentVariable("BENCH_MODE") is "wave" or "refill" or "fused" or "sql" or "handoff" or "front" or "fronthandoff")
         {
             await DrainSlotsAsync(source, coordinator, allocator, limits, jobs, keys, path, ct);
             return;
